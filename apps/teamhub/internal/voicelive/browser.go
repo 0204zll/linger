@@ -31,7 +31,7 @@ var BrowserTool = Tool{
 		"Set commits=true on a click that sends, submits, posts, pays, orders, transfers, confirms or deletes something in the user's name, judged by what it does in any language; it and every Enter return needs_confirmation: restate it, and call again with confirmed=true only after the user says yes. " +
 		"If a few tries make no progress (an element that will not respond, a page that will not load), stop and tell the user where it is stuck. Long work across many pages or that ends in a document is start_task: say in its goal what is done and the page to go on from. still_working means a slow step goes on while you keep talking; you are told when its page arrives.",
 	Parameters: objectSchema([]string{"action", "commits"}, map[string]any{
-		"action":    map[string]any{"type": "string", "enum": []string{"open", "look", "click", "type", "back", "close"}},
+		"action":    map[string]any{"type": "string", "enum": []string{"open", "look", "click", "type", "back", "close"}, "description": "open (url), look (part/find), click (ref, commits), type (ref, text, submit), back, or close"},
 		"url":       stringProperty("For open: the address"),
 		"ref":       stringProperty("For click and type: the element ref from the latest page text"),
 		"text":      stringProperty("For type: the text to enter"),

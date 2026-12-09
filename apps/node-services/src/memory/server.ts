@@ -366,12 +366,17 @@ export async function startMemoryServer(options: {
     );
   app.post("/internal/v1/query", requireAuth, async (context) => {
     const input = parseQueryRequest(await readJsonBody(context));
+    const modelBudget = await outputBudgetChars(input);
+    const budget =
+      input.output_budget_chars === undefined
+        ? modelBudget
+        : Math.min(modelBudget, input.output_budget_chars);
     return respondJson(
       context,
       200,
       await (options.query ?? queryPersonalKnowledge)(options.dataRoot, input, {
         chunkSearch: options.chunkSearch,
-        outputBudgetChars: await outputBudgetChars(input),
+        outputBudgetChars: budget,
       }),
     );
   });
@@ -573,6 +578,7 @@ function parseQueryRequest(value: unknown): PersonalKnowledgeQueryRequest {
     "as_of",
     "scope",
     "page",
+    "output_budget_chars",
   ];
   if (
     !requiredKeys.every((key) => Object.hasOwn(input, key)) ||
@@ -604,6 +610,12 @@ function parseQueryRequest(value: unknown): PersonalKnowledgeQueryRequest {
         Number.isInteger(input.page) &&
         (input.page as number) >= 1 &&
         (input.page as number) <= 10
+      )) ||
+    (input.output_budget_chars !== undefined &&
+      !(
+        Number.isInteger(input.output_budget_chars) &&
+        (input.output_budget_chars as number) >= 1_200 &&
+        (input.output_budget_chars as number) <= 30_000
       ))
   ) {
     throw new TypeError("Request body is invalid");

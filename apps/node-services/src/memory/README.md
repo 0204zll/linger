@@ -229,7 +229,8 @@ Memory's endpoints mount on the shared Node Services listener (`127.0.0.1:4319` 
   request is read-only and triggers no graph build; it returns `404` when there is no graph.
 - `POST /internal/v1/query`: protected by the workload token; the one knowledge search over every source kind,
   returning two separately ranked lists (below) for the question, optional `alternates`, optional absolute dates,
-  optional `scope` (`originals` or `summaries`, one list with the whole budget) and optional `page`.
+  optional `scope` (`originals` or `summaries`, one list with the whole budget), optional `page`, and optional
+  `output_budget_chars` (capped by the owner's model budget, used by tight callers such as live voice).
 - `POST /internal/v1/personal-knowledge/evidence`: protected by the workload token; reads at most 8 selected Chunks
   with an opaque `raw_` Evidence ID returned by a query. The service revalidates the ID against the database's
   current Raw version and content hash and accepts no file paths.

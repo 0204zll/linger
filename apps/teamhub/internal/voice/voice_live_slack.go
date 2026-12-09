@@ -249,7 +249,7 @@ func voiceLiveFileSize(size int) string {
 func (s *Service) voiceLiveSlackInbox(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, args voicelive.AppArguments) (string, error) {
 	after, ok := voicelive.SlackSearchSince(args.Since, time.Now())
 	if !ok {
-		return voicelive.ErrorOutput("invalid_date"), nil
+		return voicelive.ErrorDetailOutput("invalid_date", "Use local YYYY-MM-DD for since."), nil
 	}
 	app, output, err := s.voiceLiveApp(ctx, session, []string{"slack"}, args.Account)
 	if output != "" || err != nil {
@@ -366,13 +366,13 @@ func voiceLiveSlackChannel(call voiceLiveSlackCall, channel string) (string, str
 	for _, candidate := range found {
 		if candidate["name"] == name && candidate["is_archived"] != true {
 			if id != "" {
-				return "", voicelive.ErrorOutput("channel_ambiguous"), nil
+				return "", voicelive.ErrorDetailOutput("channel_ambiguous", "Multiple Slack channels match that name; ask the user which channel."), nil
 			}
 			id, _ = candidate["id"].(string)
 		}
 	}
 	if id == "" {
-		return "", voicelive.ErrorOutput("channel_not_found"), nil
+		return "", voicelive.ErrorDetailOutput("channel_not_found", "No Slack channel matched; ask the user for the exact channel name or ID."), nil
 	}
 	return id, "", nil
 }

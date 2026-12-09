@@ -465,7 +465,7 @@ describe("Memory server", () => {
         "memory-token",
       );
       expect(budgets.at(-1)).toBe(14_400);
-      // The time windows, as_of, one list and a later page pass through.
+      // The time windows, as_of, one list, a later page and a tighter budget cap pass through.
       const full = {
         ...body,
         date_to: "2026-09-30",
@@ -474,15 +474,26 @@ describe("Memory server", () => {
         as_of: "2026-09-15",
         scope: "originals",
         page: 2,
+        output_budget_chars: 8_000,
       };
       expect((await post(full, "memory-token")).status).toBe(200);
       expect(received.at(-1)).toEqual(full);
+      expect(budgets.at(-1)).toBe(8_000);
+      // A caller budget larger than the model budget still respects the model cap.
+      expect(
+        (await post({ ...body, output_budget_chars: 25_000 }, "memory-token"))
+          .status,
+      ).toBe(200);
+      expect(budgets.at(-1)).toBe(11_681);
       for (const removed of [
         { source: "personal_knowledge" },
         { node_types: ["Session"] },
         { as_of: "2026-13-01" },
         { scope: "wiki" },
         { page: 11 },
+        { output_budget_chars: 500 },
+        { output_budget_chars: 30_001 },
+        { output_budget_chars: 8_000.5 },
       ]) {
         expect(
           await post({ ...body, ...removed }, "memory-token"),

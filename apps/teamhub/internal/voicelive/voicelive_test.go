@@ -80,7 +80,8 @@ func TestDecodeArgumentsAcceptsEmptyAndRejectsMalformed(t *testing.T) {
 		t.Fatalf("malformed arguments error=%v", err)
 	}
 	if !strings.HasPrefix(NeedsConfirmation("x"), `{"next":"Ask the user this now`) || !strings.Contains(NeedsConfirmation("x"), `"status":"needs_confirmation","summary":"x"}`) ||
-		ErrorOutput("unknown_tool") != `{"error":"unknown_tool"}` {
+		ErrorOutput("unknown_tool") != `{"error":"unknown_tool"}` ||
+		ErrorDetailOutput("invalid_date", "Use YYYY-MM-DD.") != `{"detail":"Use YYYY-MM-DD.","error":"invalid_date"}` {
 		t.Fatal("unexpected tool output encoding")
 	}
 }
@@ -129,41 +130,135 @@ func TestRecallMemoryToolIsARead(t *testing.T) {
 	t.Fatal("recall_memory is missing")
 }
 
-func TestCompactRecallKeepsFourBulletsSourcesAndOpenableRoom(t *testing.T) {
+func TestCompactRecallKeepsStructuredChannelsAndOpenableRoom(t *testing.T) {
 	var response RecallMemoryResponse
 	raw := `{"status":"grounded","facts":[
 		{"text":"We set the Q3 budget cap at 500k","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"},
 		{"text":"We set the Q3 budget cap at 500k","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"},
 		{"text":"I will align with finance","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"},
 		{"text":"Give the breakdown by next Monday","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"},
-		{"text":"A fourth fact must not crowd out the source","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"}],
+		{"text":"A fourth fact stays past the fact cap","mentionedAt":"2026-09-01T02:00:00Z","evidenceId":"raw_a"}],
 	"items":[
-		{"title":"Budget group","content":"` + strings.Repeat("x", 400) + `","timeHint":"2026-09-01","roomId":"room-budget"},
-		{"title":"Someone else's group","snippet":"Must not give a room_id","timeHint":"2026-08-30","roomId":"room-hidden"},
-		{"title":"Notes document","snippet":"Notes"},
-		{"title":"Fourth","snippet":"x"}]}`
+		{"kind":"room","title":"Budget group","content":"` + strings.Repeat("x", 400) + `","timeHint":"2026-09-01","roomId":"room-budget"},
+		{"kind":"room","title":"Someone else's group","snippet":"Must not give a room_id","timeHint":"2026-08-30","roomId":"room-hidden"},
+		{"kind":"my_pages","title":"Notes document","snippet":"Notes"},
+		{"kind":"room","title":"Fourth","snippet":"x"}],
+	"summaries":[
+		{"kind":"wiki","title":"Q3 Budget","content":"## Overview\n\nApproved cap is 500k with finance sign-off.","timeHint":"2026-09-01"}]}`
 	if err := json.Unmarshal([]byte(raw), &response); err != nil {
 		t.Fatal(err)
 	}
 	result := CompactRecall(RecallEvidence{Raw: response}, func(roomID string) (string, bool) {
 		return "Budget group", roomID == "room-budget"
 	})
-	bullets := result["bullets"].([]string)
-	if len(bullets) != 4 || bullets[0] != "We set the Q3 budget cap at 500k" || bullets[1] != "I will align with finance" ||
-		bullets[2] != "Give the breakdown by next Monday" || len([]rune(bullets[3])) != recallBulletRunes {
-		t.Fatalf("bullets = %#v", bullets)
+	summaries := result["summaries"].([]RecallSummary)
+	if len(summaries) != 1 || summaries[0].Kind != "wiki" || summaries[0].Title != "Q3 Budget" ||
+		!strings.Contains(summaries[0].Text, "Approved cap is 500k") {
+		t.Fatalf("summaries = %#v", summaries)
 	}
-	sources := result["sources"].([]map[string]string)
-	if len(sources) != 3 || sources[0]["room_id"] != "room-budget" || sources[0]["date"] != "2026-09-01" ||
-		sources[1]["room_id"] != "" || sources[2]["title"] != "Notes document" {
-		t.Fatalf("sources = %#v", sources)
+	facts := result["facts"].([]RecallFact)
+	if len(facts) != 3 || facts[0].Text != "We set the Q3 budget cap at 500k" || facts[0].Date != "2026-09-01" ||
+		facts[1].Text != "I will align with finance" || facts[2].Text != "Give the breakdown by next Monday" {
+		t.Fatalf("facts = %#v", facts)
+	}
+	originals := result["originals"].([]RecallOriginal)
+	if len(originals) != 3 || originals[0].RoomID != "room-budget" || originals[0].Room != "Budget group" ||
+		originals[0].Date != "2026-09-01" || len([]rune(originals[0].Text)) != recallOriginalRunes ||
+		originals[1].RoomID != "" || originals[2].Title != "Notes document" {
+		t.Fatalf("originals = %#v", originals)
 	}
 	if result["status"] != "found" || result["openable_room_id"] != "room-budget" || result["openable_room"] != "Budget group" {
 		t.Fatalf("result = %#v", result)
 	}
 	empty := CompactRecall(RecallEvidence{}, nil)
-	if empty["status"] != "empty" || empty["openable_room_id"] != nil {
+	if empty["status"] != "empty" || empty["openable_room_id"] != nil || empty["summaries"] != nil || empty["facts"] != nil || empty["originals"] != nil {
 		t.Fatalf("empty = %#v", empty)
+	}
+}
+
+func TestCompactRecallNeverStarvesWikiSummaryBehindFactsAndOriginals(t *testing.T) {
+	var response RecallMemoryResponse
+	raw := `{"status":"partial","facts":[
+		{"text":"Sent digest email to White","mentionedAt":"2026-12-08T06:27:47Z"},
+		{"text":"Invited White to Saturday party","mentionedAt":"2026-12-06T00:00:00Z"},
+		{"text":"Invited White to dinner","mentionedAt":"2026-12-04T00:00:00Z"},
+		{"text":"White approved PR #1231","mentionedAt":"2026-12-07T12:58:02Z"}],
+	"items":[
+		{"kind":"room","title":"2026-11-30 Chat","content":"Intro chat about SimplexAI","timeHint":"2026-11-30","roomId":"room-main"},
+		{"kind":"room","title":"2026-12-07 Chat","content":"White approved the pull request","timeHint":"2026-12-07","roomId":"room-main"}],
+	"summaries":[
+		{"kind":"period_summary","title":"Weekly Report 1","content":"Busy week with demos","timeHint":"2026-12-07"},
+		{"kind":"period_summary","title":"Weekly Report 2","content":"Follow-ups from Friday","timeHint":"2026-12-06"},
+		{"kind":"wiki","title":"White","content":"## Basic Info\n\nWhite is Bo's close friend.\n\n- Email: white@example.com","timeHint":"2026-12-08"}]}`
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatal(err)
+	}
+	result := CompactRecall(RecallEvidence{Raw: response}, func(string) (string, bool) { return "Chat", true })
+	summaries := result["summaries"].([]RecallSummary)
+	if len(summaries) != 2 || summaries[0].Title != "Weekly Report 1" || summaries[1].Kind != "wiki" ||
+		summaries[1].Title != "White" || !strings.Contains(summaries[1].Text, "close friend") {
+		t.Fatalf("summaries = %#v", summaries)
+	}
+	if len(result["facts"].([]RecallFact)) != 3 || len(result["originals"].([]RecallOriginal)) != 2 {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestCompactRecallKeepsLongTitleWikiPagesWithSharedPrefix(t *testing.T) {
+	prefix := strings.Repeat("Q4 Architecture Design Review ", 3) // 90 chars > 60
+	raw := RecallMemoryResponse{
+		Status: "grounded",
+		Summaries: []RecallEntry{
+			{Kind: "wiki", Title: prefix + "Storage Engine", Content: "Storage engine uses append-only segments.", TimeHint: "2026-12-01"},
+			{Kind: "wiki", Title: prefix + "Query Planner", Content: "Query planner optimizes predicate pushdown.", TimeHint: "2026-12-02"},
+		},
+	}
+	result := CompactRecall(RecallEvidence{Raw: raw}, nil)
+	summaries := result["summaries"].([]RecallSummary)
+	if len(summaries) != 2 {
+		t.Fatalf("expected both long-title wiki pages retained, got %#v", summaries)
+	}
+	if !strings.Contains(summaries[0].Text, "Storage engine") || !strings.Contains(summaries[1].Text, "Query planner") {
+		t.Fatalf("unexpected summaries: %#v", summaries)
+	}
+
+	// Distinct evidenceId values also keep entries distinct even with identical titles/snippets.
+	withIDs := RecallMemoryResponse{
+		Status: "grounded",
+		Summaries: []RecallEntry{
+			{EvidenceID: "wiki:1", Kind: "wiki", Title: prefix, Content: "Shared intro text"},
+			{EvidenceID: "wiki:2", Kind: "wiki", Title: prefix, Content: "Shared intro text"},
+			{EvidenceID: "wiki:1", Kind: "wiki", Title: prefix, Content: "Shared intro text"},
+		},
+	}
+	resWithIDs := CompactRecall(RecallEvidence{Raw: withIDs}, nil)
+	if got := resWithIDs["summaries"].([]RecallSummary); len(got) != 2 {
+		t.Fatalf("expected 2 unique evidenceId summaries, got %#v", got)
+	}
+}
+
+func TestCompactRecallKeepsDistinctFactsWithSharedLongPrefix(t *testing.T) {
+	prefix := "During the Q4 architecture review meeting with engineering, we agreed to "
+	if len([]rune(prefix)) <= 40 {
+		t.Fatalf("test prefix must exceed 40 runes, got %d", len([]rune(prefix)))
+	}
+	var raw RecallMemoryResponse
+	payload := `{"status":"grounded","facts":[
+		{"text":"` + prefix + `ship the storage engine first","mentionedAt":"2026-12-01T10:00:00Z","evidenceId":"raw_arch"},
+		{"text":"` + prefix + `defer the query planner to Q1","mentionedAt":"2026-12-01T10:00:00Z","evidenceId":"raw_arch"},
+		{"text":"` + prefix + `ship the storage engine first","mentionedAt":"2026-12-01T10:00:00Z","evidenceId":"raw_arch"}
+	]}`
+	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
+		t.Fatal(err)
+	}
+	result := CompactRecall(RecallEvidence{Raw: raw}, nil)
+	facts := result["facts"].([]RecallFact)
+	if len(facts) != 2 {
+		t.Fatalf("expected both distinct shared-prefix facts retained and exact duplicate dropped, got %#v", facts)
+	}
+	if !strings.HasSuffix(facts[0].Text, "ship the storage engine first") ||
+		!strings.HasSuffix(facts[1].Text, "defer the query planner to Q1") {
+		t.Fatalf("unexpected facts: %#v", facts)
 	}
 }
 
@@ -175,12 +270,37 @@ func TestSpokenRecallTextDropsMarkupAndTimestamps(t *testing.T) {
 }
 
 func TestNamedPeopleFindsDirectoryNamesInTheQuery(t *testing.T) {
-	directory := []string{"Ray Zhao", "Mia Chen", "Alice", "B", "Max Wang", "Mia Chen"}
-	if got := NamedPeople("What did Mia Chen and Max Wang say", directory); !reflect.DeepEqual(got, []string{"Mia Chen", "Max Wang"}) {
+	directory := []string{"Ray Zhao", "Mia Chen", "Alice", "Alice Johnson", "Christopher", "B", "Max Wang", "Mia Chen", "Bo", "Li", "AI", "Art", "\u30a2\u30ea\u30b9"}
+	if got := NamedPeople("What did mia chen and Max Wang say", directory); !reflect.DeepEqual(got, []string{"Mia Chen", "Max Wang"}) {
 		t.Fatalf("got %v", got)
 	}
-	if got := NamedPeople("What did Bo say", directory); len(got) != 0 {
-		t.Fatalf("got %v", got)
+	if got := NamedPeople("What did Alice Johnson and Christopher decide?", directory); !reflect.DeepEqual(got, []string{"Alice Johnson", "Christopher", "Alice"}) {
+		t.Fatalf("expected full English names longer than 8 chars retained longest-first, got %v", got)
+	}
+	if got := NamedPeople("Tell me about onboarding, list the email items for this quarter", directory); len(got) != 0 {
+		t.Fatalf("short Latin names must not match inside words, got %v", got)
+	}
+	if got := NamedPeople("What about Bo's onboarding plan?", directory); !reflect.DeepEqual(got, []string{"Bo"}) {
+		t.Fatalf("expected standalone Bo after non-matching substring, got %v", got)
+	}
+	if got := NamedPeople("\u3055\u3093Bo\u306f\u30a2\u30ea\u30b9\u3068\u8a71\u3057\u305f", directory); !reflect.DeepEqual(got, []string{"\u30a2\u30ea\u30b9", "Bo"}) {
+		t.Fatalf("expected unspaced script and adjacent Latin name match, got %v", got)
+	}
+}
+
+func TestRecallMentionsRespectsWordBoundariesForShortLatinNames(t *testing.T) {
+	var raw RecallMemoryResponse
+	if err := json.Unmarshal([]byte(`{"facts":[{"text":"Talked about onboarding and email list for the quarter"}]}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if RecallMentions(RecallEvidence{Entities: []string{"Bo", "Li", "AI", "Art"}, Raw: raw}) {
+		t.Fatal("short Latin names must not match substrings inside words in recall evidence")
+	}
+	if err := json.Unmarshal([]byte(`{"facts":[{"text":"Talked about Bo's onboarding list"}]}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !RecallMentions(RecallEvidence{Entities: []string{"Bo"}, Raw: raw}) {
+		t.Fatal("expected standalone Bo mention after non-matching substring")
 	}
 }
 
@@ -188,10 +308,10 @@ func TestCompactRecallPrefersEvidenceNamingThePerson(t *testing.T) {
 	var evidence RecallEvidence
 	// A published Wiki page is one more indexed source beside the Room text.
 	if err := json.Unmarshal([]byte(`{"items":[
-		{"title":"GTM document","snippet":"ICP inference benchmark"},
-		{"title":"Hardware discussion group","snippet":"Ray Zhao: hold on, nudge him again.","timeHint":"2026-08-25","roomId":"room-hw"}],
+		{"kind":"my_pages","title":"GTM document","snippet":"ICP inference benchmark"},
+		{"kind":"room","title":"Hardware discussion group","snippet":"Ray Zhao: hold on, nudge him again.","timeHint":"2026-08-25","roomId":"room-hw"}],
 	"summaries":[
-		{"title":"2026-08-25 Shisuo and Jieli hardware discussion","content":"Action Items: Ray Zhao follow up on the Jieli quote","timeHint":"2026-08-25"}]}`), &evidence.Raw); err != nil {
+		{"kind":"wiki","title":"2026-08-25 Shisuo and Jieli hardware discussion","content":"Action Items: ray zhao follow up on the Jieli quote","timeHint":"2026-08-25"}]}`), &evidence.Raw); err != nil {
 		t.Fatal(err)
 	}
 	evidence.Entities = []string{"Ray Zhao"}
@@ -199,20 +319,19 @@ func TestCompactRecallPrefersEvidenceNamingThePerson(t *testing.T) {
 		t.Fatal("expected a mention")
 	}
 	result := CompactRecall(evidence, func(string) (string, bool) { return "Hardware discussion group", true })
-	bullets := result["bullets"].([]string)
-	// Originals come first; the summary that also names the person follows.
-	if result["status"] != "found" || len(bullets) != 2 || !strings.Contains(bullets[0], "nudge him again") ||
-		!strings.Contains(bullets[1], "follow up on the Jieli quote") || strings.Contains(strings.Join(bullets, ""), "ICP") {
+	originals := result["originals"].([]RecallOriginal)
+	summaries := result["summaries"].([]RecallSummary)
+	if result["status"] != "found" || len(originals) != 1 || !strings.Contains(originals[0].Text, "nudge him again") ||
+		len(summaries) != 1 || !strings.Contains(summaries[0].Text, "follow up on the Jieli quote") ||
+		originals[0].Date != "2026-08-25" || result["openable_room_id"] != "room-hw" {
 		t.Fatalf("result = %#v", result)
-	}
-	sources := result["sources"].([]map[string]string)
-	if sources[0]["date"] != "2026-08-25" || result["openable_room_id"] != "room-hw" {
-		t.Fatalf("sources = %#v result = %#v", sources, result)
 	}
 
 	evidence.Entities = []string{"Max Wang"}
 	weak := CompactRecall(evidence, nil)
-	if weak["status"] != "weak" || len(weak["bullets"].([]string)) != 2 || weak["note"] == nil {
+	weakOriginals, _ := weak["originals"].([]RecallOriginal)
+	weakSummaries, _ := weak["summaries"].([]RecallSummary)
+	if weak["status"] != "weak" || len(weakOriginals)+len(weakSummaries) != 2 || weak["note"] == nil {
 		t.Fatalf("weak = %#v", weak)
 	}
 }
@@ -349,14 +468,81 @@ func TestInstructionsListTheAddressesTheUserUses(t *testing.T) {
 	}
 }
 
-func TestInstructionsTreatPreCallHistoryAsSilentContext(t *testing.T) {
+func TestInstructionsScopeCallbacksToCurrentCallAndSearchMessagesAllowsRecentRead(t *testing.T) {
 	text := Instructions("A", "R", UserMemory{Name: "Bo"})
+	if !strings.Contains(text, "a callback to something said earlier in this call") {
+		t.Fatalf("instructions should scope callbacks to current call: %q", text)
+	}
+	if strings.Contains(text, "Earlier Room history from before this call is silent background context only") {
+		t.Fatal("pre-call Room history is no longer preloaded; instructions should not carry the recap workaround")
+	}
+	var found bool
+	for _, tool := range Tools {
+		if tool.Name != ToolSearchMessages {
+			continue
+		}
+		found = true
+		required, _ := tool.Parameters["required"].([]string)
+		if len(required) != 0 {
+			t.Fatalf("search_messages required=%v want empty so callers can read recent Room messages", required)
+		}
+		if !strings.Contains(tool.Description, "from before this call in this Room") {
+			t.Fatalf("search_messages description=%q", tool.Description)
+		}
+	}
+	if !found {
+		t.Fatal("missing search_messages tool")
+	}
+}
+
+func TestCascadedInstructionsPreferDirectLookupsOverStartTask(t *testing.T) {
+	text := CascadedInstructions("Linger", "Private", UserMemory{Name: "Bo"})
 	for _, want := range []string{
-		"Earlier Room history from before this call is silent background context only",
-		"never summarize, recap, or bring up earlier messages on your own",
+		"Cascaded Speech Pipeline Constraints",
+		"calm, steady, and understated",
+		"Avoid exclamation marks",
+		"personal lookups (memory, Wiki, reminders, follow-ups, meetings, notes, mail, calendar, Slack, documents) directly using the matching read tools",
+		"reserve start_task for long external web research",
+		"## Tool Routing & Confirmation",
+		"recall_memory",
+		"hand_off_to_room",
+		"create_routine",
+		"send_email_canvas",
+		"page_action",
+		"confirmed: true",
+		"computer_browser",
+		"commits: true",
+		"outcome_unknown",
+		"mail_app_required",
+		"choose_account",
+		"app_not_connected",
 	} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("instructions miss %q", want)
+			t.Fatalf("cascaded instructions miss %q", want)
 		}
+	}
+	for _, avoid := range []string{"a little playful and cheeky", "Be playful, also on plain tasks", "Oof, long one"} {
+		if strings.Contains(text, avoid) {
+			t.Fatalf("cascaded instructions should not carry overly expressive tone prompt %q", avoid)
+		}
+	}
+}
+
+func TestLiveEngineFromSpeechConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty defaults to xai", "", "xai"},
+		{"malformed defaults to xai", "{bad json", "xai"},
+		{"explicit xai", `{"provider":"local","live_engine":"xai"}`, "xai"},
+		{"explicit cascaded", `{"provider":"local","live_engine":"cascaded"}`, "cascaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := liveEngineFromSpeechConfig([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("liveEngineFromSpeechConfig(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
 	}
 }

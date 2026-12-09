@@ -87,8 +87,8 @@ var AttachEmailFileTool = Tool{
 		"file_not_supported means the email cannot carry that kind of file (it takes PDF, Office, image, text and ZIP files); file_too_large means it is over 15 MB.",
 	Parameters: objectSchema([]string{"document_id"}, map[string]any{
 		"document_id":      stringProperty("The canvas, from open_email_canvas"),
-		"file_document_id": stringProperty("The document or file in this app to attach, from search_documents"),
-		"file":             stringProperty("Or a file such as ./playground/workitem_1d09.../report.pptx"),
+		"file_document_id": stringProperty("The document or file in this app to attach, from search_documents (provide either file_document_id or file)"),
+		"file":             stringProperty("Or a file such as ./playground/workitem_1d09.../report.pptx (provide either file_document_id or file)"),
 	}),
 }
 

@@ -95,7 +95,7 @@ func (s *Service) createVoiceLiveRoutine(ctx context.Context, session voicelive.
 				"detail": "interval_minutes must be a multiple of 10 between 10 and 10080 (7 days)",
 			}), nil
 		}
-		return voicelive.ErrorOutput("invalid_schedule"), nil
+		return voicelive.ErrorDetailOutput("invalid_schedule", "Use run_at (RFC 3339 with offset) for once, time (HH:MM) and IANA timezone for daily/weekly (plus weekdays for weekly), or interval_minutes (10-10080, multiple of 10) for every_n_minutes."), nil
 	}
 	var mention *string
 	if args.AgentDoesIt {
@@ -181,7 +181,7 @@ func voiceLiveRoutineError(err error) (string, bool) {
 	case err == nil:
 		return "", false
 	case errors.Is(err, reminder.ErrAppListener):
-		code = "listener_routine"
+		return voicelive.ErrorDetailOutput("listener_routine", "This routine listens to a connected app and can only be paused or resumed."), true
 	case errors.Is(err, reminder.ErrLimitReached):
 		code = "routine_limit"
 	case errors.Is(err, reminder.ErrMentionInvalid), errors.Is(err, reminder.ErrTemplateAgentUnavailable):

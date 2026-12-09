@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -61,9 +62,9 @@ func stringProperty(description string) map[string]any {
 var Tools = append([]Tool{
 	{
 		Name:        ToolSearchMessages,
-		Description: "Find a substring in chat message bodies. Attached notes and transcript text live on the recording. Searches only the current Room by default; room_id selects another accessible Room, and all_rooms=true searches every Room the user is in. To read recent discussion in one Room, supply its room_id and an empty query.",
-		Parameters: objectSchema([]string{"query"}, map[string]any{
-			"query":     stringProperty("Keywords to search for, or empty to list recent messages in room_id"),
+		Description: "Read recent chat messages or search message text. Searches the current Room by default; omit query (or pass an empty query) to read recent messages from before this call in this Room, pass room_id for another accessible Room, or set all_rooms=true with a query to search every Room the user is in. Attached notes and transcript text live on the recording.",
+		Parameters: objectSchema([]string{}, map[string]any{
+			"query":     stringProperty("Optional keywords to search for; omit or leave empty to list recent messages in this Room or room_id"),
 			"room_id":   stringProperty("Optional accessible Room ID from find_rooms"),
 			"all_rooms": map[string]any{"type": "boolean", "description": "Whether to search all Rooms"},
 		}),
@@ -109,7 +110,7 @@ var Tools = append([]Tool{
 			"images lists the image file names in the document: you cannot see image content, so only say how many there are and their names; when the user wants an image described, judged or changed, start a task for it with start_task. " +
 			"audio_has_no_text means the audio file has no text body; for a meeting, use search_meetings. text_pending=true means the document body is not ready yet; use another available source before retrying; document_not_found means it was not found or the user may not view it.",
 		Parameters: objectSchema([]string{}, map[string]any{
-			"document_id": stringProperty("Optional document ID"),
+			"document_id": stringProperty("Optional document ID; omit both fields to read the most recently shared document in this room"),
 			"query":       stringProperty("Optional part of the document name"),
 		}),
 	},
@@ -128,7 +129,7 @@ var Tools = append([]Tool{
 			"Setting confirmed=true without first getting a summary returns needs_confirmation again and sends nothing. If the room is wrong, go through it again with another room_id.",
 		Parameters: objectSchema([]string{"text", "confirmed"}, map[string]any{
 			"text":      stringProperty("Message body"),
-			"room_id":   stringProperty("Optional target Room ID"),
+			"room_id":   stringProperty("Optional target Room ID from find_rooms; omit for this call's room"),
 			"confirmed": map[string]any{"type": "boolean", "description": "Whether the user has confirmed out loud"},
 		}),
 	},
@@ -398,6 +399,12 @@ func ErrorOutput(code string) string {
 	return Output(map[string]string{"error": code})
 }
 
+// ErrorDetailOutput encodes a structured tool error with a short recovery
+// detail so models using compact tool catalogs still know how to recover.
+func ErrorDetailOutput(code, detail string) string {
+	return Output(map[string]string{"error": code, "detail": detail})
+}
+
 // NeedsConfirmation answers a write tool call the user has not confirmed yet.
 // The yes must be the user's own, in their next turn: TeamHub refuses a
 // confirmation from the turn that asked.
@@ -442,18 +449,25 @@ type RecallArguments struct {
 	EventTo   string `json:"event_to"`
 }
 
+// RecallBudgetChars caps Memory's JSON layout budget for live voice recall so
+// items, summaries (Wiki pages and reports), and facts are sized together by
+// Memory rather than truncated downstream.
+const RecallBudgetChars = 8000
+
 // RecallEntry is one source in a Memory personal knowledge result list.
 type RecallEntry struct {
-	Title    string `json:"title"`
-	Content  string `json:"content"`
-	Snippet  string `json:"snippet"`
-	TimeHint string `json:"timeHint"`
-	RoomID   string `json:"roomId"`
+	EvidenceID string `json:"evidenceId"`
+	Kind       string `json:"kind"`
+	Title      string `json:"title"`
+	Content    string `json:"content"`
+	Snippet    string `json:"snippet"`
+	TimeHint   string `json:"timeHint"`
+	RoomID     string `json:"roomId"`
 }
 
 // RecallMemoryResponse is the part of the Memory personal knowledge query
 // response (queryPersonalKnowledge) the live recall reads: originals in
-// items, Wiki pages and reports in summaries.
+// items, Wiki pages and reports in summaries, and atomic event facts in facts.
 type RecallMemoryResponse struct {
 	Status    string        `json:"status"`
 	Items     []RecallEntry `json:"items"`
@@ -466,10 +480,38 @@ type RecallMemoryResponse struct {
 }
 
 const (
-	maxRecallBullets  = 4
-	maxRecallSources  = 3
-	recallBulletRunes = 160
+	maxRecallSummaries  = 2
+	maxRecallFacts      = 3
+	maxRecallOriginals  = 3
+	maxWeakRecallLeads  = 2
+	recallSummaryRunes  = 360
+	recallFactRunes     = 200
+	recallOriginalRunes = 240
 )
+
+// RecallSummary is one Wiki page or period report returned to the live model.
+type RecallSummary struct {
+	Kind  string `json:"kind,omitempty"`
+	Title string `json:"title,omitempty"`
+	Date  string `json:"date,omitempty"`
+	Text  string `json:"text"`
+}
+
+// RecallFact is one atomic event fact returned to the live model.
+type RecallFact struct {
+	Date string `json:"date,omitempty"`
+	Text string `json:"text"`
+}
+
+// RecallOriginal is one primary source excerpt returned to the live model.
+type RecallOriginal struct {
+	Kind   string `json:"kind,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Date   string `json:"date,omitempty"`
+	Room   string `json:"room,omitempty"`
+	RoomID string `json:"room_id,omitempty"`
+	Text   string `json:"text"`
+}
 
 // RecallEvidence is everything one live recall retrieved.
 type RecallEvidence struct {
@@ -478,109 +520,126 @@ type RecallEvidence struct {
 	Entities []string
 }
 
-type recallCandidate struct {
-	text, title, date, roomID string
-	mentions, fact            bool
-}
-
-// CompactRecall turns one recall into what the live model reads aloud: at
-// most four bullets, up to three sources with dates, and the Room the best
-// source came from so the model can offer to open it. When the query names
-// people, evidence that mentions them comes first and unrelated documents
-// are left out, so a name never answers with someone else's material.
-// Room ids still pass the caller's Room membership check before they are
-// offered.
+// CompactRecall formats Memory's three independently ranked channels for the
+// live model without letting facts or raw originals starve Wiki pages and
+// period reports. When the query names directory people, each channel keeps
+// only entries naming them; when nothing names them, at most two loose leads
+// are returned under status "weak". Room IDs still pass the caller's Room
+// membership check before they are offered.
 func CompactRecall(evidence RecallEvidence, canOpenRoom func(roomID string) (string, bool)) map[string]any {
-	mentions := func(texts ...string) bool {
-		for _, entity := range evidence.Entities {
-			for _, text := range texts {
-				if entity != "" && strings.Contains(text, entity) {
-					return true
-				}
-			}
+	hasEntities := len(evidence.Entities) > 0
+	matched := hasEntities && RecallMentions(evidence)
+	onlyMentioned := hasEntities && matched
+
+	var summaries []RecallSummary
+	seenSummaries := map[string]bool{}
+	for _, entry := range evidence.Raw.Summaries {
+		if onlyMentioned && !containsAnyFold(evidence.Entities, entry.Title, entry.Content, entry.Snippet) {
+			continue
 		}
-		return false
+		text := truncateRunes(spokenRecallText(firstNonEmpty(entry.Content, entry.Snippet)), recallSummaryRunes)
+		if text == "" {
+			continue
+		}
+		key := recallEntryDedupKey(entry, text)
+		if seenSummaries[key] {
+			continue
+		}
+		seenSummaries[key] = true
+		summaries = append(summaries, RecallSummary{
+			Kind:  entry.Kind,
+			Title: truncateRunes(entry.Title, 80),
+			Date:  truncateRunes(entry.TimeHint, 32),
+			Text:  text,
+		})
 	}
-	var candidates []recallCandidate
+	summaries = selectRecallSummaries(summaries, maxRecallSummaries)
+
+	var facts []RecallFact
+	// Multiple atomic facts share one source evidenceId, so deduplicate by
+	// full date and normalized text instead of evidenceId or a short prefix.
+	seenFacts := map[RecallFact]bool{}
 	for _, fact := range evidence.Raw.Facts {
+		if onlyMentioned && !containsAnyFold(evidence.Entities, fact.Text) {
+			continue
+		}
+		text := truncateRunes(spokenRecallText(fact.Text), recallFactRunes)
+		if text == "" {
+			continue
+		}
 		date := ""
 		if len(fact.MentionedAt) >= 10 {
 			date = fact.MentionedAt[:10]
 		}
-		candidates = append(candidates, recallCandidate{text: fact.Text, date: date, mentions: mentions(fact.Text), fact: true})
-	}
-	// Originals first: summaries are derived and only fill in after them.
-	for _, entry := range slices.Concat(evidence.Raw.Items, evidence.Raw.Summaries) {
-		candidates = append(candidates, recallCandidate{
-			text: firstNonEmpty(entry.Content, entry.Snippet), title: entry.Title,
-			date: entry.TimeHint, roomID: entry.RoomID, mentions: mentions(entry.Title, entry.Content, entry.Snippet),
-		})
-	}
-	matched := false
-	for _, candidate := range candidates {
-		matched = matched || candidate.mentions
-	}
-	ordered := make([]recallCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.mentions || len(evidence.Entities) == 0 {
-			ordered = append(ordered, candidate)
+		item := RecallFact{Date: date, Text: text}
+		if seenFacts[item] {
+			continue
 		}
-	}
-	if !matched && len(evidence.Entities) > 0 {
-		// Nothing names the person: offer at most two loose leads.
-		ordered = candidates[:min(2, len(candidates))]
-	}
-
-	bullets := make([]string, 0, maxRecallBullets)
-	seen := map[string]bool{}
-	sources := make([]map[string]string, 0, maxRecallSources)
-	seenSources := map[string]bool{}
-	openable, openableName := "", ""
-	// Facts leave the last bullet to source text when there is any.
-	facts, sourced := 0, slices.ContainsFunc(ordered, func(c recallCandidate) bool { return !c.fact })
-	for _, candidate := range ordered {
-		if len(bullets) >= maxRecallBullets {
+		seenFacts[item] = true
+		facts = append(facts, item)
+		if len(facts) >= maxRecallFacts {
 			break
 		}
-		if candidate.fact && sourced && facts >= maxRecallBullets-1 {
-			continue
-		}
-		text := truncateRunes(spokenRecallText(candidate.text), recallBulletRunes)
-		key := truncateRunes(text, 40)
-		if text == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		bullets = append(bullets, text)
-		if candidate.fact {
-			facts++
-		}
 	}
-	for _, candidate := range ordered {
-		if candidate.title == "" || seenSources[candidate.title] || len(sources) >= maxRecallSources {
+
+	var originals []RecallOriginal
+	seenOriginals := map[string]bool{}
+	openable, openableName := "", ""
+	for _, entry := range evidence.Raw.Items {
+		if onlyMentioned && !containsAnyFold(evidence.Entities, entry.Title, entry.Content, entry.Snippet) {
 			continue
 		}
-		seenSources[candidate.title] = true
-		source := map[string]string{"title": truncateRunes(candidate.title, 80)}
-		if candidate.date != "" {
-			source["date"] = truncateRunes(candidate.date, 32)
+		text := truncateRunes(spokenRecallText(firstNonEmpty(entry.Content, entry.Snippet)), recallOriginalRunes)
+		if text == "" {
+			continue
 		}
-		if candidate.roomID != "" && canOpenRoom != nil {
-			if name, ok := canOpenRoom(candidate.roomID); ok {
-				source["room_id"] = candidate.roomID
-				source["room"] = name
+		key := recallEntryDedupKey(entry, text)
+		if seenOriginals[key] {
+			continue
+		}
+		seenOriginals[key] = true
+		item := RecallOriginal{
+			Kind:  entry.Kind,
+			Title: truncateRunes(entry.Title, 80),
+			Date:  truncateRunes(entry.TimeHint, 32),
+			Text:  text,
+		}
+		if entry.RoomID != "" && canOpenRoom != nil {
+			if name, ok := canOpenRoom(entry.RoomID); ok {
+				item.RoomID = entry.RoomID
+				item.Room = name
 				if openable == "" {
-					openable, openableName = candidate.roomID, name
+					openable, openableName = entry.RoomID, name
 				}
 			}
 		}
-		sources = append(sources, source)
+		originals = append(originals, item)
+		if len(originals) >= maxRecallOriginals {
+			break
+		}
 	}
-	result := map[string]any{"status": "empty", "bullets": bullets, "sources": sources}
+
+	if hasEntities && !matched {
+		// Nothing names the person: offer at most two loose leads total.
+		summaries, facts, originals = trimWeakRecallLeads(summaries, facts, originals, maxWeakRecallLeads)
+		openable, openableName = firstOpenableRoom(originals)
+	}
+
+	total := len(summaries) + len(facts) + len(originals)
+	result := map[string]any{"status": "empty"}
+	if len(summaries) > 0 {
+		result["summaries"] = summaries
+	}
+	if len(facts) > 0 {
+		result["facts"] = facts
+	}
+	if len(originals) > 0 {
+		result["originals"] = originals
+	}
 	switch {
-	case len(bullets) > 0 && (matched || len(evidence.Entities) == 0):
+	case total > 0 && (matched || !hasEntities):
 		result["status"] = "found"
-	case len(bullets) > 0:
+	case total > 0:
 		result["status"] = "weak"
 		result["note"] = "Nothing mentions " + strings.Join(evidence.Entities, ", ") + "; below are only possibly related leads, not an answer."
 	}
@@ -591,17 +650,151 @@ func CompactRecall(evidence RecallEvidence, canOpenRoom func(roomID string) (str
 	return result
 }
 
-// RecallMentions reports whether any retrieved evidence names one of the
-// query's people.
-func RecallMentions(evidence RecallEvidence) bool {
-	for _, entity := range evidence.Entities {
-		for _, fact := range evidence.Raw.Facts {
-			if strings.Contains(fact.Text, entity) {
-				return true
-			}
+// recallEntryDedupKey keys a recall entry by its stable source evidenceId when
+// present, or by its full title and normalized text so long titles sharing a
+// prefix never collide.
+func recallEntryDedupKey(entry RecallEntry, text string) string {
+	if id := strings.TrimSpace(entry.EvidenceID); id != "" {
+		return "id:" + id
+	}
+	return strings.TrimSpace(entry.Title) + "\x00" + text
+}
+
+// selectRecallSummaries keeps Memory's rank order within the slot cap while
+// ensuring a matching Wiki page is not crowded out when earlier slots are all
+// period summaries.
+func selectRecallSummaries(entries []RecallSummary, limit int) []RecallSummary {
+	if len(entries) <= limit || limit <= 0 {
+		return entries
+	}
+	selected := slices.Clone(entries[:limit])
+	for _, entry := range selected {
+		if entry.Kind == "wiki" {
+			return selected
 		}
-		for _, entry := range slices.Concat(evidence.Raw.Items, evidence.Raw.Summaries) {
-			if strings.Contains(entry.Title+entry.Content+entry.Snippet, entity) {
+	}
+	for _, entry := range entries[limit:] {
+		if entry.Kind == "wiki" {
+			selected[limit-1] = entry
+			break
+		}
+	}
+	return selected
+}
+
+func trimWeakRecallLeads(
+	summaries []RecallSummary,
+	facts []RecallFact,
+	originals []RecallOriginal,
+	limit int,
+) ([]RecallSummary, []RecallFact, []RecallOriginal) {
+	var outSummaries []RecallSummary
+	var outFacts []RecallFact
+	var outOriginals []RecallOriginal
+	remaining := limit
+	takeSummary := func() bool {
+		if remaining <= 0 || len(outSummaries) >= len(summaries) {
+			return false
+		}
+		outSummaries = append(outSummaries, summaries[len(outSummaries)])
+		remaining--
+		return true
+	}
+	takeOriginal := func() bool {
+		if remaining <= 0 || len(outOriginals) >= len(originals) {
+			return false
+		}
+		outOriginals = append(outOriginals, originals[len(outOriginals)])
+		remaining--
+		return true
+	}
+	takeFact := func() bool {
+		if remaining <= 0 || len(outFacts) >= len(facts) {
+			return false
+		}
+		outFacts = append(outFacts, facts[len(outFacts)])
+		remaining--
+		return true
+	}
+	for remaining > 0 {
+		progressed := false
+		if takeOriginal() {
+			progressed = true
+		}
+		if takeSummary() {
+			progressed = true
+		}
+		if takeFact() {
+			progressed = true
+		}
+		if !progressed {
+			break
+		}
+	}
+	return outSummaries, outFacts, outOriginals
+}
+
+func firstOpenableRoom(originals []RecallOriginal) (string, string) {
+	for _, item := range originals {
+		if item.RoomID != "" && item.Room != "" {
+			return item.RoomID, item.Room
+		}
+	}
+	return "", ""
+}
+
+func isSpacedWordRune(r rune) bool {
+	return unicode.Is(unicode.Latin, r) || unicode.Is(unicode.Cyrillic, r) || unicode.Is(unicode.Greek, r) || unicode.IsDigit(r)
+}
+
+func containsEntityFold(lowerText, lowerNeedle string) bool {
+	if lowerNeedle == "" || lowerText == "" {
+		return false
+	}
+	firstRune, _ := utf8.DecodeRuneInString(lowerNeedle)
+	lastRune, _ := utf8.DecodeLastRuneInString(lowerNeedle)
+	checkLeft := isSpacedWordRune(firstRune)
+	checkRight := isSpacedWordRune(lastRune)
+	if !checkLeft && !checkRight {
+		return strings.Contains(lowerText, lowerNeedle)
+	}
+	for offset := 0; offset <= len(lowerText)-len(lowerNeedle); {
+		rel := strings.Index(lowerText[offset:], lowerNeedle)
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		end := start + len(lowerNeedle)
+		leftOK := true
+		if checkLeft && start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(lowerText[:start])
+			leftOK = !isSpacedWordRune(prev)
+		}
+		rightOK := true
+		if checkRight && end < len(lowerText) {
+			next, _ := utf8.DecodeRuneInString(lowerText[end:])
+			rightOK = !isSpacedWordRune(next)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		_, width := utf8.DecodeRuneInString(lowerText[start:])
+		if width <= 0 {
+			width = 1
+		}
+		offset = start + width
+	}
+	return false
+}
+
+func containsAnyFold(entities []string, texts ...string) bool {
+	for _, entity := range entities {
+		needle := strings.ToLower(strings.TrimSpace(entity))
+		if needle == "" {
+			continue
+		}
+		for _, text := range texts {
+			if containsEntityFold(strings.ToLower(text), needle) {
 				return true
 			}
 		}
@@ -609,13 +802,32 @@ func RecallMentions(evidence RecallEvidence) bool {
 	return false
 }
 
+// RecallMentions reports whether any retrieved evidence names one of the
+// query's people.
+func RecallMentions(evidence RecallEvidence) bool {
+	for _, fact := range evidence.Raw.Facts {
+		if containsAnyFold(evidence.Entities, fact.Text) {
+			return true
+		}
+	}
+	for _, entry := range slices.Concat(evidence.Raw.Items, evidence.Raw.Summaries) {
+		if containsAnyFold(evidence.Entities, entry.Title, entry.Content, entry.Snippet) {
+			return true
+		}
+	}
+	return false
+}
+
 // NamedPeople lists the directory names (people and Agents the Human can
-// see) that the query contains, longest first. Recall uses them only to
-// rank evidence about those people first; the search itself is unchanged.
+// see) that the query contains, longest first, case-insensitively. Recall uses
+// them only to rank evidence about those people first; the search itself is
+// unchanged.
 func NamedPeople(query string, directory []string) []string {
+	lowerQuery := strings.ToLower(query)
 	names := make([]string, 0, len(directory))
 	for _, name := range directory {
-		if size := utf8.RuneCountInString(name); size >= 2 && size <= 8 && strings.Contains(query, name) && !slices.Contains(names, name) {
+		trimmed := strings.TrimSpace(name)
+		if utf8.RuneCountInString(trimmed) >= 2 && containsEntityFold(lowerQuery, strings.ToLower(trimmed)) && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}

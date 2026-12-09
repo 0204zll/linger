@@ -167,12 +167,16 @@ func (s *Service) executeVoiceLiveTool(ctx context.Context, session voicelive.Se
 		return s.searchVoiceLiveMeetings(ctx, session, request.Arguments)
 	case voicelive.ToolSearchMessages:
 		var args voicelive.SearchArguments
-		if voicelive.DecodeArguments(request.Arguments, &args) != nil || (!voicelive.ValidQuery(args.Query) && !(args.RoomID != "" && strings.TrimSpace(args.Query) == "")) || args.RoomID != "" && args.AllRooms {
+		if voicelive.DecodeArguments(request.Arguments, &args) != nil {
+			return "", voicelive.ErrInvalid
+		}
+		query := strings.TrimSpace(args.Query)
+		if args.RoomID != "" && args.AllRooms || query == "" && args.AllRooms || query != "" && !voicelive.ValidQuery(query) {
 			return "", voicelive.ErrInvalid
 		}
 		input := store.SearchVoiceLiveMessagesForAccountParams{
 			AccountID: session.AccountID, TenantID: session.TenantID,
-			Query: strings.ToLower(strings.TrimSpace(args.Query)), PageLimit: 8,
+			Query: strings.ToLower(query), PageLimit: 8,
 		}
 		if args.RoomID != "" {
 			input.RoomID = args.RoomID
@@ -183,16 +187,23 @@ func (s *Service) executeVoiceLiveTool(ctx context.Context, session voicelive.Se
 		if err != nil {
 			return "", err
 		}
-		hits := make([]map[string]string, 0, len(rows))
+		hits := make([]map[string]any, 0, len(rows))
 		for _, row := range rows {
 			room := row.RoomName
 			if row.DirectPeerDisplayName != "" {
 				room = row.DirectPeerDisplayName
 			}
-			hits = append(hits, map[string]string{
+			hit := map[string]any{
 				"room_id": row.RoomID, "room": room, "author": row.AuthorDisplayName,
 				"text": voicelive.Snippet(row.Body), "created_at": row.CreatedAt.Time.Format("2006-01-02 15:04"),
-			})
+			}
+			if len(row.DocumentIds) > 0 {
+				hit["document_ids"] = row.DocumentIds
+			}
+			if summary := strings.TrimSpace(voicelive.MeetingSummaryText(row.MeetingSummary)); summary != "" {
+				hit["meeting_summary"] = summary
+			}
+			hits = append(hits, hit)
 		}
 		return voicelive.Output(map[string]any{"messages": hits}), nil
 	case voicelive.ToolFindRooms:
@@ -702,19 +713,8 @@ func (s *Service) recallVoiceLiveMemory(ctx context.Context, session voicelive.S
 	// contains only rank evidence about those people first.
 	query := body["query"].(string)
 	entities := voicelive.NamedPeople(query, s.voiceLiveDirectoryNames(ctx, session))
-	raw := func(query string) (voicelive.RecallMemoryResponse, bool) {
-		request := maps.Clone(body)
-		request["query"] = query
-		encoded, _ := json.Marshal(request)
-		status, response, err := s.memory.Knowledge(ctx, "search_knowledge", encoded)
-		var result voicelive.RecallMemoryResponse
-		if err != nil || status != http.StatusOK || json.Unmarshal(response, &result) != nil {
-			return result, false
-		}
-		return result, true
-	}
 	evidence := voicelive.RecallEvidence{Entities: entities}
-	result, ok := raw(query)
+	result, ok := s.queryVoiceLiveMemory(ctx, body, query)
 	evidence.Raw = result
 	// As the Agent policy says, search again before concluding: the Memory
 	// query embedding has a 1s budget and falls back to keywords alone when
@@ -727,7 +727,7 @@ func (s *Service) recallVoiceLiveMemory(ctx context.Context, session voicelive.S
 		if len(entities) > 0 {
 			again = strings.Join(entities, " ")
 		}
-		if retry, retried := raw(again); retried && (len(retry.Items) > 0 || len(retry.Summaries) > 0 || len(retry.Facts) > 0) {
+		if retry, retried := s.queryVoiceLiveMemory(ctx, body, again); retried && (len(retry.Items) > 0 || len(retry.Summaries) > 0 || len(retry.Facts) > 0) {
 			evidence.Raw, ok = retry, true
 		}
 	}
@@ -751,6 +751,47 @@ func (s *Service) recallVoiceLiveMemory(ctx context.Context, session voicelive.S
 		output["today"] = today
 	}
 	return voicelive.Output(output), nil
+}
+
+const memoryOutputBudgetRetryTTL = 5 * time.Minute
+
+// queryVoiceLiveMemory sends one live recall search to Memory, retrying once
+// without output_budget_chars if an older Memory service rejects the field with
+// HTTP 400 and remembering that fallback for memoryOutputBudgetRetryTTL.
+func (s *Service) queryVoiceLiveMemory(ctx context.Context, body map[string]any, query string) (voicelive.RecallMemoryResponse, bool) {
+	request := maps.Clone(body)
+	request["query"] = query
+	sentBudget := false
+	now := time.Now()
+	if now.UnixNano() >= s.memoryRejectsOutputBudgetUntil.Load() {
+		request["output_budget_chars"] = voicelive.RecallBudgetChars
+		sentBudget = true
+	} else {
+		delete(request, "output_budget_chars")
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return voicelive.RecallMemoryResponse{}, false
+	}
+	status, response, err := s.memory.Knowledge(ctx, "search_knowledge", encoded)
+	if err == nil && status == http.StatusBadRequest && sentBudget {
+		// Backward compatibility with an older Memory service that rejects
+		// output_budget_chars as an unknown request field.
+		delete(request, "output_budget_chars")
+		encoded, err = json.Marshal(request)
+		if err != nil {
+			return voicelive.RecallMemoryResponse{}, false
+		}
+		status, response, err = s.memory.Knowledge(ctx, "search_knowledge", encoded)
+		if err == nil && status == http.StatusOK {
+			s.memoryRejectsOutputBudgetUntil.Store(now.Add(memoryOutputBudgetRetryTTL).UnixNano())
+		}
+	}
+	var result voicelive.RecallMemoryResponse
+	if err != nil || status != http.StatusOK || json.Unmarshal(response, &result) != nil {
+		return result, false
+	}
+	return result, true
 }
 
 // readVoiceLiveDocument reads one Document the Human can read: the given one,
@@ -1037,20 +1078,10 @@ func (s *Service) LiveContext(ctx context.Context, voiceSessionID string, connec
 	if err != nil {
 		return teamhubinternal.VoiceLiveContext{}, fmt.Errorf("read live call Documents: %w", err)
 	}
-	response := teamhubinternal.VoiceLiveContext{
-		RoomId: session.RoomID, AgentName: session.Agent.DisplayName,
-		Instructions: voicelive.Instructions(session.Agent.DisplayName, roomLabel, voicelive.UserMemory{
-			Name: user.DisplayName, Markdown: user.Markdown, OwnAddresses: ownAddresses, SentTo: sentTo,
-		}) + voicelive.CallDocumentsNote(documents),
-		History: make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
-		Tools:   make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
-		Client:  liveContextClient(session),
+	userMemory := voicelive.UserMemory{
+		Name: user.DisplayName, Markdown: user.Markdown, OwnAddresses: ownAddresses, SentTo: sentTo,
 	}
-	for _, message := range history {
-		response.History = append(response.History, teamhubinternal.VoiceLiveContextMessage{
-			Role: teamhubinternal.VoiceLiveContextMessageRole(message.Role), Text: message.Text,
-		})
-	}
+	response := buildLiveContextBase(session, roomLabel, userMemory, documents, history)
 	tools := voicelive.Tools
 	if _, _, ok, err := s.voiceLiveBrowserTarget(ctx, session); err != nil {
 		return teamhubinternal.VoiceLiveContext{}, fmt.Errorf("read live local browser: %w", err)
@@ -1062,12 +1093,23 @@ func (s *Service) LiveContext(ctx context.Context, voiceSessionID string, connec
 	if connectedApps {
 		tools = append(slices.Clip(tools), voicelive.AppTools...)
 	}
+	response.Tools = voiceLiveToolsForEngine(tools, session.LiveEngine)
+	return response, nil
+}
+
+func voiceLiveToolsForEngine(tools []voicelive.Tool, liveEngine string) []teamhubinternal.VoiceLiveTool {
+	cascaded := liveEngine == voicemedia.LiveEngineCascaded
+	out := make([]teamhubinternal.VoiceLiveTool, 0, len(tools))
 	for _, tool := range tools {
-		response.Tools = append(response.Tools, teamhubinternal.VoiceLiveTool{
-			Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters,
+		description := tool.Description
+		if cascaded {
+			description = voicelive.CascadedDescription(tool)
+		}
+		out = append(out, teamhubinternal.VoiceLiveTool{
+			Name: tool.Name, Description: description, Parameters: tool.Parameters,
 		})
 	}
-	return response, nil
+	return out
 }
 
 // liveContextClient tells the Runtime which client the Human speaks
@@ -1078,6 +1120,46 @@ func liveContextClient(session voicelive.Session) *teamhubinternal.VoiceLiveCont
 		client = teamhubinternal.VoiceLiveContextClientMobile
 	}
 	return &client
+}
+
+func buildLiveContextBase(
+	session voicelive.Session,
+	roomLabel string,
+	userMemory voicelive.UserMemory,
+	documents []voicelive.CallDocument,
+	history []voicelive.HistoryMessage,
+) teamhubinternal.VoiceLiveContext {
+	instructions := voicelive.Instructions(session.Agent.DisplayName, roomLabel, userMemory)
+	liveEngine := teamhubinternal.Xai
+	if session.LiveEngine == voicemedia.LiveEngineCascaded {
+		instructions = voicelive.CascadedInstructions(session.Agent.DisplayName, roomLabel, userMemory)
+		liveEngine = teamhubinternal.Cascaded
+	}
+	tenantID := session.TenantID
+	ownerActorID := session.HumanActorID
+	response := teamhubinternal.VoiceLiveContext{
+		RoomId: session.RoomID, AgentName: session.Agent.DisplayName,
+		Instructions: instructions + voicelive.CallDocumentsNote(documents),
+		History:      make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
+		Tools:        make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
+		Client:       liveContextClient(session),
+		LiveEngine:   &liveEngine,
+		TenantId:     &tenantID,
+		OwnerActorId: &ownerActorID,
+	}
+	// Only Another Me placements are registered under agent_actor_id for
+	// cascaded live model routing; Direct Rooms with non-AnotherMe Agents route
+	// through owner_actor_id instead.
+	if session.AgentType == "anotherme" && session.Agent.ID != "" {
+		agentActorID := session.Agent.ID
+		response.AgentActorId = &agentActorID
+	}
+	for _, message := range history {
+		response.History = append(response.History, teamhubinternal.VoiceLiveContextMessage{
+			Role: teamhubinternal.VoiceLiveContextMessageRole(message.Role), Text: message.Text,
+		})
+	}
+	return response
 }
 
 // SaveLiveReply records the live voice's spoken reply as the Agent's Message.

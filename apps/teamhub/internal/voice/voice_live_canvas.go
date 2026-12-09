@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,7 +85,7 @@ func (s *Service) openVoiceLiveEmailCanvas(ctx context.Context, session voiceliv
 	}
 	canvas, problem := voicelive.EmailCanvas(args, target)
 	if problem != "" {
-		return voicelive.ErrorOutput(problem), nil
+		return voiceLiveEmailProblemOutput(problem), nil
 	}
 	created, output, err := s.openVoiceLiveCanvas(ctx, session, request, canvas.Title, canvas.Markdown, "invalid_email")
 	if output != "" || err != nil {
@@ -100,12 +101,8 @@ func (s *Service) openVoiceLiveEmailCanvas(ctx context.Context, session voiceliv
 // from: the one the user named, or the only connected mail app. Multiple
 // apps require the user to choose rather than silently picking a provider.
 func (s *Service) voiceLiveEmailCanvasTarget(ctx context.Context, session voicelive.Session, named string) (string, string, error) {
-	switch named {
-	case voicelive.EmailCanvasGmail, voicelive.EmailCanvasFeishu, voicelive.EmailCanvasOutlook:
-		return named, "", nil
-	case "":
-	default:
-		return "", "", voicelive.ErrInvalid
+	if normalized := normalizeVoiceLiveAppKey(named); normalized != "" {
+		return selectVoiceLiveMailCanvasTarget(nil, normalized)
 	}
 	_, token, err := s.voiceLiveAgent(ctx, session)
 	if errors.Is(err, errVoiceLiveAgentUnavailable) {
@@ -118,6 +115,21 @@ func (s *Service) voiceLiveEmailCanvasTarget(ctx context.Context, session voicel
 	if err != nil {
 		return "", "", err
 	}
+	return selectVoiceLiveMailCanvasTarget(apps, "")
+}
+
+func selectVoiceLiveMailCanvasTarget(apps []agentconnectedapps.ConnectedApp, named string) (string, string, error) {
+	switch normalizeVoiceLiveAppKey(named) {
+	case voicelive.EmailCanvasGmail:
+		return voicelive.EmailCanvasGmail, "", nil
+	case voicelive.EmailCanvasFeishu:
+		return voicelive.EmailCanvasFeishu, "", nil
+	case voicelive.EmailCanvasOutlook:
+		return voicelive.EmailCanvasOutlook, "", nil
+	case "":
+	default:
+		return "", "", voicelive.ErrInvalid
+	}
 	targets := map[string]bool{}
 	for _, app := range apps {
 		if agentconnectedapps.IsMailCanvasTarget(app.AppKey) {
@@ -128,12 +140,34 @@ func (s *Service) voiceLiveEmailCanvasTarget(ctx context.Context, session voicel
 		return voicelive.EmailCanvasGmail, "", nil
 	}
 	if len(targets) > 1 {
-		return "", voicelive.ErrorOutput("mail_app_required"), nil
+		connectedApps := make([]string, 0, len(targets))
+		for target := range targets {
+			connectedApps = append(connectedApps, target)
+		}
+		slices.Sort(connectedApps)
+		return "", voicelive.Output(map[string]any{
+			"error":  "mail_app_required",
+			"apps":   connectedApps,
+			"detail": "Multiple mail apps are connected; ask which one to use and call open_email_canvas again with app.",
+		}), nil
 	}
 	for target := range targets {
 		return target, "", nil
 	}
 	return "", "", voicelive.ErrInvalid
+}
+
+func voiceLiveEmailProblemOutput(problem string) string {
+	switch problem {
+	case "invalid_recipients":
+		return voicelive.ErrorDetailOutput(problem, "An address in to or cc is not a valid email address; ask the user for the exact email address.")
+	case "missing_content":
+		return voicelive.ErrorDetailOutput(problem, "Both subject and body must be non-empty; ask the user what the email should say.")
+	case "body_too_long":
+		return voicelive.ErrorDetailOutput(problem, "The email body exceeds the maximum length; shorten it and call again.")
+	default:
+		return voicelive.ErrorOutput(problem)
+	}
 }
 
 // openVoiceLiveCanvas creates a Document the Agent owns in the call's Room
@@ -244,7 +278,7 @@ func (s *Service) editVoiceLiveEmailCanvas(ctx context.Context, session voiceliv
 			// attached files after them. Images or files among the text would be
 			// lost, so that body changes through a task; the header can always change.
 			if canvas.mediaInText {
-				return voicelive.ErrorOutput("canvas_has_media"), nil
+				return voicelive.ErrorDetailOutput("canvas_has_media", "Inline images or files sit inside the body text; recipients and subject still change here, or use start_task with this document_id to change the body."), nil
 			}
 		}
 		output, conflicted, err := s.applyVoiceLiveEmailEdit(ctx, session, request, principal, canvas, args, attempt)
@@ -296,7 +330,7 @@ func (s *Service) applyVoiceLiveEmailEdit(ctx context.Context, session voicelive
 	principal agentcredential.Principal, canvas voiceLiveCanvasState, args voicelive.EditEmailCanvasArguments, attempt int) (string, bool, error) {
 	_, header, problem := voicelive.EditedEmailCanvas(canvas.target, canvas.fields, canvas.text, args)
 	if problem != "" {
-		return voicelive.ErrorOutput(problem), false, nil
+		return voiceLiveEmailProblemOutput(problem), false, nil
 	}
 	edits := []map[string]string{}
 	if args.Subject != nil && voicelive.EmailCanvasTitle(*args.Subject) != voicelive.EmailCanvasTitle(canvas.fields["subject"]) {
@@ -360,7 +394,7 @@ func (s *Service) applyVoiceLiveEmailEdit(ctx context.Context, session voicelive
 			return "", true, nil
 		case errors.Is(err, document.ErrInvalidInput):
 			// Block edits cannot keep comments anchored in the canvas.
-			return voicelive.ErrorOutput("canvas_locked"), false, nil
+			return voicelive.ErrorDetailOutput("canvas_locked", "This canvas is locked for direct live edits; use start_task with this document_id instead."), false, nil
 		case err != nil:
 			return "", false, err
 		}
@@ -414,9 +448,9 @@ func (s *Service) attachVoiceLiveEmailFile(ctx context.Context, session voiceliv
 	})
 	switch {
 	case errors.Is(err, document.ErrAssetQuotaExceeded):
-		return voicelive.ErrorOutput("file_too_large"), nil
+		return voicelive.ErrorDetailOutput("file_too_large", "The attachment exceeds the 15 MB email size limit."), nil
 	case errors.Is(err, document.ErrInvalidInput):
-		return voicelive.ErrorOutput("file_not_supported"), nil
+		return voicelive.ErrorDetailOutput("file_not_supported", "Email attachments support PDF, Office, image, text, and ZIP files only."), nil
 	case errors.Is(err, document.ErrNotFound):
 		return voicelive.ErrorOutput("document_not_found"), nil
 	case err != nil:
@@ -459,7 +493,7 @@ func (s *Service) attachVoiceLiveEmailFile(ctx context.Context, session voiceliv
 			}
 			return latest.changed(), nil
 		case errors.Is(err, document.ErrInvalidInput):
-			return voicelive.ErrorOutput("canvas_locked"), nil
+			return voicelive.ErrorDetailOutput("canvas_locked", "This canvas is locked for direct live edits; use start_task with this document_id instead."), nil
 		case err != nil:
 			return "", err
 		}

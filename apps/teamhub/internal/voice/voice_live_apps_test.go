@@ -2,9 +2,11 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -831,5 +833,160 @@ func TestVoiceLiveCanvasDraftExternalIDChangeDoesNotReuseWrongDraft(t *testing.T
 		if draftIDs[i] != want[i] {
 			t.Fatalf("draftIDs[%d] = %q, want %q", i, draftIDs[i], want[i])
 		}
+	}
+}
+
+func TestSelectVoiceLiveConnectedApp(t *testing.T) {
+	multiMail := []agentconnectedapps.ConnectedApp{
+		{ConnectionID: "conn-gmail", AppKey: "gmail", DisplayName: "Gmail", Identity: "alex@gmail.example"},
+		{ConnectionID: "conn-feishu", AppKey: "feishu_mail", DisplayName: "Feishu Mail", Identity: "alex@acme.example"},
+		{ConnectionID: "conn-outlook", AppKey: "outlook", DisplayName: "Outlook", Identity: "alex@outlook.example"},
+	}
+
+	t.Run("resolves_app_key_hint_when_single_account_exists", func(t *testing.T) {
+		got, output := selectVoiceLiveConnectedApp(multiMail, voiceLiveMailApps, "gmail")
+		if output != "" || got.ConnectionID != "conn-gmail" {
+			t.Fatalf("select(gmail) = (%+v, %q), want conn-gmail", got, output)
+		}
+		got, output = selectVoiceLiveConnectedApp(multiMail, []string{"gmail"}, "gmail")
+		if output != "" || got.ConnectionID != "conn-gmail" {
+			t.Fatalf("select(canvas gmail, account=gmail) = (%+v, %q), want conn-gmail", got, output)
+		}
+		got, output = selectVoiceLiveConnectedApp(multiMail, voiceLiveMailApps, "Feishu Mail")
+		if output != "" || got.ConnectionID != "conn-feishu" {
+			t.Fatalf("select(Feishu Mail) = (%+v, %q), want conn-feishu", got, output)
+		}
+	})
+
+	t.Run("resolves_exact_identity_case_insensitively", func(t *testing.T) {
+		got, output := selectVoiceLiveConnectedApp(multiMail, voiceLiveMailApps, "ALEX@GMAIL.EXAMPLE")
+		if output != "" || got.ConnectionID != "conn-gmail" {
+			t.Fatalf("select(identity) = (%+v, %q), want conn-gmail", got, output)
+		}
+	})
+
+	t.Run("returns_choose_account_for_multiple_accounts_of_same_app_key", func(t *testing.T) {
+		twoGmails := []agentconnectedapps.ConnectedApp{
+			{ConnectionID: "conn-g1", AppKey: "gmail", DisplayName: "Gmail", Identity: "one@gmail.example"},
+			{ConnectionID: "conn-g2", AppKey: "gmail", DisplayName: "Gmail", Identity: "two@gmail.example"},
+			{ConnectionID: "conn-f1", AppKey: "feishu_mail", DisplayName: "Feishu Mail", Identity: "work@acme.example"},
+		}
+		_, output := selectVoiceLiveConnectedApp(twoGmails, voiceLiveMailApps, "gmail")
+		var payload struct {
+			Error    string   `json:"error"`
+			Accounts []string `json:"accounts"`
+			Detail   string   `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(output), &payload); err != nil {
+			t.Fatalf("unmarshal %q: %v", output, err)
+		}
+		if payload.Error != "choose_account" || !slices.Equal(payload.Accounts, []string{"one@gmail.example", "two@gmail.example"}) || payload.Detail == "" {
+			t.Fatalf("payload = %+v, want choose_account for the two Gmail accounts", payload)
+		}
+	})
+
+	t.Run("reports_app_not_connected_when_named_app_key_is_not_connected", func(t *testing.T) {
+		onlyGmail := multiMail[:1]
+		_, output := selectVoiceLiveConnectedApp(onlyGmail, voiceLiveMailApps, "outlook")
+		var payload struct {
+			Error  string   `json:"error"`
+			Apps   []string `json:"apps"`
+			Detail string   `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(output), &payload); err != nil {
+			t.Fatalf("unmarshal %q: %v", output, err)
+		}
+		if payload.Error != "app_not_connected" || !slices.Equal(payload.Apps, []string{"outlook"}) || payload.Detail == "" {
+			t.Fatalf("payload = %+v, want app_not_connected for outlook", payload)
+		}
+	})
+
+	t.Run("reports_choose_account_instead_of_app_not_connected_on_unmatched_account", func(t *testing.T) {
+		onlyGmail := multiMail[:1]
+		_, output := selectVoiceLiveConnectedApp(onlyGmail, []string{"gmail"}, "typo@gmail.example")
+		var payload struct {
+			Error    string   `json:"error"`
+			Accounts []string `json:"accounts"`
+			Detail   string   `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(output), &payload); err != nil {
+			t.Fatalf("unmarshal %q: %v", output, err)
+		}
+		if payload.Error != "choose_account" || !slices.Equal(payload.Accounts, []string{"alex@gmail.example"}) || payload.Detail == "" {
+			t.Fatalf("payload = %+v, want choose_account with connected Gmail address", payload)
+		}
+	})
+
+	t.Run("resolves_display_name_for_non_mail_apps", func(t *testing.T) {
+		slacks := []agentconnectedapps.ConnectedApp{
+			{ConnectionID: "conn-slack", AppKey: "slack", DisplayName: "Acme Workspace", Identity: "alex@acme.example"},
+		}
+		got, output := selectVoiceLiveConnectedApp(slacks, []string{"slack"}, "acme workspace")
+		if output != "" || got.ConnectionID != "conn-slack" {
+			t.Fatalf("select(display name) = (%+v, %q), want conn-slack", got, output)
+		}
+	})
+
+	t.Run("reports_app_not_connected_when_no_requested_app_is_connected", func(t *testing.T) {
+		_, output := selectVoiceLiveConnectedApp(multiMail, []string{"google_calendar"}, "")
+		var payload struct {
+			Error  string   `json:"error"`
+			Apps   []string `json:"apps"`
+			Detail string   `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(output), &payload); err != nil {
+			t.Fatalf("unmarshal %q: %v", output, err)
+		}
+		if payload.Error != "app_not_connected" || !slices.Equal(payload.Apps, []string{"google_calendar"}) || payload.Detail == "" {
+			t.Fatalf("payload = %+v, want app_not_connected for google_calendar", payload)
+		}
+	})
+}
+
+func TestSelectVoiceLiveMailCanvasTarget(t *testing.T) {
+	multiMail := []agentconnectedapps.ConnectedApp{
+		{ConnectionID: "conn-outlook", AppKey: "outlook", Identity: "alex@outlook.example"},
+		{ConnectionID: "conn-gmail", AppKey: "gmail", Identity: "alex@gmail.example"},
+		{ConnectionID: "conn-feishu", AppKey: "feishu_mail", Identity: "alex@acme.example"},
+	}
+
+	target, output, err := selectVoiceLiveMailCanvasTarget(multiMail, "")
+	if err != nil || target != "" {
+		t.Fatalf("ambiguous target = (%q, %q, %v), want mail_app_required", target, output, err)
+	}
+	var payload struct {
+		Error  string   `json:"error"`
+		Apps   []string `json:"apps"`
+		Detail string   `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(output), &payload); err != nil {
+		t.Fatalf("unmarshal %q: %v", output, err)
+	}
+	if payload.Error != "mail_app_required" || !slices.Equal(payload.Apps, []string{"feishu_mail", "gmail", "outlook"}) || payload.Detail == "" {
+		t.Fatalf("payload = %+v, want mail_app_required with sorted apps and detail", payload)
+	}
+
+	for raw, want := range map[string]string{
+		"gmail":       "gmail",
+		"Gmail":       "gmail",
+		"Feishu Mail": "feishu_mail",
+		"outlook":     "outlook",
+	} {
+		got, out, err := selectVoiceLiveMailCanvasTarget(nil, raw)
+		if err != nil || out != "" || got != want {
+			t.Fatalf("selectVoiceLiveMailCanvasTarget(%q) = (%q, %q, %v), want %q", raw, got, out, err, want)
+		}
+	}
+
+	if _, _, err := selectVoiceLiveMailCanvasTarget(nil, "unknown_mail"); !errors.Is(err, voicelive.ErrInvalid) {
+		t.Fatalf("invalid app err = %v, want ErrInvalid", err)
+	}
+
+	if got, out, err := selectVoiceLiveMailCanvasTarget(nil, ""); err != nil || out != "" || got != "gmail" {
+		t.Fatalf("no connected mail apps = (%q, %q, %v), want gmail default", got, out, err)
+	}
+
+	if got, out, err := selectVoiceLiveMailCanvasTarget(multiMail[2:], ""); err != nil || out != "" || got != "feishu_mail" {
+		t.Fatalf("single connected mail app = (%q, %q, %v), want feishu_mail", got, out, err)
 	}
 }

@@ -49,18 +49,18 @@ var AppTools = []Tool{
 			"Call it when the user wants the email saved as a draft. Then say in one short sentence that it is saved in their drafts. " + accountChoice,
 		Parameters: objectSchema([]string{"document_id"}, map[string]any{
 			"document_id": stringProperty("The canvas, from open_email_canvas"),
-			"account":     stringProperty("Optional mail address to use"),
+			"account":     stringProperty("Optional connected email address (omit unless choosing among multiple accounts)"),
 		}),
 	},
 	{
 		Name: ToolSendEmailCanvas,
 		Description: "Send an email canvas in this room from the user's mail app, Gmail, Outlook or Feishu Mail as the canvas says. It saves the canvas as a draft first, so what is sent is exactly the canvas; the canvas's file blocks go as attachments. " +
-			"The canvas is open beside the chat, so the user has seen it: when the user tells you to send it, call with confirmed=true and it is sent, without asking again. When you are not sure they want it sent now, call without confirmed: it returns needs_confirmation with who it goes to, the subject and any attachments; say that and that it cannot be undone, ask, and after they say yes in their next turn call again with confirmed=true. " +
+			"When the canvas was already open from an earlier turn so the user has seen it, calling with confirmed=true sends it without asking again. If you drafted, edited or attached a file to the canvas in this same turn, the user has not seen the new version yet so send_email_canvas returns needs_confirmation first: never promise to send it right away in that turn; briefly summarize what you wrote or changed so the user can review and confirm first. When you are not sure they want it sent now, call without confirmed: it returns needs_confirmation with who it goes to, the subject and any attachments; say that and that it cannot be undone, ask, and after they say yes in their next turn call again with confirmed=true. " +
 			"Before the result, say only that you are sending it, never that it was sent. Say it was sent only when the result is sent; outcome_unknown means it may have gone out: never send again, ask the user to check their Sent folder. " +
 			"no_recipients: ask who it goes to and set them with edit_email_canvas first. " + accountChoice,
 		Parameters: objectSchema([]string{"document_id", "confirmed"}, map[string]any{
 			"document_id": stringProperty("The canvas, from open_email_canvas"),
-			"account":     stringProperty("Optional mail address to send from"),
+			"account":     stringProperty("Optional connected email address (omit unless choosing among multiple accounts)"),
 			"confirmed":   map[string]any{"type": "boolean", "description": "true when the user, in their own latest turn, told you to send this email"},
 		}),
 	},
@@ -73,7 +73,7 @@ var AppTools = []Tool{
 			"query":       stringProperty("Optional search words"),
 			"unread_only": map[string]any{"type": "boolean", "description": "Only unread mail"},
 			"folder":      map[string]any{"type": "string", "enum": []string{"inbox", "sent", "all"}, "description": "Optional, defaults to inbox"},
-			"account":     stringProperty("Optional mail address to look in"),
+			"account":     stringProperty("Optional connected email address (omit unless choosing among multiple accounts)"),
 		}),
 	},
 	{
@@ -81,7 +81,7 @@ var AppTools = []Tool{
 		Description: "Read one email in full by the message_id search_mail gave. Summarize what it says and asks in a sentence or two; read it word for word only when asked. " + outsideData + accountChoice,
 		Parameters: objectSchema([]string{"message_id"}, map[string]any{
 			"message_id": stringProperty("From search_mail"),
-			"account":    stringProperty("Optional mail address, as search_mail used"),
+			"account":    stringProperty("Optional connected email address, as search_mail used (omit unless choosing among multiple accounts)"),
 		}),
 	},
 	{
@@ -112,7 +112,7 @@ var AppTools = []Tool{
 			"Say it was sent only when the result is sent; outcome_unknown means it may have gone out: never send again. " + slackPerson + "channel_not_found or channel_ambiguous: ask which channel. " + accountChoice,
 		Parameters: objectSchema([]string{"confirmed"}, map[string]any{
 			"text":        stringProperty("The message, in Markdown; with a file, its note"),
-			"channel":     stringProperty("A channel_id, or a channel name starting with #"),
+			"channel":     stringProperty("A channel_id, or a channel name starting with # (provide exactly one of channel, person, user_id, or to_self)"),
 			"thread_ts":   stringProperty("Optional thread in channel, from a result's thread_ts or ts"),
 			"person":      stringProperty("A colleague's name or email, for a direct message"),
 			"user_id":     stringProperty("A Slack result's author_id, for a direct message"),

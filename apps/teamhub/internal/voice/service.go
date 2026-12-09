@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -93,6 +94,11 @@ type Service struct {
 	canvasDraftSyncs sync.Map
 	// saveMailCanvasDraft overrides s.agentConnectedApps.SaveMailCanvasDraft in unit tests.
 	saveMailCanvasDraft func(ctx context.Context, token, connectionID, target, draftID string, built agentconnectedapps.CanvasDraft) (composio.GmailDraft, error)
+	// memoryRejectsOutputBudgetUntil holds the UnixNano deadline until which
+	// live recall omits output_budget_chars after an older Memory service
+	// rejected it with HTTP 400. Expiring after a TTL lets rolling upgrades
+	// resume sending the budget automatically once Memory is upgraded.
+	memoryRejectsOutputBudgetUntil atomic.Int64
 }
 
 // canvasDraftJob is one claimed draft save for a canvas and mail connection.

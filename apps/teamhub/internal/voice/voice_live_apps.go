@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,25 +39,124 @@ func (s *Service) voiceLiveApp(ctx context.Context, session voicelive.Session, a
 	if err != nil {
 		return voiceLiveAppSession{}, "", err
 	}
-	matches := []agentconnectedapps.ConnectedApp{}
+	matched, output := selectVoiceLiveConnectedApp(apps, appKeys, account)
+	if output != "" {
+		return voiceLiveAppSession{}, output, nil
+	}
+	return voiceLiveAppSession{principal: principal, token: token, connection: matched}, "", nil
+}
+
+// selectVoiceLiveConnectedApp resolves one connected account for appKeys and an
+// optional account hint. Passing an app key (for example "gmail") narrows to
+// that app rather than falsely reporting app_not_connected, and an unmatched
+// account hint when at least one requested app is connected returns
+// choose_account with the real connected account identities.
+func selectVoiceLiveConnectedApp(apps []agentconnectedapps.ConnectedApp, appKeys []string, account string) (agentconnectedapps.ConnectedApp, string) {
+	connected := make([]agentconnectedapps.ConnectedApp, 0, len(apps))
 	for _, app := range apps {
-		for _, key := range appKeys {
-			if app.AppKey == key && (account == "" || strings.EqualFold(app.Identity, strings.TrimSpace(account))) {
-				matches = append(matches, app)
+		if slices.Contains(appKeys, app.AppKey) {
+			connected = append(connected, app)
+		}
+	}
+	if len(connected) == 0 {
+		return agentconnectedapps.ConnectedApp{}, voicelive.Output(map[string]any{
+			"error":  "app_not_connected",
+			"apps":   appKeys,
+			"detail": "None of these apps are connected for this Agent; ask the user to connect one in Settings.",
+		})
+	}
+	trimmed := strings.TrimSpace(account)
+	matches := connected
+	unmatchedAccount := false
+	if trimmed != "" {
+		if requestedKey, ok := matchVoiceLiveAppKey(appKeys, trimmed); ok {
+			matches = filterConnectedAppsByKey(connected, requestedKey)
+			if len(matches) == 0 {
+				return agentconnectedapps.ConnectedApp{}, voicelive.Output(map[string]any{
+					"error":  "app_not_connected",
+					"apps":   []string{requestedKey},
+					"detail": "That app is not connected for this Agent; ask the user to connect it in Settings.",
+				})
+			}
+		} else {
+			matches = filterConnectedAppsByIdentity(connected, trimmed)
+			if len(matches) == 0 {
+				matches = filterConnectedAppsByDisplayName(connected, trimmed)
+			}
+			if len(matches) == 0 {
+				matches = connected
+				unmatchedAccount = true
 			}
 		}
 	}
-	switch len(matches) {
-	case 0:
-		return voiceLiveAppSession{}, voicelive.Output(map[string]any{"error": "app_not_connected", "apps": appKeys}), nil
-	case 1:
-		return voiceLiveAppSession{principal: principal, token: token, connection: matches[0]}, "", nil
+	if len(matches) == 1 && !unmatchedAccount {
+		return matches[0], ""
 	}
 	accounts := make([]string, 0, len(matches))
 	for _, app := range matches {
 		accounts = append(accounts, app.Identity)
 	}
-	return voiceLiveAppSession{}, voicelive.Output(map[string]any{"error": "choose_account", "accounts": accounts}), nil
+	detail := "Multiple accounts are connected; ask which one and call again with that exact address in account."
+	if unmatchedAccount {
+		detail = "account did not match a connected account; pass an exact address from accounts or omit account."
+	}
+	return agentconnectedapps.ConnectedApp{}, voicelive.Output(map[string]any{
+		"error":    "choose_account",
+		"accounts": accounts,
+		"detail":   detail,
+	})
+}
+
+func normalizeVoiceLiveAppKey(value string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	if trimmed == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer(" ", "_", "-", "_")
+	return replacer.Replace(trimmed)
+}
+
+func matchVoiceLiveAppKey(appKeys []string, candidate string) (string, bool) {
+	normalized := normalizeVoiceLiveAppKey(candidate)
+	if normalized == "" {
+		return "", false
+	}
+	for _, key := range appKeys {
+		if normalizeVoiceLiveAppKey(key) == normalized {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+func filterConnectedAppsByKey(apps []agentconnectedapps.ConnectedApp, key string) []agentconnectedapps.ConnectedApp {
+	matches := make([]agentconnectedapps.ConnectedApp, 0, len(apps))
+	for _, app := range apps {
+		if app.AppKey == key {
+			matches = append(matches, app)
+		}
+	}
+	return matches
+}
+
+func filterConnectedAppsByIdentity(apps []agentconnectedapps.ConnectedApp, account string) []agentconnectedapps.ConnectedApp {
+	matches := make([]agentconnectedapps.ConnectedApp, 0, len(apps))
+	for _, app := range apps {
+		if strings.EqualFold(app.Identity, account) {
+			matches = append(matches, app)
+		}
+	}
+	return matches
+}
+
+func filterConnectedAppsByDisplayName(apps []agentconnectedapps.ConnectedApp, name string) []agentconnectedapps.ConnectedApp {
+	matches := make([]agentconnectedapps.ConnectedApp, 0, len(apps))
+	for _, app := range apps {
+		if app.DisplayName != "" && strings.EqualFold(strings.TrimSpace(app.DisplayName), name) {
+			matches = append(matches, app)
+		}
+	}
+	return matches
 }
 
 // call runs one read the connector commands make; output is the error the
@@ -218,7 +318,7 @@ func (s *Service) runVoiceLiveAppTool(ctx context.Context, session voicelive.Ses
 	case voicelive.ToolListCalendar, voicelive.ToolFindFreeTime:
 		from, to, ok := voicelive.AppTimeRange(args.From, args.To, time.Now())
 		if !ok {
-			return voicelive.ErrorOutput("invalid_time_range"), nil
+			return voicelive.ErrorDetailOutput("invalid_time_range", "Use local YYYY-MM-DD (to is exclusive) or RFC 3339 timestamps for from and to."), nil
 		}
 		if request.Name == voicelive.ToolFindFreeTime {
 			raw, output, err := call("GOOGLECALENDAR_FREE_BUSY_QUERY", map[string]any{
@@ -527,7 +627,7 @@ func (s *Service) sendVoiceLiveEmailCanvas(ctx context.Context, session voiceliv
 		return output, err
 	}
 	if strings.TrimSpace(canvas.fields["to"]) == "" {
-		return voicelive.ErrorOutput("no_recipients"), nil
+		return voicelive.ErrorDetailOutput("no_recipients", "Ask who the email goes to and set recipients with edit_email_canvas before sending."), nil
 	}
 	summary := fmt.Sprintf("Send the email %q from %s to %s", canvas.fields["subject"], app.connection.Identity, canvas.fields["to"])
 	if cc := strings.TrimSpace(canvas.fields["cc"]); cc != "" {
