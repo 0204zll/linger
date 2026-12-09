@@ -332,13 +332,12 @@ func (e *remoteError) Error() string {
 }
 
 func New(cfg Config) (*Client, error) {
+	if err := ValidateBaseURL(cfg.BaseURL); err != nil {
+		return nil, err
+	}
 	baseURL := strings.TrimRight(cfg.BaseURL, "/")
 	if baseURL == "" {
 		baseURL = defaultBaseURL
-	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("Composio base URL must be an absolute URL without credentials, query, or fragment")
 	}
 	if !environmentKeyPattern.MatchString(cfg.EnvironmentKey) {
 		return nil, errors.New("invalid Composio environment key")

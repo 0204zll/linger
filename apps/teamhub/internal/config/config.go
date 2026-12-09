@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/localidentity"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/secretbox"
 )
@@ -138,8 +139,12 @@ type JobsConfig struct {
 // ExternalAppsConfig configures connected apps through Composio. The API key
 // may also be saved on the Apps page, so the feature is decided at use time.
 type ExternalAppsConfig struct {
-	ComposioEnvironmentKey      string // prefixes each Composio user ID; deployments sharing a Composio project need distinct keys
-	ComposioBaseURL             string // empty is the Composio API; tests point it at a fake provider
+	ComposioEnvironmentKey string // prefixes each Composio user ID; deployments sharing a Composio project need distinct keys
+	// ComposioBaseURL is TEAMHUB_COMPOSIO_BASE_URL (or --composio-base-url):
+	// an optional Composio-compatible API origin, so a deployment can run
+	// connected apps against a self-hosted provider instead of the Composio
+	// API. Empty is the Composio API; tests point it at a fake provider.
+	ComposioBaseURL             string
 	ComposioAPIKey              string
 	SecretEncryptionKey         string // base64 32-byte key; encrypts the Composio API key saved in the product
 	MaxRetryAfter               time.Duration
@@ -221,8 +226,10 @@ type MigrationConfig struct {
 	DatabaseURL string
 }
 
-// Load applies code defaults, then environment overrides.
-func Load() (Config, error) {
+// Load applies code defaults, then environment overrides, then the caller's
+// edits — so an edit describes the final deployment and wins over the
+// environment it follows — and validates the result.
+func Load(edits ...func(*Config)) (Config, error) {
 	cfg := Default()
 	applyEnvironment(&cfg)
 	if err := applyPermissionReview(&cfg); err != nil {
@@ -236,6 +243,12 @@ func Load() (Config, error) {
 	}
 	if err := applyLocalSpeech(&cfg); err != nil {
 		return Config{}, err
+	}
+	// Caller edits land after every environment-reading helper, so a valid
+	// override cannot be clobbered, and before validate, so no edit can
+	// smuggle an invalid value past it.
+	for _, edit := range edits {
+		edit(&cfg)
 	}
 	if err := applyDerivedCredentials(&cfg); err != nil {
 		return Config{}, err
@@ -379,6 +392,7 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.PublicWebURL, "WEB_PUBLIC_ORIGIN")
 	setNonemptyEnvironment(&cfg.ExternalApps.ComposioEnvironmentKey, "TEAMHUB_COMPOSIO_ENVIRONMENT_KEY")
 	setNonemptyEnvironment(&cfg.ExternalApps.ComposioAPIKey, "COMPOSIO_API_KEY")
+	setNonemptyEnvironment(&cfg.ExternalApps.ComposioBaseURL, "TEAMHUB_COMPOSIO_BASE_URL")
 	setNonemptyEnvironment(&cfg.ExternalApps.SecretEncryptionKey, "TEAMHUB_SECRET_ENCRYPTION_KEY")
 	setNonemptyEnvironment(&cfg.LocalIdentityKey, "TEAMHUB_LOCAL_IDENTITY_KEY")
 	setNonemptyEnvironment(&cfg.WriteFenceFile, "TEAMHUB_WRITE_FENCE_FILE")
@@ -433,6 +447,14 @@ func validate(cfg *Config) error {
 	liveKitAPIURL, err := url.Parse(cfg.Voice.LiveKitAPIURL)
 	if err != nil || liveKitAPIURL.Host == "" || liveKitAPIURL.User != nil || (liveKitAPIURL.Path != "" && liveKitAPIURL.Path != "/") || liveKitAPIURL.RawQuery != "" || liveKitAPIURL.Fragment != "" || (liveKitAPIURL.Scheme != "http" && liveKitAPIURL.Scheme != "https") {
 		return errors.New("LIVEKIT_API_URL must be an absolute http or https origin without credentials, path, query, or fragment")
+	}
+	if cfg.ExternalApps.ComposioBaseURL != "" {
+		// The shared check rejects credentials, query strings, fragments,
+		// missing hosts and non-http schemes; TeamHub wraps the refusal with
+		// the variable name.
+		if err := composio.ValidateBaseURL(cfg.ExternalApps.ComposioBaseURL); err != nil {
+			return errors.New("TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL without credentials, query, or fragment")
+		}
 	}
 	if cfg.ShutdownTimeout <= 0 || cfg.ShutdownHTTPTimeout <= 0 || cfg.ShutdownHTTPTimeout >= cfg.ShutdownTimeout {
 		return errors.New("shutdown timeout must exceed the positive HTTP timeout")

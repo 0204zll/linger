@@ -29,6 +29,7 @@ describe("readUserEnvironment", () => {
     const template = await readFile(file, "utf8");
     expect(parseEnv(template)).toEqual({
       COMPOSIO_API_KEY: "",
+      TEAMHUB_COMPOSIO_BASE_URL: "",
       SONIOX_API_KEY: "",
       XAI_API_KEY: "",
       TEAMHUB_MOBILE_RELAY_URL: "",
@@ -69,6 +70,27 @@ describe("readUserEnvironment", () => {
       await expect(readUserEnvironment(directory)).rejects.toThrow(/chmod 600/);
     },
   );
+
+  it("reads a set custom Composio base URL and warns on unknown names only", async () => {
+    const directory = await root();
+    const warnings: string[] = [];
+    const values = await readUserEnvironment(directory, (message) =>
+      warnings.push(message),
+    );
+    expect(values).toEqual({});
+    await writeFile(
+      userEnvironmentFile(directory),
+      "TEAMHUB_COMPOSIO_BASE_URL=https://composio.selfhosted.example\nTEAMHUB_NOT_A_KEY=nope\n",
+    );
+    expect(
+      await readUserEnvironment(directory, (message) => warnings.push(message)),
+    ).toEqual({
+      TEAMHUB_COMPOSIO_BASE_URL: "https://composio.selfhosted.example",
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("TEAMHUB_NOT_A_KEY");
+    expect(warnings[0]).not.toContain("composio.selfhosted.example");
+  });
 });
 
 describe("userEnvironmentPending", () => {
@@ -89,9 +111,16 @@ describe("userEnvironmentPending", () => {
     expect(await userEnvironmentPending(instance)).toBe(true);
     await writeFile(
       userEnvironmentFile(directory),
-      "XAI_API_KEY=xai\nSONIOX_API_KEY=new\n",
+      "XAI_API_KEY=xai\nTEAMHUB_COMPOSIO_BASE_URL=https://composio.selfhosted.example\n",
     );
     expect(await userEnvironmentPending(instance)).toBe(true);
+    // The same origin on both sides clears the pending change again.
+    await writeFile(
+      path.join(directory, "native.env"),
+      "LOCAL_ENV_FILE='x'\nXAI_API_KEY='xai'\nTEAMHUB_COMPOSIO_BASE_URL='https://composio.selfhosted.example'\n",
+      { mode: 0o600 },
+    );
+    expect(await userEnvironmentPending(instance)).toBe(false);
   });
 
   it("reads native.env for a native instance", async () => {

@@ -11,20 +11,37 @@ import (
 )
 
 func main() {
-	// Only the Connected Apps browser verification sets this, to reach its
-	// disposable Composio adapter; deployments use the Composio API.
-	composioBaseURL := flag.String("composio-base-url", "", "Composio API origin of a disposable test adapter")
+	// TEAMHUB_COMPOSIO_BASE_URL points connected apps at a self-hosted
+	// Composio-compatible origin; the flag overrides the environment when it
+	// is set explicitly, and empty is the Composio API. The Connected Apps
+	// browser verification also uses the flag to reach its disposable test
+	// adapter.
+	composioBaseURL := flag.String("composio-base-url", "", "Composio-compatible API origin (default TEAMHUB_COMPOSIO_BASE_URL; empty is the Composio API)")
 	flag.Parse()
+	// Only a flag the caller actually set overrides the environment, and the
+	// edit lands inside config.Load before validation, so an invalid value
+	// fails startup exactly like an invalid environment variable.
+	composioBaseURLOverride := ""
+	composioBaseURLSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "composio-base-url" {
+			composioBaseURLOverride = *composioBaseURL
+			composioBaseURLSet = true
+		}
+	})
 	signals, stop := shutdownSignals()
 	defer stop()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-	cfg, err := config.Load()
+	cfg, err := config.Load(func(c *config.Config) {
+		if composioBaseURLSet {
+			c.ExternalApps.ComposioBaseURL = composioBaseURLOverride
+		}
+	})
 	if err != nil {
 		logger.Error("load configuration", "error", err)
 		os.Exit(1) //nolint:gocritic // the process exits; releasing the signal context and timers first is unnecessary
 	}
-	cfg.ExternalApps.ComposioBaseURL = *composioBaseURL
 	os.Exit(serve(signals, cfg, logger, func(ctx context.Context) (shutdownApplication, error) {
 		application, err := app.New(ctx, cfg, app.Deps{})
 		if err != nil {

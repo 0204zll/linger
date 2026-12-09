@@ -30,6 +30,7 @@ var teamhubEnvironment = []string{
 	"WEB_PUBLIC_ORIGIN",
 	"SONIOX_API_KEY",
 	"XAI_API_KEY",
+	"TEAMHUB_COMPOSIO_BASE_URL",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
 	"LINGER_LOCAL_SPEECH",
@@ -178,6 +179,69 @@ func TestLoadVoiceMediaIsOnByDefault(t *testing.T) {
 	}
 	if cfg.Voice.LiveKitURL != "ws://127.0.0.1:17880" || cfg.Voice.LiveKitAPIURL != "http://127.0.0.1:17880" || cfg.Voice.LiveKitAPIKey != "devkey" || cfg.Voice.LiveKitAPISecret != "devsecret-livekit-voice-local-only-32-bytes" {
 		t.Fatalf("unexpected LiveKit defaults: %+v", cfg)
+	}
+}
+
+func TestLoadComposioBaseURLPointsAtACompatibleOrigin(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalApps.ComposioBaseURL != "" {
+		t.Fatalf("unset base URL must stay empty: %+v", cfg.ExternalApps)
+	}
+	t.Setenv("TEAMHUB_COMPOSIO_BASE_URL", "https://composio.selfhosted.example/api")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalApps.ComposioBaseURL != "https://composio.selfhosted.example/api" {
+		t.Fatalf("unexpected base URL: %+v", cfg.ExternalApps)
+	}
+	// A path prefix is allowed; credentials, a query, a fragment, a missing
+	// host and non-http schemes are not.
+	for _, broken := range []string{
+		"https://user:pw@composio.selfhosted.example",
+		"https://composio.selfhosted.example/api?key=1",
+		"https://composio.selfhosted.example/#frag",
+		"/composio",
+		"ftp://composio.selfhosted.example",
+	} {
+		t.Setenv("TEAMHUB_COMPOSIO_BASE_URL", broken)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL") {
+			t.Fatalf("expected %q to be refused, got %v", broken, err)
+		}
+	}
+	// A caller edit lands after the environment and before validate: a valid
+	// edit overrides an invalid variable, an invalid edit fails startup, and
+	// an edit that clears the variable also wins.
+	editURL := "https://composio.selfhosted.example/override"
+	t.Setenv("TEAMHUB_COMPOSIO_BASE_URL", "ftp://composio.selfhosted.example")
+	cfg, err = Load(func(c *Config) {
+		c.ExternalApps.ComposioBaseURL = editURL
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalApps.ComposioBaseURL != editURL {
+		t.Fatalf("edit did not override the environment: %+v", cfg.ExternalApps)
+	}
+	// Clearing through an edit also wins over the environment; with the
+	// variable neutralized, the invalid edit below fails on its own.
+	cfg, err = Load(func(c *Config) {
+		c.ExternalApps.ComposioBaseURL = ""
+	})
+	if err != nil || cfg.ExternalApps.ComposioBaseURL != "" {
+		t.Fatalf("clearing edit did not win: %+v", cfg.ExternalApps)
+	}
+	t.Setenv("TEAMHUB_COMPOSIO_BASE_URL", "")
+	if _, err := Load(func(c *Config) {
+		c.ExternalApps.ComposioBaseURL = "ftp://composio.selfhosted.example"
+	}); err == nil || !strings.Contains(err.Error(), "TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL") {
+		t.Fatalf("expected an invalid edit to be refused, got %v", err)
 	}
 }
 
@@ -582,5 +646,23 @@ func TestLocalInstallationSessionLifetimes(t *testing.T) {
 	customLocal.SessionTTL = 15 * time.Minute
 	if customLocal.EffectiveSessionTTL() != 15*time.Minute {
 		t.Fatalf("custom local EffectiveSessionTTL() = %s, want 15m", customLocal.EffectiveSessionTTL())
+	}
+}
+
+// Caller edits describe the final deployment, so they land after every
+// environment-reading helper: an edit wins over the environment it follows.
+func TestLoadEditsOutlastEnvironmentHelpers(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+	t.Setenv("LINGER_LOCAL_SPEECH", "off")
+	cfg, err := Load(func(c *Config) {
+		c.Voice.LocalSpeechEnabled = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Voice.LocalSpeechEnabled {
+		t.Fatalf("a later env helper clobbered the caller edit: %+v", cfg.Voice)
 	}
 }

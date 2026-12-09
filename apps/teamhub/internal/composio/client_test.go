@@ -1014,3 +1014,25 @@ func TestToolBehaviorHints(t *testing.T) {
 		t.Fatal("explicit readOnlyHint=false must not be overridden by tag")
 	}
 }
+
+func TestNewRejectsForeignBaseURLs(t *testing.T) {
+	for _, broken := range []string{
+		"/",
+		"ftp://composio.selfhosted.example",
+		"https://user:pw@composio.selfhosted.example",
+		"https://composio.selfhosted.example/?query=1",
+		"https://composio.selfhosted.example/#fragment",
+	} {
+		client, err := New(Config{BaseURL: broken, APIKey: "key", EnvironmentKey: "test"})
+		if err == nil {
+			t.Fatalf("New accepted %q", broken)
+		}
+		if client != nil {
+			t.Fatalf("New(%q) returned a client with the error", broken)
+		}
+	}
+	client, err := New(Config{BaseURL: "https://composio.selfhosted.example/prefix", APIKey: "key", EnvironmentKey: "test"})
+	if err != nil || client == nil {
+		t.Fatalf("New refused a valid prefixed origin: %v", err)
+	}
+}

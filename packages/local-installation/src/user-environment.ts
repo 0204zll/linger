@@ -12,6 +12,7 @@ import {
 // installer generates (ports, seeds, database addresses) or does not read.
 export const USER_ENVIRONMENT_KEYS = [
   "COMPOSIO_API_KEY",
+  "TEAMHUB_COMPOSIO_BASE_URL",
   "SONIOX_API_KEY",
   "XAI_API_KEY",
   "TEAMHUB_MOBILE_RELAY_URL",
@@ -26,6 +27,9 @@ const TEMPLATE = `# Your own keys for this Linger instance. Linger reads only th
 
 # Connected apps such as Gmail, GitHub and Slack (Composio).
 COMPOSIO_API_KEY=
+# A self-hosted Composio-compatible API origin for connected apps; empty is
+# the Composio API.
+TEAMHUB_COMPOSIO_BASE_URL=
 # Voice keys are normally saved in the Linger app; a key here overrides the
 # app's.
 # Recording, dictation and meeting transcripts (Soniox).
