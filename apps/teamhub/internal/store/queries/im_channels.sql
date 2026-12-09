@@ -188,6 +188,9 @@ SET id = CASE
 WHERE tenant_id = sqlc.arg(tenant_id)::text
   AND human_actor_id = sqlc.arg(human_actor_id)::text
   AND provider = sqlc.arg(provider)::text
+  -- Optimistic guard: a stale or concurrent toggle never rewinds a live cursor.
+  AND id = sqlc.arg(expected_id)::text
+  AND enabled <> sqlc.arg(enabled)::boolean
 RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
           sealed_credentials, config_json, adapter_state_json,
           outbound_room_id, outbound_room_seq, pending_card_json,
@@ -232,6 +235,9 @@ SET runtime_status = COALESCE(sqlc.narg(runtime_status)::text, runtime_status),
         ELSE GREATEST(outbound_room_seq, COALESCE(sqlc.narg(outbound_room_seq)::bigint, 0))
     END,
     pending_card_json = CASE
+        WHEN sqlc.narg(outbound_room_id)::text IS NOT NULL
+         AND outbound_room_id IS DISTINCT FROM sqlc.narg(outbound_room_id)::text
+        THEN sqlc.narg(pending_card_json)::jsonb
         WHEN sqlc.arg(clear_pending_card)::boolean THEN
             CASE
                 WHEN sqlc.narg(clear_pending_card_decision_id)::text IS NULL

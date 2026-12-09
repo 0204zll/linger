@@ -68,11 +68,6 @@ function desktopIMessageApi(): DesktopIMessageApi | undefined {
         .lingerDesktop?.imessage;
 }
 
-/** True only inside the macOS Desktop shell where the local iMessage bridge exists. */
-export function hasDesktopIMessageApi(): boolean {
-  return desktopIMessageApi() !== undefined;
-}
-
 export interface DesktopIMessage {
   readonly status: DesktopIMessageStatus | undefined;
   readonly error: DesktopIMessageError | undefined;

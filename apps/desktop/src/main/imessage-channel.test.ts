@@ -2482,4 +2482,99 @@ describe("IMessageChannel review fixes", () => {
     expect(state.replyChatId).toBeUndefined();
     await channel.stop();
   });
+
+  it("closes the inbound gate and clears #roomId during an account switch on clean SSE reconnect", async () => {
+    let activeActor = "human_a";
+    let activeRoom = "room_a";
+    let watchHandler: Parameters<IMessageTransport["start"]>[0] | undefined;
+    const posted: Array<{ roomId: string; text: string }> = [];
+    const streams: Stream[] = [];
+    const states: BridgeState[] = [];
+    let state: ChannelState = {
+      actorId: "human_a",
+      serverUrl: "https://linger.test",
+      roomId: "room_a",
+      roomSeq: 10,
+      rowid: 5,
+    };
+    const store: ChannelStore = {
+      get: () => state,
+      update: (patch) => {
+        state = { ...state, ...patch };
+      },
+    };
+    let resolveAccountBRoom: (() => void) | undefined;
+    let accountBRoomRequested = false;
+
+    const channel = new IMessageChannel({
+      transport: {
+        start: (handler) => {
+          watchHandler = handler;
+        },
+        stop: async () => undefined,
+        chatService: async () => "iMessage",
+        send: async () => ({ ok: true }),
+      },
+      teamhub: {
+        me: async () => ok({ actorId: activeActor, tenantId: "t1" }),
+        anotherMe: async () => ok({ agentActorId: AGENT, roomId: activeRoom }),
+        openChannelRoom: async () => {
+          if (activeActor === "human_b") {
+            accountBRoomRequested = true;
+            await new Promise<void>((resolve) => {
+              resolveAccountBRoom = resolve;
+            });
+          }
+          return ok({ roomId: activeRoom });
+        },
+        latestRoomSeq: async () => ok(20),
+        postMessage: async (roomId, _key, text) => {
+          posted.push({ roomId, text });
+          if (roomId !== activeRoom) return failed(404);
+          return ok({ messageId: `m_${String(posted.length)}` });
+        },
+        downloadDocument: async () => failed(404),
+        decide: async () => ok(undefined),
+        events(_roomId, _seq, signal) {
+          const s = new Stream();
+          streams.push(s);
+          return s.iterate(signal);
+        },
+      },
+      store,
+      handles: [ME],
+      chatUrl: () => undefined,
+      log: silentLog,
+      t: translator("en"),
+      onState: (s) => states.push(s),
+      serverUrl: () => "https://linger.test",
+      wait: () => new Promise((r) => setTimeout(r, 0)),
+    });
+    channel.start();
+    await vi.waitFor(() => expect(states.at(-1)).toBe("running"));
+
+    // Clean SSE end while switching signed-in accounts on the same server.
+    activeActor = "human_b";
+    activeRoom = "room_b";
+    streams[0]!.end();
+    await vi.waitFor(() => expect(accountBRoomRequested).toBe(true));
+    expect(states.at(-1)).toBe("starting");
+
+    // Inbound arrives while human_b's Channel Room lookup is still in flight:
+    // it must wait for room_b instead of posting to human_a's room_a and getting 404.
+    watchHandler?.message(
+      row(6, { chat_id: 10, text: "Hello from account B" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(posted).toEqual([]);
+
+    resolveAccountBRoom?.();
+    await vi.waitFor(() =>
+      expect(posted).toEqual([
+        { roomId: "room_b", text: "Hello from account B" },
+      ]),
+    );
+    await channel.stop();
+  });
 });

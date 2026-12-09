@@ -263,14 +263,16 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
             }
             const firstPollAfterHealthyStart =
               consecutiveFailures === 0 && notifyStartOk;
-            notifyStartOk = false;
             if (firstPollAfterHealthyStart) {
               const saved = await ctx.onStatus({
                 runtimeStatus: "connected",
                 errorCode: null,
                 cooldownUntil: null,
               });
+              // Keep the healthy-start grace until TeamHub confirms the write so
+              // a transient 503 does not turn the next idle timeout into an error.
               if (saved !== false) {
+                notifyStartOk = false;
                 markedConnected = true;
                 lastReportedErrorCode = undefined;
               }

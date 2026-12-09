@@ -342,9 +342,22 @@ func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActo
 		TenantID:        tenantID,
 		HumanActorID:    humanActorID,
 		Provider:        provider,
+		ExpectedID:      existing.ID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Binding{}, ErrNotFound
+		// A concurrent toggle or re-pair won; report the current row instead.
+		current, getErr := s.store.GetIMChannelBindingForActor(ctx, store.GetIMChannelBindingForActorParams{
+			TenantID:     tenantID,
+			HumanActorID: humanActorID,
+			Provider:     provider,
+		})
+		if errors.Is(getErr, pgx.ErrNoRows) {
+			return Binding{}, ErrNotFound
+		}
+		if getErr != nil {
+			return Binding{}, getErr
+		}
+		return bindingFromRow(current), nil
 	}
 	if err != nil {
 		return Binding{}, err

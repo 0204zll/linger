@@ -9,6 +9,8 @@ WITH authority AS (
   JOIN active_room_members membership
     ON membership.room_id=room.id AND membership.actor_id=caller.id
   WHERE room.id=sqlc.arg(room_id)::text AND room.deleted_at IS NULL
+    -- External IM Channel Rooms are view-only mirrors and never host voice.
+    AND room.channel_kind IS NULL
     -- Dictation sends ordinary chat Messages, so any member Room accepts it
     -- except an Agent direct Room whose Agent is no longer active.
     AND (sqlc.arg(purpose)::text='hardware_control'

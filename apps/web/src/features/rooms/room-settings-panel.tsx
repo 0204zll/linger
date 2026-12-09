@@ -11,7 +11,7 @@ import {
   inlineNameInputClassName,
 } from "@/components/ui/inline-name";
 import { Icon } from "@/components/ui/icon";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { TeamHubError } from "@/features/teamhub/teamhub-client";
@@ -32,18 +32,7 @@ import {
   PanelFooterActions,
 } from "./members/panel-footer-actions";
 import { RoomAvatar } from "./members/room-avatar";
-import { ChannelBrandIcon } from "./channel-icon";
-import {
-  hasDesktopIMessageApi,
-  useDesktopIMessage,
-} from "@/features/local-computer/desktop-imessage";
 import { RoomMembersSection } from "./members/room-members-section";
-
-const LazyIMessageSenders = lazy(() =>
-  import("@/features/local-computer/desktop-imessage-card").then((mod) => ({
-    default: mod.IMessageSenders,
-  })),
-);
 import { RoomDeleteDialog } from "./room-delete-dialog";
 import { useRoomParticipation, RoomRejoinBanner } from "./room-participation";
 import type {
@@ -124,7 +113,6 @@ function RoomSettingsContent({
         onShare={owner && !channelRoom ? () => setSharing(true) : undefined}
         room={room}
       />
-      {room.channel === "imessage" ? <IMessageRoomSenders /> : null}
       {groupRoom ? (
         <>
           <Suspense
@@ -287,15 +275,7 @@ function RoomHeader({
           </button>
         </div>
       ) : null}
-      {room.channel ? (
-        <ChannelBrandIcon
-          channel={room.channel}
-          className="rounded-[14px]"
-          size={64}
-        />
-      ) : (
-        <RoomAvatar members={members} size="lg" />
-      )}
+      <RoomAvatar members={members} size="lg" />
       {renaming ? (
         <input
           aria-label={t(m.name)}
@@ -357,19 +337,5 @@ function RoomHeader({
         </p>
       ) : null}
     </header>
-  );
-}
-
-/** Who can text Another Me in this iMessage Room; managed only in the Mac app. */
-function IMessageRoomSenders() {
-  const imessage = useDesktopIMessage();
-  const status = imessage?.status;
-  if (!hasDesktopIMessageApi() || !imessage || !status?.enabled) return null;
-  return (
-    <Suspense fallback={null}>
-      <div className="mx-auto w-full max-w-[780px] px-5">
-        <LazyIMessageSenders imessage={imessage} status={status} />
-      </div>
-    </Suspense>
   );
 }

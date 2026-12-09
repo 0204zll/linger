@@ -474,6 +474,9 @@ SET id = CASE
 WHERE tenant_id = $5::text
   AND human_actor_id = $6::text
   AND provider = $7::text
+  -- Optimistic guard: a stale or concurrent toggle never rewinds a live cursor.
+  AND id = $8::text
+  AND enabled <> $1::boolean
 RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
           sealed_credentials, config_json, adapter_state_json,
           outbound_room_id, outbound_room_seq, pending_card_json,
@@ -489,6 +492,7 @@ type SetIMChannelBindingEnabledParams struct {
 	TenantID        string      `json:"tenant_id"`
 	HumanActorID    string      `json:"human_actor_id"`
 	Provider        string      `json:"provider"`
+	ExpectedID      string      `json:"expected_id"`
 }
 
 func (q *Queries) SetIMChannelBindingEnabled(ctx context.Context, arg SetIMChannelBindingEnabledParams) (ImChannelBinding, error) {
@@ -500,6 +504,7 @@ func (q *Queries) SetIMChannelBindingEnabled(ctx context.Context, arg SetIMChann
 		arg.TenantID,
 		arg.HumanActorID,
 		arg.Provider,
+		arg.ExpectedID,
 	)
 	var i ImChannelBinding
 	err := row.Scan(
@@ -558,14 +563,17 @@ SET runtime_status = COALESCE($1::text, runtime_status),
         ELSE GREATEST(outbound_room_seq, COALESCE($8::bigint, 0))
     END,
     pending_card_json = CASE
-        WHEN $9::boolean THEN
+        WHEN $7::text IS NOT NULL
+         AND outbound_room_id IS DISTINCT FROM $7::text
+        THEN $9::jsonb
+        WHEN $10::boolean THEN
             CASE
-                WHEN $10::text IS NULL
-                  OR pending_card_json->>'decisionId' = $10::text
+                WHEN $11::text IS NULL
+                  OR pending_card_json->>'decisionId' = $11::text
                 THEN NULL
                 ELSE pending_card_json
             END
-        WHEN $11::jsonb IS NOT NULL THEN $11::jsonb
+        WHEN $9::jsonb IS NOT NULL THEN $9::jsonb
         ELSE pending_card_json
     END,
     last_inbound_at = CASE
@@ -590,9 +598,9 @@ type UpdateIMChannelRuntimeStateParams struct {
 	AdapterStatePatch          []byte             `json:"adapter_state_patch"`
 	OutboundRoomID             pgtype.Text        `json:"outbound_room_id"`
 	OutboundRoomSeq            pgtype.Int8        `json:"outbound_room_seq"`
+	PendingCardJson            []byte             `json:"pending_card_json"`
 	ClearPendingCard           bool               `json:"clear_pending_card"`
 	ClearPendingCardDecisionID pgtype.Text        `json:"clear_pending_card_decision_id"`
-	PendingCardJson            []byte             `json:"pending_card_json"`
 	TouchInbound               bool               `json:"touch_inbound"`
 	TouchOutbound              bool               `json:"touch_outbound"`
 	ID                         string             `json:"id"`
@@ -608,9 +616,9 @@ func (q *Queries) UpdateIMChannelRuntimeState(ctx context.Context, arg UpdateIMC
 		arg.AdapterStatePatch,
 		arg.OutboundRoomID,
 		arg.OutboundRoomSeq,
+		arg.PendingCardJson,
 		arg.ClearPendingCard,
 		arg.ClearPendingCardDecisionID,
-		arg.PendingCardJson,
 		arg.TouchInbound,
 		arg.TouchOutbound,
 		arg.ID,

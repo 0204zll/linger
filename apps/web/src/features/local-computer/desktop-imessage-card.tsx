@@ -551,10 +551,9 @@ export function DesktopIMessageDetail({
 
 /**
  * The handles that can text Another Me, each removable, and Add sender, which
- * shows a fresh QR for one more device. Shared by Settings › iMessage and an
- * iMessage Room's settings panel.
+ * shows a fresh QR for one more device inside Settings › Channels › iMessage.
  */
-export function IMessageSenders({
+function IMessageSenders({
   defaultAdding = false,
   imessage,
   onAddDialogOpenChange,

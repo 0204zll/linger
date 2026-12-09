@@ -213,6 +213,9 @@ func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIM
 func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error) {
 	for id, b := range f.bindings {
 		if b.TenantID == arg.TenantID && b.HumanActorID == arg.HumanActorID && b.Provider == arg.Provider {
+			if b.ID != arg.ExpectedID || b.Enabled == arg.Enabled {
+				return store.ImChannelBinding{}, pgx.ErrNoRows
+			}
 			delete(f.bindings, id)
 			if !b.Enabled && arg.Enabled && arg.NewID.Valid && strings.TrimSpace(arg.NewID.String) != "" {
 				b.ID = arg.NewID.String
@@ -257,20 +260,23 @@ func (f *fakeStore) UpdateIMChannelRuntimeState(_ context.Context, arg store.Upd
 	if arg.OutboundRoomID.Valid && arg.OutboundRoomID.String != b.OutboundRoomID.String {
 		b.OutboundRoomID = arg.OutboundRoomID
 		b.OutboundRoomSeq = arg.OutboundRoomSeq.Int64
-	} else if arg.OutboundRoomSeq.Valid && arg.OutboundRoomSeq.Int64 > b.OutboundRoomSeq {
-		b.OutboundRoomSeq = arg.OutboundRoomSeq.Int64
-	}
-	if arg.ClearPendingCard {
-		if !arg.ClearPendingCardDecisionID.Valid {
-			b.PendingCardJson = nil
-		} else {
-			var cur map[string]any
-			if json.Unmarshal(b.PendingCardJson, &cur) == nil && cur["decisionId"] == arg.ClearPendingCardDecisionID.String {
-				b.PendingCardJson = nil
-			}
-		}
-	} else if len(arg.PendingCardJson) > 0 {
 		b.PendingCardJson = arg.PendingCardJson
+	} else {
+		if arg.OutboundRoomSeq.Valid && arg.OutboundRoomSeq.Int64 > b.OutboundRoomSeq {
+			b.OutboundRoomSeq = arg.OutboundRoomSeq.Int64
+		}
+		if arg.ClearPendingCard {
+			if !arg.ClearPendingCardDecisionID.Valid {
+				b.PendingCardJson = nil
+			} else {
+				var cur map[string]any
+				if json.Unmarshal(b.PendingCardJson, &cur) == nil && cur["decisionId"] == arg.ClearPendingCardDecisionID.String {
+					b.PendingCardJson = nil
+				}
+			}
+		} else if len(arg.PendingCardJson) > 0 {
+			b.PendingCardJson = arg.PendingCardJson
+		}
 	}
 	f.bindings[arg.ID] = b
 	return 1, nil

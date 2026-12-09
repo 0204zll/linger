@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
@@ -11,30 +11,8 @@ import {
 
 import { RoomSettingsPanel } from "./room-settings-panel";
 
-afterEach(() => {
-  delete (window as { lingerDesktop?: unknown }).lingerDesktop;
-});
-
-describe("An iMessage Room's settings", () => {
-  it("shows who can text Another Me and offers no Share or rename", async () => {
-    (window as { lingerDesktop?: unknown }).lingerDesktop = {
-      imessage: {
-        getStatus: vi.fn(async () => ({
-          enabled: true,
-          handles: ["+14155550100"],
-          runtime: "ready",
-          fullDisk: "granted",
-          messagesAutomation: "granted",
-          iMessageSignedIn: "yes",
-          iMessageAccount: "anotherme@icloud.com",
-          ready: true,
-          bridge: "running",
-        })),
-        onStatus: vi.fn(() => () => {}),
-        set: vi.fn(),
-        act: vi.fn(),
-      },
-    };
+describe("A Channel Room's settings guard", () => {
+  it("offers no Share, rename, or delete actions if a channel Room settings panel renders", async () => {
     const runtime = createTestTeamHubRuntime();
     acceptRoomUpdates(runtime);
     const room = runtime.seed.rooms.find((item) => item.id === "room-all")!;
@@ -48,9 +26,11 @@ describe("An iMessage Room's settings", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("+14155550100")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Add sender" })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "iMessage" }),
+    ).toBeVisible();
     expect(screen.queryByRole("button", { name: /Share/u })).toBeNull();
     expect(screen.queryByRole("button", { name: /Rename/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete/u })).toBeNull();
   });
 });

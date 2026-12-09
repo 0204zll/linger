@@ -492,9 +492,15 @@ export class IMessageChannel {
     });
     if (actorChanged) {
       // Drop any inbound rows buffered while the previous account was signed out
-      // so messages never cross into a newly signed-in account's Room.
+      // and close the inbound gate until the new account's Channel Room resolves
+      // so messages never cross into the previous account's Room.
       this.#accountEpoch += 1;
       this.#roomEpoch += 1;
+      this.#roomId = undefined;
+      this.#agentActorId = undefined;
+      this.#humanActorId = undefined;
+      this.#tenantId = undefined;
+      this.#setState("starting");
       this.#queue.length = 0;
       this.#queueOverflowed = false;
       this.#recentOutbound.length = 0;

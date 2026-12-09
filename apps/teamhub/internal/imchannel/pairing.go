@@ -18,6 +18,7 @@ import (
 const (
 	pairingTokenKind         = "im_channel_pairing_v1"
 	pairingCompletionTimeout = 45 * time.Second
+	pairingPersistTimeout    = 15 * time.Second
 )
 
 // pairingTokenPayload is authenticated-encrypted with secretbox so any TeamHub
@@ -125,12 +126,16 @@ func (s *Service) handlePairingOutcome(ctx context.Context, owner pairingTokenPa
 		ErrorCode: result.ErrorCode,
 	}
 	if result.Status == "confirmed" {
-		binding, err := s.persistConfirmedBinding(ctx, owner, result.Credentials, result.Config)
+		// The one-time credential is already gone from Node Services, so the
+		// write gets its own budget instead of the long poll's leftover time.
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pairingPersistTimeout)
+		defer cancel()
+		binding, err := s.persistConfirmedBinding(persistCtx, owner, result.Credentials, result.Config)
 		if err != nil {
 			return PairingSession{}, err
 		}
 		session.Binding = &binding
-		s.reconcileBestEffort(ctx)
+		s.reconcileBestEffort(persistCtx)
 	}
 	return session, nil
 }
