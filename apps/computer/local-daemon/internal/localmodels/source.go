@@ -107,17 +107,35 @@ func ReadOverlay(stateDir string) *OverlayState {
 	if stateDir == "" {
 		return nil
 	}
-	raw, err := readBounded(filepath.Join(stateDir, "model-source.json"), 64*1024)
+	path := filepath.Join(stateDir, "model-source.json")
+	cacheGen := overlayFileCache.snapshotGen()
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		overlayFileCache.invalidate(path)
+		return nil
+	}
+	if info.Mode().IsRegular() {
+		if cached, ok := overlayFileCache.get(path, info); ok {
+			return cloneOverlayState(cached)
+		}
+	} else {
+		overlayFileCache.invalidate(path)
+	}
+	overlayFileCache.loads.Add(1)
+	raw, err := readBounded(path, 64*1024)
 	if err != nil {
+		overlayFileCache.invalidate(path)
 		return nil
 	}
 	var doc storedModelSourceFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
+		overlayFileCache.invalidate(path)
 		return nil
 	}
 	if doc.Schema != modelSourceSchema ||
 		!slices.Contains([]string{"local", "subscription", "byok"}, doc.Mode) ||
 		!slices.Contains([]string{"claude", "codex", "pi"}, doc.Runtime) {
+		overlayFileCache.invalidate(path)
 		return nil
 	}
 	env := make(map[string]string)
@@ -151,7 +169,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 			needsCleanup = true
 		}
 	}
-	return &OverlayState{
+	overlay := &OverlayState{
 		Mode:         doc.Mode,
 		Runtime:      runtimeName,
 		RuntimeModel: strings.TrimSpace(doc.RuntimeModel),
@@ -161,6 +179,12 @@ func ReadOverlay(stateDir string) *OverlayState {
 		RuntimePaths: paths,
 		NeedsCleanup: needsCleanup,
 	}
+	if info.Mode().IsRegular() {
+		if postInfo, postErr := os.Lstat(path); postErr == nil && postInfo.Mode().IsRegular() && sameStatInfo(info, postInfo) {
+			overlayFileCache.setIfGen(path, postInfo, cloneOverlayState(overlay), cacheGen)
+		}
+	}
+	return overlay
 }
 
 func pathWithin(prefix, candidate string) bool {
@@ -770,22 +794,34 @@ type RuntimeModelOption struct {
 // (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
-	stateDir           string
-	toolHandle         *ToolHandle
-	library            *Library
-	librarySnapshot    func() *wire.LocalModelsSnapshot
-	environment        map[string]string
-	jobDirectory       string
-	httpClient         *http.Client
-	oneShot            bool
-	statusTimeout      time.Duration
-	testTimeout        time.Duration
-	applyTimeout       time.Duration
-	onApplied          func(context.Context) map[string][]RuntimeModelOption
-	mu                 sync.Mutex
-	settingsSyncMu     sync.RWMutex
-	settingsSyncMissed atomic.Bool
-	byokProxy          *byokPathProxy
+	stateDir                  string
+	toolHandle                *ToolHandle
+	library                   *Library
+	librarySnapshot           func() *wire.LocalModelsSnapshot
+	environment               map[string]string
+	jobDirectory              string
+	httpClient                *http.Client
+	oneShot                   bool
+	statusTimeout             time.Duration
+	testTimeout               time.Duration
+	applyTimeout              time.Duration
+	onApplied                 func(context.Context) map[string][]RuntimeModelOption
+	mu                        sync.Mutex
+	closed                    bool
+	bgCtx                     context.Context
+	bgCancel                  context.CancelFunc
+	bgWG                      sync.WaitGroup
+	byokGeneration            uint64
+	byokThinkingProbedKey     string
+	byokThinkingInFlight      map[string]chan struct{}
+	byokNativeSchemaProbedKey string
+	byokNativeSchemaInFlight  map[string]chan struct{}
+	byokBackfillActive        map[string]uint64
+	byokBackfillCooldown      map[string]byokBackfillBackoff
+	now                       func() time.Time
+	settingsSyncMu            sync.RWMutex
+	settingsSyncMissed        atomic.Bool
+	byokProxy                 *byokPathProxy
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
@@ -825,6 +861,7 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 	if librarySnapshot == nil && options.Library != nil {
 		librarySnapshot = options.Library.Snapshot
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &ModelSource{
 		stateDir:        stateDir,
 		toolHandle:      handle,
@@ -838,6 +875,8 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 		testTimeout:     testTimeout,
 		applyTimeout:    applyTimeout,
 		onApplied:       options.OnApplied,
+		bgCtx:           bgCtx,
+		bgCancel:        bgCancel,
 	}
 }
 
@@ -848,13 +887,32 @@ func (m *ModelSource) currentTool() *Tool {
 	return m.toolHandle.Current()
 }
 
-// Close shuts down any in-process custom-path BYOK proxy server.
+// Close shuts down any in-process custom-path BYOK proxy server and cancels
+// background BYOK metadata backfill goroutines.
 func (m *ModelSource) Close() {
 	m.mu.Lock()
+	m.closed = true
+	m.resetByokProbeStateLocked()
+	cancel := m.bgCancel
 	proxy := m.byokProxy
 	m.byokProxy = nil
 	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.bgWG.Wait()
 	proxy.Close()
+}
+
+func (m *ModelSource) resetByokProbeStateLocked() {
+	m.byokGeneration++
+	m.byokThinkingProbedKey = ""
+	m.byokNativeSchemaProbedKey = ""
+	clear(m.byokThinkingInFlight)
+	clear(m.byokNativeSchemaInFlight)
+	clear(m.byokBackfillActive)
+	clear(m.byokBackfillCooldown)
+	invalidateModelSourceFileCaches(m.stateDir)
 }
 
 // Status reads the Computer's current model source and redacted BYOK summary
@@ -911,7 +969,9 @@ func (m *ModelSource) TestByok(ctx context.Context, input wire.ByokConfigInput) 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, m.testTimeout)
 	defer cancel()
-	creds, err := ProbeByokUpstream(runCtx, m.httpClient, endpoint)
+	// Skip capability probes (/props and openai-chat response_format) because
+	// TestByok discards them and must not incur extra billed chat requests.
+	creds, err := probeByokUpstream(runCtx, m.httpClient, endpoint, false)
 	if err != nil {
 		return wire.ByokTestResult{}, err
 	}
@@ -966,6 +1026,70 @@ func (m *ModelSource) ManagedPiDirFor(piModel string) string {
 		return ManagedPiDir(m.stateDir)
 	}
 	return ""
+}
+
+// SupportsByokNativeJSONSchema reports whether the saved BYOK credentials for
+// piModel (or the active BYOK model when piModel is empty) target an
+// openai-chat endpoint verified to enforce response_format json_schema. When
+// streaming is true, only endpoints verified to stream incremental SSE deltas
+// under response_format ("supported_streaming") qualify, so buffered servers
+// do not stall streaming voice turns until EOS.
+func (m *ModelSource) SupportsByokNativeJSONSchema(piModel string, streaming bool) bool {
+	if m == nil || m.stateDir == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(piModel)
+	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
+		return false
+	}
+	creds, err := LoadByokCredentials(m.stateDir)
+	if err != nil || creds == nil {
+		return false
+	}
+	if creds.Protocol != "openai-chat" {
+		return false
+	}
+	if streaming {
+		if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
+			return false
+		}
+	} else {
+		if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming &&
+			creds.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered &&
+			creds.NativeJSONSchema != piNativeJSONSchemaLegacySupported {
+			return false
+		}
+	}
+	if trimmed == "" || trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+		return true
+	}
+	return trimmed == byokPiProviderID+"/"+creds.ModelID
+}
+
+// SupportsByokReasoningEffortControl reports whether the saved BYOK credentials
+// for piModel (or the active BYOK model when piModel is empty) target an
+// openai-chat endpoint verified to support graduated top-level reasoning_effort
+// levels ("none", "low", "medium", "high") rather than binary chat-template
+// toggles or untyped endpoints.
+func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
+	if m == nil || m.stateDir == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(piModel)
+	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
+		return false
+	}
+	creds, err := LoadByokCredentials(m.stateDir)
+	if err != nil || creds == nil {
+		return false
+	}
+	if creds.Protocol != "openai-chat" || normalizePiThinkingControl(creds.ThinkingControl) != piThinkingControlReasoningEffortNone {
+		return false
+	}
+	if trimmed == "" || trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+		return true
+	}
+	return trimmed == byokPiProviderID+"/"+creds.ModelID
 }
 
 func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceStatus, error)) (wire.ModelSourceStatus, error) {
@@ -1209,6 +1333,7 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 		return wire.ModelSourceStatus{}, err
 	}
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		m.resetByokProbeStateLocked()
 		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}

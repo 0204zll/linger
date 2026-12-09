@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1840,5 +1842,274 @@ func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
 	after := ReadOverlay(stateDir)
 	if after == nil || after.Mode != "subscription" || after.Runtime != "claude" || after.NeedsCleanup {
 		t.Fatalf("after ReconcileOnStartup = %+v, want clean subscription/claude", after)
+	}
+}
+
+func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
+	var chatCalls atomic.Int32
+	var schemaProbeCalls atomic.Int32
+	var propsCalls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := func(status int, contentType, body string) *http.Response {
+				h := make(http.Header)
+				h.Set("Content-Type", contentType)
+				return &http.Response{
+					StatusCode: status,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}
+			}
+			switch r.URL.Path {
+			case "/props":
+				propsCalls.Add(1)
+				return resp(http.StatusNotFound, "application/json", `{"error":"not found"}`), nil
+			case "/v1/models":
+				return resp(http.StatusOK, "application/json", `{"data":[{"id":"gpt-4o","context_length":128000}]}`), nil
+			case "/v1/chat/completions":
+				chatCalls.Add(1)
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if _, hasSchema := body["response_format"]; hasSchema {
+					schemaProbeCalls.Add(1)
+					sse := "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n"
+					return resp(http.StatusOK, "text/event-stream", sse), nil
+				}
+				return resp(http.StatusOK, "application/json", `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`), nil
+			default:
+				return resp(http.StatusNotFound, "application/json", `{"error":"not found"}`), nil
+			}
+		}),
+	}
+
+	stateDir := t.TempDir()
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: client})
+	defer ms.Close()
+
+	input := wire.ByokConfigInput{
+		BaseURL:  "https://api.example.com",
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: "openai-chat",
+		APIKey:   "sk-public-billable",
+		ModelID:  "gpt-4o",
+	}
+
+	// TestByok discards capability fields, so it must send only 1 chat request
+	// and never send a second billed response_format probe (nor /props).
+	res, err := ms.TestByok(t.Context(), input)
+	if err != nil || !res.Ok || res.ModelID != "gpt-4o" || res.ContextWindow != 128000 {
+		t.Fatalf("TestByok = (%+v, %v), want ok gpt-4o 128000", res, err)
+	}
+	if chatCalls.Load() != 1 || schemaProbeCalls.Load() != 0 || propsCalls.Load() != 0 {
+		t.Fatalf("TestByok sent chat=%d schema=%d props=%d, want 1/0/0", chatCalls.Load(), schemaProbeCalls.Load(), propsCalls.Load())
+	}
+
+	// Apply persists capability records in byok.json, so it probes response_format
+	// once and persists NativeJSONSchema while still skipping /props on public hosts.
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
+		t.Fatalf("Apply BYOK: %v", err)
+	}
+	if chatCalls.Load() != 3 || schemaProbeCalls.Load() != 1 || propsCalls.Load() != 0 {
+		t.Fatalf("after Apply sent chat=%d schema=%d props=%d, want 3/1/0", chatCalls.Load(), schemaProbeCalls.Load(), propsCalls.Load())
+	}
+	loaded, err := LoadByokCredentials(stateDir)
+	if err != nil || loaded == nil || loaded.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
+		t.Fatalf("persisted BYOK credentials = %+v (err=%v), want NativeJSONSchema=%q", loaded, err, piNativeJSONSchemaSupportedStreaming)
+	}
+}
+
+func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
+	stateDir := t.TempDir()
+	creds := ByokCredentials{
+		Schema:           byokCredentialsSchema,
+		Protocol:         "openai-chat",
+		BaseURL:          "https://api.example.com",
+		Path:             "/v1",
+		Endpoint:         "/chat/completions",
+		APIKey:           "sk-cache-v1",
+		ModelID:          "gpt-4o",
+		ContextWindow:    128000,
+		ThinkingControl:  piThinkingControlReasoningEffortNone,
+		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
+		KeySaved:         true,
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	piDir, runtimeModel, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: runtimeModel,
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir})
+	defer ms.Close()
+
+	// Warm caches with one interactive BYOK turn.
+	if err := ms.EnsureGatewayForModel(t.Context(), "pi", runtimeModel); err != nil {
+		t.Fatalf("warm EnsureGatewayForModel: %v", err)
+	}
+	if ms.ManagedPiDirFor(runtimeModel) != piDir ||
+		!ms.SupportsByokReasoningEffortControl(runtimeModel) ||
+		!ms.SupportsByokNativeJSONSchema(runtimeModel, true) ||
+		ms.GatewayMode("pi") != "byok" {
+		t.Fatal("warm hot-path checks returned unexpected results")
+	}
+
+	byokLoadsBefore := byokCredentialsCache.loads.Load()
+	overlayLoadsBefore := overlayFileCache.loads.Load()
+	modelsLoadsBefore := managedPiModelsCache.loads.Load()
+
+	// Repeated concurrent hot-path turns must hit cache with zero disk parses,
+	// and mutating returned structs/maps must never race or corrupt the cache.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				if err := ms.EnsureGatewayForModel(t.Context(), "pi", runtimeModel); err != nil {
+					t.Errorf("EnsureGatewayForModel: %v", err)
+				}
+				if gotDir := ms.ManagedPiDirFor(runtimeModel); gotDir != piDir {
+					t.Errorf("ManagedPiDirFor = %q, want %q", gotDir, piDir)
+				}
+				if !ms.SupportsByokReasoningEffortControl(runtimeModel) {
+					t.Error("SupportsByokReasoningEffortControl = false, want true")
+				}
+				if !ms.SupportsByokNativeJSONSchema(runtimeModel, true) {
+					t.Error("SupportsByokNativeJSONSchema = false, want true")
+				}
+				if gotMode := ms.GatewayMode("pi"); gotMode != "byok" {
+					t.Errorf("GatewayMode = %q, want byok", gotMode)
+				}
+				c, loadErr := LoadByokCredentials(stateDir)
+				if loadErr != nil || c == nil || c.APIKey != "sk-cache-v1" {
+					t.Errorf("LoadByokCredentials = (%+v, %v)", c, loadErr)
+				} else {
+					c.APIKey = "mutated-by-caller"
+				}
+				ov := ReadOverlay(stateDir)
+				if ov == nil || ov.Mode != "byok" {
+					t.Errorf("ReadOverlay = %+v", ov)
+				} else {
+					ov.Environment["PI_CODING_AGENT_DIR"] = "/mutated"
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if runtime.GOOS != "windows" {
+		if got := byokCredentialsCache.loads.Load() - byokLoadsBefore; got != 0 {
+			t.Fatalf("hot path performed %d byok.json disk parses, want 0", got)
+		}
+	}
+	if got := overlayFileCache.loads.Load() - overlayLoadsBefore; got != 0 {
+		t.Fatalf("hot path performed %d model-source.json disk parses, want 0", got)
+	}
+	if got := managedPiModelsCache.loads.Load() - modelsLoadsBefore; got != 0 {
+		t.Fatalf("hot path performed %d models.json disk parses, want 0", got)
+	}
+
+	// 1. In-process write via SaveByokCredentials invalidates immediately.
+	creds.APIKey = "sk-cache-v2-updated"
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadByokCredentials(stateDir)
+	if err != nil || loaded == nil || loaded.APIKey != "sk-cache-v2-updated" {
+		t.Fatalf("after SaveByokCredentials = (%+v, %v), want sk-cache-v2-updated", loaded, err)
+	}
+
+	// 2. In-process write via WriteModelSourceState invalidates immediately.
+	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
+		Schema:      modelSourceSchema,
+		Mode:        "subscription",
+		Runtime:     "claude",
+		Environment: map[string]string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ov := ReadOverlay(stateDir); ov == nil || ov.Mode != "subscription" || ov.Runtime != "claude" {
+		t.Fatalf("after WriteModelSourceState = %+v, want subscription/claude", ov)
+	}
+
+	// 3. External file modification invalidates via mtime+size check.
+	byokPath := filepath.Join(stateDir, byokCredentialsFileName)
+	extCreds := creds
+	extCreds.APIKey = "sk-external-edit-longer-secret"
+	rawExt, err := json.Marshal(extCreds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(byokPath, rawExt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(byokPath, future, future)
+	loaded, err = LoadByokCredentials(stateDir)
+	if err != nil || loaded == nil || loaded.APIKey != "sk-external-edit-longer-secret" {
+		t.Fatalf("after external byok.json edit = (%+v, %v), want sk-external-edit-longer-secret", loaded, err)
+	}
+
+	overlayPath := filepath.Join(stateDir, "model-source.json")
+	rawOverlay, err := json.Marshal(storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "local",
+		Runtime:      "pi",
+		RuntimeModel: "localmodels-lib-demo/demo",
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlayPath, rawOverlay, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(overlayPath, future, future)
+	if ov := ReadOverlay(stateDir); ov == nil || ov.Mode != "local" || ov.RuntimeModel != "localmodels-lib-demo/demo" {
+		t.Fatalf("after external model-source.json edit = %+v, want local", ov)
+	}
+
+	// 4. External permission loosening on Unix invalidates and re-tightens to 0600.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(byokPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadByokCredentials(stateDir); err != nil {
+			t.Fatalf("LoadByokCredentials after chmod 0644: %v", err)
+		}
+		info, err := os.Stat(byokPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("byok.json mode after cache invalidation = %#o, want 0600", info.Mode().Perm())
+		}
+	}
+
+	// 5. External removal invalidates cleanly.
+	if err := os.Remove(byokPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(overlayPath); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := LoadByokCredentials(stateDir); err != nil || c != nil {
+		t.Fatalf("after removing byok.json = (%+v, %v), want (nil, nil)", c, err)
+	}
+	if ov := ReadOverlay(stateDir); ov != nil {
+		t.Fatalf("after removing model-source.json = %+v, want nil", ov)
 	}
 }

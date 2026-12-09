@@ -744,6 +744,10 @@ func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
 	const secret = "live-slot-secret"
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			http.NotFound(w, r)
+			return
+		}
 		httpCalls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+secret {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -864,6 +868,10 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 	t.Run("configured <= 1 and nil skip HTTP probing", func(t *testing.T) {
 		var httpCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			httpCalls.Add(1)
 			http.NotFound(w, r)
 		}))
@@ -1238,6 +1246,10 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 	newEightGiBServer := func(t *testing.T, calls *atomic.Int32) *httptest.Server {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			calls.Add(1)
 			switch r.URL.Path {
 			case "/v1/models":
@@ -1616,6 +1628,10 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	newFastProbeServer := func(t *testing.T, calls *atomic.Int32) *httptest.Server {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			calls.Add(1)
 			switch r.URL.Path {
 			case "/v1/models":
@@ -1750,6 +1766,10 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	t.Run("clamped probe failure stays unmeasured idempotently without reprobing", func(t *testing.T) {
 		var chatCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == "/v1/models" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -1891,6 +1911,10 @@ func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
 	// PolyStrata reporting concurrency=1 on macOS unified memory skips live probing with zero HTTP calls.
 	var httpCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			http.NotFound(w, r)
+			return
+		}
 		httpCalls.Add(1)
 		http.Error(w, "unexpected probe call", http.StatusInternalServerError)
 	}))

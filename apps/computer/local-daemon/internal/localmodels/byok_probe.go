@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -43,6 +44,31 @@ const (
 	maxByokListedModels      = 1000
 	byokAnthropicAPIVersion  = "2023-06-01"
 	byokUserAgent            = "linger-computer-daemon"
+
+	// Pi thinking-control modes detected from llama.cpp-compatible /props
+	// chat_template metadata for OpenAI-compatible Chat Completions endpoints.
+	piThinkingControlReasoningEffortNone = "reasoning_effort_none"
+	piThinkingControlQwenChatTemplate    = "qwen_chat_template"
+	piThinkingControlNone                = "none"
+
+	// Probed support for OpenAI Chat Completions response_format: json_schema
+	// strict enforcement on BYOK endpoints. Empty means unknown/unprobed.
+	// "supported_streaming" proves the server both enforces json_schema and
+	// emits incremental SSE delta chunks; "supported_buffered" proves
+	// enforcement while buffering output until EOS; legacy "supported" is
+	// accepted on read and treated conservatively as buffered.
+	piNativeJSONSchemaSupportedStreaming = "supported_streaming"
+	piNativeJSONSchemaSupportedBuffered  = "supported_buffered"
+	piNativeJSONSchemaLegacySupported    = "supported"
+	piNativeJSONSchemaUnsupported        = "unsupported"
+
+	// Incremented when the streaming json_schema classifier relaxes a false
+	// "supported_buffered" classification so persisted caches re-probe once.
+	byokNativeJSONSchemaProbeVersion = 2
+
+	byokLlamaPropsTimeout        = 1500 * time.Millisecond
+	byokNativeSchemaProbeTimeout = 6 * time.Second
+	localLlamaPropsTimeout       = 300 * time.Millisecond
 )
 
 var (
@@ -64,17 +90,20 @@ var (
 // ByokCredentials holds validated BYOK endpoint settings persisted in
 // <state_dir>/byok.json with owner-only permissions.
 type ByokCredentials struct {
-	Schema        string `json:"schema"`
-	Protocol      string `json:"protocol"`
-	BaseURL       string `json:"base_url"`
-	Path          string `json:"path"`
-	Endpoint      string `json:"endpoint"`
-	APIKey        string `json:"api_key"`
-	ModelID       string `json:"model_id"`
-	ContextWindow uint64 `json:"context_window"`
-	Concurrency   uint64 `json:"concurrency,omitempty"`
-	ProbedSlots   uint64 `json:"probed_slots,omitempty"`
-	KeySaved      bool   `json:"key_saved"`
+	Schema                       string `json:"schema"`
+	Protocol                     string `json:"protocol"`
+	BaseURL                      string `json:"base_url"`
+	Path                         string `json:"path"`
+	Endpoint                     string `json:"endpoint"`
+	APIKey                       string `json:"api_key"`
+	ModelID                      string `json:"model_id"`
+	ContextWindow                uint64 `json:"context_window"`
+	Concurrency                  uint64 `json:"concurrency,omitempty"`
+	ProbedSlots                  uint64 `json:"probed_slots,omitempty"`
+	ThinkingControl              string `json:"thinking_control,omitempty"`
+	NativeJSONSchema             string `json:"native_json_schema,omitempty"`
+	NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version,omitempty"`
+	KeySaved                     bool   `json:"key_saved"`
 }
 
 // EffectiveConcurrency returns the operator-configured BYOK concurrency when
@@ -203,6 +232,348 @@ func validateByokURLPath(raw, label string) (string, error) {
 	return raw, nil
 }
 
+func normalizePiThinkingControl(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case piThinkingControlReasoningEffortNone:
+		return piThinkingControlReasoningEffortNone
+	case piThinkingControlQwenChatTemplate:
+		return piThinkingControlQwenChatTemplate
+	case piThinkingControlNone:
+		return piThinkingControlNone
+	default:
+		return ""
+	}
+}
+
+func normalizePiNativeJSONSchema(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case piNativeJSONSchemaSupportedStreaming:
+		return piNativeJSONSchemaSupportedStreaming
+	case piNativeJSONSchemaSupportedBuffered:
+		return piNativeJSONSchemaSupportedBuffered
+	case piNativeJSONSchemaLegacySupported:
+		return piNativeJSONSchemaLegacySupported
+	case piNativeJSONSchemaUnsupported:
+		return piNativeJSONSchemaUnsupported
+	default:
+		return ""
+	}
+}
+
+func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
+	if creds.NativeJSONSchema == "" || creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported {
+		return true
+	}
+	return creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered &&
+		creds.NativeJSONSchemaProbeVersion < byokNativeJSONSchemaProbeVersion
+}
+
+func llamaPropsURL(rawBaseURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	p := strings.TrimRight(parsed.Path, "/")
+	p = strings.TrimSuffix(p, "/v1")
+	parsed.Path = p + "/props"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func classifyLlamaPropsThinkingControl(doc map[string]any) string {
+	if doc == nil {
+		return ""
+	}
+	template, _ := doc["chat_template"].(string)
+	if template == "" {
+		return ""
+	}
+	if strings.Contains(template, "reasoning_effort") {
+		return piThinkingControlReasoningEffortNone
+	}
+	if strings.Contains(template, "enable_thinking") {
+		return piThinkingControlQwenChatTemplate
+	}
+	return ""
+}
+
+// fetchLlamaPropsDoc performs a single best-effort GET against a private
+// llama.cpp-compatible /props endpoint so callers can extract both static slot
+// concurrency and chat-template thinking control from one round trip. Public
+// endpoints and builtin OpenAI/OpenRouter hosts return (nil, true) without
+// sending any request. Transient failures (transport/timeout errors, HTTP 429,
+// HTTP 5xx other than 501, or body read errors) return (nil, false).
+func fetchLlamaPropsDoc(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) (doc map[string]any, definitiveNonLlama bool) {
+	if !private || piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+		return nil, true
+	}
+	propsURL := llamaPropsURL(baseURL)
+	if propsURL == "" {
+		return nil, false
+	}
+	probeCtx := ctx
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > byokLlamaPropsTimeout {
+		probeCtx, cancel = context.WithTimeout(ctx, byokLlamaPropsTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, propsURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	setByokHeaders(req, "openai-chat", apiKey)
+	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
+	httpClient := byokHTTPClient(client, private, plainHTTP)
+	if client == nil {
+		defer httpClient.CloseIdleConnections()
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
+		return nil, false
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, true
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
+	if readErr != nil {
+		return nil, false
+	}
+	if len(raw) > maxByokProbeBytes {
+		return nil, true
+	}
+	var parsed map[string]any
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil, true
+	}
+	return parsed, false
+}
+
+func extractLlamaPropsSlots(doc map[string]any) uint64 {
+	if doc == nil {
+		return 0
+	}
+	_, hasGenSettings := doc["default_generation_settings"].(map[string]any)
+	modelPath, _ := doc["model_path"].(string)
+	buildInfo, _ := doc["build_info"].(string)
+	if !hasGenSettings && strings.TrimSpace(modelPath) == "" && strings.TrimSpace(buildInfo) == "" {
+		return 0
+	}
+	slots, ok := parsePositiveUint64(doc["total_slots"], maxByokConcurrency)
+	if !ok {
+		return 0
+	}
+	return slots
+}
+
+// probeLlamaThinkingControl performs a best-effort GET against a private
+// llama.cpp-compatible /props endpoint to detect how Pi's openai-completions
+// adapter should disable thinking when requested. Definitive non-llama HTTP
+// responses (2xx without a matching template, 4xx except 429, or 501) return
+// piThinkingControlNone; transient failures (transport/timeout errors, HTTP
+// 429, HTTP 5xx other than 501, or body read errors) return "" so callers do
+// not cache or persist a negative result.
+func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) string {
+	doc, definitiveNonLlama := fetchLlamaPropsDoc(ctx, client, baseURL, apiKey, private)
+	if doc == nil {
+		if definitiveNonLlama {
+			return piThinkingControlNone
+		}
+		return ""
+	}
+	if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {
+		return detected
+	}
+	return piThinkingControlNone
+}
+
+// probeByokNativeJSONSchema sends one minimal streaming OpenAI Chat
+// Completions request asking for plain prose ("Reply with ok.") while
+// attaching a strict response_format json_schema (`{"ok": <boolean>}`) to
+// prove both that the upstream server genuinely enforces JSON Schema
+// constraints and whether it streams SSE deltas under response_format.
+// Enforcement over a valid SSE `data:` delta stream (including proxies that
+// coalesce short replies like `{"ok":true}` into one delta chunk) returns
+// piNativeJSONSchemaSupportedStreaming; enforcement returned as a non-SSE
+// JSON body or a non-delta message chunk returns
+// piNativeJSONSchemaSupportedBuffered.
+// Definitive HTTP rejections (4xx except 429, or 501) or 2xx replies that do
+// not conform to the schema return piNativeJSONSchemaUnsupported; transient
+// failures (transport/timeout errors, HTTP 429, HTTP 5xx other than 501, or
+// body read errors) return "" so callers do not cache or persist a negative
+// result.
+func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) string {
+	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" {
+		return ""
+	}
+	reqURL := endpoint.RequestURL()
+	if reqURL == "" {
+		return ""
+	}
+	probeCtx := ctx
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > byokNativeSchemaProbeTimeout {
+		probeCtx, cancel = context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
+		defer cancel()
+	}
+	payload := map[string]any{
+		"model":    endpoint.ModelID,
+		"stream":   true,
+		"messages": []map[string]string{{"role": "user", "content": "Reply with ok."}},
+		"response_format": map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "structured_output",
+				"strict": true,
+				"schema": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"ok"},
+					"properties": map[string]any{
+						"ok": map[string]any{"type": "boolean"},
+					},
+				},
+			},
+		},
+	}
+	switch thinkingControl {
+	case piThinkingControlReasoningEffortNone:
+		payload["reasoning_effort"] = "none"
+	case piThinkingControlQwenChatTemplate:
+		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, reqURL, bytes.NewReader(encoded))
+	if err != nil {
+		return ""
+	}
+	setByokHeaders(req, "openai-chat", endpoint.APIKey)
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
+	httpClient := byokHTTPClient(client, endpoint.Private, plainHTTP)
+	if client == nil {
+		defer httpClient.CloseIdleConnections()
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
+		return ""
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return piNativeJSONSchemaUnsupported
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
+	if readErr != nil {
+		return ""
+	}
+	if len(raw) > maxByokProbeBytes {
+		return piNativeJSONSchemaUnsupported
+	}
+	return classifyByokNativeJSONSchemaProbeResponse(resp.Header.Get("Content-Type"), raw)
+}
+
+func classifyByokNativeJSONSchemaProbeResponse(contentType string, raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return piNativeJSONSchemaUnsupported
+	}
+	isSSE := strings.Contains(strings.ToLower(contentType), "text/event-stream") ||
+		bytes.HasPrefix(trimmed, []byte("data:")) ||
+		bytes.HasPrefix(trimmed, []byte("event:")) ||
+		bytes.HasPrefix(trimmed, []byte(":"))
+	if isSSE {
+		content, deltaChunks, messageChunks := parseByokNativeJSONSchemaSSE(trimmed)
+		if !contentMatchesByokNativeJSONSchemaProbe(content) {
+			return piNativeJSONSchemaUnsupported
+		}
+		if deltaChunks >= 1 {
+			return piNativeJSONSchemaSupportedStreaming
+		}
+		if messageChunks >= 1 {
+			return piNativeJSONSchemaSupportedBuffered
+		}
+		return piNativeJSONSchemaUnsupported
+	}
+	var envelope struct {
+		Choices []struct {
+			Message struct {
+				Content any `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(trimmed, &envelope) != nil || len(envelope.Choices) == 0 {
+		return piNativeJSONSchemaUnsupported
+	}
+	content, ok := envelope.Choices[0].Message.Content.(string)
+	if !ok || !contentMatchesByokNativeJSONSchemaProbe(content) {
+		return piNativeJSONSchemaUnsupported
+	}
+	return piNativeJSONSchemaSupportedBuffered
+}
+
+func parseByokNativeJSONSchemaSSE(raw []byte) (content string, deltaChunks, messageChunks int) {
+	var builder strings.Builder
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content any `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content any `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
+			continue
+		}
+		if part, ok := chunk.Choices[0].Delta.Content.(string); ok && part != "" {
+			builder.WriteString(part)
+			deltaChunks++
+			continue
+		}
+		if part, ok := chunk.Choices[0].Message.Content.(string); ok && part != "" {
+			builder.WriteString(part)
+			messageChunks++
+		}
+	}
+	return builder.String(), deltaChunks, messageChunks
+}
+
+func contentMatchesByokNativeJSONSchemaProbe(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		return false
+	}
+	var parsed map[string]any
+	if json.Unmarshal([]byte(trimmed), &parsed) != nil || len(parsed) != 1 {
+		return false
+	}
+	_, isBool := parsed["ok"].(bool)
+	return isBool
+}
+
 func validByokProtocol(protocol string) bool {
 	_, ok := byokProtocolEndpoints[protocol]
 	return ok
@@ -242,32 +613,60 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		return nil, nil
 	}
 	path := filepath.Join(stateDir, byokCredentialsFileName)
-	if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+	cacheGen := byokCredentialsCache.snapshotGen()
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		byokCredentialsCache.invalidate(path)
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
+	} else if info.Mode().IsRegular() {
+		// On Windows, os.Lstat does not inspect NTFS ACLs, owner SIDs, or hard
+		// links, so always run privatefs validation rather than serving cached
+		// BYOK secrets from metadata alone.
+		if runtime.GOOS != "windows" {
+			if cached, ok := byokCredentialsCache.get(path, info); ok {
+				copied := cached
+				return &copied, nil
+			}
+		}
+	} else {
+		byokCredentialsCache.invalidate(path)
+	}
+	byokCredentialsCache.loads.Add(1)
+	if statErr == nil && info.Mode().IsRegular() {
 		// Tighten legacy 0644 or Windows inherited-ACL byok.json files owned by
 		// the current user before strict privatefs.ReadFile validation.
 		_ = privatefs.ProtectFile(path)
 	}
+	preReadInfo, preReadErr := os.Lstat(path)
 	raw, err := privatefs.ReadFile(path, 64*1024)
 	if errors.Is(err, os.ErrNotExist) {
+		byokCredentialsCache.invalidate(path)
 		return nil, nil
 	}
 	if err != nil {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
 	var doc struct {
-		Schema        string `json:"schema"`
-		Protocol      string `json:"protocol"`
-		BaseURL       string `json:"base_url"`
-		UpstreamURL   string `json:"upstream_url"`
-		Path          string `json:"path"`
-		Endpoint      string `json:"endpoint"`
-		APIKey        string `json:"api_key"`
-		ModelID       string `json:"model_id"`
-		ContextWindow uint64 `json:"context_window"`
-		Concurrency   uint64 `json:"concurrency"`
-		ProbedSlots   uint64 `json:"probed_slots"`
+		Schema                       string `json:"schema"`
+		Protocol                     string `json:"protocol"`
+		BaseURL                      string `json:"base_url"`
+		UpstreamURL                  string `json:"upstream_url"`
+		Path                         string `json:"path"`
+		Endpoint                     string `json:"endpoint"`
+		APIKey                       string `json:"api_key"`
+		ModelID                      string `json:"model_id"`
+		ContextWindow                uint64 `json:"context_window"`
+		Concurrency                  uint64 `json:"concurrency"`
+		ProbedSlots                  uint64 `json:"probed_slots"`
+		ThinkingControl              string `json:"thinking_control"`
+		NativeJSONSchema             string `json:"native_json_schema"`
+		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	converted := false
@@ -279,22 +678,27 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		doc.BaseURL, doc.Path = splitByokV1UpstreamURL(doc.UpstreamURL)
 		doc.Endpoint = byokProtocolEndpoints[doc.Protocol]
 	default:
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	baseURL, _, err := ValidateByokURL(doc.BaseURL)
 	if err != nil {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	urlPath, err := validateByokURLPath(doc.Path, "Path")
 	if err != nil {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	endpoint, err := validateByokURLPath(doc.Endpoint, "Endpoint")
 	if err != nil {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	modelID := strings.TrimSpace(doc.ModelID)
 	if !byokModelIDPattern.MatchString(modelID) {
+		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK model ID is invalid."}
 	}
 	window := doc.ContextWindow
@@ -304,20 +708,29 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	concurrency := min(doc.Concurrency, maxByokConcurrency)
 	probedSlots := min(doc.ProbedSlots, maxByokConcurrency)
 	creds := &ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      doc.Protocol,
-		BaseURL:       baseURL,
-		Path:          urlPath,
-		Endpoint:      endpoint,
-		APIKey:        doc.APIKey,
-		ModelID:       modelID,
-		ContextWindow: window,
-		Concurrency:   concurrency,
-		ProbedSlots:   probedSlots,
-		KeySaved:      doc.APIKey != "",
+		Schema:                       byokCredentialsSchema,
+		Protocol:                     doc.Protocol,
+		BaseURL:                      baseURL,
+		Path:                         urlPath,
+		Endpoint:                     endpoint,
+		APIKey:                       doc.APIKey,
+		ModelID:                      modelID,
+		ContextWindow:                window,
+		Concurrency:                  concurrency,
+		ProbedSlots:                  probedSlots,
+		ThinkingControl:              normalizePiThinkingControl(doc.ThinkingControl),
+		NativeJSONSchema:             normalizePiNativeJSONSchema(doc.NativeJSONSchema),
+		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
+		KeySaved:                     doc.APIKey != "",
 	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
+		return creds, nil
+	}
+	if runtime.GOOS != "windows" && preReadErr == nil && preReadInfo.Mode().IsRegular() {
+		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
+			byokCredentialsCache.setIfGen(path, postReadInfo, *creds, cacheGen)
+		}
 	}
 	return creds, nil
 }
@@ -330,7 +743,10 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	}
 	creds.Schema = byokCredentialsSchema
 	creds.KeySaved = creds.APIKey != ""
-	if err := writePrivateJSON(filepath.Join(stateDir, byokCredentialsFileName), creds); err != nil {
+	path := filepath.Join(stateDir, byokCredentialsFileName)
+	err := writePrivateJSON(path, creds)
+	byokCredentialsCache.invalidate(path)
+	if err != nil {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not save BYOK credentials on this Computer."}
 	}
 	return nil
@@ -674,9 +1090,15 @@ func readByokUpstreamErrorMessage(body io.Reader) string {
 	return ""
 }
 
-// ProbeByokUpstream sends one small request in the endpoint's wire format and
-// inspects the model list (best-effort) for its context window.
+// ProbeByokUpstream sends one small request in the endpoint's wire format,
+// inspects the model list (best-effort) for its context window, and probes
+// endpoint capabilities (/props and openai-chat json_schema enforcement) for
+// persisted BYOK credentials.
 func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint) (ByokCredentials, error) {
+	return probeByokUpstream(ctx, client, endpoint, true)
+}
+
+func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint, probeCapabilities bool) (ByokCredentials, error) {
 	body := map[string]any{"model": endpoint.ModelID}
 	switch endpoint.Protocol {
 	case "openai-responses":
@@ -739,58 +1161,79 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		}
 	}
 
-	probedSlots := probeByokStaticSlots(ctx, client, endpoint)
-
-	return ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      endpoint.Protocol,
-		BaseURL:       endpoint.BaseURL,
-		Path:          endpoint.Path,
-		Endpoint:      endpoint.Endpoint,
-		APIKey:        endpoint.APIKey,
-		ModelID:       endpoint.ModelID,
-		ContextWindow: window,
-		Concurrency:   endpoint.Concurrency,
-		ProbedSlots:   probedSlots,
-		KeySaved:      endpoint.APIKey != "",
-	}, nil
-}
-
-// probeByokStaticSlots performs a best-effort GET <baseURL>/props check on
-// private BYOK endpoints without an explicit concurrency override to read
-// llama.cpp's static total_slots setting. Non-llama.cpp servers, public hosts,
-// and errors silently return 0 so automatic scheduling applies instead.
-func probeByokStaticSlots(ctx context.Context, client *http.Client, endpoint ByokEndpoint) uint64 {
-	if !endpoint.Private || endpoint.Concurrency >= minByokConcurrency {
-		return 0
-	}
-	budget := byokPropsProbeTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining < budget {
-			budget = remaining
+	var probedSlots uint64
+	thinkingControl := ""
+	nativeJSONSchema := ""
+	if probeCapabilities {
+		wantSlots := endpoint.Private && endpoint.Concurrency < minByokConcurrency
+		wantThinking := endpoint.Protocol == "openai-chat"
+		if endpoint.Private && (wantSlots || wantThinking) {
+			propsBudget := byokLlamaPropsTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining < propsBudget {
+					propsBudget = remaining
+				}
+			}
+			if propsBudget >= 200*time.Millisecond {
+				propsCtx, cancel := context.WithTimeout(ctx, propsBudget)
+				doc, definitiveNonLlama := fetchLlamaPropsDoc(propsCtx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
+				cancel()
+				if doc != nil {
+					if wantSlots {
+						probedSlots = extractLlamaPropsSlots(doc)
+					}
+					if wantThinking {
+						if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {
+							thinkingControl = detected
+						} else {
+							thinkingControl = piThinkingControlNone
+						}
+					}
+				} else if wantThinking && definitiveNonLlama {
+					thinkingControl = piThinkingControlNone
+				}
+			}
+		} else if wantThinking && !endpoint.Private {
+			// Never send GET /props with Bearer auth to public third-party endpoints.
+			thinkingControl = piThinkingControlNone
+		}
+		if endpoint.Protocol == "openai-chat" {
+			schemaBudget := byokNativeSchemaProbeTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining < schemaBudget {
+					schemaBudget = remaining
+				}
+			}
+			if schemaBudget > 0 {
+				schemaCtx, cancel := context.WithTimeout(ctx, schemaBudget)
+				nativeJSONSchema = probeByokNativeJSONSchema(schemaCtx, client, endpoint, thinkingControl)
+				cancel()
+			}
 		}
 	}
-	if budget < 200*time.Millisecond {
-		return 0
+
+	probeVersion := 0
+	if nativeJSONSchema != "" {
+		probeVersion = byokNativeJSONSchemaProbeVersion
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	doc, err := callByokJSON(probeCtx, client, http.MethodGet, endpoint.BaseURL+"/props", endpoint.Protocol, endpoint.APIKey, endpoint.Private, nil)
-	if err != nil || doc == nil {
-		return 0
-	}
-	_, hasGenSettings := doc["default_generation_settings"].(map[string]any)
-	modelPath, _ := doc["model_path"].(string)
-	buildInfo, _ := doc["build_info"].(string)
-	if !hasGenSettings && strings.TrimSpace(modelPath) == "" && strings.TrimSpace(buildInfo) == "" {
-		return 0
-	}
-	slots, ok := parsePositiveUint64(doc["total_slots"], maxByokConcurrency)
-	if !ok {
-		return 0
-	}
-	return slots
+	return ByokCredentials{
+		Schema:                       byokCredentialsSchema,
+		Protocol:                     endpoint.Protocol,
+		BaseURL:                      endpoint.BaseURL,
+		Path:                         endpoint.Path,
+		Endpoint:                     endpoint.Endpoint,
+		APIKey:                       endpoint.APIKey,
+		ModelID:                      endpoint.ModelID,
+		ContextWindow:                window,
+		Concurrency:                  endpoint.Concurrency,
+		ProbedSlots:                  probedSlots,
+		ThinkingControl:              thinkingControl,
+		NativeJSONSchema:             nativeJSONSchema,
+		NativeJSONSchemaProbeVersion: probeVersion,
+		KeySaved:                     endpoint.APIKey != "",
+	}, nil
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted

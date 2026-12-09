@@ -538,17 +538,25 @@ before a Run, the downloaded model that Run's Agent names.
   setting `headers: {"Connection": "close"}`, setting
   `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
   `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
-  instead of `role: "developer"`, and escaping any API key literal
+  instead of `role: "developer"`, detecting llama.cpp-compatible `/props`
+  `chat_template` thinking controls off the hot path (for BYOK endpoints,
+  `reasoning_effort` -> `thinkingLevelMap.off = "none"`, and for both BYOK and
+  local models, `enable_thinking` ->
+  `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`)
+  so `--thinking off` disables reasoning tokens where `"off"` is allowed, and
+  escaping any API key literal
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
   env vars. Each model's `pi_model`
   (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
   reports it; the endpoint keeps only the loaded engine's `base_url`.
   `SyncLocalPiProfile` maps `"none"` in `pi_spec.efforts` to
-  `thinkingLevelMap["off"] = "none"` when declared, and writes
+  `thinkingLevelMap["off"] = "none"` when declared (leaving `"off"` omitted when
+  `qwen-chat-template` disables thinking via `chat_template_kwargs`), and writes
   `thinkingLevelMap["off"] = null` for thinking-capable local models whose
   `pi_spec.efforts` omits `"none"` (so Pi, catalog discovery, and live clamping
   disallow `"off"`/`"none"` instead of omitting `reasoning_effort`, while BYOK
-  leaves `"off"` unmapped and non-thinking models keep `reasoning: false`). It
+  leaves `"off"` unmapped unless probed as `reasoning_effort` and non-thinking
+  models keep `reasoning: false`). It
   also records each loaded model's resolved default effort in `settings.json`
   (`defaultThinkingLevel` and per-model `modelThinkingLevels`), repairing stale
   or unsupported saved levels and clamping equal-distance effort ties downward. Managed
@@ -602,7 +610,16 @@ records cleanly identify loaded models (or prove none are loaded).
   `claude`/`codex` BYOK requests and persisted state normalize transparently to
   `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
   endpoint (`check`, sending only protocol-required fields and surfacing
-  sanitized upstream JSON error details on non-2xx responses), lists
+  sanitized upstream JSON error details on non-2xx responses), probes
+  `openai-chat` endpoints for `/props` thinking-control metadata and streaming
+  `response_format: json_schema` enforcement (`native_json_schema`:
+  `supported_streaming` vs `supported_buffered` vs `unsupported`, so streaming
+  `stream_deltas: true` voice calls only enable native `json_schema` when the
+  endpoint emits incremental SSE chunks while non-streaming background calls
+  enable it for both `supported_streaming` and `supported_buffered`; streaming
+  `stream_deltas: true` calls requesting `reasoning_effort: "none"` on probed
+  `reasoning_effort_none` BYOK endpoints promote to `"low"` so compact reasoning
+  stays in `reasoning_content` instead of leaking into spoken content), lists
   `<baseUrl><path>/models` (`models`), and persists
   `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
@@ -615,7 +632,10 @@ records cleanly identify loaded models (or prove none are loaded).
   proxy so BYOK and local models coexist inside Pi. On startup,
   `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
   and gateway fields from `model-source.json` in both BYOK and local modes,
-  migrates Pi to `<state>/pi-home/.pi/agent`, and starts the custom-path proxy
+  migrates Pi to `<state>/pi-home/.pi/agent`, performs one-time `/props`
+  thinking-control and `response_format: json_schema` backfills for legacy
+  private `openai-chat` `byok.json` files missing `thinking_control` or
+  `native_json_schema`, and starts the custom-path proxy
   if the saved BYOK endpoint requires path rewriting.
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
@@ -1015,14 +1035,17 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   requires persisted turn or tool call IDs).
 - Background model calls (`execute` `model_invoke`, Computer 0.67.0 or later)
   run isolated headless `agy` (`--input-format text|stream-json --output-format stream-json`,
-  `--disable-slash-commands`, `--json-schema` for structured outputs, and a sealed
-  `PreToolUse` hook denying all tools or allowing only `finish` when `--json-schema`
-  is active) inside an isolated `--gemini_dir` seeded with user OAuth token and
-  settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
-  `~/.gemini/antigravity-cli` untouched. Calls naming a `session_key` reuse
-  resident processes in `AntigravityModelSessions` (`model-invoke/antigravity-sessions`
-  under the state directory); workspace mode answers `unsupported`. Local Skill
-  scans and local models do not support Antigravity.
+  `--disable-slash-commands`, `--json-schema` for non-streaming structured outputs,
+  and a sealed `PreToolUse` hook denying all tools or allowing only `finish` when
+  `--json-schema` is active) inside an isolated `--gemini_dir` seeded with user OAuth
+  token and settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
+  `~/.gemini/antigravity-cli` untouched. Streaming structured calls (`stream_deltas`,
+  such as cascaded live voice) omit `--json-schema` and embed the JSON schema once in
+  the cached instructions so `agy` streams `text_delta` incrementally instead of
+  buffering behind an internal `finish` tool call and `PreToolUse` hook subprocess.
+  Calls naming a `session_key` reuse resident processes in `AntigravityModelSessions`
+  (`model-invoke/antigravity-sessions` under the state directory); workspace mode
+  answers `unsupported`. Local Skill scans and local models do not support Antigravity.
 - The Gateway hello leaves out the Antigravity diagnostic while `agy` is not
   installed, so such a Computer still connects to an Agent Service released
   before Antigravity support. When `agy` is installed later, the next

@@ -142,7 +142,9 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 				return
 			}
 			bodiesMu.Lock()
-			receivedBodies[r.URL.Path] = body
+			if _, seen := receivedBodies[r.URL.Path]; !seen {
+				receivedBodies[r.URL.Path] = body
+			}
 			bodiesMu.Unlock()
 		}
 		switch r.URL.Path {
@@ -921,9 +923,8 @@ func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 		t.Fatalf("out-of-range total_slots should be ignored, got probed=%d", creds.ProbedSlots)
 	}
 
-	// 4. Manual concurrency skips /props and takes precedence.
+	// 4. Manual concurrency takes precedence over probed slots (and non-chat skips /props).
 	propsBody = `{"total_slots":4,"default_generation_settings":{}}`
-	hitsBeforeManual := propsHits
 	manual := uint64(2)
 	manualEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
 		BaseURL:     srv.URL,
@@ -940,9 +941,6 @@ func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 	creds, err = ProbeByokUpstream(t.Context(), srv.Client(), manualEp)
 	if err != nil {
 		t.Fatalf("ProbeByokUpstream manual: %v", err)
-	}
-	if propsHits != hitsBeforeManual {
-		t.Fatalf("manual concurrency must skip /props, hits %d -> %d", hitsBeforeManual, propsHits)
 	}
 	if creds.Concurrency != 2 || creds.ProbedSlots != 0 || creds.EffectiveConcurrency() != 2 {
 		t.Fatalf("manual creds = (%d, probed=%d, effective=%d), want (2, 0, 2)", creds.Concurrency, creds.ProbedSlots, creds.EffectiveConcurrency())
@@ -961,5 +959,471 @@ func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 	}
 	if creds.ProbedSlots != 0 {
 		t.Fatalf("public endpoint ProbedSlots = %d, want 0", creds.ProbedSlots)
+	}
+	if creds.ThinkingControl != piThinkingControlNone {
+		t.Fatalf("public endpoint ThinkingControl = %q, want %q", creds.ThinkingControl, piThinkingControlNone)
+	}
+}
+
+func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		protocol          string
+		endpoint          string
+		manualConcurrency uint64
+		propsStatus       int
+		propsBody         string
+		wantControl       string
+		wantPropsCalls    int
+	}{
+		{
+			name:           "reasoning_effort template maps to reasoning_effort_none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`,
+			wantControl:    piThinkingControlReasoningEffortNone,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "enable_thinking template maps to qwen_chat_template",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- if enable_thinking is defined and enable_thinking is false -%}"}`,
+			wantControl:    piThinkingControlQwenChatTemplate,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "non-llama 404 props maps to none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusNotFound,
+			propsBody:      `{"error":"not found"}`,
+			wantControl:    piThinkingControlNone,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "non-llama 501 props maps to none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusNotImplemented,
+			propsBody:      `{"error":"not implemented"}`,
+			wantControl:    piThinkingControlNone,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "transient 503 props while loading model does not persist none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusServiceUnavailable,
+			propsBody:      `{"error":{"message":"Loading model"}}`,
+			wantControl:    "",
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "transient 502 props does not persist none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusBadGateway,
+			propsBody:      `{"error":"bad gateway"}`,
+			wantControl:    "",
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "transient 429 props does not persist none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusTooManyRequests,
+			propsBody:      `{"error":"rate limited"}`,
+			wantControl:    "",
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "openai-responses skips thinking control even when /props runs for slots",
+			protocol:       "openai-responses",
+			endpoint:       "/responses",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- set eff = reasoning_effort -%}"}`,
+			wantControl:    "",
+			wantPropsCalls: 1,
+		},
+		{
+			name:              "openai-responses with manual concurrency skips /props probe",
+			protocol:          "openai-responses",
+			endpoint:          "/responses",
+			manualConcurrency: 2,
+			propsStatus:       http.StatusOK,
+			propsBody:         `{"chat_template":"{%- set eff = reasoning_effort -%}"}`,
+			wantControl:       "",
+			wantPropsCalls:    0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			propsCalls := 0
+			var seenPropsAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1/chat/completions":
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+				case "/v1/responses":
+					_, _ = io.WriteString(w, `{"output":[{"type":"message"}]}`)
+				case "/v1/models":
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo-model","context_length":65536}]}`)
+				case "/props":
+					propsCalls++
+					seenPropsAuth = r.Header.Get("Authorization")
+					w.WriteHeader(tc.propsStatus)
+					_, _ = io.WriteString(w, tc.propsBody)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			stateDir := t.TempDir()
+			input := &wire.ByokConfigInput{
+				BaseURL:  srv.URL,
+				Path:     "/v1",
+				Endpoint: tc.endpoint,
+				Protocol: tc.protocol,
+				APIKey:   "sk-llama",
+				ModelID:  "demo-model",
+			}
+			if tc.manualConcurrency > 0 {
+				c := tc.manualConcurrency
+				input.Concurrency = &c
+			}
+			ep, err := ResolveByokEndpoint(stateDir, input, true, true)
+			if err != nil {
+				t.Fatalf("ResolveByokEndpoint: %v", err)
+			}
+			creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+			if err != nil {
+				t.Fatalf("ProbeByokUpstream: %v", err)
+			}
+			if creds.ThinkingControl != tc.wantControl {
+				t.Fatalf("ThinkingControl = %q, want %q", creds.ThinkingControl, tc.wantControl)
+			}
+			if propsCalls != tc.wantPropsCalls {
+				t.Fatalf("/props calls = %d, want %d", propsCalls, tc.wantPropsCalls)
+			}
+			if tc.wantPropsCalls > 0 && seenPropsAuth != "Bearer sk-llama" {
+				t.Fatalf("/props Authorization = %q, want Bearer sk-llama", seenPropsAuth)
+			}
+			if err := SaveByokCredentials(stateDir, creds); err != nil {
+				t.Fatalf("SaveByokCredentials: %v", err)
+			}
+			loaded, err := LoadByokCredentials(stateDir)
+			if err != nil {
+				t.Fatalf("LoadByokCredentials: %v", err)
+			}
+			if loaded.ThinkingControl != tc.wantControl {
+				t.Fatalf("loaded ThinkingControl = %q, want %q", loaded.ThinkingControl, tc.wantControl)
+			}
+		})
+	}
+}
+
+func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
+	sseStreaming := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"{\"ok\":"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"true}"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	sseStreamingFalse := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"{\"ok\":"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"false}"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	sseBufferedSingleChunk := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	ssePlainText := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"OK"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	sseLeakedThink := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"<think>plan</think>"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	sseSingleChunkMessage := strings.Join([]string{
+		`data: {"choices":[{"message":{"content":"{\"ok\":true}"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	for _, tc := range []struct {
+		name              string
+		protocol          string
+		endpoint          string
+		propsBody         string
+		schemaStatus      int
+		schemaContentType string
+		schemaBody        string
+		wantNativeSchema  string
+		wantSchemaCalls   int
+		wantThinkingField string
+	}{
+		{
+			name:              "enforced streaming SSE json_schema maps to supported_streaming and forwards reasoning_effort none",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			propsBody:         `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`,
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseStreaming,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+			wantThinkingField: "reasoning_effort",
+		},
+		{
+			name:              "enforced streaming SSE json_schema forwards qwen chat_template_kwargs enable_thinking false",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			propsBody:         `{"chat_template":"{%- if enable_thinking is defined -%}"}`,
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseStreamingFalse,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+			wantThinkingField: "chat_template_kwargs",
+		},
+		{
+			name:              "enforced single-chunk SSE delta json_schema maps to supported_streaming",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseBufferedSingleChunk,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "enforced SSE keep-alive comment with single delta chunk maps to supported_streaming",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "application/octet-stream",
+			schemaBody:        ": keep-alive\n\n" + sseBufferedSingleChunk,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "enforced SSE message-only json_schema maps to supported_buffered",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseSingleChunkMessage,
+			wantNativeSchema:  piNativeJSONSchemaSupportedBuffered,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "enforced non-SSE JSON body maps to supported_buffered",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "application/json",
+			schemaBody:        `{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}`,
+			wantNativeSchema:  piNativeJSONSchemaSupportedBuffered,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "ignored response_format returning plain SSE text maps to unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        ssePlainText,
+			wantNativeSchema:  piNativeJSONSchemaUnsupported,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "leaked think tags around json maps to unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseLeakedThink,
+			wantNativeSchema:  piNativeJSONSchemaUnsupported,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "extra property or wrong value type maps to unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "application/json",
+			schemaBody:        `{"choices":[{"message":{"role":"assistant","content":"{\"ok\":\"yes\"}"}}]}`,
+			wantNativeSchema:  piNativeJSONSchemaUnsupported,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "HTTP 400 rejecting response_format maps to unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusBadRequest,
+			schemaContentType: "application/json",
+			schemaBody:        `{"error":{"message":"response_format json_schema is not supported"}}`,
+			wantNativeSchema:  piNativeJSONSchemaUnsupported,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "HTTP 501 rejecting response_format maps to unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusNotImplemented,
+			schemaContentType: "application/json",
+			schemaBody:        `{"error":"not implemented"}`,
+			wantNativeSchema:  piNativeJSONSchemaUnsupported,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "transient HTTP 503 does not persist unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusServiceUnavailable,
+			schemaContentType: "application/json",
+			schemaBody:        `{"error":{"message":"Loading model"}}`,
+			wantNativeSchema:  "",
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "transient HTTP 429 does not persist unsupported",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			schemaStatus:      http.StatusTooManyRequests,
+			schemaContentType: "application/json",
+			schemaBody:        `{"error":"rate limited"}`,
+			wantNativeSchema:  "",
+			wantSchemaCalls:   1,
+		},
+		{
+			name:             "openai-responses skips chat json_schema probe",
+			protocol:         "openai-responses",
+			endpoint:         "/responses",
+			schemaStatus:     http.StatusOK,
+			schemaBody:       `{"output":[{"type":"message"}]}`,
+			wantNativeSchema: "",
+			wantSchemaCalls:  0,
+		},
+		{
+			name:             "anthropic skips chat json_schema probe",
+			protocol:         "anthropic",
+			endpoint:         "/messages",
+			schemaStatus:     http.StatusOK,
+			schemaBody:       `{"content":[{"type":"text","text":"OK"}]}`,
+			wantNativeSchema: "",
+			wantSchemaCalls:  0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schemaCalls := 0
+			var lastSchemaPayload map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1/chat/completions":
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if _, hasSchema := body["response_format"]; hasSchema {
+						schemaCalls++
+						lastSchemaPayload = body
+						if tc.schemaContentType != "" {
+							w.Header().Set("Content-Type", tc.schemaContentType)
+						}
+						w.WriteHeader(tc.schemaStatus)
+						_, _ = io.WriteString(w, tc.schemaBody)
+						return
+					}
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+				case "/v1/responses":
+					_, _ = io.WriteString(w, `{"output":[{"type":"message"}]}`)
+				case "/v1/messages":
+					_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"OK"}]}`)
+				case "/v1/models":
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo-model","context_length":65536}]}`)
+				case "/props":
+					if tc.propsBody != "" {
+						_, _ = io.WriteString(w, tc.propsBody)
+					} else {
+						w.WriteHeader(http.StatusNotFound)
+					}
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			stateDir := t.TempDir()
+			ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+				BaseURL:  srv.URL,
+				Path:     "/v1",
+				Endpoint: tc.endpoint,
+				Protocol: tc.protocol,
+				APIKey:   "sk-schema",
+				ModelID:  "demo-model",
+			}, true, true)
+			if err != nil {
+				t.Fatalf("ResolveByokEndpoint: %v", err)
+			}
+			creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+			if err != nil {
+				t.Fatalf("ProbeByokUpstream: %v", err)
+			}
+			if creds.NativeJSONSchema != tc.wantNativeSchema {
+				t.Fatalf("NativeJSONSchema = %q, want %q", creds.NativeJSONSchema, tc.wantNativeSchema)
+			}
+			if schemaCalls != tc.wantSchemaCalls {
+				t.Fatalf("schema probe calls = %d, want %d", schemaCalls, tc.wantSchemaCalls)
+			}
+			if tc.wantThinkingField != "" {
+				if _, ok := lastSchemaPayload[tc.wantThinkingField]; !ok {
+					t.Fatalf("schema probe payload missing %q: %+v", tc.wantThinkingField, lastSchemaPayload)
+				}
+			}
+			if tc.wantSchemaCalls > 0 {
+				if stream, ok := lastSchemaPayload["stream"].(bool); !ok || !stream {
+					t.Fatalf("schema probe stream = %#v, want true", lastSchemaPayload["stream"])
+				}
+				if _, has := lastSchemaPayload["max_tokens"]; has {
+					t.Fatalf("schema probe must omit max_tokens: %+v", lastSchemaPayload)
+				}
+				if _, has := lastSchemaPayload["max_completion_tokens"]; has {
+					t.Fatalf("schema probe must omit max_completion_tokens: %+v", lastSchemaPayload)
+				}
+			}
+			if err := SaveByokCredentials(stateDir, creds); err != nil {
+				t.Fatalf("SaveByokCredentials: %v", err)
+			}
+			loaded, err := LoadByokCredentials(stateDir)
+			if err != nil {
+				t.Fatalf("LoadByokCredentials: %v", err)
+			}
+			if loaded.NativeJSONSchema != tc.wantNativeSchema {
+				t.Fatalf("loaded NativeJSONSchema = %q, want %q", loaded.NativeJSONSchema, tc.wantNativeSchema)
+			}
+		})
 	}
 }

@@ -707,7 +707,8 @@ func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		lib.ensureDiskPiProfileSynced(nil, specA)
+		_, gen := lib.stopState()
+		lib.ensureDiskPiProfileSynced(nil, specA, gen)
 	}()
 
 	<-enteredSync
@@ -906,7 +907,8 @@ func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		lib.ensureDiskPiProfileSynced(nil, specOldPort)
+		_, gen := lib.stopState()
+		lib.ensureDiskPiProfileSynced(nil, specOldPort, gen)
 	}()
 
 	<-enteredSync
@@ -1110,7 +1112,8 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 		{ID: "model-a:Q4_K_M", State: "loaded", PiModel: specA.PiModel, ServedModel: "model-a", BaseURL: specA.BaseURL, ContextTokens: 24576, PiSpec: &specA},
 		{ID: "model-b:Q4_K_M", State: "loaded", PiModel: specB.PiModel, ServedModel: "model-b", BaseURL: specB.BaseURL, ContextTokens: 24576, PiSpec: &specB},
 	}
-	lib.ensureDiskPiProfileSynced(staleRecords, specA)
+	_, gen := lib.stopState()
+	lib.ensureDiskPiProfileSynced(staleRecords, specA, gen)
 	close(releaseRefresh)
 	<-refreshDone
 
@@ -1175,4 +1178,274 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 	if gotSpecs := stopLib.Specs(); len(gotSpecs) != 0 {
 		t.Fatalf("Refresh restored stopped specs after StopAll: %+v", gotSpecs)
 	}
+}
+
+func TestWriteByokPiProfileThinkingControl(t *testing.T) {
+	t.Run("reasoning_effort_none sets thinkingLevelMap.off without extra compat", func(t *testing.T) {
+		stateDir := t.TempDir()
+		creds := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://192.168.10.118:18100",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "inkling-2-mini",
+			ContextWindow:   65536,
+			ThinkingControl: piThinkingControlReasoningEffortNone,
+		}
+		piDir, _, err := WriteByokPiProfile(stateDir, creds, "http://192.168.10.118:18100/v1", "openai-completions")
+		if err != nil {
+			t.Fatalf("WriteByokPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+		assertRawCompatSupportsDeveloperRole(t, model, true, false)
+		levelMap, ok := model["thinkingLevelMap"].(map[string]any)
+		if !ok {
+			t.Fatalf("thinkingLevelMap = %#v, want object", model["thinkingLevelMap"])
+		}
+		if got, ok := levelMap["off"].(string); !ok || got != "none" {
+			t.Fatalf("thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
+		}
+		if got, ok := levelMap["high"].(string); !ok || got != "high" {
+			t.Fatalf("thinkingLevelMap.high = %#v, want \"high\"", levelMap["high"])
+		}
+		if !managedPiMatchesByok(stateDir, creds, "http://192.168.10.118:18100/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile, want true")
+		}
+		// Missing thinking_control on disk must not match once off="none" is expected.
+		staleCreds := creds
+		staleCreds.ThinkingControl = piThinkingControlNone
+		if managedPiMatchesByok(stateDir, staleCreds, "http://192.168.10.118:18100/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = true when ThinkingControl differs, want false")
+		}
+	})
+
+	t.Run("qwen_chat_template sets compat.thinkingFormat and disables supportsReasoningEffort", func(t *testing.T) {
+		stateDir := t.TempDir()
+		creds := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://192.168.10.118:18101",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "qwen3-8b",
+			ContextWindow:   65536,
+			ThinkingControl: piThinkingControlQwenChatTemplate,
+		}
+		piDir, _, err := WriteByokPiProfile(stateDir, creds, "http://192.168.10.118:18101/v1", "openai-completions")
+		if err != nil {
+			t.Fatalf("WriteByokPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+		compatMap, ok := model["compat"].(map[string]any)
+		if !ok {
+			t.Fatalf("compat = %#v, want object", model["compat"])
+		}
+		if got, _ := compatMap["supportsDeveloperRole"].(bool); got {
+			t.Fatalf("compat.supportsDeveloperRole = %#v, want false", compatMap["supportsDeveloperRole"])
+		}
+		if got, ok := compatMap["supportsReasoningEffort"].(bool); !ok || got {
+			t.Fatalf("compat.supportsReasoningEffort = %#v, want false", compatMap["supportsReasoningEffort"])
+		}
+		if got, _ := compatMap["thinkingFormat"].(string); got != "qwen-chat-template" {
+			t.Fatalf("compat.thinkingFormat = %#v, want qwen-chat-template", compatMap["thinkingFormat"])
+		}
+		levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+		if _, hasOff := levelMap["off"]; hasOff {
+			t.Fatalf("thinkingLevelMap.off = %#v, want omitted for qwen-chat-template", levelMap["off"])
+		}
+		if !managedPiMatchesByok(stateDir, creds, "http://192.168.10.118:18101/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile, want true")
+		}
+
+		// Preserve an unmanaged user compat key while clearing managed qwen-chat-template keys
+		// when ThinkingControl transitions from qwen_chat_template to none.
+		modelsPath := filepath.Join(piDir, "models.json")
+		rawDoc, err := os.ReadFile(modelsPath)
+		if err != nil {
+			t.Fatalf("read models.json: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rawDoc, &doc); err != nil {
+			t.Fatalf("unmarshal models.json: %v", err)
+		}
+		providersMap := doc["providers"].(map[string]any)
+		byokProv := providersMap[byokPiProviderID].(map[string]any)
+		byokModel := byokProv["models"].([]any)[0].(map[string]any)
+		byokModel["compat"].(map[string]any)["maxTokensField"] = "max_tokens"
+		updatedRaw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatalf("marshal models.json: %v", err)
+		}
+		if err := os.WriteFile(modelsPath, updatedRaw, 0o600); err != nil {
+			t.Fatalf("write models.json: %v", err)
+		}
+
+		noneCreds := creds
+		noneCreds.ThinkingControl = piThinkingControlNone
+		if managedPiMatchesByok(stateDir, noneCreds, "http://192.168.10.118:18101/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = true when ThinkingControl transitioned from qwen_chat_template to none")
+		}
+		if _, _, err := WriteByokPiProfile(stateDir, noneCreds, "http://192.168.10.118:18101/v1", "openai-completions"); err != nil {
+			t.Fatalf("WriteByokPiProfile(none): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, byokPiProviderID)
+		compatMap, ok = model["compat"].(map[string]any)
+		if !ok {
+			t.Fatalf("compat after none = %#v, want object", model["compat"])
+		}
+		if got, _ := compatMap["supportsDeveloperRole"].(bool); got {
+			t.Fatalf("compat.supportsDeveloperRole = %#v, want false", compatMap["supportsDeveloperRole"])
+		}
+		if _, hasEffort := compatMap["supportsReasoningEffort"]; hasEffort {
+			t.Fatalf("compat.supportsReasoningEffort = %#v, want cleared after transition to none", compatMap["supportsReasoningEffort"])
+		}
+		if _, hasFormat := compatMap["thinkingFormat"]; hasFormat {
+			t.Fatalf("compat.thinkingFormat = %#v, want cleared after transition to none", compatMap["thinkingFormat"])
+		}
+		if got, _ := compatMap["maxTokensField"].(string); got != "max_tokens" {
+			t.Fatalf("unmanaged compat.maxTokensField = %#v, want preserved \"max_tokens\"", compatMap["maxTokensField"])
+		}
+		if !managedPiMatchesByok(stateDir, noneCreds, "http://192.168.10.118:18101/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile(none), want true")
+		}
+	})
+}
+
+func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
+	t.Run("local_without_none_keeps_off_disabled_and_preserves_qwen_template", func(t *testing.T) {
+		stateDir := t.TempDir()
+		spec := DirectPiModelSpec{
+			Provider:        "localmodels-lib-inkling",
+			Model:           "inkling-2-mini",
+			PiModel:         "localmodels-lib-inkling/inkling-2-mini",
+			Name:            "Inkling 2 Mini",
+			API:             "openai-completions",
+			BaseURL:         "http://127.0.0.1:18080/v1",
+			ContextTokens:   65536,
+			Efforts:         []string{"low", "medium", "high"},
+			ThinkingControl: piThinkingControlReasoningEffortNone,
+		}
+		piDir, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, "")
+		if err != nil {
+			t.Fatalf("SyncLocalPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, spec.Provider)
+		levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+		if off, hasOff := levelMap["off"]; !hasOff || off != nil {
+			t.Fatalf("thinkingLevelMap.off = %#v (present=%v), want null when local efforts omit none", off, hasOff)
+		}
+		if !managedPiMatchesLocalSpec(stateDir, spec) {
+			t.Fatal("managedPiMatchesLocalSpec = false after SyncLocalPiProfile, want true")
+		}
+
+		// Qwen chat-template thinking control is preserved across unknown ("") resyncs
+		// and cleared on explicit ThinkingControl="none", while off remains null.
+		qwenSpec := spec
+		qwenSpec.ThinkingControl = piThinkingControlQwenChatTemplate
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{qwenSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(qwen): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		compatMap, _ := model["compat"].(map[string]any)
+		if got, _ := compatMap["thinkingFormat"].(string); got != "qwen-chat-template" {
+			t.Fatalf("compat.thinkingFormat = %#v, want qwen-chat-template", compatMap["thinkingFormat"])
+		}
+		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+		if off, hasOff := levelMap["off"]; !hasOff || off != nil {
+			t.Fatalf("thinkingLevelMap.off = %#v (present=%v), want null when local efforts omit none", off, hasOff)
+		}
+
+		unknownSpec := spec
+		unknownSpec.ThinkingControl = ""
+		if !managedPiMatchesLocalSpec(stateDir, unknownSpec) {
+			t.Fatal("managedPiMatchesLocalSpec = false for unknown ThinkingControl matching existing qwen-chat-template, want true")
+		}
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{unknownSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(unknown): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		compatMap, _ = model["compat"].(map[string]any)
+		if got, _ := compatMap["thinkingFormat"].(string); got != "qwen-chat-template" {
+			t.Fatalf("compat.thinkingFormat lost on empty ThinkingControl resync: %#v", compatMap["thinkingFormat"])
+		}
+
+		noneSpec := spec
+		noneSpec.ThinkingControl = piThinkingControlNone
+		if managedPiMatchesLocalSpec(stateDir, noneSpec) {
+			t.Fatal("managedPiMatchesLocalSpec = true when explicit ThinkingControl=none differs from qwen-chat-template, want false")
+		}
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{noneSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(none): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		compatMap, _ = model["compat"].(map[string]any)
+		if _, hasFormat := compatMap["thinkingFormat"]; hasFormat {
+			t.Fatalf("compat.thinkingFormat = %#v, want cleared after explicit ThinkingControl=none", compatMap["thinkingFormat"])
+		}
+		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+		if off, hasOff := levelMap["off"]; !hasOff || off != nil {
+			t.Fatalf("thinkingLevelMap.off = %#v (present=%v), want null after explicit ThinkingControl=none", off, hasOff)
+		}
+	})
+
+	t.Run("local_with_explicit_none_honors_thinking_control", func(t *testing.T) {
+		stateDir := t.TempDir()
+		spec := DirectPiModelSpec{
+			Provider:        "localmodels-lib-legacy",
+			Model:           "legacy-none",
+			PiModel:         "localmodels-lib-legacy/legacy-none",
+			Name:            "Legacy None",
+			API:             "openai-completions",
+			BaseURL:         "http://127.0.0.1:18081/v1",
+			ContextTokens:   65536,
+			Efforts:         []string{"none", "low", "medium", "high"},
+			ThinkingControl: piThinkingControlReasoningEffortNone,
+		}
+		piDir, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, "")
+		if err != nil {
+			t.Fatalf("SyncLocalPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, spec.Provider)
+		levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+		if got, _ := levelMap["off"].(string); got != "none" {
+			t.Fatalf("thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
+		}
+
+		qwenSpec := spec
+		qwenSpec.ThinkingControl = piThinkingControlQwenChatTemplate
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{qwenSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(qwen): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+		if _, hasOff := levelMap["off"]; hasOff {
+			t.Fatalf("thinkingLevelMap.off = %#v, want omitted for qwen-chat-template", levelMap["off"])
+		}
+
+		unknownSpec := spec
+		unknownSpec.ThinkingControl = ""
+		if !managedPiMatchesLocalSpec(stateDir, unknownSpec) {
+			t.Fatal("managedPiMatchesLocalSpec = false for unknown ThinkingControl matching existing qwen-chat-template, want true")
+		}
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{unknownSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(unknown): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+		if _, hasOff := levelMap["off"]; hasOff {
+			t.Fatalf("thinkingLevelMap.off appeared after unknown resync: %#v", levelMap["off"])
+		}
+
+		noneSpec := spec
+		noneSpec.ThinkingControl = piThinkingControlNone
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{noneSpec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile(none): %v", err)
+		}
+		model = readRawPiModelJSON(t, piDir, spec.Provider)
+		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+		if got, _ := levelMap["off"].(string); got != "none" {
+			t.Fatalf("thinkingLevelMap.off = %#v, want \"none\" when efforts explicitly declares none", levelMap["off"])
+		}
+	})
 }

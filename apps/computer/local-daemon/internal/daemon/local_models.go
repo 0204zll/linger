@@ -282,6 +282,14 @@ type localModelNativeSchemaProvider interface {
 	SupportsNativeJSONSchema(piModel string) bool
 }
 
+type byokNativeSchemaProvider interface {
+	SupportsByokNativeJSONSchema(piModel string, streaming bool) bool
+}
+
+type byokReasoningEffortProvider interface {
+	SupportsByokReasoningEffortControl(piModel string) bool
+}
+
 type localModelEngineProvider interface {
 	EngineForModel(piModel string) string
 }
@@ -309,14 +317,59 @@ func (d *Daemon) resolveLocalPiThinkingLevel(runtimeType, model, requested strin
 	return localmodels.ResolveLocalSpecThinkingLevel(piSpec, requested)
 }
 
+func (d *Daemon) byokSupportsReasoningEffortControl(model string) bool {
+	if model == "" {
+		if d.modelSource != nil && d.modelSource.GatewayMode("pi") == "byok" {
+			if byokProvider, ok := d.modelSource.(byokReasoningEffortProvider); ok {
+				return byokProvider.SupportsByokReasoningEffortControl("")
+			}
+		}
+		return false
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if !localmodels.IsByokRuntimeModel(normalized) {
+		return false
+	}
+	if byokProvider, ok := d.modelSource.(byokReasoningEffortProvider); ok {
+		return byokProvider.SupportsByokReasoningEffortControl(normalized)
+	}
+	return false
+}
+
+// resolveModelInvokeThinkingLevel resolves the effective thinking level for a
+// model_invoke call. For streaming voice calls (streamDeltas) targeting a Pi
+// openai-chat BYOK model whose template supports graduated reasoning_effort,
+// "none" is promoted to "low" so compact reasoning stays in reasoning_content
+// instead of leaking into content or violating silent tool-chaining rules.
+func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, requested string, streamDeltas bool) string {
+	resolved := d.resolveLocalPiThinkingLevel(runtimeType, model, requested)
+	if streamDeltas && runtimeType == "pi" && resolved == "none" && d.byokSupportsReasoningEffortControl(model) {
+		return "low"
+	}
+	return resolved
+}
+
 // piSupportsNativeJSONSchema reports whether runtimeType and model target a
-// managed local llama.cpp model that supports GBNF response_format json_schema.
-func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
-	if runtimeType != "pi" || model == "" {
+// managed local llama.cpp model or a probed openai-chat BYOK model that
+// enforces response_format json_schema (and streams incremental deltas when
+// streaming is true).
+func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string, streaming bool) bool {
+	if runtimeType != "pi" {
+		return false
+	}
+	if model == "" {
+		if d.modelSource != nil && d.modelSource.GatewayMode(runtimeType) == "byok" {
+			if byokProvider, ok := d.modelSource.(byokNativeSchemaProvider); ok {
+				return byokProvider.SupportsByokNativeJSONSchema("", streaming)
+			}
+		}
 		return false
 	}
 	normalized := localmodels.NormalizeLocalPiModel(model)
 	if localmodels.IsByokRuntimeModel(normalized) {
+		if byokProvider, ok := d.modelSource.(byokNativeSchemaProvider); ok {
+			return byokProvider.SupportsByokNativeJSONSchema(normalized, streaming)
+		}
 		return false
 	}
 	if schemaProvider, ok := d.localModels.(localModelNativeSchemaProvider); ok {
