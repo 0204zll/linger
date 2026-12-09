@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
 import {
   CHAIN_NEXT_STEP_MS,
+  CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
   endpointConcurrency,
+  endpointForegroundQuietWindowMs,
   INTERACTIVE_STALL_MS,
   ModelQueue,
   type ModelEndpoint,
@@ -75,6 +77,198 @@ const signal = new AbortController().signal;
 describe("ModelQueue", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  describe("foreground quiet window", () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const quietMs = CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS;
+    const createQueue = (windowMs = () => quietMs) =>
+      new ModelQueue(
+        () => fixed(1),
+        Date.now,
+        undefined,
+        undefined,
+        undefined,
+        windowMs,
+      );
+
+    it("wakes queued maintenance in priority order when the window expires", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      const wiki = track(queue.acquire(pi, call("wiki"), signal));
+      const memory = track(queue.acquire(pi, call("memory"), signal));
+      chat.release(done);
+
+      await vi.advanceTimersByTimeAsync(quietMs - 1);
+      expect(memory.value).toBeUndefined();
+      expect(wiki.value).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(memory.value).toBeDefined();
+      expect(wiki.value).toBeUndefined();
+      memory.value!.release(done);
+      await flush();
+      expect(wiki.value).toBeDefined();
+      wiki.value!.release(done);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("keeps the original deadline when an idle endpoint is pruned", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      chat.release(done);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const memory = track(queue.acquire(pi, call("memory"), signal));
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(memory.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(memory.value).toBeDefined();
+      memory.value!.release(done);
+    });
+
+    it("admits the next chat immediately and refreshes the deadline on release", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      const memory = track(queue.acquire(pi, call("memory"), signal));
+      chat.release(done);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const next = track(queue.acquire(pi, run("next"), signal));
+      await flush();
+      expect(next.value).toBeDefined();
+      next.value!.release(done);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(quietMs - 1);
+      expect(memory.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(memory.value).toBeDefined();
+      memory.value!.release(done);
+    });
+
+    it("admits compaction, task and document work during the window", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      const memory = track(queue.acquire(pi, call("memory"), signal));
+      chat.release(done);
+
+      for (const work of [
+        compaction,
+        { kind: "task", key: "task", priority: runPriorities.task },
+        { kind: "document", key: "document", priority: runPriorities.document },
+      ]) {
+        const next = track(queue.acquire(pi, work, signal));
+        await flush();
+        expect(next.value).toBeDefined();
+        next.value!.release(done);
+      }
+      expect(memory.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(quietMs);
+      expect(memory.value).toBeDefined();
+      memory.value!.release(done);
+    });
+
+    it.each(["latency", "batch_tps"] as const)(
+      "waits until expiry to start a %s probe or cohort",
+      async (strategy) => {
+        const queue = new ModelQueue(
+          () => ({ initial: 1, max: 2, strategy }),
+          Date.now,
+          undefined,
+          undefined,
+          undefined,
+          () => quietMs,
+        );
+        for (let i = 0; i < 3; i++) {
+          const sample = await queue.acquire(
+            pi,
+            call("memory", `sample-${i}`),
+            signal,
+          );
+          await vi.advanceTimersByTimeAsync(2_000);
+          queue.observe(pi, callLatency(500));
+          sample.release(done);
+        }
+        const chat = await queue.acquire(pi, run(), signal);
+        const background = { ...call("memory"), batchKey: "memory" };
+        const first = track(queue.acquire(pi, background, signal));
+        const second = track(queue.acquire(pi, background, signal));
+        chat.release(done);
+        await vi.advanceTimersByTimeAsync(quietMs - 1);
+        expect(first.value).toBeUndefined();
+        expect(second.value).toBeUndefined();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first.value).toBeDefined();
+        if (strategy === "batch_tps") {
+          // A new cohort measures the confirmed slot before trying two.
+          expect(second.value).toBeUndefined();
+          first.value!.release(done);
+          await flush();
+        } else {
+          expect(second.value).toBeDefined();
+          first.value!.release(done);
+        }
+        expect(second.value).toBeDefined();
+        second.value!.release(done);
+      },
+    );
+
+    it("starts no window when a suspended interactive lease finishes", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      chat.suspend();
+      chat.release(done);
+      const memory = track(queue.acquire(pi, call("memory"), signal));
+      await flush();
+      expect(memory.value).toBeDefined();
+      memory.value!.release(done);
+    });
+
+    it.each([false, true])(
+      "clears the window on disconnect with a queued waiter: %s",
+      async (withWaiter) => {
+        const queue = createQueue();
+        const chat = await queue.acquire(pi, run(), signal);
+        chat.release(done);
+        const memory = withWaiter
+          ? track(queue.acquire(pi, call("memory"), signal))
+          : undefined;
+        expect(vi.getTimerCount()).toBe(withWaiter ? 1 : 0);
+
+        const error = new Error("offline");
+        queue.rejectWaiters(pi.computerId, error);
+        expect(vi.getTimerCount()).toBe(0);
+        const reconnected = track(queue.acquire(pi, call("wiki"), signal));
+        await flush();
+        if (memory) expect(memory.error).toBe(error);
+        expect(reconnected.value).toBeDefined();
+        reconnected.value!.release(done);
+      },
+    );
+
+    it.each([false, true])(
+      "clears the window when the endpoint becomes ineligible with a queued waiter: %s",
+      async (withWaiter) => {
+        let windowMs = quietMs;
+        const queue = createQueue(() => windowMs);
+        const chat = await queue.acquire(pi, run(), signal);
+        chat.release(done);
+        const memory = withWaiter
+          ? track(queue.acquire(pi, call("memory"), signal))
+          : undefined;
+        expect(vi.getTimerCount()).toBe(withWaiter ? 1 : 0);
+
+        windowMs = 0;
+        queue.refreshEndpoint(pi);
+        expect(vi.getTimerCount()).toBe(0);
+        const next = memory ?? track(queue.acquire(pi, call("memory"), signal));
+        await flush();
+        expect(next.value).toBeDefined();
+        next.value!.release(done);
+      },
+    );
+  });
 
   it("starts queued units by priority, then arrival, one at a time on a gateway endpoint", async () => {
     const queue = new ModelQueue(() => fixed(1));
@@ -2364,6 +2558,124 @@ const baseModel = (
   availability: { downloadable: true },
   state: "loaded",
   ...overrides,
+});
+
+describe("endpointForegroundQuietWindowMs", () => {
+  const gib = 1024 ** 3;
+  const modelId = "localmodels-lib-qwen3-4b/Qwen3-4B";
+  const models = [{ id: modelId, link: "api" }] as const;
+  const gpuPool = (totalGiB: number, index = 0) => ({
+    id: `gpu:${index}`,
+    kind: "gpu" as const,
+    gpu_index: index,
+    total_bytes: totalGiB * gib,
+    used_bytes: 0,
+    holders: [],
+  });
+  const snapshot = (totalGiB: number): LocalModelsSnapshot => ({
+    ...localModelsSnapshot([
+      baseModel({ pi_model: `localmodels-library/${modelId}`, pool: "gpu:0" }),
+    ]),
+    pools: [gpuPool(totalGiB)],
+  });
+
+  it.each([
+    [8, 20_000],
+    [16, 20_000],
+    [24, 0],
+    [32, 0],
+    [0, 0],
+  ])(
+    "returns the configured window for a loaded model in a %d GiB pool",
+    (totalGiB, expected) => {
+      expect(endpointForegroundQuietWindowMs(models, snapshot(totalGiB))).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("uses the loaded model's own pool over smaller GPUs elsewhere on the host", () => {
+    const library = snapshot(24);
+    library.pools.unshift(gpuPool(8, 1));
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    library.pools[1] = { ...gpuPool(16), id: "unified", kind: "unified" };
+    library.models[0] = { ...library.models[0]!, pool: "unified" };
+    library.pools[0] = gpuPool(24, 1);
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+  });
+
+  it("falls back to GPU pool or host GPU capacity when placement data is missing", () => {
+    const library = snapshot(8);
+    delete library.models[0]!.pool;
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+
+    library.pools = [];
+    library.host = {
+      platform: "linux",
+      arch: "x86_64",
+      os_label: "Linux",
+      engine_label: "llama.cpp",
+      ram_total_bytes: 32 * gib,
+      disk_free_bytes: 0,
+      gpus: [
+        { index: 0, name: "GPU 0", total_bytes: 24 * gib, free_bytes: 0 },
+        { index: 1, name: "GPU 1", total_bytes: 16 * gib, free_bytes: 0 },
+      ],
+    };
+    library.models[0]!.pool = "gpu:1";
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    library.models[0]!.pool = "gpu:0";
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+  });
+
+  it("enables the quiet window from host GPU capacity when the pool reports zero", () => {
+    const library = snapshot(0);
+    library.host = {
+      platform: "linux",
+      arch: "x86_64",
+      os_label: "Linux",
+      engine_label: "llama.cpp",
+      ram_total_bytes: 32 * gib,
+      disk_free_bytes: 0,
+      gpus: [{ index: 0, name: "GPU 0", total_bytes: 16 * gib, free_bytes: 0 }],
+    };
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+  });
+
+  it.each([
+    { id: "localmodels-byok/provider/model", link: "api" },
+    { id: modelId, link: "subscription" },
+    { id: "provider/model", link: "api" },
+  ] as const)(
+    "ignores a loaded local model when the default endpoint is $id ($link)",
+    (model) => {
+      expect(
+        endpointForegroundQuietWindowMs(
+          [...models, { ...model, isDefault: true }],
+          snapshot(8),
+        ),
+      ).toBe(0);
+    },
+  );
+
+  it("requires an available snapshot and a loaded model", () => {
+    const library = snapshot(8);
+    expect(endpointForegroundQuietWindowMs(models)).toBe(0);
+    expect(
+      endpointForegroundQuietWindowMs(models, { ...library, available: false }),
+    ).toBe(0);
+    library.models[0]!.state = "loading";
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+  });
+
+  it("finds another loaded local model when the default library model is unloaded", () => {
+    const library = snapshot(8);
+    library.models[0]!.state = "idle";
+    library.models.push(baseModel({ id: "other", pool: "gpu:0" }));
+    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+  });
 });
 
 describe("endpointConcurrency", () => {

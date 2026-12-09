@@ -105,6 +105,7 @@ import {
 import { RunnerOperations } from "./runner-operations.js";
 import {
   endpointConcurrency,
+  endpointForegroundQuietWindowMs,
   ModelQueue,
   type ModelEndpoint,
   type ModelWork,
@@ -248,6 +249,19 @@ export class RunnerGateway
             endpoint.computerId,
             connection.connectionEpoch,
           )
+        );
+      },
+      ({ computerId, runtimeType }) => {
+        if (runtimeType !== "pi") return 0;
+        const connection = this.#connections.getConnection(computerId);
+        if (
+          !connection?.connected ||
+          !connection.localModelsSnapshot?.available
+        )
+          return 0;
+        return endpointForegroundQuietWindowMs(
+          this.runtimeModels(computerId, runtimeType),
+          connection.localModelsSnapshot,
         );
       },
     );

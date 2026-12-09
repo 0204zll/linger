@@ -97,6 +97,13 @@ does not hold back work already waiting there.
 | Compaction                    | An idle conversation's session compaction. New work for that conversation cancels it.                      |
 | Background                    | Agent memory, user memory, profile, insights and wiki refresh, in descending priority.                     |
 
+After an interactive lease releases on a Pi endpoint serving a loaded local
+library model in a memory pool of up to 16 GiB, the queue holds background
+maintenance and its concurrency probes for 20 seconds. This protects the
+model's cache for the next turn, even when the queue empties between turns.
+Runs, approvals, recording requests and compaction can still enter as soon as
+capacity is available. Each interactive release refreshes the window.
+
 When conversation work or anything before it is first in line and cannot
 start, it swaps out the lowest-priority work below it on that endpoint, one
 unit at a time and at any limit. A background model call goes first: the
