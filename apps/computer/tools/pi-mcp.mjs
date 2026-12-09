@@ -2810,6 +2810,32 @@ function isCleanAgentEndReply(messages) {
   return false;
 }
 
+// What an automatic compaction is asked to keep. Pi passes no instructions
+// when it compacts on its own (`threshold` or `overflow`), so without this the
+// summary of a long Run follows only Pi's generic prompt, while an idle
+// compaction of the same session gets these keep requirements from the Agent
+// Service. Must stay equal to renderCompactInstructions() in
+// apps/node-services/src/agent/agent-features/context-restart/prompt.ts.
+export const AUTO_COMPACTION_KEEP_INSTRUCTIONS = `Keep, for whoever continues this conversation:
+- work in progress, and commitments made to whom;
+- what you are waiting for, and from whom;
+- Task ids and their current state;
+- the latest human requests verbatim, with their message ids;
+- agreements already settled in this Room;
+- ids and paths of produced documents and files;
+- the next step.
+Drop completed and already reported process, and raw tool output. For anything the teamhub CLI can read again, keep only its id.`;
+
+/**
+ * The instructions an automatic compaction runs with: the ones the event
+ * carries when it has any, otherwise the keep requirements above.
+ */
+export function autoCompactionInstructions(customInstructions) {
+  return typeof customInstructions === "string" && customInstructions.trim()
+    ? customInstructions
+    : AUTO_COMPACTION_KEEP_INSTRUCTIONS;
+}
+
 /**
  * Registers the 3-tier compaction admission guard and phase-aware fail-fast
  * short-circuit for automatic compactions that cannot fit within context.
@@ -2867,6 +2893,9 @@ export function registerCompactionGuard(
       return undefined;
     }
 
+    const customInstructions = autoCompactionInstructions(
+      event.customInstructions,
+    );
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
     const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
 
@@ -2972,7 +3001,7 @@ export function registerCompactionGuard(
           ctx.model,
           undefined,
           undefined,
-          event.customInstructions,
+          customInstructions,
           event.signal,
           ctx.thinkingLevel,
           wrappedStreamFn,
@@ -3016,7 +3045,7 @@ export function registerCompactionGuard(
       preparation,
       contextWindow,
       modelMaxTokens,
-      customInstructions: event.customInstructions,
+      customInstructions,
       signal: event.signal,
       conductCompress,
       ...(typeof sleepFn === "function" ? { sleepFn } : {}),

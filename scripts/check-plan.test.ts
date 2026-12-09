@@ -234,6 +234,15 @@ describe("local plan", () => {
     );
   });
 
+  it("includes the Pi extension whose text a Node Services test reads", () => {
+    expect(local(["apps/computer/tools/pi-mcp.mjs"])).toContain(
+      "check-node-services",
+    );
+    expect(local(["apps/computer/tools/browser.mjs"])).not.toContain(
+      "check-node-services",
+    );
+  });
+
   it("runs every check for each everything-set path", () => {
     for (const prefix of EVERYTHING_PATHS) {
       const file = prefix.endsWith("/") ? `${prefix}x` : prefix;

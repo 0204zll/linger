@@ -1,4 +1,9 @@
-/** Extra keep-requirements appended to the Runtime's native compaction prompt. */
+/**
+ * Extra keep-requirements appended to the Runtime's native compaction prompt.
+ * Must stay equal to AUTO_COMPACTION_KEEP_INSTRUCTIONS in
+ * apps/computer/tools/pi-mcp.mjs, which gives the same requirements to a
+ * compaction Pi starts on its own.
+ */
 export const renderCompactInstructions = (): string =>
   `Keep, for whoever continues this conversation:
 - work in progress, and commitments made to whom;

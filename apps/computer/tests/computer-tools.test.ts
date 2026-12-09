@@ -4078,6 +4078,168 @@ it("evaluates 3-tier compaction admission and UTF-8 token estimates without muta
   expect(tier1.tier).toBe(1);
 });
 
+it("gives an automatic Pi compaction the keep requirements an idle compaction gets", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+    autoCompactionInstructions,
+    registerCompactionGuard,
+  } = (await import(entry)) as {
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS: string;
+    autoCompactionInstructions: (customInstructions?: unknown) => string;
+    registerCompactionGuard: (
+      pi: unknown,
+      options?: {
+        compactFn?: (...args: unknown[]) => Promise<unknown>;
+        retryDelayMs?: number;
+      },
+    ) => boolean;
+  };
+
+  expect(AUTO_COMPACTION_KEEP_INSTRUCTIONS).toContain(
+    "the latest human requests verbatim",
+  );
+  expect(autoCompactionInstructions(undefined)).toBe(
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+  );
+  expect(autoCompactionInstructions("  \n")).toBe(
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+  );
+  expect(autoCompactionInstructions("Keep the open pull request.")).toBe(
+    "Keep the open pull request.",
+  );
+
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const seenInstructions: unknown[] = [];
+  expect(
+    registerCompactionGuard(
+      {
+        on: (
+          event: string,
+          handler: (event: unknown, ctx: unknown) => unknown,
+        ) => {
+          handlers.set(event, handler);
+        },
+      },
+      {
+        retryDelayMs: 0,
+        compactFn: async (_prep, _model, _key, _headers, instructions) => {
+          seenInstructions.push(instructions);
+          return {
+            summary: "summary",
+            firstKeptEntryId: "entry-kept",
+            tokensBefore: 2000,
+            details: { readFiles: [], modifiedFiles: [] },
+          };
+        },
+      },
+    ),
+  ).toBe(true);
+  const beforeCompact = handlers.get("session_before_compact")!;
+  const preparation = {
+    firstKeptEntryId: "entry-kept",
+    messagesToSummarize: [
+      { role: "user", content: [{ type: "text", text: "Fix the login bug" }] },
+      { role: "assistant", content: [{ type: "text", text: "Looking." }] },
+    ],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 2000,
+    fileOps: {
+      read: new Set<string>(),
+      written: new Set<string>(),
+      edited: new Set<string>(),
+    },
+  };
+  const ctx = {
+    model: { contextWindow: 65536 },
+    thinkingLevel: "off",
+    modelRegistry: { streamSimple: () => undefined },
+    ui: { setStatus: () => undefined },
+    abort: () => undefined,
+  };
+
+  // Pi sends no instructions when it compacts on its own.
+  for (const reason of ["threshold", "overflow"]) {
+    await expect(
+      beforeCompact({ reason, preparation }, ctx),
+    ).resolves.toMatchObject({ compaction: { summary: "summary" } });
+  }
+  expect(seenInstructions).toEqual([
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+  ]);
+
+  // Instructions the event does carry are used as they are.
+  seenInstructions.length = 0;
+  await beforeCompact(
+    {
+      reason: "threshold",
+      preparation,
+      customInstructions: "Keep the open pull request.",
+    },
+    ctx,
+  );
+  expect(seenInstructions).toEqual(["Keep the open pull request."]);
+
+  // A manual compaction stays on Pi's own path with the caller's instructions.
+  seenInstructions.length = 0;
+  await expect(
+    beforeCompact({ reason: "manual", preparation }, ctx),
+  ).resolves.toBeUndefined();
+  expect(seenInstructions).toEqual([]);
+
+  // With Pi's own summarizer, the requirements reach the model in the request.
+  const piHandlers = new Map<
+    string,
+    (event: unknown, ctx: unknown) => unknown
+  >();
+  registerCompactionGuard(
+    {
+      on: (
+        event: string,
+        handler: (event: unknown, ctx: unknown) => unknown,
+      ) => {
+        piHandlers.set(event, handler);
+      },
+    },
+    { retryDelayMs: 0 },
+  );
+  const prompts: string[] = [];
+  const result = await piHandlers.get("session_before_compact")!(
+    { reason: "threshold", preparation },
+    {
+      ...ctx,
+      model: { contextWindow: 65536, maxTokens: 4096, api: "test", id: "m" },
+      modelRegistry: {
+        streamSimple: (_model: unknown, context: unknown) => {
+          prompts.push(JSON.stringify(context));
+          const message = {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text: "## Goal\nFix the login bug" }],
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+          };
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () => message,
+          };
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    compaction: { firstKeptEntryId: "entry-kept" },
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("Fix the login bug");
+  expect(prompts[0]).toContain(
+    JSON.stringify(
+      `Additional focus: ${AUTO_COMPACTION_KEEP_INSTRUCTIONS}`,
+    ).slice(1, -1),
+  );
+});
+
 it("runs bounded 2-attempt compaction loop and registers fail-fast session_before_compact guard", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const {

@@ -156,14 +156,15 @@ export const TARGETS = [
     packages: ["apps/web"],
   },
   {
-    // Tests read daemon sources, run daemon Go tests, and read these
-    // TeamHub sources and shared fixtures.
+    // Tests read daemon sources and the Pi extension, run daemon Go tests,
+    // and read these TeamHub sources and shared fixtures.
     target: "check-node-services",
     lane: "heavy",
     ci: "node-services",
     packages: ["apps/node-services"],
     paths: [
       "apps/computer/local-daemon/",
+      "apps/computer/tools/pi-mcp.mjs",
       "apps/teamhub/internal/permissionreview/",
       "apps/teamhub/internal/typedcard/",
       "contracts/runner-gateway/",

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { composeContextFeatures } from "../../../src/agent/agent-features/compose.js";
@@ -5,6 +8,7 @@ import {
   CONTEXT_COMPACTED_NOTICE,
   CONTEXT_RESTART_FEATURE_ID,
   createContextRestartFeature,
+  renderCompactInstructions,
 } from "../../../src/agent/agent-features/context-restart/index.js";
 import type { MaintenanceAction } from "../../../src/agent/agent-features/contracts.js";
 import type { FeatureTimers } from "../../../src/agent/agent-features/host-ports.js";
@@ -861,5 +865,26 @@ describe("context-restart feature", () => {
     env.setSessionRevision("3");
     await instance.composed.flush();
     expect(env.persistState).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("compact instructions", () => {
+  it("are the ones the Pi extension gives an automatic compaction", () => {
+    const extension = readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        "../../../../computer/tools/pi-mcp.mjs",
+      ),
+      "utf8",
+    );
+    const match =
+      /export const AUTO_COMPACTION_KEEP_INSTRUCTIONS = `([^`]*)`;/u.exec(
+        extension,
+      );
+    expect(match).not.toBeNull();
+    // A Windows checkout may hold the extension with CRLF line ends.
+    expect(match![1]!.replace(/\r\n/gu, "\n")).toBe(
+      renderCompactInstructions(),
+    );
   });
 });

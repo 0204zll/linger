@@ -839,6 +839,14 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   input or result ends the count. `mcp__*` calls are not counted and start the
   count over, since a UI or browser call can move something and still read the
   same; calls made by a script (`parentToolCallId`) are ignored.
+  An automatic compaction (`threshold` or `overflow`) carries no instructions
+  from Pi, so `pi-mcp.mjs` gives it the keep requirements an idle compaction
+  gets from the Agent Service (`AUTO_COMPACTION_KEEP_INSTRUCTIONS`, the same
+  text as `renderCompactInstructions()`; a node-services test holds the two
+  equal), and the summary of a long Run keeps the latest requests, Task ids,
+  produced files and the next step however the compaction started. A UI loop
+  compacted without a model request (`buildZeroLlmUiCompaction`) asks for no
+  summary and is left as it is.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
