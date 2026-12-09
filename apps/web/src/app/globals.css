@@ -2388,12 +2388,14 @@ a[href][aria-disabled="true"],
     flex: 1 1 auto;
   }
 
-  .room-message-card.has-wide-card
-    .room-message-body-line
-    > .message-row-actions {
+  .room-message-card.has-wide-card .room-message-body-line > .message-row-meta {
     top: -28px;
     right: 0;
     left: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
     margin: 0;
     transform: none;
   }
@@ -2888,13 +2890,13 @@ a[href][aria-disabled="true"],
 
 /* Shrink non-bubbled message lines (cards, standalone files) to their content
    width so side actions hug the card instead of floating at the lane edge. */
-.room-message-body-line:has(> .message-row-actions) {
+.room-message-body-line:has(> .message-row-meta) {
   width: fit-content;
   max-width: 100%;
 }
 
 .room-message-card[data-current-actor="true"]
-  .room-message-body-line:has(> .message-row-actions) {
+  .room-message-body-line:has(> .message-row-meta) {
   margin-left: auto;
 }
 
@@ -2982,24 +2984,36 @@ a[href][aria-disabled="true"],
   color: inherit;
 }
 
-/* Actions sit beside the Message, vertically centered on its bubble or card,
-   without changing its width or wrapping. */
-.room-message-body-line > .message-row-actions,
-.room-message-bubble > .message-row-actions {
+/* Actions and compact sent time sit beside the Message, vertically centered
+   within the reserved side slot without changing bubble width or wrapping. */
+.room-message-body-line > .message-row-meta,
+.room-message-bubble > .message-row-meta {
   position: absolute;
   top: 50%;
   left: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: calc(var(--message-actions-room) - 4px);
   margin: 0 0 0 4px;
-  background: var(--app-surface);
   transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .room-message-card[data-current-actor="true"]
   :is(.room-message-body-line, .room-message-bubble)
-  > .message-row-actions {
+  > .message-row-meta {
   right: 100%;
   left: auto;
+  align-items: flex-end;
   margin: 0 4px 0 0;
+}
+
+.room-message-body-line > .message-row-meta > .message-row-actions,
+.room-message-bubble > .message-row-meta > .message-row-actions {
+  background: var(--app-surface);
 }
 
 .room-conversation-time {
@@ -4610,7 +4624,7 @@ button.question-choice:focus-visible {
 .message-row-actions {
   pointer-events: none;
   border-radius: 8px;
-  padding: 2px;
+  padding: 0 2px;
   background: transparent;
   opacity: 0;
   transition: opacity var(--app-micro-duration) ease;
@@ -4647,10 +4661,36 @@ button.question-choice:focus-visible {
   color: var(--app-muted);
 }
 
+.message-row-sent-at {
+  max-width: 100%;
+  overflow: hidden;
+  padding-inline: 4px;
+  color: var(--app-muted);
+  font-size: 0.6875rem;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--app-micro-duration) ease,
+    visibility 0s linear var(--app-micro-duration);
+}
+
 .message-row:hover .message-row-actions,
 .message-row:focus-within .message-row-actions {
   pointer-events: auto;
   opacity: 1;
+}
+
+.message-row:hover .message-row-sent-at,
+.message-row:focus-within .message-row-sent-at {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
 }
 
 .room-message-author:hover {
@@ -4859,43 +4899,64 @@ button.question-choice:focus-visible {
     --message-actions-room: 0px;
   }
 
-  .room-message-bubble:has(> .message-row-actions) {
+  .room-message-bubble:has(> .message-row-meta) {
     margin-bottom: 30px;
   }
 
-  .room-message-bubble > .message-row-actions {
+  .room-message-bubble > .message-row-meta {
     top: calc(100% + 2px);
     right: auto;
     left: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
     margin: 0;
-    background: transparent;
     transform: none;
   }
 
   .room-message-card[data-current-actor="true"]
     .room-message-bubble
-    > .message-row-actions {
+    > .message-row-meta {
     right: 0;
     left: auto;
+    flex-direction: row-reverse;
+    align-items: center;
     margin: 0;
   }
 
-  .room-message-body-line:has(> .message-row-actions) {
+  .room-message-body-line:has(> .message-row-meta) {
     flex-direction: column;
     align-items: flex-start;
     width: 100%;
   }
 
   .room-message-card[data-current-actor="true"]
-    .room-message-body-line:has(> .message-row-actions) {
+    .room-message-body-line:has(> .message-row-meta) {
     align-items: flex-end;
   }
 
-  .room-message-body-line > .message-row-actions {
+  .room-message-body-line > .message-row-meta {
     position: static;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
     margin: 2px 0 0;
-    background: transparent;
     transform: none;
+  }
+
+  .room-message-card[data-current-actor="true"]
+    .room-message-body-line
+    > .message-row-meta {
+    flex-direction: row-reverse;
+    align-items: center;
+    margin: 2px 0 0;
+  }
+
+  .room-message-bubble > .message-row-meta > .message-row-actions,
+  .room-message-body-line > .message-row-meta > .message-row-actions {
+    background: transparent;
   }
 
   .room-message-bubble[data-has-reactions="true"] {
@@ -4915,8 +4976,14 @@ button.question-choice:focus-visible {
 }
 
 @media (pointer: coarse) {
-  .room-message-bubble:has(> .message-row-actions) {
+  .room-message-bubble:has(> .message-row-meta) {
     margin-bottom: 44px;
+  }
+
+  .message-row-sent-at {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .message-row-actions {
@@ -5045,6 +5112,7 @@ button.question-choice:focus-visible {
   .message-composer-box,
   .message-composer-reference[role="button"],
   .message-row-actions,
+  .message-row-sent-at,
   .room-message-card,
   .typed-card-link,
   .work-item-card {

@@ -87,6 +87,68 @@ describe("voice page reader", () => {
     expect(page).not.toContain("[2]");
   });
 
+  it("does not duplicate the hover sent timestamp or action tooltips inside the message body", () => {
+    document.body.innerHTML = `
+      <main>
+        <article data-message-author="Wang">
+          <div class="room-message-content">
+            <div class="room-message-header"><button><span>Wang</span></button></div>
+            <div class="room-message-body-line">
+              <div class="room-message-body-main">
+                <div class="room-message-bubble">
+                  <div class="message-row-body"><p>Review moved to three</p></div>
+                  <div class="message-row-meta">
+                    <div class="message-row-actions">
+                      <button type="button"><span class="message-action-tooltip">Add reaction</span></button>
+                      <button type="button"><span class="message-action-tooltip">Reply</span></button>
+                      <button type="button"><span class="message-action-tooltip">Copy</span></button>
+                    </div>
+                    <time class="message-row-sent-at" dateTime="2026-12-09T04:27:41Z" title="Dec 9, 2026, 1:27 PM">1:27 PM</time>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </main>`;
+    const page = readVoicePage();
+    expect(page).toContain("[1] Wang (1:27 PM): Review moved to three");
+    expect(page).not.toContain("Review moved to three 1:27 PM");
+    for (const tooltip of ["Add reaction", "Reply", "Copy"]) {
+      expect(page).not.toContain(tooltip);
+    }
+  });
+
+  it("does not fall back to textContent when a sibling subtree has empty innerText", () => {
+    document.body.innerHTML = `
+      <main>
+        <article data-message-author="Wang">
+          <div class="room-message-content">
+            <div class="room-message-header"><button><span>Wang</span></button></div>
+            <div class="room-message-body-line">
+              <div class="room-message-body-main">
+                <div class="room-message-bubble">
+                  <div class="message-row-body"><p>Review moved to three</p></div>
+                  <div class="hidden-controls">Hidden tooltip</div>
+                  <div class="message-row-meta">
+                    <time class="message-row-sent-at" dateTime="2026-12-09T04:27:41Z">1:27 PM</time>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </main>`;
+    const hidden = document.querySelector<HTMLElement>(".hidden-controls")!;
+    Object.defineProperty(hidden, "innerText", {
+      configurable: true,
+      value: "",
+    });
+    const page = readVoicePage();
+    expect(page).toContain("[1] Wang (1:27 PM): Review moved to three");
+    expect(page).not.toContain("Hidden tooltip");
+  });
+
   it("keeps reading shorter blocks after one that does not fit", () => {
     // The tenth long block no longer fits; a short one after it still does.
     document.body.innerHTML = `<main>${Array.from(

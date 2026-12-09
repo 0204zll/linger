@@ -3,6 +3,40 @@ import { formatLocale, type Translation } from "@/i18n/language";
 
 export const APP_LOCALE = "en-US";
 
+const DEFAULT_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  dateStyle: "medium",
+  timeStyle: "short",
+};
+const SHORT_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  timeStyle: "short",
+};
+const defaultDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+const shortTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function defaultDateTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = defaultDateTimeFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, DEFAULT_DATE_TIME_OPTIONS);
+    defaultDateTimeFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function shortTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = shortTimeFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, SHORT_TIME_OPTIONS);
+    shortTimeFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function toFormattableDate(value: Date | string | number): Date | number {
+  return typeof value === "number" || value instanceof Date
+    ? value
+    : new Date(value);
+}
+
 /**
  * Text that is translated passes the locale of the language on screen
  * (`formatLocale()` of `@/i18n/language`); everything else stays in English.
@@ -16,13 +50,20 @@ export function dateTimeFormat(
 
 export function formatDateTime(
   value: Date | string | number,
-  options: Intl.DateTimeFormatOptions = {
-    dateStyle: "medium",
-    timeStyle: "short",
-  },
-  locale?: string,
+  options?: Intl.DateTimeFormatOptions,
+  locale: string = APP_LOCALE,
 ): string {
-  return dateTimeFormat(options, locale).format(new Date(value));
+  const formatter = options
+    ? dateTimeFormat(options, locale)
+    : defaultDateTimeFormatter(locale);
+  return formatter.format(toFormattableDate(value));
+}
+
+export function formatShortTime(
+  value: Date | string | number,
+  locale: string = APP_LOCALE,
+): string {
+  return shortTimeFormatter(locale).format(toFormattableDate(value));
 }
 
 /** `YYYY-MM-DD` of the instant in the browser's time zone. Memory, Pocket Notes

@@ -34,6 +34,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 
 import { commonMessages } from "@/i18n/common.messages";
+import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
@@ -46,6 +47,7 @@ import {
   type DocumentCardMetadata,
 } from "../files/document-card-metadata";
 import { cn } from "@/lib/cn";
+import { formatDateTime, formatShortTime } from "@/lib/date-format";
 import { artifactFileTypeLabel } from "../files/artifact-file-kind";
 import { MessageFileAttachment } from "../files/message-file-attachment";
 import { MessageMailCanvas } from "./message-mail-canvas";
@@ -353,6 +355,23 @@ function ConversationMessageRow({
       onForwardMessage={onForwardMessage}
       onReply={onReply}
     />
+  );
+  const sentAtMs = message.created_at ? Date.parse(message.created_at) : NaN;
+  const sentAtLocale = formatLocale();
+  const sentAt = Number.isFinite(sentAtMs) ? (
+    <time
+      className="message-row-sent-at"
+      dateTime={message.created_at}
+      title={formatDateTime(sentAtMs, undefined, sentAtLocale)}
+    >
+      {formatShortTime(sentAtMs, sentAtLocale)}
+    </time>
+  ) : null;
+  const messageSideMeta = (
+    <div className="message-row-meta">
+      {messageActions}
+      {sentAt}
+    </div>
   );
   const presentationAttachments = Array.isArray(presentation?.attachments)
     ? presentation.attachments
@@ -753,7 +772,7 @@ function ConversationMessageRow({
                       }
                     >
                       {run.blocks.map(renderText)}
-                      {index === firstBubbleIndex ? messageActions : null}
+                      {index === firstBubbleIndex ? messageSideMeta : null}
                     </MessageBubble>
                     {first ? reactionBar : null}
                   </Fragment>
@@ -777,7 +796,7 @@ function ConversationMessageRow({
               />
             ) : null}
           </div>
-          {bubbled ? null : messageActions}
+          {bubbled ? null : messageSideMeta}
         </div>
         {onOpenThread && message.thread && message.thread.reply_count > 0 ? (
           <ThreadReplyPreview

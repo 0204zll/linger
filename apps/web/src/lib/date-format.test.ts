@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   APP_LOCALE,
   dateTimeFormat,
   dayKey,
   formatDateTime,
+  formatShortTime,
   formatUpdatedAt,
 } from "./date-format";
 
@@ -26,6 +27,39 @@ describe("date-format", () => {
   it("resolves to the app locale", () => {
     expect(APP_LOCALE).toBe("en-US");
     expect(dateTimeFormat().resolvedOptions().locale).toBe("en-US");
+  });
+
+  it("caches default date-time and short-time formatters per locale", () => {
+    const OriginalDateTimeFormat = Intl.DateTimeFormat;
+    let calls = 0;
+    const DateTimeFormatSpy = vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementation(function MockDateTimeFormat(
+        locales?: Intl.LocalesArgument,
+        options?: Intl.DateTimeFormatOptions,
+      ) {
+        calls += 1;
+        return new OriginalDateTimeFormat(locales, options);
+      });
+    try {
+      const timestampMs = Date.parse("2026-10-21T08:05:00Z");
+      const firstFull = formatDateTime(timestampMs, undefined, "en-GB");
+      const secondFull = formatDateTime(
+        timestampMs + 60_000,
+        undefined,
+        "en-GB",
+      );
+      expect(firstFull).toBeTruthy();
+      expect(secondFull).not.toBe(firstFull);
+
+      const firstShort = formatShortTime(timestampMs, "en-GB");
+      const secondShort = formatShortTime(timestampMs + 60_000, "en-GB");
+      expect(firstShort).toBeTruthy();
+      expect(secondShort).not.toBe(firstShort);
+      expect(calls).toBe(2);
+    } finally {
+      DateTimeFormatSpy.mockRestore();
+    }
   });
 
   it("says when something changed: relative within a week, then a date", () => {

@@ -90,6 +90,23 @@ export function voicePageState(): VoicePageState {
   };
 }
 
+function textExcluding(node: Node, selector: string): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+  if (!(node instanceof Element)) return "";
+  if (node.matches(selector)) return "";
+  if (!node.querySelector(selector)) {
+    return node instanceof HTMLElement
+      ? (node.innerText ?? node.textContent ?? "")
+      : (node.textContent ?? "");
+  }
+  let out = "";
+  for (const child of node.childNodes) {
+    const part = textExcluding(child, selector);
+    if (part) out += out ? ` ${part}` : part;
+  }
+  return out;
+}
+
 /** A block's words; a message says who wrote it and when. */
 function blockText(element: HTMLElement) {
   if (!element.matches(messageRow))
@@ -101,7 +118,9 @@ function blockText(element: HTMLElement) {
       element.querySelector(".room-message-header")?.textContent ??
       "",
   );
-  const whole = clean(element.innerText || element.textContent || "");
+  const whole = clean(
+    textExcluding(element, ".message-row-meta, .message-row-sent-at"),
+  );
   const body = (
     whole.startsWith(header) ? whole.slice(header.length) : whole
   ).trim();

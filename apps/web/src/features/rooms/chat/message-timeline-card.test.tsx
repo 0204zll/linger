@@ -137,7 +137,12 @@ describe("Room Message timeline cards", () => {
       }),
     ).toBeVisible();
     expect(ownRow.querySelector(".room-message-author")).toBeNull();
-    expect(container.querySelectorAll("article time")).toHaveLength(0);
+    expect(
+      container.querySelectorAll("article .room-message-header time"),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll("article time.message-row-sent-at"),
+    ).toHaveLength(4);
     expect(screen.getAllByRole("button", { name: "Codex" })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Helpful" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Not helpful" })).toBeNull();
