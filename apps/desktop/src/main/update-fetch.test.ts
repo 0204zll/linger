@@ -170,28 +170,40 @@ describe("updateFetch", () => {
     ).rejects.toThrow();
 
     let headerRequestClosed = false;
+    let markRequestReceived!: () => void;
+    const requestReceived = new Promise<void>((resolve) => {
+      markRequestReceived = resolve;
+    });
     const headerUrl = await serve((request) => {
       request.once("close", () => {
         headerRequestClosed = true;
       });
+      markRequestReceived();
     });
     const headerAbort = new AbortController();
     const pendingHeaders = updateFetch(new URL(`${headerUrl}/hang`), {
       signal: headerAbort.signal,
     });
-    setTimeout(() => headerAbort.abort(), 15);
+    await requestReceived;
+    headerAbort.abort();
     await expect(pendingHeaders).rejects.toThrow();
     await vi.waitFor(() => expect(headerRequestClosed).toBe(true));
 
+    let markBodyStarted!: () => void;
+    const bodyStarted = new Promise<void>((resolve) => {
+      markBodyStarted = resolve;
+    });
     const bodyUrl = await serve((_request, response) => {
       response.writeHead(200, { "content-length": 1_000_000 });
-      response.write(Buffer.alloc(1024, 1));
+      response.write(Buffer.alloc(1024, 1), () => markBodyStarted());
     });
     const bodyAbort = new AbortController();
     const response = await updateFetch(new URL(`${bodyUrl}/stream`), {
       signal: bodyAbort.signal,
     });
-    setTimeout(() => bodyAbort.abort(), 15);
-    await expect(slowRead(response)).rejects.toThrow();
+    await bodyStarted;
+    const reading = slowRead(response);
+    bodyAbort.abort();
+    await expect(reading).rejects.toThrow();
   });
 });

@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 
 import { renameRetrying } from "@linger/local-installation/fs-retry";
 
-import { updateFetch } from "./update-fetch.js";
+import { abortReason, updateFetch } from "./update-fetch.js";
 import type { UpdatePackage } from "./update-manifest.js";
 
 export class UpdateError extends Error {}
@@ -60,29 +60,17 @@ export function partFilePath(file: string, pkg: UpdatePackage): string {
   return `${file}.${pkg.sha256.slice(0, 16)}.part`;
 }
 
-function abortError(signal: AbortSignal): Error {
-  const reason: unknown = signal.reason;
-  if (reason instanceof Error) return reason;
-  const error = new Error(
-    typeof reason === "string" && reason
-      ? reason
-      : "The operation was aborted.",
-  );
-  error.name = "AbortError";
-  return error;
-}
-
 async function hashPrefix(
   filePath: string,
   expectedLength: number,
   signal: AbortSignal,
 ): Promise<Hash | undefined> {
-  if (signal.aborted) throw abortError(signal);
+  if (signal.aborted) throw abortReason(signal);
   const hash = createHash("sha256");
   let read = 0;
   try {
     for await (const chunk of createReadStream(filePath, { signal })) {
-      if (signal.aborted) throw abortError(signal);
+      if (signal.aborted) throw abortReason(signal);
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       read += buf.length;
       if (read > expectedLength) return undefined;
@@ -90,7 +78,7 @@ async function hashPrefix(
     }
   } catch (error) {
     if (signal.aborted)
-      throw error instanceof Error ? error : abortError(signal);
+      throw error instanceof Error ? error : abortReason(signal);
     return undefined;
   }
   return read === expectedLength ? hash : undefined;
@@ -152,6 +140,7 @@ export async function downloadUpdatePackage(
     if (signal.aborted) return;
 
     let handle: FileHandle | undefined;
+    let activeBody: ReadableStream<Uint8Array> | null = null;
     try {
       let offset = 0;
       const partStat = await stat(partFile).catch(() => undefined);
@@ -217,6 +206,7 @@ export async function downloadUpdatePackage(
         await response.body?.cancel().catch(() => undefined);
         throw new HttpDownloadError(url.pathname, response.status);
       }
+      activeBody = response.body;
 
       const rawEtag = response.headers.get("etag")?.trim();
       const strongEtag =
@@ -246,6 +236,7 @@ export async function downloadUpdatePackage(
           : undefined;
         cachedHash = undefined;
         if (!prefixHash) {
+          activeBody = null;
           await response.body.cancel().catch(() => undefined);
           await rm(partFile, rmOptions).catch(() => undefined);
           etag = undefined;
@@ -266,12 +257,14 @@ export async function downloadUpdatePackage(
         declaredLength =
           rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : undefined;
         if (declaredLength !== undefined && declaredLength > pkg.size) {
+          activeBody = null;
           await response.body.cancel().catch(() => undefined);
           throw new FatalDownloadError(
             "Update package is larger than announced",
           );
         }
         if (declaredLength !== undefined && declaredLength !== pkg.size) {
+          activeBody = null;
           await response.body.cancel().catch(() => undefined);
           throw new FatalDownloadError(
             "Update package does not match its checksum",
@@ -285,8 +278,10 @@ export async function downloadUpdatePackage(
       }
 
       handle = await open(partFile, append ? "a" : "w", 0o600);
+      const bodyStream = Readable.fromWeb(response.body as never);
+      activeBody = null;
       let received = offset;
-      for await (const rawChunk of Readable.fromWeb(response.body as never)) {
+      for await (const rawChunk of bodyStream) {
         if (signal.aborted) {
           await handle.close().catch(() => undefined);
           handle = undefined;
@@ -364,6 +359,9 @@ export async function downloadUpdatePackage(
       });
       return;
     } catch (error) {
+      if (activeBody) {
+        await activeBody.cancel().catch(() => undefined);
+      }
       if (handle) {
         await handle.close().catch(() => undefined);
         handle = undefined;
