@@ -695,6 +695,30 @@ describe("BYOK daemon model-source integration", () => {
     });
   });
 
+  it("readByokEnvironment accepts antigravity subscription model-source state", async () => {
+    const home = await makeHome();
+    const state = path.join(home, "runtime", "localmodels", "state");
+    await privateDirectory(state);
+    await atomicPrivate(
+      path.join(state, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "subscription",
+        runtime: "antigravity",
+        runtime_model: "",
+        gateway_url: null,
+        environment: {},
+      }),
+    );
+    expect(await readByokEnvironment(home)).toEqual({
+      mode: "subscription",
+      runtime: "antigravity",
+      runtimeModel: "",
+      environment: {},
+      gatewayUrl: undefined,
+    });
+  });
+
   async function mountWithHeartbeat(settle: "resolve" | "reject") {
     const home = await makeHome();
     const events: { kind: string; stage?: string; message: string }[] = [];

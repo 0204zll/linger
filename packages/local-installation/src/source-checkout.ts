@@ -50,7 +50,7 @@ export interface BackgroundVoiceToolsLaunchOptions {
 export interface SourceInstallOptions {
   setupChoice?: SetupChoice;
   // Subscription runtimes signed in at setup, configured beside setupChoice.
-  linkedRuntimes?: ("codex" | "claude")[];
+  linkedRuntimes?: ("codex" | "claude" | "antigravity")[];
   byok?: ByokConfiguration;
   shareGpu?: boolean;
   // The local model picked in setup (`<catalog id>:<quant>`), for local-models.

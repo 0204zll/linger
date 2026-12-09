@@ -1,33 +1,50 @@
+import { spawn } from "node:child_process";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import {
+  DAEMON_RUNTIME_SETUP_SCHEMA,
+  type DaemonRuntimeLoginSpawnOptions,
+} from "@linger/local-installation/daemon-runtime-setup";
 import { RuntimeLoginManager } from "./runtime-login.js";
+
 vi.mock("@linger/local-installation/managed-codex", () => ({
   managedRuntimeEnvironment: async () => ({}),
 }));
-// Fixture logins run their script through Node: Windows cannot execute a
-// shebang script.
+
 const clean: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const fn of clean.splice(0).reverse()) await fn();
 });
+
 const oauthUrl =
   "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture";
+const defaultEnv = async () => ({});
 
-// A fake Codex: `login` prints the browser link (and records whether it was
-// told not to open a browser), `login --device-auth` the device page and code.
 async function codex(script = "") {
   const home = await mkdtemp(path.join(tmpdir(), "runtime-method-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
   const exe = path.join(home, "codex");
+  const daemonScript = path.join(home, "daemon.cjs");
   await writeFile(
-    exe,
-    `const args = process.argv.slice(2).join(' ');
+    daemonScript,
+    `const method = process.argv[2];
 ${script}
-if (args === 'login') console.log(${JSON.stringify(oauthUrl)} + (process.env.BROWSER === 'true' ? '&quiet=1' : ''));
-else if (args === 'login --device-auth') { console.log('https://auth.openai.com/codex/device'); console.log('ABCD-EFGH'); }
-else process.exit(2);
+if (method === 'browser') {
+  console.log(JSON.stringify({
+    schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+    event: 'status',
+    status: { runtime: 'codex', phase: 'awaiting_oauth', auth_url: ${JSON.stringify(oauthUrl)}, accepts_code: false },
+  }));
+} else if (method === 'device') {
+  console.log(JSON.stringify({
+    schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+    event: 'status',
+    status: { runtime: 'codex', phase: 'awaiting_oauth', auth_url: 'https://auth.openai.com/codex/device', user_code: 'ABCD-EFGH', accepts_code: false },
+  }));
+} else process.exit(2);
+process.stdin.on('data', (c) => { if (String(c).includes('"cancel"')) process.exit(0); });
 setTimeout(() => {}, 5000);`,
   );
   const inspect = async () => ({
@@ -43,41 +60,52 @@ setTimeout(() => {}, 5000);`,
       installed: true,
       authenticated: false,
       authMode: null,
-      loginCommand: {
-        executable: process.execPath,
-        args: [exe, "login"],
-        env: {},
-      },
-      deviceLoginCommand: {
-        executable: process.execPath,
-        args: [exe, "login", "--device-auth"],
-        env: {},
-      },
+      loginCommand: null,
     },
   });
+  const spawnDaemon = (options: DaemonRuntimeLoginSpawnOptions) =>
+    spawn(process.execPath, [daemonScript, options.method ?? ""], {
+      env: options.env,
+      shell: false,
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
   const input = {
     instance: "default",
     home,
     root: home,
     runtime: "codex" as const,
   };
-  return { inspect, input };
+  return { inspect, spawnDaemon, input };
 }
 
-it("runs the browser login on Linux when asked and tells Codex not to open a browser", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(inspect, "linux");
+it("runs browser login on Linux when explicitly asked", async () => {
+  const { inspect, spawnDaemon, input } = await codex();
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "linux",
+    15 * 60_000,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   await manager.start(input, undefined, "browser");
   await expect
     .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
-    .toBe(oauthUrl + "&quiet=1");
+    .toBe(oauthUrl);
   expect((await manager.status(input)).deviceCode).toBeUndefined();
 }, 10000);
 
-it("keeps Codex opening its own page when no method is asked for", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(inspect, "darwin");
+it("defaults to browser login on macOS when no method is specified", async () => {
+  const { inspect, spawnDaemon, input } = await codex();
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "darwin",
+    15 * 60_000,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   await manager.start(input);
   await expect
@@ -85,19 +113,15 @@ it("keeps Codex opening its own page when no method is asked for", async () => {
     .toBe(oauthUrl);
 }, 10000);
 
-it("leaves BROWSER alone for a browser login off Linux, where Codex ignores it", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(inspect, "darwin");
-  clean.push(async () => manager.close());
-  await manager.start(input, undefined, "browser");
-  await expect
-    .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
-    .toBe(oauthUrl);
-}, 10000);
-
 it("switches a running browser login to a device code", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(inspect, "darwin");
+  const { inspect, spawnDaemon, input } = await codex();
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "darwin",
+    15 * 60_000,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   await manager.start(input, undefined, "browser");
   await expect
@@ -115,15 +139,20 @@ it("switches a running browser login to a device code", async () => {
 }, 10000);
 
 it("says a login timed out after its process is stopped", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(inspect, "linux", 300);
+  const { inspect, spawnDaemon, input } = await codex();
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "linux",
+    300,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   await manager.start(input, undefined, "browser");
   await expect
     .poll(async () => (await manager.status(input)).reason, { timeout: 5000 })
     .toBe("timed_out");
-  // The stopped process closes after the timeout; that keeps the reason.
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   expect(await manager.status(input)).toEqual({
     state: "failed",
     reason: "timed_out",
@@ -132,8 +161,14 @@ it("says a login timed out after its process is stopped", async () => {
 }, 10000);
 
 it("says a login ended when its process exits without a sign-in", async () => {
-  const { inspect, input } = await codex("process.exit(1);");
-  const manager = new RuntimeLoginManager(inspect, "linux");
+  const { inspect, spawnDaemon, input } = await codex("process.exit(1);");
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "linux",
+    15 * 60_000,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   await manager.start(input, undefined, "browser");
   await expect
@@ -143,11 +178,17 @@ it("says a login ended when its process exits without a sign-in", async () => {
 }, 10000);
 
 it("says Pi has no native sign-in", async () => {
-  const { inspect, input } = await codex();
-  const manager = new RuntimeLoginManager(async () => ({
-    ...(await inspect()),
-    runtime: "pi" as const,
-  }));
+  const { inspect, spawnDaemon, input } = await codex();
+  const manager = new RuntimeLoginManager(
+    async () => ({
+      ...(await inspect()),
+      runtime: "pi" as const,
+    }),
+    "darwin",
+    15 * 60_000,
+    defaultEnv,
+    spawnDaemon,
+  );
   clean.push(async () => manager.close());
   expect(await manager.start({ ...input, runtime: "pi" })).toMatchObject({
     state: "failed",

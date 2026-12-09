@@ -283,7 +283,8 @@ async function bindManagedRuntime(
     managed.CODEX_HOME ||
     managed.LINGER_CODEX_PATH ||
     managed.LINGER_CLAUDE_PATH ||
-    managed.LINGER_PI_PATH,
+    managed.LINGER_PI_PATH ||
+    managed.LINGER_ANTIGRAVITY_PATH,
   );
   if (!runtime && !localModels) return;
   const contents = await readPrivate(instance.computerConfig);
@@ -307,7 +308,7 @@ async function bindManagedRuntime(
       config.codex = { ...record(config.codex), auth_file: authFile };
     }
     config.runtime_paths = Object.fromEntries(
-      (["codex", "claude", "pi"] as const).flatMap((name) => {
+      (["codex", "claude", "pi", "antigravity"] as const).flatMap((name) => {
         const executable = managed[`LINGER_${name.toUpperCase()}_PATH`];
         return executable ? [[name, executable]] : [];
       }),
@@ -347,11 +348,13 @@ async function connectInstanceComputer(
         instance.origin,
         ...(tokenFile ? ["--token-file", tokenFile] : []),
         ...(desired.authFile ? ["--codex-auth", desired.authFile] : []),
-        ...(["codex", "claude", "pi"] as const).flatMap((runtime) => {
-          const executable =
-            desired.managed[`LINGER_${runtime.toUpperCase()}_PATH`];
-          return executable ? [`--${runtime}-path`, executable] : [];
-        }),
+        ...(["codex", "claude", "pi", "antigravity"] as const).flatMap(
+          (runtime) => {
+            const executable =
+              desired.managed[`LINGER_${runtime.toUpperCase()}_PATH`];
+            return executable ? [`--${runtime}-path`, executable] : [];
+          },
+        ),
         ...localModelsLoginArguments(desired.localModels),
       ],
       options.signal,

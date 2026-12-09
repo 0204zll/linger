@@ -1362,8 +1362,14 @@ it("keeps bundled Pi excluded from both localmodels and daemon setup inspection"
   expect(probeRuntimes.mock.calls[0]?.[0]?.runtimes).toEqual([
     "codex",
     "claude",
+    "antigravity",
   ]);
-  expect(daemonBacked.choices).toEqual(["local-models", "codex", "claude"]);
+  expect(daemonBacked.choices).toEqual([
+    "local-models",
+    "codex",
+    "claude",
+    "antigravity",
+  ]);
   expect(daemonBacked.recommendation).not.toBe("pi");
   expect(daemonBacked.recommendation).toBe("claude");
 });

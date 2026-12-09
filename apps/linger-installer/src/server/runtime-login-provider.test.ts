@@ -1,7 +1,12 @@
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import {
+  DAEMON_RUNTIME_SETUP_SCHEMA,
+  type DaemonRuntimeLoginSpawnOptions,
+} from "@linger/local-installation/daemon-runtime-setup";
 import { RuntimeLoginManager } from "./runtime-login.js";
 
 vi.mock("@linger/local-installation/managed-codex", () => ({
@@ -26,18 +31,30 @@ import fs from 'node:fs';
 const runtime = process.argv[2];
 fs.appendFileSync(${JSON.stringify(starts)}, runtime + '\\n');
 fs.writeFileSync(${JSON.stringify(home)} + '/' + runtime + '.pid', String(process.pid));
-console.log(${JSON.stringify(urls)}[runtime]);
-process.stdin.on('data', (chunk) => fs.appendFileSync(${JSON.stringify(codes)}, chunk));
+console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime,
+    phase: 'awaiting_oauth',
+    auth_url: ${JSON.stringify(urls)}[runtime],
+    accepts_code: runtime === 'claude',
+  },
+}));
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  for (const line of chunk.split('\\n')) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if (msg.action === 'cancel') process.exit(0);
+    if (msg.action === 'submit_code') fs.appendFileSync(${JSON.stringify(codes)}, msg.code + '\\n');
+  }
+});
 setTimeout(() => process.exit(0), 30000);
 `,
   );
-  const manager = new RuntimeLoginManager(async (runtime) => {
-    const command = {
-      executable: process.execPath,
-      args: [program, runtime],
-      env: {},
-    };
-    return {
+  const manager = new RuntimeLoginManager(
+    async (runtime) => ({
       runtime,
       executable: process.execPath,
       installed: true,
@@ -50,11 +67,21 @@ setTimeout(() => process.exit(0), 30000);
         installed: true,
         authenticated: ready.has(runtime),
         authMode: null,
-        loginCommand: command,
-        deviceLoginCommand: command,
+        loginCommand: null,
       },
-    };
-  }, "linux");
+    }),
+    "linux",
+    15 * 60_000,
+    async () => ({}),
+    (options: DaemonRuntimeLoginSpawnOptions) =>
+      spawn(process.execPath, [program, options.runtime], {
+        env: options.env,
+        shell: false,
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
+  );
   const input = (runtime: "codex" | "claude") => ({
     instance: "default",
     home,

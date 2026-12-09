@@ -97,7 +97,7 @@ export function validateInput(value: unknown): Input {
     throw new Error("Invalid GPU sharing consent");
   if (
     input.setupChoice !== undefined &&
-    !["local-models", "codex", "claude", "pi"].includes(
+    !["local-models", "codex", "claude", "pi", "antigravity"].includes(
       String(input.setupChoice),
     )
   )
@@ -106,13 +106,22 @@ export function validateInput(value: unknown): Input {
     const linked = input.linkedRuntimes;
     if (
       !Array.isArray(linked) ||
-      linked.length > 2 ||
+      linked.length > 3 ||
       new Set(linked).size !== linked.length ||
-      linked.some((entry) => entry !== "codex" && entry !== "claude")
+      linked.some(
+        (entry) =>
+          entry !== "codex" && entry !== "claude" && entry !== "antigravity",
+      )
     )
       throw new Error("Invalid linked runtimes");
-    if (input.setupChoice !== "codex" && input.setupChoice !== "claude")
-      throw new Error("Linked runtimes need a codex or claude setup choice");
+    if (
+      input.setupChoice !== "codex" &&
+      input.setupChoice !== "claude" &&
+      input.setupChoice !== "antigravity"
+    )
+      throw new Error(
+        "Linked runtimes need a codex, claude, or antigravity setup choice",
+      );
   }
   if (input.localModel !== undefined) {
     if (!isLibraryModel(input.localModel))
@@ -141,7 +150,9 @@ export function validateInput(value: unknown): Input {
     throw new Error("Review and approval require separate requests");
   if (
     input.preparation !== undefined &&
-    !["codex", "claude", "pi"].includes(String(input.preparation))
+    !["codex", "claude", "pi", "antigravity"].includes(
+      String(input.preparation),
+    )
   )
     throw new Error("Invalid dependency");
   if (

@@ -1,56 +1,91 @@
+import { spawn } from "node:child_process";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, writeFile, rm, readFile, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DAEMON_RUNTIME_SETUP_SCHEMA } from "@linger/local-installation/daemon-runtime-setup";
+import type { DaemonRuntimeLoginSpawnOptions } from "@linger/local-installation/daemon-runtime-setup";
+import type { NativeRuntime } from "@linger/local-installation/managed-runtimes";
 import { RuntimeLoginManager } from "./runtime-login.js";
+
 vi.mock("@linger/local-installation/managed-codex", () => ({
   managedRuntimeEnvironment: async () => ({}),
 }));
-// Fixture logins run their script through Node: Windows cannot execute a
-// shebang script.
+
 const clean: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const fn of clean.splice(0).reverse()) await fn();
 });
+
+const defaultEnv = async () => ({});
+
+function fakeInspection(runtime: NativeRuntime, exe: string, ready: boolean) {
+  return {
+    runtime,
+    executable: exe,
+    installed: true,
+    ready,
+    loginCommand: "unused",
+    descriptor: {
+      runtime,
+      executable: exe,
+      argvPrefix: [],
+      installed: true,
+      authenticated: ready,
+      authMode: ready ? "authenticated" : null,
+      status: ready ? ("ready" as const) : ("authentication_required" as const),
+      loginCommand: null,
+    },
+  };
+}
+
+function spawnFixtureDaemon(scriptPath: string) {
+  return (options: DaemonRuntimeLoginSpawnOptions) =>
+    spawn(
+      process.execPath,
+      [scriptPath, options.runtime, options.method ?? ""],
+      {
+        env: options.env,
+        shell: false,
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+}
+
 it(
-  "starts the native login once, exposes only official authentication hints and checks completion",
+  "delegates login to daemon JSONL events, ignores stderr/non-JSON noise, and checks completion",
   { timeout: 15000 },
   async () => {
     const home = await mkdtemp(path.join(tmpdir(), "runtime-signin-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
     const exe = path.join(home, "codex");
+    const daemonScript = path.join(home, "daemon.cjs");
     await writeFile(
-      exe,
-      `if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(['login','--device-auth']))process.exit(2);console.log('https://auth.openai.com/codex/device');console.log('ABCD-EFGHI');console.log('SECRET-NEVER-RETURN');setTimeout(()=>process.exit(0),5000);`,
+      daemonScript,
+      `if (process.argv[2] !== 'codex' || process.argv[3] !== 'device') process.exit(2);
+console.error('SECRET-NEVER-RETURN');
+console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'codex',
+    phase: 'awaiting_oauth',
+    auth_url: 'https://auth.openai.com/codex/device',
+    user_code: 'ABCD-EFGHI',
+    accepts_code: false,
+  },
+}));
+setTimeout(() => process.exit(0), 5000);`,
     );
     let ready = false;
     const manager = new RuntimeLoginManager(
-      async () => ({
-        runtime: "codex",
-        executable: exe,
-        installed: true,
-        ready,
-        loginCommand: "unused",
-        descriptor: {
-          runtime: "codex",
-          executable: exe,
-          argvPrefix: [],
-          installed: true,
-          authenticated: false,
-          authMode: null,
-          loginCommand: {
-            executable: process.execPath,
-            args: [exe, "login"],
-            env: {},
-          },
-          deviceLoginCommand: {
-            executable: process.execPath,
-            args: [exe, "login", "--device-auth"],
-            env: {},
-          },
-        },
-      }),
+      async () => fakeInspection("codex", exe, ready),
       "linux",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
     );
     clean.push(async () => manager.close());
     const input = {
@@ -75,42 +110,35 @@ it(
     expect((await manager.start(input)).state).toBe("ready");
   },
 );
+
 it(
-  "does not trust arbitrary URLs in native output",
+  "rejects non-https auth_url from daemon output and surfaces failure when daemon exits",
   { timeout: 15000 },
   async () => {
     const home = await mkdtemp(path.join(tmpdir(), "runtime-untrusted-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
     const exe = path.join(home, "claude");
+    const daemonScript = path.join(home, "daemon.cjs");
     await writeFile(
-      exe,
-      `console.log('https://attacker.invalid/auth?token=secret');process.exit(1)`,
+      daemonScript,
+      `console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'claude',
+    phase: 'awaiting_oauth',
+    auth_url: 'javascript:alert(1)',
+  },
+}));
+process.exit(1);`,
     );
-    const manager = new RuntimeLoginManager(async () => ({
-      runtime: "claude",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "claude",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "auth", "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }));
+    const manager = new RuntimeLoginManager(
+      async () => fakeInspection("claude", exe, false),
+      "darwin",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
+    );
     clean.push(async () => manager.close());
     const input = {
       instance: "default",
@@ -127,43 +155,37 @@ it(
 );
 
 it(
-  "accepts the authorization route emitted by pinned Claude 2.1.310",
+  "propagates browserCaptured and acceptsCode from daemon events",
   { timeout: 15000 },
   async () => {
     const home = await mkdtemp(path.join(tmpdir(), "runtime-claude-current-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
     const exe = path.join(home, "claude");
+    const daemonScript = path.join(home, "daemon.cjs");
     const url =
       "https://claude.com/cai/oauth/authorize?code=true&state=fixture";
     await writeFile(
-      exe,
-      `console.log(${JSON.stringify(url)});setTimeout(()=>{},5000);`,
+      daemonScript,
+      `console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  browser_captured: true,
+  status: {
+    runtime: 'claude',
+    phase: 'awaiting_oauth',
+    auth_url: ${JSON.stringify(url)},
+    accepts_code: true,
+  },
+}));
+setTimeout(() => {}, 5000);`,
     );
-    const manager = new RuntimeLoginManager(async () => ({
-      runtime: "claude",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "claude",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "auth", "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }));
+    const manager = new RuntimeLoginManager(
+      async () => fakeInspection("claude", exe, false),
+      "darwin",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
+    );
     clean.push(async () => manager.close());
     const input = {
       instance: "default",
@@ -175,205 +197,97 @@ it(
     await expect
       .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
       .toBe(url);
-    expect((await manager.status(input)).acceptsCode).toBe(true);
+    expect(await manager.status(input)).toMatchObject({
+      state: "waiting_user",
+      url,
+      acceptsCode: true,
+      browserCaptured: true,
+    });
   },
 );
 
-it("uses native browser OAuth on Mac instead of requiring device-code settings", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "runtime-mac-oauth-"));
-  clean.push(() => rm(home, { recursive: true, force: true }));
-  const exe = path.join(home, "codex");
-  const url =
-    "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture";
-  await writeFile(
-    exe,
-    `if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(['login']))process.exit(2);console.log(${JSON.stringify(url)});setTimeout(()=>{},5000);`,
-  );
-  const manager = new RuntimeLoginManager(
-    async () => ({
-      runtime: "codex",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "codex",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }),
-    "darwin",
-  );
-  clean.push(async () => manager.close());
-  const input = {
-    instance: "default",
-    home,
-    root: home,
-    runtime: "codex" as const,
-  };
-  await manager.start(input);
-  await expect
-    .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
-    .toBe(url);
-  expect((await manager.status(input)).deviceCode).toBeUndefined();
-}, 10000);
-
-it("uses browser OAuth on native Windows", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "runtime-windows-oauth-"));
-  clean.push(() => rm(home, { recursive: true, force: true }));
-  const exe = path.join(home, "codex");
-  const url =
-    "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture";
-  await writeFile(
-    exe,
-    `if(JSON.stringify(process.argv.slice(2))!==JSON.stringify(['login']))process.exit(2);console.log(${JSON.stringify(url)});setTimeout(()=>{},5000);`,
-  );
-  const manager = new RuntimeLoginManager(
-    async () => ({
-      runtime: "codex",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "codex",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }),
-    "win32",
-  );
-  clean.push(async () => manager.close());
-  const input = {
-    instance: "default",
-    home,
-    root: home,
-    runtime: "codex" as const,
-  };
-  await manager.start(input);
-  await expect
-    .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
-    .toBe(url);
-  expect((await manager.status(input)).deviceCode).toBeUndefined();
-}, 10000);
-
-it("does not expose a browser OAuth URL with a non-local callback", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "runtime-unsafe-callback-"));
-  clean.push(() => rm(home, { recursive: true, force: true }));
-  const exe = path.join(home, "codex");
-  await writeFile(
-    exe,
-    `console.log('https://auth.openai.com/oauth/authorize?redirect_uri=https%3A%2F%2Fattacker.invalid%2Fauth%2Fcallback');setTimeout(()=>process.exit(1),100);`,
-  );
-  const manager = new RuntimeLoginManager(
-    async () => ({
-      runtime: "codex",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "codex",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }),
-    "darwin",
-  );
-  clean.push(async () => manager.close());
-  const input = {
-    instance: "default",
-    home,
-    root: home,
-    runtime: "codex" as const,
-  };
-  await manager.start(input);
-  await expect
-    .poll(async () => (await manager.status(input)).state, { timeout: 5000 })
-    .toBe("failed");
-  expect((await manager.status(input)).url).toBeUndefined();
-});
+it("uses browser OAuth on Mac and native Windows", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const home = await mkdtemp(path.join(tmpdir(), `runtime-${platform}-`));
+    clean.push(() => rm(home, { recursive: true, force: true }));
+    const exe = path.join(home, "codex");
+    const daemonScript = path.join(home, "daemon.cjs");
+    const url =
+      "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture";
+    await writeFile(
+      daemonScript,
+      `if (process.argv[3] !== 'browser') process.exit(2);
+console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'codex',
+    phase: 'awaiting_oauth',
+    auth_url: ${JSON.stringify(url)},
+    accepts_code: false,
+  },
+}));
+setTimeout(() => {}, 5000);`,
+    );
+    const manager = new RuntimeLoginManager(
+      async () => fakeInspection("codex", exe, false),
+      platform,
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
+    );
+    clean.push(async () => manager.close());
+    const input = {
+      instance: "default",
+      home,
+      root: home,
+      runtime: "codex" as const,
+    };
+    await manager.start(input);
+    await expect
+      .poll(async () => (await manager.status(input)).url, { timeout: 5000 })
+      .toBe(url);
+    expect((await manager.status(input)).deviceCode).toBeUndefined();
+  }
+}, 15000);
 
 it("lets native OAuth finish the browser callback after credentials become ready", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "runtime-callback-drain-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
-  const exe = path.join(home, "codex"),
-    marker = path.join(home, "ready"),
-    portFile = path.join(home, "port"),
-    release = path.join(home, "release");
+  const exe = path.join(home, "codex");
+  const daemonScript = path.join(home, "daemon.cjs");
+  const marker = path.join(home, "ready");
+  const portFile = path.join(home, "port");
+  const release = path.join(home, "release");
   await writeFile(
-    exe,
-    `const http=require('node:http'),fs=require('node:fs');const s=http.createServer((req,res)=>{fs.writeFileSync(${JSON.stringify(marker)},'ready');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);res.end('Signed in to Codex');s.close(()=>process.exit(0));}},10);});s.listen(0,'127.0.0.1',()=>fs.writeFileSync(${JSON.stringify(portFile)},String(s.address().port)));`,
+    daemonScript,
+    `const http=require('node:http'),fs=require('node:fs');
+const s=http.createServer((req,res)=>{
+  fs.writeFileSync(${JSON.stringify(marker)},'ready');
+  const timer=setInterval(()=>{
+    if(fs.existsSync(${JSON.stringify(release)})){
+      clearInterval(timer);
+      res.end('Signed in to Codex');
+      s.close(()=>process.exit(0));
+    }
+  },10);
+});
+s.listen(0,'127.0.0.1',()=>fs.writeFileSync(${JSON.stringify(portFile)},String(s.address().port)));`,
   );
   const manager = new RuntimeLoginManager(
-    async () => ({
-      runtime: "codex",
-      executable: exe,
-      installed: true,
-      ready: await access(marker).then(
-        () => true,
-        () => false,
+    async () =>
+      fakeInspection(
+        "codex",
+        exe,
+        await access(marker).then(
+          () => true,
+          () => false,
+        ),
       ),
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "codex",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "login"],
-          env: {},
-        },
-        deviceLoginCommand: {
-          executable: process.execPath,
-          args: [exe, "login", "--device-auth"],
-          env: {},
-        },
-      },
-    }),
     "darwin",
+    15 * 60_000,
+    defaultEnv,
+    spawnFixtureDaemon(daemonScript),
   );
   clean.push(async () => manager.close());
   const input = {
@@ -383,14 +297,12 @@ it("lets native OAuth finish the browser callback after credentials become ready
     runtime: "codex" as const,
   };
   await manager.start(input);
-  // The native child may start while both app gates and a source Docker build contend for CPU.
   await expect
     .poll(() => readFile(portFile, "utf8"), { timeout: 5000 })
     .toMatch(/^\d+$/);
   const response = fetch(
     `http://127.0.0.1:${await readFile(portFile, "utf8")}/callback`,
   ).then((r) => r.text());
-  // Observe the readiness write while the browser response is still in flight.
   await expect
     .poll(async () => (await manager.status(input)).state, {
       interval: 20,
@@ -400,38 +312,47 @@ it("lets native OAuth finish the browser callback after credentials become ready
   await writeFile(release, "finish browser response");
   expect(await response).toBe("Signed in to Codex");
 }, 10000);
+
 it(
-  "cancel stops the native login and forgets it",
+  "cancel sends graceful stdin cancel JSON to daemon before killing and forgets the session",
   { timeout: 15000 },
   async () => {
     const home = await mkdtemp(path.join(tmpdir(), "runtime-cancel-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
     const exe = path.join(home, "claude");
+    const daemonScript = path.join(home, "daemon.cjs");
     const pidFile = path.join(home, "pid");
+    const cancelFile = path.join(home, "canceled.txt");
     await writeFile(
-      exe,
-      `require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));console.log('https://claude.com/cai/oauth/authorize?state=x');setInterval(()=>{},1000);`,
+      daemonScript,
+      `const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'claude',
+    phase: 'awaiting_oauth',
+    auth_url: 'https://claude.com/cai/oauth/authorize?state=x',
+    accepts_code: true,
+  },
+}));
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  if (chunk.includes('"action":"cancel"')) {
+    fs.writeFileSync(${JSON.stringify(cancelFile)}, chunk.trim());
+    process.exit(0);
+  }
+});
+setInterval(() => {}, 1000);`,
     );
-    const manager = new RuntimeLoginManager(async () => ({
-      runtime: "claude",
-      executable: exe,
-      installed: true,
-      ready: false,
-      loginCommand: "unused",
-      descriptor: {
-        runtime: "claude",
-        executable: exe,
-        argvPrefix: [],
-        installed: true,
-        authenticated: false,
-        authMode: null,
-        loginCommand: {
-          executable: process.execPath,
-          args: [exe, "auth", "login"],
-          env: {},
-        },
-      },
-    }));
+    const manager = new RuntimeLoginManager(
+      async () => fakeInspection("claude", exe, false),
+      "darwin",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
+    );
     clean.push(async () => manager.close());
     const input = {
       instance: "default",
@@ -446,6 +367,11 @@ it(
     const pid = Number(await readFile(pidFile, "utf8"));
     expect(manager.cancel("default")).toEqual({ state: "idle" });
     expect(await manager.status(input)).toEqual({ state: "idle" });
+    await expect
+      .poll(() => readFile(cancelFile, "utf8").catch(() => ""), {
+        timeout: 5000,
+      })
+      .toBe('{"action":"cancel"}');
     await expect
       .poll(
         () => {
@@ -462,34 +388,19 @@ it(
   },
 );
 
-it("returns ready immediately when daemon reports CC Switch Codex ready without spawning codex login", async () => {
+it("returns ready immediately when daemon reports Codex ready without spawning login", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "runtime-ccswitch-ready-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
-  const marker = path.join(home, "login-spawned");
   const exe = path.join(home, "codex");
-  await writeFile(
-    exe,
-    `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'spawned');process.exit(1);`,
-    { mode: 0o700 },
+  const spawnSpy = vi.fn(() => null);
+  const inspect = vi.fn(async () => fakeInspection("codex", exe, true));
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "darwin",
+    15 * 60_000,
+    defaultEnv,
+    spawnSpy,
   );
-  const inspect = vi.fn(async () => ({
-    runtime: "codex" as const,
-    executable: exe,
-    installed: true,
-    ready: true,
-    loginCommand: `'${exe}' 'login'`,
-    descriptor: {
-      runtime: "codex" as const,
-      executable: exe,
-      argvPrefix: [],
-      installed: true,
-      authenticated: true,
-      authMode: "authenticated",
-      status: "ready" as const,
-      loginCommand: { executable: exe, args: ["login"], env: {} },
-    },
-  }));
-  const manager = new RuntimeLoginManager(inspect, "darwin");
   clean.push(async () => manager.close());
   const input = {
     instance: "default",
@@ -501,34 +412,22 @@ it("returns ready immediately when daemon reports CC Switch Codex ready without 
   expect(inspect).toHaveBeenCalledTimes(1);
   expect(await manager.start(input)).toEqual({ state: "ready" });
   expect(inspect).toHaveBeenCalledTimes(2);
-  await expect(access(marker)).rejects.toThrow();
+  expect(spawnSpy).not.toHaveBeenCalled();
 });
 
 it("polls runtime inspection once per status check using a 45s timeout", async () => {
   const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
   clean.push(async () => timeoutSpy.mockRestore());
-  const inspect = vi.fn(async () => ({
-    runtime: "claude" as const,
-    executable: "/usr/local/bin/claude",
-    installed: true,
-    ready: false,
-    loginCommand: "'/usr/local/bin/claude' 'auth' 'login'",
-    descriptor: {
-      runtime: "claude" as const,
-      executable: "/usr/local/bin/claude",
-      argvPrefix: [],
-      installed: true,
-      authenticated: false,
-      authMode: null,
-      status: "authentication_required" as const,
-      loginCommand: {
-        executable: "/usr/local/bin/claude",
-        args: ["auth", "login"],
-        env: {},
-      },
-    },
-  }));
-  const manager = new RuntimeLoginManager(inspect, "darwin");
+  const inspect = vi.fn(async () =>
+    fakeInspection("claude", "/usr/local/bin/claude", false),
+  );
+  const manager = new RuntimeLoginManager(
+    inspect,
+    "darwin",
+    15 * 60_000,
+    defaultEnv,
+    () => null,
+  );
   clean.push(async () => manager.close());
   const input = {
     instance: "default",
@@ -548,45 +447,39 @@ it(
     const home = await mkdtemp(path.join(tmpdir(), "runtime-transient-poll-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
     const exe = path.join(home, "codex");
+    const daemonScript = path.join(home, "daemon.cjs");
     await writeFile(
-      exe,
-      `console.log('https://auth.openai.com/codex/device');console.log('WXYZ-9876');setTimeout(()=>process.exit(0),10000);`,
+      daemonScript,
+      `console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'codex',
+    phase: 'awaiting_oauth',
+    auth_url: 'https://auth.openai.com/codex/device',
+    user_code: 'WXYZ-9876',
+    accepts_code: false,
+  },
+}));
+setTimeout(() => process.exit(0), 10000);`,
     );
     let failProbe = true;
     let ready = false;
-    const manager = new RuntimeLoginManager(async () => {
-      if (failProbe) {
-        throw new DOMException(
-          "The operation was aborted due to timeout",
-          "TimeoutError",
-        );
-      }
-      return {
-        runtime: "codex" as const,
-        executable: exe,
-        installed: true,
-        ready,
-        loginCommand: "unused",
-        descriptor: {
-          runtime: "codex" as const,
-          executable: exe,
-          argvPrefix: [],
-          installed: true,
-          authenticated: ready,
-          authMode: ready ? "authenticated" : null,
-          loginCommand: {
-            executable: process.execPath,
-            args: [exe, "login"],
-            env: {},
-          },
-          deviceLoginCommand: {
-            executable: process.execPath,
-            args: [exe, "login", "--device-auth"],
-            env: {},
-          },
-        },
-      };
-    }, "linux");
+    const manager = new RuntimeLoginManager(
+      async () => {
+        if (failProbe) {
+          throw new DOMException(
+            "The operation was aborted due to timeout",
+            "TimeoutError",
+          );
+        }
+        return fakeInspection("codex", exe, ready);
+      },
+      "linux",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
+    );
     clean.push(async () => manager.close());
     const input = {
       instance: "default",
@@ -594,7 +487,6 @@ it(
       root: home,
       runtime: "codex" as const,
     };
-    // Without an active session, status() still surfaces the probe error.
     await expect(manager.status(input)).rejects.toThrow(/timeout/i);
     failProbe = false;
     await manager.start(input);
@@ -603,7 +495,6 @@ it(
         timeout: 5000,
       })
       .toBe("WXYZ-9876");
-    // A transient probe failure during an active session preserves URL + code.
     failProbe = true;
     expect(await manager.status(input)).toEqual({
       state: "waiting_user",
@@ -611,7 +502,6 @@ it(
       deviceCode: "WXYZ-9876",
       acceptsCode: false,
     });
-    // Once the probe recovers with ready=true, status() completes cleanly.
     failProbe = false;
     ready = true;
     expect(await manager.status(input)).toEqual({ state: "ready" });
@@ -619,60 +509,65 @@ it(
 );
 
 it(
-  "extracts device codes with ANSI sequences, CRLF, and optional Code prefix without capturing secrets",
+  "sends graceful stdin cancel and skips post-exit probe when canceled",
   { timeout: 15000 },
   async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "runtime-device-code-"));
+    const home = await mkdtemp(path.join(tmpdir(), "runtime-cancel-noprobe-"));
     clean.push(() => rm(home, { recursive: true, force: true }));
-    const exe = path.join(home, "codex");
+    const exe = path.join(home, "claude");
+    const cancelMarker = path.join(home, "canceled.txt");
+    const daemonScript = path.join(home, "daemon.cjs");
     await writeFile(
-      exe,
-      `process.stdout.write('Open https://auth.openai.com/codex/device\\r\\n\\u001b[1mCode: QWER-5678\\u001b[0m\\r\\nsecret-lowercase\\r\\nSECRET-NEVER-RETURN\\r\\n');setTimeout(()=>process.exit(0),10000);`,
+      daemonScript,
+      `const fs = require('node:fs');
+console.log(JSON.stringify({
+  schema: ${JSON.stringify(DAEMON_RUNTIME_SETUP_SCHEMA)},
+  event: 'status',
+  status: {
+    runtime: 'claude',
+    phase: 'awaiting_oauth',
+    auth_url: 'https://claude.com/cai/oauth/authorize?client_id=test',
+    accepts_code: true,
+  },
+}));
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  if (chunk.includes('"cancel"')) {
+    fs.writeFileSync(${JSON.stringify(cancelMarker)}, chunk);
+    process.exit(130);
+  }
+});
+setTimeout(() => {}, 10000);`,
     );
+    let inspectCalls = 0;
     const manager = new RuntimeLoginManager(
-      async () => ({
-        runtime: "codex" as const,
-        executable: exe,
-        installed: true,
-        ready: false,
-        loginCommand: "unused",
-        descriptor: {
-          runtime: "codex" as const,
-          executable: exe,
-          argvPrefix: [],
-          installed: true,
-          authenticated: false,
-          authMode: null,
-          loginCommand: {
-            executable: process.execPath,
-            args: [exe, "login"],
-            env: {},
-          },
-          deviceLoginCommand: {
-            executable: process.execPath,
-            args: [exe, "login", "--device-auth"],
-            env: {},
-          },
-        },
-      }),
-      "linux",
+      async () => {
+        inspectCalls += 1;
+        return fakeInspection("claude", exe, false);
+      },
+      "darwin",
+      15 * 60_000,
+      defaultEnv,
+      spawnFixtureDaemon(daemonScript),
     );
     clean.push(async () => manager.close());
     const input = {
       instance: "default",
       home,
       root: home,
-      runtime: "codex" as const,
+      runtime: "claude" as const,
     };
-    await manager.start(input, undefined, "device");
+    await manager.start(input);
     await expect
-      .poll(async () => (await manager.status(input)).deviceCode, {
+      .poll(async () => (await manager.status(input)).state, { timeout: 5000 })
+      .toBe("waiting_user");
+    const callsBeforeCancel = inspectCalls;
+    expect(manager.cancel("default")).toEqual({ state: "idle" });
+    await expect
+      .poll(async () => readFile(cancelMarker, "utf8").catch(() => ""), {
         timeout: 5000,
       })
-      .toBe("QWER-5678");
-    const snap = await manager.status(input);
-    expect(snap.url).toBe("https://auth.openai.com/codex/device");
-    expect(JSON.stringify(snap)).not.toContain("SECRET-NEVER-RETURN");
-    expect(JSON.stringify(snap)).not.toContain("secret-lowercase");
+      .toContain('"cancel"');
+    expect(inspectCalls).toBe(callsBeforeCancel);
   },
 );

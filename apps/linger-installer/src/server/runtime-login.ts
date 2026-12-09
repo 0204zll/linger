@@ -1,12 +1,18 @@
 import { usesBrowserOAuth } from "@linger/local-installation/runtime-login-mode";
-import { stripVTControlCharacters } from "node:util";
 import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import {
   inspectRuntime,
   type NativeRuntime,
 } from "@linger/local-installation/managed-runtimes";
+import {
+  parseDaemonRuntimeSetupEvent,
+  spawnDaemonRuntimeLogin,
+} from "@linger/local-installation/daemon-runtime-setup";
 import { managedRuntimeEnvironment } from "@linger/local-installation/managed-codex";
+import { windowsTreeTermination } from "@linger/local-installation/process";
 import type { components } from "@linger/wire-contracts/linger-installer/types";
+
 type Snapshot = components["schemas"]["RuntimeLogin"];
 /** Codex's two logins: the one that calls back to this computer, or a device code. */
 export type LoginMethod = "browser" | "device";
@@ -23,28 +29,23 @@ interface Session {
   snapshot: Snapshot;
   child: ChildProcess;
   timer: ReturnType<typeof setTimeout>;
+  killTimer?: ReturnType<typeof setTimeout>;
 }
-function allowedCodexUrl(url: URL, nativeBrowser: boolean) {
-  if (url.hostname !== "auth.openai.com") return false;
-  if (!nativeBrowser) return url.pathname === "/codex/device";
-  if (url.pathname !== "/oauth/authorize") return false;
+
+const PROBE_TIMEOUT_MS = 45_000;
+const CANCEL_GRACE_MS = 1_500;
+
+function isSafeHttpsAuthUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) {
+    return false;
+  }
   try {
-    const callback = new URL(url.searchParams.get("redirect_uri") ?? "");
-    return (
-      ["http://localhost:1455", "http://127.0.0.1:1455"].includes(
-        callback.origin,
-      ) &&
-      callback.pathname === "/auth/callback" &&
-      !callback.username &&
-      !callback.password &&
-      !callback.search &&
-      !callback.hash
-    );
+    return new URL(raw).protocol === "https:";
   } catch {
     return false;
   }
 }
-const PROBE_TIMEOUT_MS = 45_000;
+
 /** Native output is private and ephemeral. Never attach it to persisted jobs or logs. */
 export class RuntimeLoginManager {
   private sessions = new Map<string, Session>();
@@ -59,6 +60,7 @@ export class RuntimeLoginManager {
     private environment: (input: Input) => Promise<NodeJS.ProcessEnv> = (
       input,
     ) => managedRuntimeEnvironment(input.home, input.root),
+    private spawnDaemonLogin: typeof spawnDaemonRuntimeLogin = spawnDaemonRuntimeLogin,
   ) {}
   private async probe(input: Input, signal?: AbortSignal) {
     const env = {
@@ -106,10 +108,8 @@ export class RuntimeLoginManager {
     );
   }
   /**
-   * Starts the runtime's own login, or hands it a code. method picks Codex's
-   * login. Asked for browser on Linux, the caller opens the link itself, so
-   * the CLI is told not to through BROWSER, which it reads only there; on
-   * other platforms the CLI still opens its own page.
+   * Starts the daemon-backed runtime OAuth login, or forwards a pasted code
+   * over stdin JSONL. `method` picks Codex's browser or device-code flow.
    */
   async start(
     input: Input,
@@ -126,8 +126,9 @@ export class RuntimeLoginManager {
         !/^[A-Za-z0-9._~+/#=-]{1,4096}$/.test(code)
       )
         throw new Error("Invalid authorization code or inactive login");
+      const payload = `${JSON.stringify({ action: "submit_code", code })}\n`;
       await new Promise<void>((resolve, reject) => {
-        stdin.write(code + "\n", (error) => {
+        stdin.write(payload, (error) => {
           if (error)
             reject(
               new Error(
@@ -182,36 +183,33 @@ export class RuntimeLoginManager {
         message:
           "Native browser sign-in is unavailable for this runtime. You can sign in later.",
       };
-    const descriptor =
-      login === "device"
-        ? state.descriptor.deviceLoginCommand
-        : state.descriptor.loginCommand;
-    if (!descriptor)
+    const harnessRoot = path.join(
+      path.resolve(input.home),
+      "runtime",
+      "harness",
+    );
+    const daemonChild = this.spawnDaemonLogin({
+      runtime: input.runtime,
+      harnessRoot,
+      ...(state.executable && path.isAbsolute(state.executable)
+        ? { executable: state.executable }
+        : {}),
+      ...(login ? { method: login } : {}),
+      env,
+      platform: this.platform,
+    });
+    if (!daemonChild) {
       return {
         state: "failed",
         reason: "unavailable",
         message:
           "The upstream Runtime does not offer browser sign-in. You can sign in later.",
       };
-    const child = spawn(descriptor.executable, descriptor.args, {
-      env: {
-        ...env,
-        ...descriptor.env,
-        ...(login === "browser" && method && this.platform === "linux"
-          ? { BROWSER: "true" }
-          : {}),
-      },
-      shell: false,
-      detached: process.platform !== "win32",
-      // Its output is read here; the browser opens on its own unless the
-      // caller asked to open it.
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    }
     const session: Session = {
       runtime: input.runtime,
       method: login,
-      child,
+      child: daemonChild,
       snapshot: { state: "starting" },
       timer: setTimeout(() => {
         this.stop(input.instance);
@@ -225,66 +223,91 @@ export class RuntimeLoginManager {
     };
     session.timer.unref();
     this.sessions.set(input.instance, session);
-    let output = "";
-    const receive = (chunk: Buffer) => {
+    let lineBuf = "";
+    const handleDaemonLine = (rawLine: string) => {
       if (session.snapshot.state === "failed") return;
-      output = stripVTControlCharacters(output + chunk.toString()).slice(
-        -16384,
-      );
-      for (const match of output.matchAll(/https:\/\/[^\s<>"']+/g)) {
-        try {
-          const url = new URL(match[0]);
-          const allowed =
-            input.runtime === "codex"
-              ? allowedCodexUrl(url, login === "browser")
-              : (url.hostname === "claude.com" &&
-                  url.pathname === "/cai/oauth/authorize") ||
-                ([
-                  "claude.ai",
-                  "platform.claude.com",
-                  "console.anthropic.com",
-                ].includes(url.hostname) &&
-                  url.pathname.startsWith("/oauth/"));
-          if (!allowed || url.username || url.password || url.port) continue;
+      const event = parseDaemonRuntimeSetupEvent(rawLine);
+      if (!event) return;
+      if (event.event === "status" && event.status) {
+        const st = event.status;
+        if (st.phase === "awaiting_oauth" && isSafeHttpsAuthUrl(st.auth_url)) {
           session.snapshot = {
             ...session.snapshot,
             state: "waiting_user",
-            url: url.href,
-            acceptsCode: input.runtime === "claude",
+            url: st.auth_url,
+            ...(st.user_code ? { deviceCode: st.user_code } : {}),
+            acceptsCode: st.accepts_code === true,
+            ...(event.browser_captured ? { browserCaptured: true } : {}),
           };
-        } catch {
-          /* Ignore non-vendor output; never return raw process text. */
+        } else if (st.phase === "ready") {
+          session.snapshot = { state: "ready" };
+        } else if (st.phase === "failed") {
+          session.snapshot = {
+            state: "failed",
+            reason:
+              st.error?.code === "RUNTIME_LOGIN_TIMEOUT"
+                ? "timed_out"
+                : "ended",
+            message:
+              st.error?.message ||
+              "Sign-in was not completed. Retry or sign in later.",
+          };
         }
+        return;
       }
-      const deviceCode =
-        login === "device"
-          ? output.match(
-              /^\s*(?:[Cc][Oo][Dd][Ee]:\s*)?([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\s*$/m,
-            )?.[1]
-          : undefined;
-      if (deviceCode) session.snapshot.deviceCode = deviceCode;
+      if (event.event === "error") {
+        session.snapshot = {
+          state: "failed",
+          reason:
+            event.code === "RUNTIME_LOGIN_TIMEOUT" ? "timed_out" : "ended",
+          message:
+            event.message ||
+            "Sign-in was not completed. Retry or sign in later.",
+        };
+      }
     };
-    child.stdout?.on("data", receive);
-    child.stderr?.on("data", receive);
-    // A timed-out login was stopped here; it keeps saying so.
+    // Drain stderr so verbose CLI/daemon diagnostic output cannot fill the pipe buffer.
+    daemonChild.stderr?.resume();
+    daemonChild.stdout?.on("data", (chunk: Buffer) => {
+      lineBuf += chunk.toString("utf8");
+      for (;;) {
+        const nl = lineBuf.indexOf("\n");
+        if (nl < 0) break;
+        handleDaemonLine(lineBuf.slice(0, nl));
+        lineBuf = lineBuf.slice(nl + 1);
+      }
+    });
     const timedOut = () => session.snapshot.reason === "timed_out";
     const failed = () => {
-      if (timedOut()) return;
+      if (timedOut() || session.snapshot.state === "ready") return;
       session.snapshot = {
         state: "failed",
         reason: "ended",
         message: "Native sign-in ended. Retry or sign in later.",
       };
     };
-    child.once("error", failed);
-    child.stdin?.on("error", failed);
-    child.once("close", () => {
+    daemonChild.once("error", failed);
+    daemonChild.stdin?.on("error", failed);
+    daemonChild.once("close", () => {
       clearTimeout(session.timer);
-      output = "";
+      if (session.killTimer) clearTimeout(session.killTimer);
+      if (lineBuf.trim()) handleDaemonLine(lineBuf);
+      lineBuf = "";
+      if (
+        this.closed ||
+        this.sessions.get(input.instance) !== session ||
+        session.snapshot.state === "ready" ||
+        timedOut()
+      ) {
+        return;
+      }
       void this.probe(input)
-        .then(({ state }) => {
-          if (state.ready) session.snapshot = { state: "ready" };
-          else if (!timedOut())
+        .then(({ state: nextState }) => {
+          if (this.closed || this.sessions.get(input.instance) !== session) {
+            return;
+          }
+          if (nextState.ready) session.snapshot = { state: "ready" };
+          else if (!timedOut() && session.snapshot.state !== "failed")
             session.snapshot = {
               state: "failed",
               reason: "ended",
@@ -306,14 +329,49 @@ export class RuntimeLoginManager {
     const session = this.sessions.get(instance);
     if (!session) return;
     clearTimeout(session.timer);
-    if (session.child.exitCode === null && session.child.pid) {
-      try {
-        process.kill(
-          process.platform === "win32" ? session.child.pid : -session.child.pid,
-          "SIGTERM",
-        );
-      } catch {
-        /* Owned login already exited. */
+    if (session.killTimer) clearTimeout(session.killTimer);
+    const child = session.child;
+    if (child.exitCode === null && child.pid) {
+      const killChild = () => {
+        if (child.exitCode !== null || child.signalCode !== null || !child.pid)
+          return;
+        try {
+          if (process.platform === "win32") {
+            const invocation = windowsTreeTermination(child);
+            if (!invocation) return;
+            const cleanup = spawn(invocation.command, invocation.args, {
+              shell: false,
+              windowsHide: true,
+              stdio: "ignore",
+            });
+            cleanup.once("error", () => {
+              try {
+                child.kill("SIGTERM");
+              } catch {
+                /* Owned login already exited. */
+              }
+            });
+            return;
+          }
+          process.kill(-child.pid, "SIGTERM");
+        } catch {
+          /* Owned login already exited. */
+        }
+      };
+      const stdin = child.stdin;
+      if (stdin && stdin.writable && !stdin.destroyed) {
+        // Send a graceful cancel command over stdin first so the daemon stops
+        // its OAuth child process group and removes temporary hook directories
+        // cleanly (critical on Windows where SIGTERM is TerminateProcess).
+        try {
+          stdin.end(`${JSON.stringify({ action: "cancel" })}\n`);
+          session.killTimer = setTimeout(killChild, CANCEL_GRACE_MS);
+          session.killTimer.unref();
+        } catch {
+          killChild();
+        }
+      } else {
+        killChild();
       }
     }
     this.sessions.delete(instance);

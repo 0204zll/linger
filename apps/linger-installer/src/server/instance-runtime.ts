@@ -23,6 +23,7 @@ import type { components } from "@linger/wire-contracts/linger-installer/types";
 const RUNTIME_ENVIRONMENT = [
   "LINGER_CODEX_PATH",
   "LINGER_CLAUDE_PATH",
+  "LINGER_ANTIGRAVITY_PATH",
   "LINGER_PI_PATH",
   "CODEX_HOME",
   "CLAUDE_CONFIG_DIR",

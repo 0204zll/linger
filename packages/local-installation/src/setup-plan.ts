@@ -22,7 +22,12 @@ import {
 } from "./setup-models.js";
 import { windowsPrivateRefusal } from "./windows-private.js";
 
-export type SetupChoice = "local-models" | "codex" | "claude" | "pi";
+export type SetupChoice =
+  | "local-models"
+  | "codex"
+  | "claude"
+  | "antigravity"
+  | "pi";
 export type RuntimeChoice = Exclude<SetupChoice, "local-models">;
 /**
  * Runtime and model source are separate: local models also run behind a
@@ -344,6 +349,7 @@ export const setupChoices: readonly SetupChoice[] = [
   "local-models",
   "codex",
   "claude",
+  "antigravity",
 ];
 
 function defaultEstimate(budget?: SetupEstimate): SetupEstimate {
@@ -361,7 +367,7 @@ function defaultEstimate(budget?: SetupEstimate): SetupEstimate {
 function buildReportedRuntimes(
   observations: readonly DaemonRuntimeObservation[] | null,
 ): SetupReport["runtimes"] {
-  return (["codex", "claude", "pi"] as const).map((choice) => {
+  return (["codex", "claude", "pi", "antigravity"] as const).map((choice) => {
     const obs = observations?.find((item) => item.type === choice);
     const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";
     return {
@@ -465,7 +471,8 @@ export async function inspectSetup(
       // Probe only subscription runtimes during setup inspection; Pi is
       // strictly Linger-managed for Local Models and BYOK.
       probeRuntimes({
-        runtimes: ["codex", "claude"],
+        runtimes: ["codex", "claude", "antigravity"],
+        harnessRoot: path.join(targetHome, "runtime", "harness"),
         env: probeEnv,
         daemonExecutable: options.daemonExecutable,
         platform: options.platform,

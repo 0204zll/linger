@@ -1,4 +1,5 @@
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import type { inspectRuntime } from "@linger/local-installation/managed-runtimes";
 import { parseInstallerArguments } from "../main.js";
@@ -152,6 +153,7 @@ it("reports each runtime's installed and signed-in state; Pi is never signed in"
       { runtime: "codex", installed: true, signedIn: true, version: "0.50.0" },
       { runtime: "claude", installed: true, signedIn: false },
       { runtime: "pi", installed: true, signedIn: false },
+      { runtime: "antigravity", installed: true, signedIn: true },
     ],
   });
   const failing = vi.fn(async (runtime: string) => {
@@ -163,6 +165,7 @@ it("reports each runtime's installed and signed-in state; Pi is never signed in"
       { runtime: "codex", installed: false, signedIn: false },
       { runtime: "claude", installed: false, signedIn: false, unknown: true },
       { runtime: "pi", installed: false, signedIn: false },
+      { runtime: "antigravity", installed: false, signedIn: false },
     ],
   );
 });
@@ -344,6 +347,19 @@ it("caches runtime descriptor inspection across start and status polls", async (
     pollMs: 5,
     inspect,
     inspectDescriptors: inspectDescriptors as never,
+    spawnDaemonLogin: () =>
+      spawn(
+        process.execPath,
+        [
+          "-e",
+          "process.stdin.on('data', () => process.exit(0)); setTimeout(() => {}, 5000);",
+        ],
+        {
+          shell: false,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      ),
   });
   expect(inspectDescriptors).toHaveBeenCalledTimes(1);
   expect(inspect).toHaveBeenCalledTimes(3);
