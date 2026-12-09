@@ -481,5 +481,15 @@
     "answerFailedInApp": "无法提交这个回答。请在电脑上打开 Linger 完成。",
     "openDocument": "{name} —— 打开 Linger 查看：{link}",
     "openDocumentInApp": "{name} —— 请在电脑上打开 Linger 查看。"
+  },
+  "contextMenu": {
+    "copyImage": "复制图片",
+    "saveImageAs": "图片另存为…",
+    "saveImageDialogTitle": "图片另存为",
+    "copyLink": "复制链接地址",
+    "cut": "剪切",
+    "copy": "复制",
+    "paste": "粘贴",
+    "selectAll": "全选"
   }
 }

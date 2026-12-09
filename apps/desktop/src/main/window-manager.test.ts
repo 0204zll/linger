@@ -38,6 +38,9 @@ const state = vi.hoisted(() => {
     });
     readonly setWindowOpenHandler = vi.fn();
     readonly setBackgroundThrottling = vi.fn();
+    readonly copyImageAt = vi.fn();
+    readonly downloadURL = vi.fn();
+    readonly session = new EventEmitter();
     getURL(): string {
       return this.url;
     }
@@ -187,10 +190,20 @@ const state = vi.hoisted(() => {
     }
   }
 
+  const menuPopup = vi.fn();
+  const buildFromTemplate = vi.fn((template: unknown[]) => ({
+    popup: menuPopup,
+    template,
+  }));
+  const clipboardWriteText = vi.fn();
+
   return {
     windows,
     views,
     netFetch,
+    menuPopup,
+    buildFromTemplate,
+    clipboardWriteText,
     screen: mockScreen,
     MockBaseWindow,
     MockWebContentsView,
@@ -199,7 +212,17 @@ const state = vi.hoisted(() => {
 
 vi.mock("electron", () => ({
   BaseWindow: state.MockBaseWindow,
+  Menu: {
+    buildFromTemplate: (...args: unknown[]) =>
+      state.buildFromTemplate(...(args as [unknown[]])),
+  },
   WebContentsView: state.MockWebContentsView,
+  app: {
+    getPath: vi.fn(() => "/Users/test/Downloads"),
+  },
+  clipboard: {
+    writeText: (...args: unknown[]) => state.clipboardWriteText(...args),
+  },
   ipcMain: {
     handle: vi.fn(),
     on: vi.fn(),
@@ -2460,5 +2483,60 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     } finally {
       Object.defineProperty(process, "platform", platformDesc);
     }
+  });
+
+  it("shows localized native image context menu on right-click and invokes Copy Image / Save Image As", async () => {
+    const { host, language } = setup({ serverUrl: "http://127.0.0.1:3000" });
+    await host.start();
+    language.choose("zh-CN");
+    state.buildFromTemplate.mockClear();
+    state.menuPopup.mockClear();
+
+    const content = contentView().webContents;
+    content.emit(
+      "context-menu",
+      {},
+      {
+        altText: "preview.png",
+        editFlags: {
+          canUndo: false,
+          canRedo: false,
+          canCut: false,
+          canCopy: false,
+          canPaste: false,
+          canDelete: false,
+          canSelectAll: false,
+          canEditRichly: false,
+        },
+        hasImageContents: true,
+        isEditable: false,
+        linkURL: "",
+        mediaType: "image",
+        selectionText: "",
+        srcURL: "blob:http://127.0.0.1:3000/img-1",
+        suggestedFilename: "",
+        x: 42,
+        y: 84,
+      },
+    );
+
+    expect(state.buildFromTemplate).toHaveBeenCalledOnce();
+    expect(state.menuPopup).toHaveBeenCalledOnce();
+    const template = state.buildFromTemplate.mock.calls[0]![0] as Array<{
+      label?: string;
+      click?: () => void;
+    }>;
+    expect(template.map((item) => item.label)).toEqual([
+      zhCN.contextMenu.copyImage,
+      zhCN.contextMenu.saveImageAs,
+    ]);
+    template[0]!.click?.();
+    expect(content.copyImageAt).toHaveBeenCalledExactlyOnceWith(42, 84);
+    template[1]!.click?.();
+    expect(content.downloadURL).toHaveBeenCalledExactlyOnceWith(
+      "blob:http://127.0.0.1:3000/img-1",
+    );
+
+    await host.stop("quit");
   });
 });

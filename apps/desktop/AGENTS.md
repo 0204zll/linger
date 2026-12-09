@@ -1415,6 +1415,10 @@ Gateway and runs Agents. The daemon exits with the app.
   (or Linux `xdg-open`) enforce the canonical `@linger/service-kit/executable-artifact`
   blocklist against request metadata, server `Content-Type` /
   `Content-Disposition` headers, and final on-disk filenames.
+- `context-menu.ts` (`src/main/context-menu.ts`) attaches a localized native
+  Electron `context-menu` handler to the main content view (providing Copy
+  Image, Save Image As…, Copy Link Address, and standard text edit items while
+  yielding automatically to renderer `preventDefault()` custom menus).
 - Keep Electron imports out of files with unit tests; inject Electron APIs.
 
 ## Local Full Stack

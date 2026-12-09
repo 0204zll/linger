@@ -1,6 +1,9 @@
 import {
   BaseWindow,
+  Menu,
   WebContentsView,
+  app,
+  clipboard,
   ipcMain,
   nativeImage,
   net,
@@ -30,6 +33,7 @@ import {
   type TitlebarState,
 } from "../shared/shell.js";
 import { IPC, type VoiceWindowBoundsResult } from "../shared/api.js";
+import { attachContentContextMenu } from "./context-menu.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -1286,6 +1290,24 @@ export class WindowManagerModule implements Module {
     // A new page in the window no longer knows the previews of the last one.
     contents.on("did-navigate", () => this.#previews.closeAll());
     contents.on("render-process-gone", () => this.#previews.closeAll());
+    attachContentContextMenu({
+      contents,
+      getWindow: () => this.#window,
+      getT: () => this.#language().t,
+      popupMenu: (template, window) => {
+        Menu.buildFromTemplate(template).popup({
+          ...(window ? { window } : {}),
+        });
+      },
+      writeClipboardText: (text) => clipboard.writeText(text),
+      getDownloadsDir: () => {
+        try {
+          return app.getPath("downloads");
+        } catch {
+          return undefined;
+        }
+      },
+    });
   }
 
   #guard(
