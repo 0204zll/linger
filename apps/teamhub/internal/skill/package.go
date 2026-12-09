@@ -384,14 +384,18 @@ func readZIPFile(file *zip.File, maximum int64) ([]byte, error) {
 }
 
 // ParsePackageFrontmatter applies the strict SKILL.md frontmatter contract
-// shared by upload validation and persisted Package audits.
+// used by upload validation and built-in catalog loads.
 func ParsePackageFrontmatter(content []byte) (PackageFrontmatter, error) {
+	return parsePackageFrontmatter(content, true)
+}
+
+func parsePackageFrontmatter(content []byte, validateThinkingEffort bool) (PackageFrontmatter, error) {
 	if !utf8.Valid(content) {
 		return PackageFrontmatter{}, errors.New("SKILL.md must be valid UTF-8")
 	}
 	var matter PackageFrontmatter
 	format := frontmatter.NewFormat("---", "---", func(data []byte, target any) error {
-		parsed, err := decodePackageFrontmatter(data)
+		parsed, err := decodePackageFrontmatter(data, validateThinkingEffort)
 		if err != nil {
 			return err
 		}
@@ -418,7 +422,7 @@ func ParsePackageFrontmatter(content []byte) (PackageFrontmatter, error) {
 	return matter, nil
 }
 
-func decodePackageFrontmatter(data []byte) (PackageFrontmatter, error) {
+func decodePackageFrontmatter(data []byte, validateThinkingEffort bool) (PackageFrontmatter, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var raw map[string]any
 	if err := decoder.Decode(&raw); err != nil {
@@ -452,14 +456,16 @@ func decodePackageFrontmatter(data []byte) (PackageFrontmatter, error) {
 	if matter.AllowedTools, err = optionalFrontmatterString(raw, "allowed-tools"); err != nil {
 		return PackageFrontmatter{}, err
 	}
-	for _, key := range []string{"thinking-effort", "effort"} {
-		if value, present := raw[key]; present {
-			text, _ := value.(string)
-			effort := normalizeThinkingEffort(text)
-			if effort == "" {
-				return PackageFrontmatter{}, fmt.Errorf("frontmatter %s must be one of %s, or off", key, strings.Join(thinkingEffortOrder, ", "))
+	if validateThinkingEffort {
+		for _, key := range []string{"thinking-effort", "effort"} {
+			if value, present := raw[key]; present {
+				text, _ := value.(string)
+				effort := normalizeThinkingEffort(text)
+				if effort == "" {
+					return PackageFrontmatter{}, fmt.Errorf("frontmatter %s must be one of %s, or off", key, strings.Join(thinkingEffortOrder, ", "))
+				}
+				raw[key] = effort
 			}
-			raw[key] = effort
 		}
 	}
 	if metadata, present := raw["metadata"]; present && metadata != nil {

@@ -276,6 +276,27 @@ func TestAuditSealedPackageObjectsRespectsConcurrencyLimit(t *testing.T) {
 	}
 }
 
+func TestAuditSealedPackageAllowsLegacyFrontmatterEffortValues(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields string
+	}{
+		{name: "non-enum string", fields: "effort: auto\n"},
+		{name: "numeric effort", fields: "effort: 3\n"},
+		{name: "null thinking-effort", fields: "thinking-effort: null\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest, objects := newPackageAuditFixture()
+			skillMD := "---\nname: audit-skill\ndescription: Audit fixture.\n" + tc.fields + "---\n\n# Audit\n"
+			replacePackageAuditFile(manifest, objects, "SKILL.md", []byte(skillMD))
+			store := &packageAuditCountingStore{packageAuditMemoryStore: objects}
+			if _, err := auditSealedPackageObjects(t.Context(), store, []*packageAuditManifest{manifest}, AuditOptions{MaxConcurrency: 1}, AuditStats{}); err != nil {
+				t.Fatalf("expected legacy sealed package audit to pass, got %v", err)
+			}
+		})
+	}
+}
+
 func newPackageAuditFixture() (*packageAuditManifest, *packageAuditMemoryStore) {
 	contents := []struct {
 		path, mediaType, content string

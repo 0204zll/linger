@@ -1,3 +1,4 @@
+import type { MetaRoomKind, TaskSkill } from "../../executor/context-ref.js";
 import type {
   AgentRepresentedHuman,
   AgentSponsorIdentity,
@@ -224,4 +225,3 @@ teamhub docs comment reply <current-thread-id> --operation-id <unique-reply-id> 
 In a Task you don't send messages or create Documents, Rooms, or Tasks; TeamHub refuses them. Posting authorization or connection cards (such as teamhub browser connect or teamhub computer permissions request) is allowed and is separate from sending chat messages. Read with teamhub message read, teamhub docs get, and teamhub docs list; edit an existing Document only when the Task asks for it. Write outputs under ./playground/<current-task-id>/ and describe them in your final reply.
 </teamhub-commands>`;
 }
-import type { MetaRoomKind, TaskSkill } from "../../executor/context-ref.js";

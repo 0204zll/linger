@@ -27,7 +27,7 @@ func TestSkillFrontmatterThinkingEffort(t *testing.T) {
 		{name: "invalid secondary field", fields: "effort: hottest\nthinking-effort: medium\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			matter, err := decodePackageFrontmatter([]byte("name: write-report\ndescription: Write a report\n" + test.fields))
+			matter, err := decodePackageFrontmatter([]byte("name: write-report\ndescription: Write a report\n"+test.fields), true)
 			if test.want == "" {
 				if err == nil {
 					t.Fatal("accepted invalid Skill thinking effort")

@@ -319,7 +319,8 @@ func validatePackageAuditManifest(
 	if !skillMarkdownFound {
 		return packageAuditManifestError(manifest, "root SKILL.md is missing")
 	}
-	frontmatter, err := ParsePackageFrontmatter(skillMarkdown)
+	// Historical sealed packages predate strict effort/thinking-effort validation.
+	frontmatter, err := parsePackageFrontmatter(skillMarkdown, false)
 	if err != nil {
 		return packageAuditManifestError(manifest, "SKILL.md frontmatter is invalid: %v", err)
 	}
