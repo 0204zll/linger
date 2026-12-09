@@ -2439,6 +2439,23 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       content.webContents.emit("did-navigate");
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
 
+      // Exiting OS fullscreen via shortcut/menu while HTML fullscreen is active
+      // must also exit DOM fullscreen and restore window chrome.
+      content.webContents.executeJavaScript.mockClear();
+      content.webContents.emit("enter-html-full-screen");
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
+      win.emit("leave-full-screen");
+      expect(content.webContents.executeJavaScript).toHaveBeenCalledOnce();
+      expect(content.webContents.executeJavaScript.mock.calls[0]![0]).toContain(
+        "document.exitFullscreen()",
+      );
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
+
+      // Leaving OS fullscreen when HTML fullscreen is not active must not run JS.
+      content.webContents.executeJavaScript.mockClear();
+      win.emit("leave-full-screen");
+      expect(content.webContents.executeJavaScript).not.toHaveBeenCalled();
+
       await host.stop("quit");
     } finally {
       Object.defineProperty(process, "platform", platformDesc);

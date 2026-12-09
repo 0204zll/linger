@@ -701,7 +701,18 @@ export class WindowManagerModule implements Module {
     content.webContents.on("render-process-gone", () =>
       setHtmlFullScreen(false),
     );
-    window.on("leave-full-screen", () => setHtmlFullScreen(false));
+    window.on("leave-full-screen", () => {
+      // BaseWindow + WebContentsView does not automatically exit DOM fullscreen
+      // when OS fullscreen is exited via Ctrl+Cmd+F / F11 / menu bar.
+      if (htmlFullScreen && !content.webContents.isDestroyed()) {
+        void content.webContents
+          .executeJavaScript(
+            "if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});",
+          )
+          .catch(() => undefined);
+      }
+      setHtmlFullScreen(false);
+    });
     for (const event of [
       "maximize",
       "unmaximize",
