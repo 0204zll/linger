@@ -615,3 +615,89 @@ func TestDaemonConnectionHelloFiltersNonLegacyAgentRunnerEfforts(t *testing.T) {
 		t.Fatalf("d.assignments was mutated: %v", storedByAgent["agent-minimal"])
 	}
 }
+
+func TestDaemonGatesRuntimeAvailableVersionByWelcomeFeature(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDiagnostics, err := provider.DiagnosticsJSON([]provider.RuntimeDiagnostic{{
+		Type:             "codex",
+		Status:           "ready",
+		Protocol:         "app-server",
+		CheckedAt:        time.Now().UTC(),
+		Version:          "0.171.0",
+		AvailableVersion: "0.180.0",
+		Models:           []provider.RuntimeModel{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		serviceFeatures   []string
+		wantPublished     bool
+		wantAvailablePost string
+	}{
+		{"without feature", nil, false, ""},
+		{"with runtime_available_version", []string{serviceFeatureRuntimeAvailableVersion}, true, "0.180.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := &fakeStream{commands: []protocol.Command{
+				{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: tc.serviceFeatures},
+			}}
+			cp := &recordingControlPlane{stream: stream}
+			d, err := newTestDaemon(t, Options{
+				ComputerID:         "computer-1",
+				OperationResolver:  fakeOperationResolver{},
+				ControlPlane:       cp,
+				IdentityStore:      fakeStore{value: device},
+				Runtimes:           []string{"codex"},
+				RuntimeDiagnostics: rawDiagnostics,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.daemonID = device.DaemonID
+			if err := d.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection() = %v, want EOF", err)
+			}
+			if d.runtimeAvailableVersion.Load() {
+				t.Fatal("runtimeAvailableVersion was not cleared after disconnect")
+			}
+			if len(cp.hellos) != 1 {
+				t.Fatalf("hello count = %d, want 1", len(cp.hellos))
+			}
+
+			var helloDiagnostics []provider.RuntimeDiagnostic
+			if err := json.Unmarshal(cp.hellos[0].RuntimeDiagnostics, &helloDiagnostics); err != nil {
+				t.Fatal(err)
+			}
+			if helloDiagnostics[0].AvailableVersion != "" {
+				t.Fatalf("runner.hello leaked available_version: %q", helloDiagnostics[0].AvailableVersion)
+			}
+			var diagEvents []protocol.Event
+			for _, event := range stream.snapshotEvents() {
+				if event.Type == protocol.EventRuntimeDiagnostics {
+					diagEvents = append(diagEvents, event)
+				}
+			}
+			if !tc.wantPublished {
+				if len(diagEvents) != 0 {
+					t.Fatalf("unexpected post-welcome publish without feature: %d", len(diagEvents))
+				}
+				return
+			}
+			if len(diagEvents) != 1 {
+				t.Fatalf("post-welcome diagnostic count = %d, want 1", len(diagEvents))
+			}
+			var published []provider.RuntimeDiagnostic
+			if err := json.Unmarshal(diagEvents[0].Payload, &published); err != nil {
+				t.Fatal(err)
+			}
+			if published[0].AvailableVersion != tc.wantAvailablePost {
+				t.Fatalf("published available_version = %q, want %q", published[0].AvailableVersion, tc.wantAvailablePost)
+			}
+		})
+	}
+}

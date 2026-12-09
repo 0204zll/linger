@@ -110,6 +110,102 @@ func versionAtLeast(observed, minimum string) bool {
 	return err == nil && !have.less(want)
 }
 
+// CompareVersions compares the first recognizable X.Y.Z version in left and
+// right, including SemVer 2.0 pre-release identifiers (e.g. -alpha.14 >
+// -alpha.2, and any pre-release precedes the same release number). ok is false
+// when either input carries no recognizable version.
+func CompareVersions(left, right string) (int, bool) {
+	leftToken, leftNum, err := versionToken(left)
+	if err != nil {
+		return 0, false
+	}
+	rightToken, rightNum, err := versionToken(right)
+	if err != nil {
+		return 0, false
+	}
+	if leftNum.less(rightNum) {
+		return -1, true
+	}
+	if rightNum.less(leftNum) {
+		return 1, true
+	}
+	leftPre := prereleaseSuffix(left, leftToken)
+	rightPre := prereleaseSuffix(right, rightToken)
+	if leftPre == "" && rightPre == "" {
+		return 0, true
+	}
+	if leftPre != "" && rightPre == "" {
+		return -1, true
+	}
+	if leftPre == "" && rightPre != "" {
+		return 1, true
+	}
+	return comparePrerelease(leftPre, rightPre), true
+}
+
+func prereleaseSuffix(raw, token string) string {
+	idx := strings.Index(raw, token)
+	if idx < 0 {
+		return ""
+	}
+	rest := raw[idx+len(token):]
+	if !strings.HasPrefix(rest, "-") {
+		return ""
+	}
+	rest = rest[1:]
+	end := 0
+	for end < len(rest) {
+		c := rest[end]
+		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' {
+			end++
+			continue
+		}
+		break
+	}
+	return rest[:end]
+}
+
+func comparePrerelease(left, right string) int {
+	leftParts := strings.Split(left, ".")
+	rightParts := strings.Split(right, ".")
+	limit := min(len(leftParts), len(rightParts))
+	for i := 0; i < limit; i++ {
+		l, r := leftParts[i], rightParts[i]
+		if l == r {
+			continue
+		}
+		lNum, lErr := strconv.ParseUint(l, 10, 64)
+		rNum, rErr := strconv.ParseUint(r, 10, 64)
+		switch {
+		case lErr == nil && rErr == nil:
+			if lNum < rNum {
+				return -1
+			}
+			return 1
+		case lErr == nil:
+			return -1
+		case rErr == nil:
+			return 1
+		default:
+			return strings.Compare(l, r)
+		}
+	}
+	if len(leftParts) < len(rightParts) {
+		return -1
+	}
+	if len(leftParts) > len(rightParts) {
+		return 1
+	}
+	return 0
+}
+
+// VersionNewer reports whether candidate carries a strictly higher recognizable
+// version than current.
+func VersionNewer(candidate, current string) bool {
+	cmp, ok := CompareVersions(candidate, current)
+	return ok && cmp > 0
+}
+
 // RequireVersion enforces MinimumVersions. A parse failure is returned as
 // is and is never reported as too old.
 func RequireVersion(kind, observed string) error {

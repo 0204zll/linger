@@ -98,6 +98,20 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 	if !strings.Contains(out.String(), `"mode":"subscription"`) {
 		t.Fatalf("unexpected subscription output: %s", out.String())
 	}
+
+	// 6. apply --mode subscription --runtime antigravity round-trips through status and ReadOverlay
+	out.Reset()
+	code = runModelSourceCLI(t.Context(), []string{"apply", "--state-dir", stateDir, "--mode", "subscription", "--runtime", "antigravity", "--json"}, nil, nil, &out)
+	if code != 0 {
+		t.Fatalf("antigravity subscription apply exited %d: %s", code, out.String())
+	}
+	var agyDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &agyDoc); err != nil || agyDoc["mode"] != "subscription" || agyDoc["runtime"] != "antigravity" {
+		t.Fatalf("unexpected antigravity subscription output: %s", out.String())
+	}
+	if overlay := localmodels.ReadOverlay(stateDir); overlay == nil || overlay.Mode != "subscription" || overlay.Runtime != "antigravity" {
+		t.Fatalf("ReadOverlay after antigravity apply = %+v, want subscription/antigravity", overlay)
+	}
 }
 
 func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
@@ -118,6 +132,7 @@ func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
 		return p
 	}
 	customClaude := writeExec("bin", "claude")
+	customAntigravity := writeExec("bin", "agy")
 	appBundledPi := writeExec("app", "computer-tools", "bin", "pi")
 
 	var out bytes.Buffer
@@ -125,8 +140,9 @@ func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
 		"apply",
 		"--state-dir", stateDir,
 		"--mode", "subscription",
-		"--runtime", "claude",
+		"--runtime", "antigravity",
 		"--claude-path", customClaude,
+		"--antigravity-path", customAntigravity,
 		"--pi-path", appBundledPi,
 		"--bundled-pi-path", appBundledPi,
 		"--json",
@@ -138,8 +154,14 @@ func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
 	if overlay == nil {
 		t.Fatalf("expected model-source.json written, stdout=%s", out.String())
 	}
+	if overlay.Runtime != "antigravity" {
+		t.Fatalf("overlay.Runtime = %q, want antigravity", overlay.Runtime)
+	}
 	if overlay.RuntimePaths["claude"] != customClaude {
 		t.Fatalf("claude runtime_path = %q, want %q", overlay.RuntimePaths["claude"], customClaude)
+	}
+	if overlay.RuntimePaths["antigravity"] != customAntigravity {
+		t.Fatalf("antigravity runtime_path = %q, want %q", overlay.RuntimePaths["antigravity"], customAntigravity)
 	}
 	if _, hasPi := overlay.RuntimePaths["pi"]; hasPi {
 		t.Fatalf("bundled pi must be excluded from runtime_paths, got %+v", overlay.RuntimePaths)

@@ -96,11 +96,11 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.SetOutput(io.Discard)
 	var stateDir, mode, runtimeName, modelID string
 	var pythonPath, moduleDir, baseDir string
-	var claudePath, codexPath, piPath, bundledPiPath string
+	var claudePath, codexPath, piPath, antigravityPath, bundledPiPath string
 	var configStdin, asJSON bool
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
-	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi)")
+	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi, antigravity)")
 	flags.StringVar(&modelID, "model", "", "local model ID for local mode")
 	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for local mode")
 	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for local mode")
@@ -108,6 +108,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.StringVar(&claudePath, "claude-path", "", "optional non-harness Claude executable path to persist")
 	flags.StringVar(&codexPath, "codex-path", "", "optional non-harness Codex executable path to persist")
 	flags.StringVar(&piPath, "pi-path", "", "optional non-harness Pi executable path to persist")
+	flags.StringVar(&antigravityPath, "antigravity-path", "", "optional non-harness Antigravity executable path to persist")
 	flags.StringVar(&bundledPiPath, "bundled-pi-path", "", "optional bundled Pi executable path excluded from runtime_paths")
 	flags.BoolVar(&configStdin, "config-stdin", false, "read BYOK configuration JSON from stdin")
 	flags.BoolVar(&asJSON, "json", true, "emit JSON output")
@@ -213,6 +214,9 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		}
 		if trimmed := strings.TrimSpace(piPath); trimmed != "" {
 			runtimePaths["pi"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(antigravityPath); trimmed != "" {
+			runtimePaths["antigravity"] = trimmed
 		}
 		// --bundled-pi-path is accepted as a no-op for older callers; Pi paths
 		// are never persisted into model-source.json.

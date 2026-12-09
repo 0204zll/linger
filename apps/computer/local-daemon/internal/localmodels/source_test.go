@@ -731,6 +731,71 @@ func TestResolveRuntimePathsWithBundledRespectsBundledPiVersion(t *testing.T) {
 	}
 }
 
+func TestResolveRuntimePathsPlacesHarnessSubscriptionRuntimesInManagedLayer(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	harness := HarnessRoot(stateDir)
+	codexName := executableNames("codex")[0]
+	claudeName := executableNames("claude")[0]
+	agyName := executableNames("agy")[0]
+
+	nestedCodex := writeTestExecutable(t, filepath.Join(harness, "tools", "codex", "0.171.0", "package", "vendor", "aarch64-apple-darwin", "bin", codexName))
+	harnessClaude := writeTestExecutable(t, filepath.Join(harness, "tools", "claude", "2.1.326", claudeName))
+	harnessAgy := writeTestExecutable(t, filepath.Join(harness, "tools", "antigravity", "1.5.20", agyName))
+
+	layers := ResolveRuntimePathsWithBundled(nil, stateDir, "1.5.2")
+	if layers.Configured["codex"] != "" || layers.Managed["codex"] != nestedCodex {
+		t.Fatalf("codex layers = %+v, want Managed[codex]=%q and empty Configured", layers, nestedCodex)
+	}
+	if layers.Configured["claude"] != "" || layers.Managed["claude"] != harnessClaude {
+		t.Fatalf("claude layers = %+v, want Managed[claude]=%q and empty Configured", layers, harnessClaude)
+	}
+	if layers.Configured["antigravity"] != "" || layers.Managed["antigravity"] != harnessAgy {
+		t.Fatalf("antigravity layers = %+v, want Managed[antigravity]=%q and empty Configured", layers, harnessAgy)
+	}
+
+	// Harness paths passed via configured config are demoted to Managed so user PATH upgrades win.
+	demoted := ResolveRuntimePathsWithBundled(map[string]string{
+		"codex":       nestedCodex,
+		"claude":      harnessClaude,
+		"antigravity": harnessAgy,
+	}, stateDir, "1.5.2")
+	if demoted.Configured["codex"] != "" || demoted.Managed["codex"] != nestedCodex {
+		t.Fatalf("demoted codex = %+v", demoted)
+	}
+	if demoted.Configured["antigravity"] != "" || demoted.Managed["antigravity"] != harnessAgy {
+		t.Fatalf("demoted antigravity = %+v", demoted)
+	}
+
+	// Explicit user paths outside harness stay in Configured.
+	customCodex := writeTestExecutable(t, filepath.Join(t.TempDir(), codexName))
+	explicit := ResolveRuntimePathsWithBundled(map[string]string{"codex": customCodex}, stateDir, "1.5.2")
+	if explicit.Configured["codex"] != customCodex || explicit.Managed["codex"] != nestedCodex {
+		t.Fatalf("explicit codex layers = %+v", explicit)
+	}
+
+	// Upgrading a harness runtime installs a newer version directory while leaving
+	// the older version executable on disk; persisted older harness paths in
+	// computer.json or model-source.json must NOT pin the older version.
+	upgradedCodex := writeTestExecutable(t, filepath.Join(harness, "tools", "codex", "0.172.0", "package", "vendor", "aarch64-apple-darwin", "bin", codexName))
+	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "subscription",
+		Runtime:      "codex",
+		Environment:  map[string]string{},
+		RuntimePaths: map[string]string{"codex": nestedCodex},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterUpgrade := ResolveRuntimePathsWithBundled(map[string]string{"codex": nestedCodex}, stateDir, "1.5.2")
+	if afterUpgrade.Configured["codex"] != "" || afterUpgrade.Managed["codex"] != upgradedCodex {
+		t.Fatalf("after upgrade layers = %+v, want Managed[codex]=%q", afterUpgrade, upgradedCodex)
+	}
+}
+
 func TestSanitizeModelSourceMessageRedactsSecretsAndURLQueryStrings(t *testing.T) {
 	raw := "Could not reach https://api.example.com/v1/chat?key=opaque-secret-123&mode=test with custom-api-secret and Bearer supersecrettoken."
 	got := sanitizeModelSourceMessage(raw, "fallback", "custom-api-secret")

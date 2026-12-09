@@ -42,7 +42,8 @@
     Daemon restart.
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
-    and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
+    `--antigravity-path`, and `--bundled-pi-path` to filter and persist
+    non-harness `runtime_paths`.
     Explicit BYOK `concurrency` (`1..32`) and private llama.cpp `/props`
     `probed_slots` (`1..32`) are persisted in `byok.json`, reported on
     `ByokSummary` (manual `concurrency` only) and Pi `RuntimeModel`
@@ -459,6 +460,84 @@
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via
   `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
+
+## Unified Runtime Setup
+
+- Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)
+  and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
+  run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
+  and `internal/localmodels` (`Tool.InstallHarness`, `ResolveRuntimePathsWithBundled`).
+- Managed installs use pinned binary packages via `localmodels harness plan/apply --jsonl`
+  (real byte progress, SHA integrity verification, mirror fallback, cross-process
+  `.install.lock`). Official vendor scripts (`runOfficialInstaller` / `agy update`)
+  remain only as a fallback for standalone CLI Computers without a `localmodels`
+  kit or during rolling upgrades with an older kit.
+- Harness-installed binaries for all runtimes (`claude`, `codex`, `pi`,
+  `antigravity`) live in the `ManagedPaths` discovery layer. Explicit
+  `ConfiguredPaths` always win. Pi is strictly Linger-managed for Local Models
+  and BYOK (`ConfiguredPaths -> ManagedPaths -> BundledPaths`, never user `PATH`
+  or host app bundles, and never managed through `runtime-setup` or
+  `available_version`). For subscription runtimes (`claude`, `codex`,
+  `antigravity`), discovery compares compatible user `PATH`/app-bundle
+  candidates against `ManagedPaths` and picks the higher semver (`PATH` wins
+  ties), so user-upgraded newer `PATH` binaries automatically win and one-click
+  `update` actions (`Tool.UpdateHarness`, which forces `action: "install"` on
+  the locked version) immediately take effect without touching the user's global
+  `PATH`.
+- When the installed `localmodels` kit's `runtime-lock.json` ships a version
+  strictly newer than an active subscription executable (`claude`, `codex`,
+  `antigravity`) not pinned via `ConfiguredPaths`, discovery sets
+  `available_version` on `RuntimeDiagnostic` (gated on `runner.welcome`'s
+  `runtime_available_version` service feature so older Agent Services stay
+  compatible) so Web Settings can offer an optional ready-state update. Similarly, `handleModelSourceCommand`
+  gates `status.runtime: "antigravity"` (and `apply` with `runtime: "antigravity"`)
+  on `runner.welcome`'s `antigravity_model_source` service feature, returning
+  `MODEL_SOURCE_UNSUPPORTED` to older Agent Services instead of a runtime value
+  they would reject.
+
+### New Agent Runtime Sync Checklist
+
+When adding a new Agent Runtime (keep `simplex-localmodels` and `linger` in sync so
+Setup and Web Settings never diverge):
+
+1. **`simplex-localmodels` (pinned harness package)**:
+   - `localmodels/runtime-lock.json` (`versions`, `baselines`, platform `artifacts`)
+   - `localmodels/runtime_releases.py` (upstream manifest/artifact fetcher)
+   - `localmodels/runtime_install.py` (unpack/rename/permissions)
+   - `localmodels/runtime_discovery.py` (command name, platform paths, `tools/<rt>/<ver>/`)
+   - `localmodels/runtime_cli.py` & `localmodels/runtime_args.py` (`RUNTIMES`, auth, `loginCommand`)
+   - `contracts/linger-installer/v1.schema.json`, `scripts/stack_release.py`, `scripts/runtime_lock_update.py`
+2. **`linger` contracts**:
+   - `contracts/openapi/components/runtime-setup.yaml` (`ManagedSetupRuntime`)
+   - `contracts/openapi/linger-installer/openapi.yaml` (`SetupChoice`, `linkedRuntimes`, `preparation`, `action.runtime`)
+   - `contracts/runner-gateway/envelope.schema.json` + regenerate (`pnpm contracts:generate && pnpm contracts:verify`)
+3. **`linger` Local Computer Daemon (`apps/computer/local-daemon/`)**:
+   - `internal/provider/native/version.go` (`MinimumVersions`), `internal/provider/discovery.go`
+   - `internal/computerconfig/runtime_discovery.go` (`allRuntimeTypes`, `SelectedRuntimePath`) + `scripts/env-inventory.json` (`LINGER_<RT>_PATH`)
+   - `internal/localmodels/source.go` (`managedRuntimeNames`, `runtimeBinaryName`, `harnessVersionExecutable`, `ReadOverlay`)
+   - `internal/runtimesetup/oauth_flows.go` (`isSupportedRuntime`, `startOAuthFlow`, `validAuthURL`) & `manager.go`
+   - `cmd/linger-computer-daemon/probe_runtimes.go` & `internal/computercli/`
+4. **`linger` Setup & Installer**:
+   - `packages/local-installation/src/` (`daemon-runtime-probe.ts`, `managed-runtimes.ts`, `dependencies.ts`, `setup-plan.ts`, `setup-selection.ts`, `localmodels-tool.ts`, `computer.ts`, `source-checkout.ts`)
+   - `apps/linger-installer/src/` (`setup-commands.ts`, `runtime-login.ts`, `validation.ts`, `jobs.ts`, `SetupChoicePanel.tsx`, `RuntimeSignIn.tsx`)
+   - `apps/desktop/src/` (`shared/setup.ts`, `main/setup-command.ts`, `main/setup-sources.ts`, `main/local-server.ts`, `main/config.ts`, `main/setup-window.ts`, `resources/harnesses/<rt>.svg`, `shell/setup.html`, `shell/setup.messages.ts`, `i18n/locales/*.json`)
+5. **`linger` Web Settings & Services**:
+   - `apps/web/src/features/local-computer/` (`computer-readiness.ts`, `computer-runtime-setup-api.ts`, `computer-app-brand-icon.tsx`, `local-runtime-commands.ts`)
+   - `apps/node-services/src/agent/runner-gateway/local-computer-management.ts` & `apps/teamhub/internal/roomagent/runtime_setup.go`
+
+### Locked Runtime Version Release Flow
+
+To bump a pinned runtime version (e.g., Codex, Claude Code, or Antigravity):
+
+1. In `simplex-localmodels`, run `python3 scripts/runtime_lock_update.py --runtime <name>`
+   (refreshes `localmodels/runtime-lock.json` versions, URLs, SHA-256/SHA-512, and
+   `maxBytes`) and publish a new `localmodels` release kit (updates `stack-release` manifest).
+2. In `linger`, update the pinned `localmodels` kit commit/checksum (`runtimeBaselines`
+   if the minimum compatible floor also changed) and `internal/provider/native/version.go`
+   (`MinimumVersions`) when raising the minimum version floor.
+3. Users with a compatible newer binary already on `PATH` automatically use it without
+   waiting for a Linger kit bump; users without one receive the new pinned binary on
+   their next install or update.
 
 ## Release Versioning
 

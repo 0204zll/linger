@@ -94,6 +94,9 @@ type Options struct {
 	LegacyDownloadSourceFile string
 	// DownloadSourceEnv is the environment whose SIMPLEX_REGION overrides a saved preference.
 	DownloadSourceEnv map[string]string
+	// RuntimeSetup installs or updates managed local runtimes and drives their
+	// browser OAuth and API key flows.
+	RuntimeSetup RuntimeSetupManager
 }
 
 type OperationResolver interface {
@@ -162,6 +165,9 @@ type Daemon struct {
 	// directPiModelSource holds whether the current Agent Service declared
 	// serviceFeatureDirectPiModelSource in its welcome.
 	directPiModelSource atomic.Bool
+	// antigravityModelSource holds whether the current Agent Service declared
+	// serviceFeatureAntigravityModelSource in its welcome.
+	antigravityModelSource atomic.Bool
 	// localModelsDiagnostics holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsDiagnostics in its welcome.
 	localModelsDiagnostics atomic.Bool
@@ -242,6 +248,9 @@ type Daemon struct {
 	// windowsGitBashFeature holds whether the current Agent Service declared
 	// serviceFeatureWindowsGitBash in its welcome.
 	windowsGitBashFeature atomic.Bool
+	// runtimeAvailableVersion holds whether the current Agent Service declared
+	// serviceFeatureRuntimeAvailableVersion in its welcome.
+	runtimeAvailableVersion atomic.Bool
 	// antigravityHistory holds whether the current Agent Service declared
 	// serviceFeatureAntigravityHistory in its welcome.
 	antigravityHistory atomic.Bool
@@ -289,7 +298,8 @@ type Daemon struct {
 	modelSource        ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
-	dialNetwork func(ctx context.Context, network, address string) error
+	dialNetwork  func(ctx context.Context, network, address string) error
+	runtimeSetup RuntimeSetupManager
 	// localModelsMu orders runner.local_models sends with their revision.
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
@@ -429,6 +439,7 @@ func New(options Options) (*Daemon, error) {
 		downloadSourceFile:       options.DownloadSourceFile,
 		legacyDownloadSourceFile: options.LegacyDownloadSourceFile,
 		downloadSourceEnv:        options.DownloadSourceEnv,
+		runtimeSetup:             options.RuntimeSetup,
 		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
 		contextDispatchLimit:     defaultContextDispatchLimit,
 		retryDelay:               defaultRetryDelay(options.RetryDelay),
@@ -500,6 +511,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 		if d.modelInvoker != nil {
 			d.modelInvoker.Close()
+		}
+		if d.runtimeSetup != nil {
+			d.runtimeSetup.Close()
 		}
 	}()
 	deviceIdentity, err := d.identityStore.LoadOrCreate(ctx)

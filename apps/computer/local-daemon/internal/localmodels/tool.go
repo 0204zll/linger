@@ -427,6 +427,11 @@ func (t Tool) runBufferedWith(
 	return out, errOut, code, readErr
 }
 
+// Installed reports whether the configured interpreter still exists.
+func (t Tool) Installed() bool {
+	return t.installed()
+}
+
 // installed reports whether the configured interpreter still exists.
 func (t Tool) installed() bool {
 	if t.Python == "" {
