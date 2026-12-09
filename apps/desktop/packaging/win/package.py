@@ -46,6 +46,8 @@ import computer_tools  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 DAEMON = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-computer-daemon.exe")
 TEAMHUB_LAUNCHER = os.path.join(DESKTOP, "dist", "teamhub-cli", "teamhub.exe")
+ELECTRON_ARCHIVE_APP = "Linger/resources/app/"
+ELECTRON_MAIN = "dist/main/index.mjs"
 TEAMHUB_ARCHIVE_LAUNCHER = "Linger/resources/app/dist/teamhub-cli/teamhub.exe"
 TEAMHUB_ARCHIVE_LEGACY_CMD = "Linger/resources/app/dist/teamhub-cli/teamhub.cmd"
 PWSH_VERSION = "7.6.10"
@@ -95,6 +97,21 @@ def _verify_archive_entry(archive, entry):
         }
     if not sizes.get(entry):
         sys.exit(f"{os.path.basename(archive)} is missing non-empty {entry}")
+
+
+def verify_electron_archive(archive):
+    """Exits unless the portable zip has the expected Electron app entry."""
+    package_entry = ELECTRON_ARCHIVE_APP + "package.json"
+    with zipfile.ZipFile(archive) as source:
+        try:
+            package = json.loads(source.read(package_entry))
+        except KeyError:
+            sys.exit(f"{os.path.basename(archive)} is missing {package_entry}")
+        except ValueError:
+            sys.exit(f"{os.path.basename(archive)} has invalid JSON in {package_entry}")
+    if not isinstance(package, dict) or package.get("main") != ELECTRON_MAIN:
+        sys.exit(f"{os.path.basename(archive)}: {package_entry} must set main to {ELECTRON_MAIN}")
+    _verify_archive_entry(archive, ELECTRON_ARCHIVE_APP + ELECTRON_MAIN)
 
 
 def verify_pwsh_archive(archive):
@@ -257,7 +274,7 @@ def stage_app(version, electron_version, workdir, cache):
                     ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools"))
     with open(os.path.join(app_dir, "package.json"), "w") as out:
         json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
-                   "type": "module", "main": "dist/main/index.mjs"}, out, indent=2)
+                   "type": "module", "main": ELECTRON_MAIN}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(DAEMON, computer)
@@ -333,6 +350,10 @@ def main():
     if not os.path.isfile(TEAMHUB_LAUNCHER) or os.path.getsize(TEAMHUB_LAUNCHER) <= 0:
         sys.exit("dist/ is missing dist/teamhub-cli/teamhub.exe for win32-x64; run "
                  "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
+    electron_main = os.path.join(DESKTOP, *ELECTRON_MAIN.split("/"))
+    if not os.path.isfile(electron_main) or os.path.getsize(electron_main) <= 0:
+        sys.exit(f"dist/ is missing non-empty {ELECTRON_MAIN} for win32-x64; run "
+                 "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
     check_teamhub("win32-x64")
     check_runtime("win32-x64")
     check_seed_manifest("win32-x64")
@@ -350,6 +371,7 @@ def main():
         def make_zip():
             build_zip(stage, archive)
             computer_tools.check_archive(archive, "Linger/resources/", "win32-x64")
+            verify_electron_archive(archive)
             verify_teamhub_cli_archive(archive)
             verify_pwsh_archive(archive)
             verify_git_bash_archive(archive)
