@@ -160,11 +160,14 @@ skills:
         version: 1.0.3
         package_path: builtin/media-generation/1.0.3
   - skill_id: simplexai_slide_deck
-    bootstrap_manifest_id: skill_manifest_simplexai_slide_deck_1_0_3
+    bootstrap_manifest_id: skill_manifest_simplexai_slide_deck_1_0_4
     default_agent_types:
       - anotherme
       - general
     manifests:
+      - manifest_id: skill_manifest_simplexai_slide_deck_1_0_4
+        version: 1.0.4
+        package_path: builtin/slide-deck/1.0.4
       - manifest_id: skill_manifest_simplexai_slide_deck_1_0_3
         version: 1.0.3
         package_path: builtin/slide-deck/1.0.3

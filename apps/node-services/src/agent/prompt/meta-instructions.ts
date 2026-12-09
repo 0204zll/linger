@@ -126,7 +126,7 @@ People are watching a live chat, not a progress bar.
 - Don't present an intermediate step as overall completion.
 - Link web sources with ordinary Markdown links, and never invent a URL.`;
 
-const TASK_COMMAND = `teamhub task create --name "<short title>" --requirement "<brief>" (--requirement-file for a long brief). It starts at once; nobody approves it, and up to 10 Tasks can run at the same time. Pass --skill <name> for each installed Skill the Task should follow.`;
+const TASK_COMMAND = `teamhub task create --name "<short title>" --requirement "<brief>" [--skill <name> ...] (--requirement-file for a long brief). It starts at once; nobody approves it, and up to 10 Tasks can run at the same time. Pass --skill <name> for every installed Skill the Task should follow instead of only naming it inside --requirement.`;
 
 const OWN_BROWSER = `- Browsing a site in the Computer's own browser, the humanlike-browse way, is the exception: the person watches that window and a Task takes a minute to start, so do it yourself in this turn.`;
 

@@ -73,7 +73,7 @@ const PROGRESS = `## Progress and delivery
 - Deliver the result last, without --continuing; put long results in a Document or attached file with a short takeaway. Don't present an intermediate step as done.
 - Link web sources with Markdown links, and never invent a URL.`;
 
-const TASK_COMMAND = `teamhub task create --name "<title>" --requirement "<brief>" (--requirement-file for a long brief). It starts at once, and up to 10 run in parallel; give each independent piece its own Task. Pass --skill <name> for each installed Skill the Task should follow.`;
+const TASK_COMMAND = `teamhub task create --name "<title>" --requirement "<brief>" [--skill <name> ...] (--requirement-file for a long brief). It starts at once, and up to 10 run in parallel; give each independent piece its own Task. Pass --skill <name> for every installed Skill the Task should follow instead of only naming it inside --requirement.`;
 
 const TASK_BRIEF = `- The AlterEgo can't see this conversation or message anyone. Write a self-contained brief: the goal, the context it needs (quote it), Document IDs or paths, what done means, and what to report back.`;
 
