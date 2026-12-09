@@ -233,6 +233,50 @@ func TestSlackHistoryPaginationUsesFifteenAndHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestSlackReusesResolvedParticipantsAcrossConversations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var data json.RawMessage
+		switch request.Endpoint {
+		case "/conversations.history":
+			data = json.RawMessage(`{"ok":true,"messages":[{"ts":"1785916800.000100","user":"U1","text":"root","reply_count":1}]}`)
+		case "/conversations.replies":
+			data = json.RawMessage(`{"ok":true,"messages":[{"ts":"1785916810.000100","thread_ts":"1785916800.000100","user":"U1","text":"reply"}]}`)
+		case "/users.info":
+			data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"Ada"}}}`)
+		default:
+			t.Errorf("unexpected endpoint %s", request.Endpoint)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := map[string]int{}
+	options := SlackImportOptions{Days: 7, IncludeThreadReplies: true, MaxMessagesPerConversation: 15, MaxProviderCalls: 7}
+	options.BeforeProviderCall = func(_ context.Context, method string) error {
+		methods[method]++
+		return nil
+	}
+	channels := []SlackConversation{{ID: "C1"}, {ID: "C2"}, {ID: "C3"}}
+	docs, calls, err := client.FetchSlackDocuments(t.Context(), "ca", SlackIdentity{TeamID: "T1"}, channels, options)
+	if err != nil || len(docs) != len(channels) || calls != 7 || methods["users.info"] != 1 {
+		t.Fatalf("documents=%d calls=%d methods=%v err=%v", len(docs), calls, methods, err)
+	}
+	for _, doc := range docs {
+		if strings.Count(string(doc.Markdown), "- Participant: Ada (`U1`)\n") != 2 {
+			t.Errorf("missing resolved parent or reply participant in %s", doc.Markdown)
+		}
+	}
+}
+
 func proxyQueryParam(parameters []proxyParameter, name string) string {
 	for _, parameter := range parameters {
 		if parameter.Name == name {
