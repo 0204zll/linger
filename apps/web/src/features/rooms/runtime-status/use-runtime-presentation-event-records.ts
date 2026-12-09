@@ -127,5 +127,6 @@ export function useRuntimePresentationEventRecords({
     pending:
       (Boolean(runId) && !liveRunStatus && runStatusQuery.isLoading) ||
       (Boolean(runStatusId) && query.isLoading),
+    runStatus,
   };
 }

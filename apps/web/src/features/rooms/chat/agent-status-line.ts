@@ -12,6 +12,8 @@ export type AgentStatusLineContent =
       text: string;
       /** Subtle status glyph shown beside calm muted background wake lines. */
       indicator?: "dot" | "sparkle" | "clock";
+      /** Tool kind for a stationary 14px outline glyph beside live status text. */
+      iconKind?: string;
       /** The running Activity the line names, whose running time it shows. */
       runningActivityId?: string;
     };
@@ -67,13 +69,12 @@ interface EffectiveTarget {
   itemKey?: string;
 }
 
-// grok-bot's status line: 2s turns, and a line stays at least 1.2s, as
-// grok-bot's queued activity does, rolling a little quicker than its 300ms.
-// An Agent's queue keeps at most three entries waiting behind the shown one.
+// Status line cadence: 2s agent turns, 1.2s minimum dwell, and 320ms in-place
+// blur-morph matching the Activity panel's single-line relay.
 export const AGENT_STATUS_LINE_TIMING = {
   turnMs: 2000,
   minShowMs: 1200,
-  rollMs: 260,
+  rollMs: 320,
   tickMs: 200,
   queuedMax: 3,
 };
@@ -94,10 +95,13 @@ const contentKey = (content: AgentStatusLineContent) =>
     ? `wait:${content.queueAhead ?? 0}`
     : `${content.tone}:${content.indicator ?? ""}:${content.text}`;
 
+const iconKindOf = (content: AgentStatusLineContent | undefined) =>
+  content && content.tone !== "wait" ? content.iconKind : undefined;
+
 const lineKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
     ? contentKey(content)
-    : `${contentKey(content)}|${content.runningActivityId ?? ""}`;
+    : `${contentKey(content)}|${content.iconKind ?? ""}|${content.runningActivityId ?? ""}`;
 
 /**
  * The entry an Agent's line moves to next. The Agent holding the line plays
@@ -209,9 +213,10 @@ export function advanceAgentStatusLine(
   if (pick.id === shownId && contentKey(pick.content) === state.current?.key) {
     const next = settle(state, seen(lines, pick.id), previous);
     const turned = turnOver ? { ...next, turnAt: now } : next;
-    // The same words from another queue entry follow it without rolling.
+    // The same words from another queue entry or tool kind follow without rolling.
     return minutes === state.current.minutes &&
-      pick.itemKey === state.current.itemKey
+      pick.itemKey === state.current.itemKey &&
+      iconKindOf(pick.content) === iconKindOf(state.current.content)
       ? turned
       : { ...turned, current: shownTarget(pick, minutes) };
   }

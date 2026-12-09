@@ -14,6 +14,7 @@ import { useRoomRenderTiming } from "../room-render-timing";
 import {
   activityStatusLine,
   recoveryRetryMessage,
+  toolAppearance,
   toolPresentation,
   toolInputFromEntries,
 } from "../runtime-status/runtime-tool-presentation";
@@ -982,6 +983,7 @@ function resolveAgentRuntimeStatusSegment({
                 text: stateActivityRetryMessage
                   ? t(stateActivityRetryMessage)
                   : activityStatusLine(t, stateActivity.kind).steps[0]!,
+                iconKind: stateActivity.kind,
                 runningActivityId: stateActivity.activityId,
               }
             : status === "queued" && stage === "loading_local_model"
@@ -1060,7 +1062,12 @@ function statusLineQueue(
   const byId = new Map(
     activities.map((activity) => [activity.activityId, activity]),
   );
-  let items: { key: string; text: string; runningActivityId?: string }[] = [];
+  let items: {
+    key: string;
+    text: string;
+    iconKind?: string;
+    runningActivityId?: string;
+  }[] = [];
   for (const mark of marks) {
     if (mark.type === "thinking") {
       items = [
@@ -1087,7 +1094,12 @@ function statusLineQueue(
     );
     if (named.title) {
       items = [
-        { key: `${activity.activityId}:title`, text: named.title, ...running },
+        {
+          key: `${activity.activityId}:title`,
+          text: named.title,
+          iconKind: activity.kind,
+          ...running,
+        },
       ];
       continue;
     }
@@ -1096,6 +1108,7 @@ function statusLineQueue(
       const item = {
         key: `${activity.activityId}:${index}`,
         text,
+        iconKind: activity.kind,
         ...(last ? running : {}),
       };
       // The same words twice in a row stay one entry, keeping its key so the
@@ -1106,11 +1119,12 @@ function statusLineQueue(
       else items.push(item);
     });
   }
-  return items.map(({ key, text, runningActivityId }) => ({
+  return items.map(({ key, text, iconKind, runningActivityId }) => ({
     key,
     content: {
       tone: "live",
       text,
+      ...(iconKind === undefined ? {} : { iconKind }),
       ...(runningActivityId === undefined ? {} : { runningActivityId }),
     },
   }));
@@ -1561,14 +1575,10 @@ function AgentStreamingStatusDockBody({
               );
             }}
           />
-          <StatusLineRoll
-            className="h-4 min-w-0 flex-1"
+          <StatusLineTextRoll
+            className="h-[21px] min-w-0 flex-1"
             current={line.current}
             previous={line.previous}
-            itemKey={(shown) => `${shown.id}:${shown.key}`}
-            render={(shown) => (
-              <StatusLineText content={shown.content} minutes={shown.minutes} />
-            )}
           />
         </button>
         {shownEntry ? (
@@ -1903,6 +1913,74 @@ function StatusLineRoll({
           key={`in:${currentKey}`}
         >
           {render(current)}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * In-place 320ms blur-morph slot for the chat status line. Renders the live
+ * tool glyph outside the blur animation (frame-0 swap, never blurred) while
+ * keeping outgoing text at its original horizontal position so transitions
+ * between thinking and tool steps never jump sideways.
+ */
+function StatusLineTextRoll({
+  className,
+  current,
+  previous,
+}: {
+  className: string;
+  current?: AgentStatusLineShown;
+  previous?: AgentStatusLineShown;
+}) {
+  const currentKey = current ? `${current.id}:${current.key}` : undefined;
+  const previousKey = previous ? `${previous.id}:${previous.key}` : undefined;
+  const currentIconKind =
+    current?.content.tone === "live" ? current.content.iconKind : undefined;
+  const previousIconKind =
+    previous?.content.tone === "live" ? previous.content.iconKind : undefined;
+
+  return (
+    <span className={cn("grid grid-cols-1 overflow-hidden", className)}>
+      {previous && previousKey !== currentKey ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-center gap-[7px]"
+          key={`out:${previousKey}`}
+        >
+          {previousIconKind ? (
+            <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted opacity-0">
+              <Icon icon={toolAppearance(previousIconKind).glyph} size={14} />
+            </span>
+          ) : null}
+          <span className="town-status-roll-out flex min-w-0 flex-1 items-center">
+            <StatusLineText
+              content={previous.content}
+              minutes={previous.minutes}
+            />
+          </span>
+        </span>
+      ) : null}
+      {current ? (
+        <span
+          className="col-start-1 row-start-1 flex min-w-0 items-center gap-[7px]"
+          key={`in:${currentKey}`}
+        >
+          {currentIconKind ? (
+            <span
+              aria-hidden="true"
+              className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
+            >
+              <Icon icon={toolAppearance(currentIconKind).glyph} size={14} />
+            </span>
+          ) : null}
+          <span className="town-status-roll-in flex min-w-0 flex-1 items-center">
+            <StatusLineText
+              content={current.content}
+              minutes={current.minutes}
+            />
+          </span>
         </span>
       ) : null}
     </span>

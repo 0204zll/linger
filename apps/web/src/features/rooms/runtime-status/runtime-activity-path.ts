@@ -397,3 +397,190 @@ function commandSummary(activity: RuntimeActivityPresentation) {
 function truncateCommand(value: string) {
   return value.length > 88 ? `${value.slice(0, 85).trimEnd()}...` : value;
 }
+
+/** One flattened action call inside a consecutive tool-call cluster. */
+export interface ActivityClusterStep {
+  active: boolean;
+  entries: readonly RuntimeActivityEntry[];
+  id: string;
+  kind: RuntimeActivityPresentation["kind"];
+  name: string;
+  outcome?: ActivityOutcome;
+  tool: string;
+  unconfirmed?: boolean;
+}
+
+export type RuntimeActivityDisplayBlock =
+  | {
+      active: boolean;
+      key: string;
+      kind: "thinking";
+      title: string;
+    }
+  | {
+      key: string;
+      kind: "action_cluster";
+      live: boolean;
+      steps: readonly ActivityClusterStep[];
+    }
+  | Extract<
+      RuntimeActivityPathItem,
+      { kind: "task" | "plan" | "reply" | "outcome" }
+    >;
+
+/**
+ * Groups consecutive tool/command/interaction actions between narrative beats
+ * into unified clusters. While the run is still active and a cluster sits at
+ * the live frontier with running steps, it renders as a single in-place
+ * blur-morph row; once settled (another narrative arrives or the run ends),
+ * 1 step renders directly and >=2 steps collapse into a single summary row.
+ */
+export function buildActivityDisplayBlocks(
+  items: readonly RuntimeActivityPathItem[],
+  options: { isRunActive: boolean; includeIntermediate?: boolean },
+): RuntimeActivityDisplayBlock[] {
+  const { isRunActive, includeIntermediate = false } = options;
+  const lastReplyKey = [...items]
+    .reverse()
+    .find((item) => item.kind === "reply")?.key;
+
+  const blocks: RuntimeActivityDisplayBlock[] = [];
+
+  const appendSteps = (key: string, steps: readonly ActivityClusterStep[]) => {
+    const filtered = includeIntermediate
+      ? steps
+      : steps.filter(
+          (step) =>
+            !(
+              step.kind === "message" &&
+              step.outcome !== "failed" &&
+              !step.unconfirmed
+            ),
+        );
+    if (filtered.length === 0) return;
+    const previous = blocks.at(-1);
+    if (previous?.kind === "action_cluster") {
+      blocks[blocks.length - 1] = {
+        ...previous,
+        steps: [...previous.steps, ...filtered],
+      };
+      return;
+    }
+    blocks.push({
+      key,
+      kind: "action_cluster",
+      live: false,
+      steps: [...filtered],
+    });
+  };
+
+  for (const item of items) {
+    if (item.kind === "reply") {
+      if (!includeIntermediate && item.key !== lastReplyKey) continue;
+      blocks.push(item);
+      continue;
+    }
+    if (item.kind === "command") {
+      appendSteps(`cluster:${item.key}`, [
+        {
+          active: item.active,
+          entries: item.entries,
+          id: item.key,
+          kind: "command",
+          name: item.name,
+          tool: item.title,
+          ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
+          ...(item.unconfirmed ? { unconfirmed: true } : {}),
+        },
+      ]);
+      continue;
+    }
+    if (item.kind === "activity") {
+      appendSteps(`cluster:${item.key}`, [
+        {
+          active: item.active,
+          entries: item.entries,
+          id: item.key,
+          kind: item.activityKind,
+          name: item.title,
+          tool: item.title,
+          ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
+          ...(item.unconfirmed ? { unconfirmed: true } : {}),
+        },
+      ]);
+      continue;
+    }
+    if (item.kind === "tool_calls") {
+      appendSteps(
+        `cluster:${item.key}`,
+        item.calls.map((call) => ({
+          active: call.active,
+          entries: call.entries,
+          id: call.id,
+          kind: call.kind,
+          name: call.name,
+          tool: call.name,
+          ...(call.outcome === undefined ? {} : { outcome: call.outcome }),
+          ...(call.unconfirmed ? { unconfirmed: true } : {}),
+        })),
+      );
+      continue;
+    }
+    blocks.push(item);
+  }
+
+  if (!isRunActive || blocks.length === 0) return blocks;
+
+  // Mark the trailing action cluster live only while it actually contains an
+  // active step. If an earlier step in that cluster already failed/canceled/
+  // declined, split the settled prefix ahead of the live frontier so neither
+  // the failure nor the active step is hidden.
+  const lastIndex = blocks.length - 1;
+  const tail = blocks[lastIndex];
+  if (
+    tail?.kind === "action_cluster" &&
+    tail.steps.some((step) => step.active)
+  ) {
+    let lastFailedIndex = -1;
+    for (let i = 0; i < tail.steps.length; i += 1) {
+      const outcome = tail.steps[i]!.outcome;
+      if (
+        outcome === "failed" ||
+        outcome === "canceled" ||
+        outcome === "declined"
+      ) {
+        lastFailedIndex = i;
+      }
+    }
+    if (lastFailedIndex >= 0 && lastFailedIndex < tail.steps.length - 1) {
+      const settledPrefix = tail.steps.slice(0, lastFailedIndex + 1);
+      const liveSuffix = tail.steps.slice(lastFailedIndex + 1);
+      if (liveSuffix.some((step) => step.active)) {
+        blocks.splice(
+          lastIndex,
+          1,
+          {
+            key: tail.key,
+            kind: "action_cluster",
+            live: false,
+            steps: settledPrefix,
+          },
+          {
+            key: `cluster:${liveSuffix[0]!.id}`,
+            kind: "action_cluster",
+            live: true,
+            steps: liveSuffix,
+          },
+        );
+        return blocks;
+      }
+    }
+    if (lastFailedIndex < 0) {
+      blocks[lastIndex] = {
+        ...tail,
+        live: true,
+      };
+    }
+  }
+  return blocks;
+}

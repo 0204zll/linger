@@ -9,6 +9,7 @@ import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
 import { roomMessagesInfiniteQueryOptions } from "../../room-queries";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
+import type { RuntimeActivityLifecycle } from "../../runtime-status/runtime-activity-path";
 import { useRuntimePresentationEventRecords } from "../../runtime-status/use-runtime-presentation-event-records";
 import { PanelLoading } from "../panel-loading";
 import { sidePanelMessages } from "../side-panel.messages";
@@ -68,6 +69,14 @@ export function AgentLiveActivityPanelTab({
   });
   const hasEvents = events.items.length > 0;
   const pending = events.pending;
+  const runStatus = events.runStatus;
+  const lifecycle: RuntimeActivityLifecycle =
+    !runStatus || runStatus.status === "active"
+      ? "active"
+      : runStatus.status === "aborted" &&
+          runStatus.stop_reason !== "task_terminal"
+        ? "interrupted"
+        : "ended";
 
   return (
     <TaskConversationProvider roomId={roomId} tenantId={tenantId}>
@@ -115,8 +124,11 @@ export function AgentLiveActivityPanelTab({
         ) : hasEvents ? (
           <RuntimeActivityPath
             key={`${activationKey}:${hidden}:${runId ?? runStatusId}`}
+            lifecycle={lifecycle}
             messages={activityMessages}
             records={events.items}
+            startedAt={runStatus?.created_at}
+            updatedAt={runStatus?.updated_at}
           />
         ) : (
           <LiveActivityState

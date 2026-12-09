@@ -1,53 +1,72 @@
 import {
-  ArrowRight01Icon,
+  ArrowDown01Icon,
+  ArrowDown02Icon,
   BubbleChatIcon,
-  CheckListIcon,
   Loading03Icon,
-  SparklesIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { HeadlessMantineProvider, Spoiler } from "@mantine/core";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { Icon } from "@/components/ui/icon";
 import type {
   TeamHubMessage,
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
-import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { MessageMarkdown } from "../chat/message-markdown";
 import {
+  ActivityPureCard,
+  hasActivityDetails,
+  RuntimeActivityEntries,
+} from "./runtime-activity-entries";
+import { ActivityAccordion, ActivityMorphLine } from "./runtime-activity-morph";
+import {
+  buildActivityDisplayBlocks,
   projectRuntimeActivityPath,
-  type RuntimeActivityPathItem,
+  type ActivityClusterStep,
+  type RuntimeActivityDisplayBlock,
   type RuntimeActivityLifecycle,
-  type RuntimeActivityPathToolCall,
+  type RuntimeActivityPathItem,
 } from "./runtime-activity-path";
-import { RuntimeActivityEntries } from "./runtime-activity-entries";
 import {
   runtimeFailureDiagnostic,
   runtimeFailureMessage,
 } from "./runtime-failure-message";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
-import { TaskActivityBlock } from "./task-activity-block";
 import {
-  toolAppearance,
   toolGroupPresentation,
   toolPresentation,
 } from "./runtime-tool-presentation";
+import { TaskActivityBlock } from "./task-activity-block";
 
 const EMPTY_MESSAGES: readonly TeamHubMessage[] = [];
+const RECENT_BLOCK_LIMIT = 8;
+const FOLLOW_BOTTOM_THRESHOLD_PX = 32;
+const SCROLL_FAB_THRESHOLD_PX = 36;
 
 export function RuntimeActivityPath({
   messages = EMPTY_MESSAGES,
   records,
   lifecycle = "active",
   embedded = false,
+  startedAt,
+  updatedAt,
 }: {
   messages?: readonly TeamHubMessage[];
   lifecycle?: RuntimeActivityLifecycle;
   embedded?: boolean;
   records: readonly TeamHubRuntimePresentationEventRecord[];
+  startedAt?: string;
+  updatedAt?: string;
 }) {
   const t = useT();
   const items = useMemo(
@@ -55,27 +74,79 @@ export function RuntimeActivityPath({
       projectRuntimeActivityPath(records, replyTextById(messages), lifecycle),
     [messages, records, lifecycle],
   );
+  const hasStoppedEvent = useMemo(
+    () =>
+      records.some(
+        (record) =>
+          record.event.type === "status.changed" &&
+          record.event.status === "stopped",
+      ),
+    [records],
+  );
+  const isRunActive = lifecycle === "active" && !hasStoppedEvent;
+
   const containerRef = useRef<HTMLOListElement>(null);
   const shouldFollowLatestRef = useRef(true);
   const [showEarlier, setShowEarlier] = useState(false);
-  const latestKey = items.at(-1)?.key;
-  const conciseItems = useMemo(
-    () => compactActivityItems(items, t),
-    [items, t],
+  const [showScrollFab, setShowScrollFab] = useState(false);
+
+  const conciseBlocks = useMemo(
+    () =>
+      buildActivityDisplayBlocks(items, {
+        includeIntermediate: false,
+        isRunActive,
+      }),
+    [items, isRunActive],
   );
-  const recentItems = conciseItems.slice(-8);
-  const latestPlan = [...conciseItems]
+  const fullBlocks = useMemo(
+    () =>
+      buildActivityDisplayBlocks(items, {
+        includeIntermediate: true,
+        isRunActive,
+      }),
+    [items, isRunActive],
+  );
+  const blocks = showEarlier ? fullBlocks : conciseBlocks;
+  const recentBlocks = conciseBlocks.slice(-RECENT_BLOCK_LIMIT);
+  const latestPlan = [...conciseBlocks]
     .reverse()
-    .find((item) => item.kind === "plan");
+    .find((block) => block.kind === "plan");
   const pinnedPlan =
-    latestPlan && !recentItems.some((item) => item.key === latestPlan.key)
+    latestPlan && !recentBlocks.some((block) => block.key === latestPlan.key)
       ? [latestPlan]
       : [];
-  const earlierCount = Math.max(
+  const omittedOlderBlocks = Math.max(
     0,
-    items.length - recentItems.length - pinnedPlan.length,
+    conciseBlocks.length - recentBlocks.length - pinnedPlan.length,
   );
-  const visibleItems = showEarlier ? items : [...pinnedPlan, ...recentItems];
+  const omittedIntermediateSteps = Math.max(
+    0,
+    countDisplayEntries(fullBlocks) - countDisplayEntries(conciseBlocks),
+  );
+  const earlierCount = omittedOlderBlocks + omittedIntermediateSteps;
+  const visibleBlocks = showEarlier
+    ? fullBlocks
+    : [...pinnedPlan, ...recentBlocks];
+  const latestKey = blocks.at(-1)?.key;
+
+  const updateScrollState = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    shouldFollowLatestRef.current =
+      distanceFromBottom <= FOLLOW_BOTTOM_THRESHOLD_PX;
+    setShowScrollFab(!embedded && distanceFromBottom > SCROLL_FAB_THRESHOLD_PX);
+  }, [embedded]);
+
+  useEffect(() => {
+    if (embedded) return;
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => updateScrollState());
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [embedded, updateScrollState]);
 
   useEffect(() => {
     if (embedded || !shouldFollowLatestRef.current) return;
@@ -92,35 +163,55 @@ export function RuntimeActivityPath({
           behavior: reduceMotion ? "auto" : "smooth",
           top,
         });
-        return;
+      } else {
+        container.scrollTop = top;
       }
-      container.scrollTop = top;
+      setShowScrollFab(false);
     });
     return () => cancelAnimationFrame(animationFrame);
-  }, [latestKey, items.length, showEarlier, embedded]);
+  }, [latestKey, blocks.length, showEarlier, embedded]);
 
-  return (
+  const scrollToBottom = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    shouldFollowLatestRef.current = true;
+    const reduceMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({
+        behavior: reduceMotion ? "auto" : "smooth",
+        top,
+      });
+    } else {
+      container.scrollTop = top;
+    }
+    setShowScrollFab(false);
+  }, []);
+
+  const list = (
     <ol
       aria-label={t(m.activityLog)}
       className={
         embedded
-          ? "space-y-2 bg-card px-4 py-3 text-xs leading-5 text-app-muted"
-          : "workspace-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain bg-card px-4 py-3 text-xs font-normal leading-5 text-app-muted"
+          ? "bg-card px-4 py-3 text-[13.5px] font-normal text-app-activity-muted"
+          : "workspace-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain bg-card px-[26px] pt-2 pb-[76px] text-[13.5px] font-normal text-app-activity-muted"
       }
-      onScroll={(event) => {
-        const container = event.currentTarget;
-        shouldFollowLatestRef.current =
-          container.scrollHeight -
-            container.scrollTop -
-            container.clientHeight <=
-          32;
-      }}
+      onScroll={updateScrollState}
       ref={containerRef}
     >
+      {!embedded && startedAt ? (
+        <ActivityElapsedBar
+          isRunActive={isRunActive}
+          startedAt={startedAt}
+          updatedAt={updatedAt}
+        />
+      ) : null}
       {earlierCount > 0 || showEarlier ? (
-        <li className="pb-1">
+        <li className="mb-3">
           <button
-            className="inline-flex min-h-7 items-center rounded-md px-1 text-[12px] font-medium text-app-muted hover:bg-app-hover hover:text-app-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
+            className="inline-flex min-h-7 cursor-pointer items-center rounded-md px-1 text-[12px] font-normal text-app-activity-muted transition-colors hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
             onClick={() => {
               const next = !showEarlier;
               shouldFollowLatestRef.current = !next;
@@ -134,352 +225,378 @@ export function RuntimeActivityPath({
           </button>
         </li>
       ) : null}
-      {visibleItems.map((item) => (
-        <RuntimeActivityPathRow item={item} key={item.key} />
+      {visibleBlocks.map((block) => (
+        <RuntimeActivityDisplayRow block={block} key={block.key} />
       ))}
     </ol>
   );
-}
 
-function compactActivityItems(
-  items: readonly RuntimeActivityPathItem[],
-  t: Translate,
-): RuntimeActivityPathItem[] {
-  const lastReplyKey = [...items]
-    .reverse()
-    .find((item) => item.kind === "reply")?.key;
-  const concise: RuntimeActivityPathItem[] = [];
-  for (const item of items) {
-    if (item.kind === "reply" && item.key !== lastReplyKey) continue;
-    if (item.kind === "tool_calls" && isSuccessfulMessageOnlyGroup(item)) {
-      continue;
-    }
-    const previous = concise.at(-1);
-    if (
-      previous &&
-      isRepeatableActivityItem(item) &&
-      isRepeatableActivityItem(previous) &&
-      activityItemLabel(previous, t) === activityItemLabel(item, t)
-    ) {
-      concise[concise.length - 1] = item;
-      continue;
-    }
-    concise.push(item);
-  }
-  return concise;
-}
+  if (embedded) return list;
 
-function isSuccessfulMessageOnlyGroup(
-  item: Extract<RuntimeActivityPathItem, { kind: "tool_calls" }>,
-) {
   return (
-    item.calls.length > 0 &&
-    item.calls.every((call) => {
-      return (
-        toolAppearance(call.kind).category === "message" &&
-        call.outcome !== "failed" &&
-        !call.unconfirmed
-      );
-    })
+    <div className="relative flex min-h-0 flex-1 flex-col bg-card">
+      {list}
+      <button
+        aria-hidden={!showScrollFab || undefined}
+        aria-label={t(m.scrollToBottom)}
+        className={cn(
+          "activity-scroll-fab absolute bottom-5 left-1/2 z-10 flex size-9 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-app-activity-hairline bg-card text-app-activity-muted-hover hover:text-app-ink active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus",
+          showScrollFab
+            ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
+            : "pointer-events-none translate-y-2.5 scale-[0.92] opacity-0",
+        )}
+        data-testid="activity-scroll-to-bottom"
+        onClick={scrollToBottom}
+        tabIndex={showScrollFab ? 0 : -1}
+        title={t(m.scrollToBottom)}
+        type="button"
+      >
+        <Icon icon={ArrowDown02Icon} size={16} />
+      </button>
+    </div>
   );
 }
 
-function isRepeatableActivityItem(item: RuntimeActivityPathItem) {
-  return ["command", "activity", "tool_calls", "reply"].includes(item.kind);
+function countDisplayEntries(blocks: readonly RuntimeActivityDisplayBlock[]) {
+  let count = 0;
+  for (const block of blocks) {
+    count += block.kind === "action_cluster" ? block.steps.length : 1;
+  }
+  return count;
 }
 
-function activityItemLabel(
-  item: RuntimeActivityPathItem,
-  t: Translate,
-): string {
-  if (item.kind === "command") {
-    return toolPresentation(t, "command").summary;
-  }
-  if (item.kind === "activity") {
-    return toolPresentation(t, item.activityKind).summary;
-  }
-  if (item.kind === "tool_calls") {
-    return toolGroupPresentation(
-      t,
-      item.calls.map((call) =>
-        toolPresentation(t, call.kind, call.name, call.entries),
-      ),
-    ).label;
-  }
-  if (item.kind === "reply") return t(m.preparedReply);
-  return item.kind;
-}
-
-function RuntimeActivityPathRow({ item }: { item: RuntimeActivityPathItem }) {
+function ActivityElapsedBar({
+  isRunActive,
+  startedAt,
+  updatedAt,
+}: {
+  isRunActive: boolean;
+  startedAt: string;
+  updatedAt?: string;
+}) {
   const t = useT();
-  if (item.kind === "thinking") {
+  const startMs = Date.parse(startedAt);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isRunActive || !Number.isFinite(startMs)) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunActive, startMs]);
+
+  if (!Number.isFinite(startMs)) return null;
+
+  const settledMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
+  const endMs = !isRunActive && Number.isFinite(settledMs) ? settledMs : nowMs;
+  const seconds = Math.max(0, Math.round((endMs - startMs) / 1000));
+
+  return (
+    <li
+      className="mb-5 border-b border-dashed border-app-activity-dashed pb-3 text-[13px] leading-[1.4] font-normal text-app-activity-muted tabular-nums"
+      data-testid="activity-elapsed-bar"
+    >
+      <span className={isRunActive ? "activity-shimmer" : undefined}>
+        {isRunActive
+          ? t(m.elapsedWorking, { seconds })
+          : t(m.elapsedWorked, { seconds })}
+      </span>
+    </li>
+  );
+}
+
+function RuntimeActivityDisplayRow({
+  block,
+}: {
+  block: RuntimeActivityDisplayBlock;
+}) {
+  if (block.kind === "thinking") {
     return (
-      <li className="runtime-activity-step flex min-h-8 items-start gap-2 py-1.5">
-        <Icon
-          icon={SparklesIcon}
-          className="mt-0.5 shrink-0 text-app-muted"
-          size={14}
-        />
-        <ThinkingText>
-          <div className="whitespace-pre-wrap break-words leading-5">
-            {item.title}
-            {item.active ? (
-              <span aria-hidden="true" className="town-caret" />
-            ) : null}
-          </div>
-        </ThinkingText>
-        {item.active ? <ActiveMark /> : null}
+      <li className="activity-stage-enter mb-3 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink last:mb-0">
+        {block.title}
       </li>
     );
   }
-  if (item.kind === "task") {
+  if (block.kind === "action_cluster") {
+    return <ActionClusterRow block={block} />;
+  }
+  if (block.kind === "task") {
     return (
       <TaskActivityBlock
-        active={item.active}
-        command={item.command}
-        failed={item.failed}
-        taskId={item.taskId}
+        active={block.active}
+        command={block.command}
+        failed={block.failed}
+        taskId={block.taskId}
       />
     );
   }
-  if (item.kind === "command") {
-    const presentation = toolPresentation(t, "command");
+  if (block.kind === "plan") {
+    return <PlanRow item={block} />;
+  }
+  if (block.kind === "reply") {
+    return <ReplyRow text={block.text} />;
+  }
+  return <OutcomeRow item={block} />;
+}
+
+function ActionClusterRow({
+  block,
+}: {
+  block: Extract<RuntimeActivityDisplayBlock, { kind: "action_cluster" }>;
+}) {
+  const t = useT();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+
+  const presentedSteps = block.steps.map((step) => ({
+    step,
+    presentation: toolPresentation(t, step.kind, step.name, step.entries, {
+      active: step.active,
+    }),
+  }));
+
+  if (block.live) {
+    const frontierEntry =
+      [...presentedSteps].reverse().find((entry) => entry.step.active) ??
+      presentedSteps.at(-1)!;
+    const singleStep =
+      presentedSteps.length === 1 ? presentedSteps[0] : undefined;
+    const canPeek =
+      presentedSteps.length > 1 ||
+      (singleStep !== undefined &&
+        hasActivityDetails(singleStep.step.entries, singleStep.step.outcome));
+
     return (
-      <ActivitySummaryRow
-        active={item.active}
-        unconfirmed={item.unconfirmed}
-        entries={item.entries}
-        icon={presentation.glyph}
-        outcome={item.outcome}
-        summary={presentation.summary}
-        tool={item.title}
-      />
-    );
-  }
-  if (item.kind === "activity") {
-    const presentation = toolPresentation(t, item.activityKind);
-    return (
-      <ActivitySummaryRow
-        active={item.active}
-        unconfirmed={item.unconfirmed}
-        entries={item.entries}
-        icon={presentation.glyph}
-        outcome={item.outcome}
-        summary={presentation.summary}
-        tool={item.title}
-      />
-    );
-  }
-  if (item.kind === "tool_calls") {
-    return <ToolCallsRow calls={item.calls} />;
-  }
-  if (item.kind === "plan") {
-    return <PlanRow item={item} />;
-  }
-  if (item.kind === "reply") {
-    return <ReplyRow text={item.text} />;
-  }
-  const detail = item.failure?.detail?.trim();
-  const diagnostic = runtimeFailureDiagnostic(item.failure);
-  return (
-    <li className="runtime-activity-step py-1.5">
-      {/* A failed Run reads as a quiet note with an amber dot, never error
-          red; an interrupted one says why it stopped without the dot. */}
-      <p
-        className={
-          item.tone === "failed"
-            ? "flex items-baseline gap-1.5 text-app-muted"
-            : undefined
-        }
-      >
-        {item.tone === "failed" ? (
-          <span
-            aria-hidden="true"
-            className="size-1.5 shrink-0 -translate-y-px rounded-full bg-app-warning"
+      <li className="mb-5 last:mb-0" data-activity-live="true">
+        <button
+          aria-controls={canPeek ? panelId : undefined}
+          aria-expanded={canPeek ? open : undefined}
+          className="-ml-0.5 inline-flex max-w-full cursor-pointer items-center rounded-[6px] py-[1px] pr-1.5 pl-0.5 text-left transition-colors duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:cursor-default disabled:hover:bg-transparent"
+          disabled={!canPeek}
+          onClick={() => {
+            if (canPeek) setOpen((current) => !current);
+          }}
+          type="button"
+        >
+          <ActivityMorphLine
+            icon={frontierEntry.presentation.glyph}
+            liveLabel={t(m.inProgress)}
+            shimmer
+            text={frontierEntry.presentation.summary}
           />
+        </button>
+        {canPeek ? (
+          <ActivityAccordion id={panelId} open={open}>
+            {singleStep ? (
+              <RuntimeActivityEntries
+                entries={singleStep.step.entries}
+                kind={singleStep.step.kind}
+                outcome={singleStep.step.outcome}
+                title={t(m.labeled, {
+                  label: singleStep.presentation.label,
+                  value: singleStep.step.tool,
+                })}
+                tool={singleStep.step.tool}
+              />
+            ) : (
+              <ul className="flex flex-col gap-2 pt-1.5">
+                {presentedSteps.map(({ step, presentation }) => (
+                  <SettledStepRow
+                    key={step.id}
+                    presentation={presentation}
+                    step={step}
+                  />
+                ))}
+              </ul>
+            )}
+          </ActivityAccordion>
         ) : null}
-        <span>
-          {item.tone === "failed" || item.failure
-            ? runtimeFailureMessage(t, item.failure)
-            : t(m.runCanceled)}
+      </li>
+    );
+  }
+
+  // Settled single tool call: show directly without redundant group wrapper.
+  if (presentedSteps.length === 1) {
+    const only = presentedSteps[0]!;
+    return (
+      <SettledStepRow
+        className="mb-5 last:mb-0"
+        presentation={only.presentation}
+        step={only.step}
+      />
+    );
+  }
+
+  // Settled multi-step cluster: default-collapsed to one quiet summary row.
+  const { glyph: groupGlyph, label: groupLabel } = toolGroupPresentation(
+    t,
+    presentedSteps.map((entry) => entry.presentation),
+  );
+
+  return (
+    <li className="mb-5 last:mb-0">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        onClick={() => setOpen((current) => !current)}
+        title={groupLabel}
+        type="button"
+      >
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+          <Icon icon={groupGlyph} size={14} />
         </span>
-      </p>
-      {diagnostic ? (
-        <p
-          className="mt-1 font-mono text-[11px] leading-4 text-app-subtle select-text"
-          data-runtime-failure-diagnostic=""
+        <span className="min-w-0 truncate">{groupLabel}</span>
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
         >
-          {diagnostic}
-        </p>
-      ) : null}
-      {detail ? (
-        <p
-          className="mt-1.5 break-words rounded-sm border border-app-border bg-app-surface-soft px-2 py-1.5 font-mono text-[12px] leading-4 text-app-muted"
-          data-runtime-failure-detail=""
-        >
-          {detail}
-        </p>
-      ) : null}
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+      <ActivityAccordion id={panelId} open={open}>
+        <ul className="flex flex-col gap-2 pt-1.5">
+          {presentedSteps.map(({ step, presentation }) => (
+            <SettledStepRow
+              key={step.id}
+              presentation={presentation}
+              step={step}
+            />
+          ))}
+        </ul>
+      </ActivityAccordion>
     </li>
   );
 }
 
-function ActivitySummaryRow({
-  active,
-  unconfirmed,
-  entries,
-  icon,
-  outcome,
-  summary,
-  tool,
+function SettledStepRow({
+  className,
+  presentation,
+  step,
 }: {
-  active: boolean;
-  unconfirmed?: boolean;
-  entries: RuntimeActivityPathToolCall["entries"];
-  icon: IconSvgElement;
-  outcome: RuntimeActivityPathToolCall["outcome"];
-  summary: string;
-  tool: string;
+  className?: string;
+  presentation: ReturnType<typeof toolPresentation>;
+  step: ActivityClusterStep;
 }) {
   const t = useT();
-  return (
-    <li className="runtime-activity-step">
-      <details className="group">
-        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 py-1.5 hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-          <Icon className="shrink-0" icon={icon} size={14} />
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const expandable = hasActivityDetails(step.entries, step.outcome);
+  const labeledName = t(m.labeled, {
+    label: presentation.label,
+    value: step.tool,
+  });
+
+  if (!expandable) {
+    return (
+      <li className={cn("min-w-0", className)}>
+        <div
+          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
+          title={labeledName}
+        >
           <span
-            className={`min-w-0 flex-1 truncate ${active ? "town-shimmer-text" : ""}`}
-            title={summary}
+            aria-label={presentation.label}
+            className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
+            role="img"
           >
-            {summary}
+            <Icon icon={presentation.glyph} size={14} />
           </span>
-          {active ? <ActiveMark /> : null}
-          {unconfirmed ? (
-            <span className="text-[10px] text-app-muted">
+          <span className="min-w-0 truncate">{presentation.summary}</span>
+          {step.unconfirmed ? (
+            <span className="shrink-0 text-[11px] text-app-activity-muted">
               {t(m.unconfirmed)}
             </span>
           ) : null}
-          <Icon
-            icon={ArrowRight01Icon}
-            className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-            size={14}
-          />
-        </summary>
-        <div className="pb-2 pl-[1.45rem]">
-          <RuntimeActivityEntries
-            entries={entries}
-            outcome={outcome}
-            title={summary}
-            tool={tool}
-          />
         </div>
-      </details>
-    </li>
-  );
-}
+      </li>
+    );
+  }
 
-function ToolCallsRow({
-  calls,
-}: {
-  calls: readonly RuntimeActivityPathToolCall[];
-}) {
-  const t = useT();
-  const active = calls.some((call) => call.active);
-  const presentedCalls = calls.map((call) => {
-    return {
-      ...call,
-      ...toolPresentation(t, call.kind, call.name, call.entries),
-    };
-  });
-  const { glyph: groupGlyph, label } = toolGroupPresentation(t, presentedCalls);
   return (
-    <li className="runtime-activity-step">
-      <details className="group">
-        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 py-1.5 hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-          <span className="relative inline-flex size-[15px] shrink-0 items-center justify-center">
-            <Icon
-              className="absolute inset-0 m-auto group-hover:hidden group-focus-within:hidden group-open:hidden"
-              icon={groupGlyph}
-              size={14}
-            />
-            <Icon
-              icon={ArrowRight01Icon}
-              className="absolute inset-0 m-auto hidden group-hover:block group-focus-within:block group-open:block group-open:rotate-90 motion-reduce:transition-none"
-              size={14}
-            />
+    <li className={cn("min-w-0", className)}>
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        onClick={() => setOpen((current) => !current)}
+        title={labeledName}
+        type="button"
+      >
+        <span
+          aria-label={presentation.label}
+          className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover"
+          role="img"
+        >
+          <Icon icon={presentation.glyph} size={14} />
+        </span>
+        <span className="min-w-0 truncate">{presentation.summary}</span>
+        {step.unconfirmed ? (
+          <span className="shrink-0 text-[11px] text-app-activity-muted">
+            {t(m.unconfirmed)}
           </span>
-          <span
-            className={`min-w-0 flex-1 truncate ${active ? "town-shimmer-text" : ""}`}
-            title={label}
-          >
-            {label}
-          </span>
-          {active ? <ActiveMark /> : null}
-        </summary>
-        <ul className="space-y-1 pb-2 pl-[1.45rem]">
-          {presentedCalls.map((call) => {
-            const { glyph, label } = call;
-            const labeledName = t(m.labeled, { label, value: call.name });
-            const name = (
-              <>
-                <span
-                  aria-label={label}
-                  className="inline-flex shrink-0"
-                  role="img"
-                >
-                  <Icon icon={glyph} size={14} />
-                </span>
-                <span className="min-w-0 flex-1 truncate" title={labeledName}>
-                  {call.summary}
-                </span>
-                {call.active ? <ActiveMark /> : null}
-                {call.unconfirmed ? (
-                  <span className="text-[10px] text-app-muted">
-                    {t(m.unconfirmed)}
-                  </span>
-                ) : null}
-              </>
-            );
-            return (
-              <li className="min-w-0" key={call.id}>
-                <details className="group/tool">
-                  <summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 py-0.5 hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-                    {name}
-                  </summary>
-                  <RuntimeActivityEntries
-                    entries={call.entries}
-                    outcome={call.outcome}
-                    title={labeledName}
-                    tool={call.name}
-                  />
-                </details>
-              </li>
-            );
-          })}
-        </ul>
-      </details>
+        ) : null}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        >
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+      <ActivityAccordion id={panelId} open={open}>
+        <RuntimeActivityEntries
+          entries={step.entries}
+          kind={step.kind}
+          outcome={step.outcome}
+          title={labeledName}
+          tool={step.tool}
+        />
+      </ActivityAccordion>
     </li>
   );
 }
 
 function ReplyRow({ text }: { text: string }) {
   const t = useT();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+
   return (
-    <li className="runtime-activity-step py-1.5">
-      <details className="group/reply">
-        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-          <Icon icon={BubbleChatIcon} className="shrink-0" size={14} />
-          <span className="min-w-0 flex-1 truncate">{t(m.preparedReply)}</span>
-          <Icon
-            icon={ArrowRight01Icon}
-            className="shrink-0 transition-transform group-open/reply:rotate-90 motion-reduce:transition-none"
-            size={14}
-          />
-        </summary>
-        <div className="pb-2 pl-[1.45rem] pt-1 text-app-body">
-          <MessageMarkdown authorKind="agent" body={text} />
-        </div>
-      </details>
+    <li className="mb-5 last:mb-0">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        onClick={() => setOpen((current) => !current)}
+        type="button"
+      >
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+          <Icon icon={BubbleChatIcon} size={14} />
+        </span>
+        <span className="min-w-0 truncate">{t(m.preparedReply)}</span>
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        >
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+      <ActivityAccordion id={panelId} open={open}>
+        <ActivityPureCard>
+          <div className="px-4 py-3 text-[13.5px] leading-[1.6] text-app-body">
+            <MessageMarkdown authorKind="agent" body={text} />
+          </div>
+        </ActivityPureCard>
+      </ActivityAccordion>
     </li>
   );
 }
@@ -491,27 +608,37 @@ function PlanRow({
 }) {
   const t = useT();
   return (
-    <li className="runtime-activity-step py-1.5">
-      <div className="flex min-h-8 items-center gap-2">
-        <Icon icon={CheckListIcon} className="shrink-0" size={14} />
-        <span className="min-w-0 flex-1 truncate">{t(m.plan)}</span>
-      </div>
-      {item.explanation ? (
-        <p className="whitespace-pre-wrap break-words pb-1 pl-[1.45rem]">
-          {item.explanation}
-        </p>
-      ) : null}
-      <ol aria-label={t(m.runPlan)} className="space-y-1 pb-1 pl-[1.45rem]">
-        {item.steps.map((step) => (
-          <li
-            className="flex min-w-0 items-start gap-2"
-            key={`${step.status}:${step.content}`}
-          >
-            <PlanMark status={step.status} />
-            <span className="min-w-0 break-words">{step.content}</span>
-          </li>
-        ))}
-      </ol>
+    <li className="activity-stage-enter mb-5 last:mb-0">
+      <ActivityPureCard headerText={t(m.plan)}>
+        <div className="px-4 py-3">
+          {item.explanation ? (
+            <p className="mb-2.5 text-[13px] leading-[1.55] whitespace-pre-wrap break-words text-app-activity-muted">
+              {item.explanation}
+            </p>
+          ) : null}
+          <ol aria-label={t(m.runPlan)} className="flex flex-col gap-2">
+            {item.steps.map((step) => {
+              const completed = step.status === "completed";
+              return (
+                <li
+                  className="flex min-w-0 items-start gap-2 text-[13px] leading-[1.5]"
+                  key={`${step.status}:${step.content}`}
+                >
+                  <PlanMark status={step.status} />
+                  <span
+                    className={cn(
+                      "min-w-0 break-words",
+                      completed ? "text-app-activity-muted" : "text-app-ink",
+                    )}
+                  >
+                    {step.content}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      </ActivityPureCard>
     </li>
   );
 }
@@ -524,60 +651,83 @@ function PlanMark({
     { kind: "plan" }
   >["steps"][number]["status"];
 }) {
+  if (status === "completed") {
+    return (
+      <Icon
+        className="mt-[3px] shrink-0 text-app-activity-muted"
+        icon={Tick02Icon}
+        size={13}
+      />
+    );
+  }
   if (status === "in_progress") {
     return (
       <Icon
+        className="mt-[3px] shrink-0 animate-spin text-app-activity-muted motion-reduce:animate-none"
         icon={Loading03Icon}
-        className="mt-1 shrink-0 animate-spin text-app-info"
-        size={12}
+        size={13}
       />
     );
   }
   return (
-    <span className="mt-2 size-1.5 shrink-0 rounded-full bg-app-border-strong" />
+    <span
+      aria-hidden="true"
+      className="mt-[7px] size-1.5 shrink-0 rounded-full bg-app-activity-dot-pending"
+    />
   );
 }
 
-// Spoiler owns measurement, resize updates, disclosure state and ARIA wiring.
-// Headless mode keeps the existing app styles and avoids global Mantine CSS.
-function ThinkingText({ children }: { children: ReactNode }) {
+function OutcomeRow({
+  item,
+}: {
+  item: Extract<RuntimeActivityPathItem, { kind: "outcome" }>;
+}) {
   const t = useT();
+  const detail = item.failure?.detail?.trim();
+  const diagnostic = runtimeFailureDiagnostic(item.failure);
+  const message =
+    item.tone === "failed" || item.failure
+      ? runtimeFailureMessage(t, item.failure)
+      : t(m.runCanceled);
+
   return (
-    <HeadlessMantineProvider>
-      <Spoiler
-        className="flex min-w-0 flex-1 flex-col items-start [--mantine-scale:1]"
-        classNames={{
-          content: "order-first w-full overflow-hidden",
-          control:
-            "mt-1 inline-flex min-h-7 items-center rounded-md px-1 text-xs font-medium text-app-muted hover:bg-app-hover hover:text-app-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus",
-        }}
-        hideLabel={t(m.showLess)}
-        maxHeight={40}
-        showLabel={t(m.showMore)}
-      >
-        {children}
-      </Spoiler>
-    </HeadlessMantineProvider>
+    <li className="activity-stage-enter mb-5 last:mb-0">
+      <ActivityPureCard>
+        <div className="px-4 py-3">
+          <p
+            className={cn(
+              "text-[13px] leading-[1.5]",
+              item.tone === "failed"
+                ? "text-app-danger"
+                : "text-app-activity-muted",
+            )}
+          >
+            {message}
+          </p>
+          {diagnostic ? (
+            <p
+              className="mt-1 font-mono text-[11.5px] leading-4 text-app-activity-muted select-text"
+              data-runtime-failure-diagnostic=""
+            >
+              {diagnostic}
+            </p>
+          ) : null}
+          {detail ? (
+            <p
+              className="mt-2 border-t border-app-activity-hairline-inner pt-2 font-mono text-[12px] leading-[1.6] break-words text-app-body"
+              data-runtime-failure-detail=""
+            >
+              {detail}
+            </p>
+          ) : null}
+        </div>
+      </ActivityPureCard>
+    </li>
   );
 }
 
 function replyTextById(messages: readonly TeamHubMessage[]) {
   return new Map(
     messages.map((message) => [message.id, message.raw_message.trim()]),
-  );
-}
-
-function ActiveMark() {
-  const t = useT();
-  return (
-    <span
-      aria-label={t(m.inProgress)}
-      className="town-dots shrink-0 text-app-muted"
-      role="img"
-    >
-      <span />
-      <span />
-      <span />
-    </span>
   );
 }

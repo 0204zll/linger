@@ -410,6 +410,43 @@ describe("advanceAgentStatusLine", () => {
       }),
     ).toBe(settled);
   });
+
+  it("updates iconKind when matching text arrives from a different tool kind without re-rolling", () => {
+    const first = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          content: {
+            tone: "live",
+            text: "Checking workspace",
+            iconKind: "read",
+          },
+        },
+      ],
+    });
+    const updated = advanceAgentStatusLine(first, {
+      now: 100,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          content: {
+            tone: "live",
+            text: "Checking workspace",
+            iconKind: "search",
+          },
+        },
+      ],
+    });
+    expect(updated.current?.content).toEqual({
+      tone: "live",
+      text: "Checking workspace",
+      iconKind: "search",
+    });
+    expect(updated.previous).toBeUndefined();
+  });
 });
 
 describe("useAgentStatusLine", () => {

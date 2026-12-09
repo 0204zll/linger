@@ -1,16 +1,22 @@
-import { ArrowRight01Icon, SparklesIcon } from "@hugeicons/core-free-icons";
-import { useMemo } from "react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { useId, useMemo, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import type { Translate } from "@/i18n/language";
-import { formatMessageParts } from "@/i18n/messages";
-import { RichMessage, useTranslation } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
+import {
+  ActivityPureCard,
+  countDiffLines,
+  DiffLinesBody,
+} from "@/features/rooms/runtime-status/runtime-activity-entries";
+import { ActivityAccordion } from "@/features/rooms/runtime-status/runtime-activity-morph";
 import {
   toolAppearance,
   toolNameLabel,
 } from "@/features/rooms/runtime-status/runtime-tool-presentation";
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
+import type { Translate } from "@/i18n/language";
+import { formatMessageParts } from "@/i18n/messages";
+import { RichMessage, useTranslation } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { MessageMarkdown } from "../../chat/message-markdown";
 import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messages";
@@ -65,10 +71,9 @@ interface TrajectoryCall {
 }
 
 /**
- * A Runtime's native turn, one row per step: what it thought, each command
- * or tool call with what it acted on, and what it replied. A call opens to
- * its full input and output. Reads Codex, Claude Code, Pi, and Antigravity
- * records.
+ * A Runtime's native turn, one row per step: full stage narrative prose, each
+ * quiet command or tool call with silky accordion pure-white card disclosure,
+ * and the assistant reply. Reads Codex, Claude Code, Pi, and Antigravity records.
  */
 export function RuntimeTrajectoryView({
   live,
@@ -86,19 +91,18 @@ export function RuntimeTrajectoryView({
   return (
     <ol
       aria-label={t(runtimeStatusMessages.activityLog)}
-      className="space-y-1 text-xs leading-5 font-normal text-app-body"
+      className="flex flex-col gap-2 text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
     >
       {items.map((item) =>
         item.kind === "reasoning" ? (
           <li
-            className="flex min-h-8 items-start gap-2 py-1.5 text-app-muted"
+            className="activity-stage-enter mb-1 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink"
             key={item.key}
           >
-            <Icon className="mt-0.5 shrink-0" icon={SparklesIcon} size={14} />
-            <p className="min-w-0 flex-1">{item.text}</p>
+            {item.text}
           </li>
         ) : item.kind === "reply" ? (
-          <li className="py-2" key={item.key}>
+          <li className="py-1.5 text-app-ink" key={item.key}>
             <MessageMarkdown authorKind="agent" body={item.text} />
           </li>
         ) : (
@@ -111,96 +115,105 @@ export function RuntimeTrajectoryView({
 
 function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const { catalog, language, t } = useTranslation();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
   const { glyph } = toolAppearance(call.kind);
   const output = call.diff ?? call.output;
   const values = { detail: call.detail };
+  const titleText = formatMessageParts(call.verb, language, catalog, values)
+    .map((part) => part.text)
+    .join("");
   const label = (
     <span
-      className={cn(
-        "min-w-0 flex-1 truncate",
-        call.pending && "town-shimmer-text",
-      )}
-      title={formatMessageParts(call.verb, language, catalog, values)
-        .map((part) => part.text)
-        .join("")}
+      className={cn("min-w-0 truncate", call.pending && "activity-shimmer")}
+      title={titleText}
     >
       <RichMessage
         message={call.verb}
         tags={{
-          detail: (text) => <span className="text-app-body">{text}</span>,
+          detail: (text) => (
+            <span
+              className={
+                call.pending ? undefined : "text-app-activity-muted-hover"
+              }
+            >
+              {text}
+            </span>
+          ),
         }}
         values={values}
       />
     </span>
   );
-  if (!output && !call.input)
+
+  if (!output && !call.input) {
     return (
-      <li className="flex min-h-8 items-center gap-2 py-1.5 text-app-muted">
-        <Icon className="shrink-0" icon={glyph} size={14} />
-        {label}
-      </li>
-    );
-  return (
-    <li>
-      <details className="group">
-        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 py-1.5 text-app-muted hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-          <span className="relative inline-flex size-[14px] shrink-0 items-center justify-center">
-            <span className="absolute inset-0 group-hover:hidden group-focus-within:hidden group-open:hidden">
-              <Icon icon={glyph} size={14} />
-            </span>
-            <span className="absolute inset-0 hidden group-hover:block group-focus-within:block group-open:block group-open:rotate-90 motion-reduce:transition-none">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
+      <li className="min-w-0">
+        <div className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted">
+          <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted">
+            <Icon icon={glyph} size={14} />
           </span>
           {label}
-        </summary>
-        <div className="space-y-2 pb-2 pl-[1.4rem]">
-          {call.input ? (
-            <TrajectoryText label={t(m.input)} text={call.input} />
-          ) : null}
-          {output ? (
-            <TrajectoryText
-              diff={Boolean(call.diff)}
-              label={t(call.diff ? m.changes : m.output)}
-              text={output}
-            />
-          ) : null}
         </div>
-      </details>
+      </li>
+    );
+  }
+
+  const diffStats = call.diff ? countDiffLines(call.diff) : undefined;
+  const copyPayload = [call.input, output].filter(Boolean).join("\n\n");
+  const isSearchCard = call.kind === "search" || call.kind === "browse";
+
+  return (
+    <li className="min-w-0">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        onClick={() => setOpen((current) => !current)}
+        type="button"
+      >
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+          <Icon icon={glyph} size={14} />
+        </span>
+        {label}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        >
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+      <ActivityAccordion id={panelId} open={open}>
+        <ActivityPureCard
+          ariaLabel={t(call.diff ? m.changes : output ? m.output : m.input)}
+          copyText={isSearchCard ? undefined : copyPayload || undefined}
+          diffStats={diffStats}
+          headerText={call.detail}
+          monoHeader={
+            call.kind === "command" ||
+            call.kind === "file_change" ||
+            call.kind === "read"
+          }
+        >
+          {call.input ? (
+            <div className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body last:border-b-0">
+              {call.input.replace(/\n+$/, "")}
+            </div>
+          ) : null}
+          {call.diff ? (
+            <DiffLinesBody diff={call.diff} />
+          ) : output ? (
+            <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
+              {output.replace(/\n+$/, "")}
+            </pre>
+          ) : null}
+        </ActivityPureCard>
+      </ActivityAccordion>
     </li>
   );
-}
-
-function TrajectoryText({
-  diff = false,
-  label,
-  text,
-}: {
-  diff?: boolean;
-  label: string;
-  text: string;
-}) {
-  return (
-    <section aria-label={label}>
-      <p className="pb-1 text-app-muted">{label}</p>
-      <pre className="workspace-scrollbar max-h-72 overflow-auto rounded-md bg-app-surface-soft px-3 py-2 font-mono text-[11px] leading-[17px] break-words whitespace-pre-wrap text-app-body">
-        {diff
-          ? text.split("\n").map((line, index) => (
-              <span className={cn("block", diffTone(line))} key={index}>
-                {line || " "}
-              </span>
-            ))
-          : text.replace(/\n+$/, "")}
-      </pre>
-    </section>
-  );
-}
-
-function diffTone(line: string) {
-  if (line.startsWith("+") && !line.startsWith("+++"))
-    return "text-app-success";
-  if (line.startsWith("-") && !line.startsWith("---")) return "text-app-danger";
-  return undefined;
 }
 
 function trajectoryItems(

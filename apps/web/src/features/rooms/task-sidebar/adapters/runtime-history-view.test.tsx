@@ -93,7 +93,10 @@ describe("RuntimeHistoryView", () => {
 
     render(<RuntimeHistoryView records={records} />);
 
-    fireEvent.click(screen.getByText("Working through 2 steps"));
+    const summary = screen.getByRole("button", { name: "Read · 2 steps" });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summary);
+    expect(summary).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Read")).toBeVisible();
     expect(screen.getByText("Search")).toBeVisible();
     expect(screen.queryByText("Input")).not.toBeInTheDocument();
@@ -116,7 +119,9 @@ describe("RuntimeHistoryView", () => {
       }),
     );
     render(<RuntimeHistoryView records={records} />);
-    fireEvent.click(screen.getByText("Working through 3 steps"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Exec command · 3 steps" }),
+    );
     expect(screen.getAllByText("exec_command")).toHaveLength(2);
     expect(screen.getByText("send_message")).toBeVisible();
     expect(screen.queryByText("rg needle src")).not.toBeInTheDocument();
@@ -140,8 +145,9 @@ describe("RuntimeHistoryView", () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByText("Exec command"));
-    expect(screen.getByText("exec_command")).toBeVisible();
+    expect(screen.getByText("Exec command")).toBeVisible();
+    expect(screen.getByTitle("exec_command")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Exec command" })).toBeNull();
     expect(screen.queryByText(/README/)).not.toBeInTheDocument();
   });
 
@@ -264,7 +270,7 @@ describe("RuntimeHistoryView", () => {
       screen.getByText("Thinking recorded · private content hidden"),
     ).toBeVisible();
     expect(screen.getByText("inspect").tagName).toBe("STRONG");
-    const group = screen.getByText("Working through 2 steps");
+    const group = screen.getByRole("button", { name: "Read · 2 steps" });
     fireEvent.click(group);
     expect(within(group.closest("li")!).getByText("Read")).toBeVisible();
     expect(within(group.closest("li")!).getByText("Search")).toBeVisible();
@@ -303,7 +309,9 @@ describe("RuntimeHistoryView", () => {
       );
       expect(screen.getByText("Check the workspace")).toBeVisible();
       expect(screen.getByText("checks").tagName).toBe("STRONG");
-      const group = screen.getByText("Working through 2 steps");
+      const group = screen.getByRole("button", {
+        name: "Run command · 2 steps",
+      });
       fireEvent.click(group);
       expect(
         within(group.closest("li")!).getByText("run_command"),

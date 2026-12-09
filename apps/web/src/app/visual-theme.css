@@ -189,4 +189,20 @@
   --app-sculpt-orb-stroke: #bebbb0;
   --app-sculpt-orb-local-stroke: rgba(217, 146, 59, 0.65);
   --app-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Minimal Activity v3 surfaces, hairlines, muted inks, and diff tints. */
+  --app-activity-muted: #8c8c86;
+  --app-activity-muted-hover: #4a4a45;
+  --app-activity-chevron: #a6a6a0;
+  --app-activity-hairline: #ededeb;
+  --app-activity-hairline-inner: #f2f2ef;
+  --app-activity-dashed: #e7e7e3;
+  --app-activity-hover: rgba(26, 26, 24, 0.036);
+  --app-activity-shimmer-peak: #d0d0ca;
+  --app-activity-dot-pending: #d2d2cc;
+  --app-activity-diff-add: #267a47;
+  --app-activity-diff-add-surface: #f3fbf6;
+  --app-activity-diff-del: #b53d34;
+  --app-activity-diff-del-surface: #fdf4f3;
+  --app-activity-fab-shadow: 0 2px 10px rgba(24, 24, 22, 0.085);
+  --app-activity-fab-shadow-hover: 0 4px 14px rgba(24, 24, 22, 0.12);
 }

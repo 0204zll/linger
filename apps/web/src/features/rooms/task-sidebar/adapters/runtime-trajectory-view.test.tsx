@@ -51,25 +51,33 @@ describe("RuntimeTrajectoryView", () => {
 
     expect(screen.getByText("Checking the tests")).toBeVisible();
     const ran = screen.getByTitle("Ran pnpm test");
-    fireEvent.click(ran);
-    expect(ran.closest("details")).toHaveAttribute("open");
+    const ranButton = ran.closest("button")!;
+    expect(ranButton).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(ranButton);
+    expect(ranButton).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("12 passed")).toBeVisible();
     const edited = screen.getByTitle("Edited notes.md");
-    fireEvent.click(edited);
-    expect(screen.getByText("-old line")).toHaveClass("text-app-danger");
-    expect(screen.getByText("+new line")).toHaveClass("text-app-success");
+    fireEvent.click(edited.closest("button")!);
+    expect(screen.getByText("-old line")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(screen.getByText("+new line")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    expect(screen.getByText("+1")).toBeVisible();
+    expect(screen.getByText("-1")).toBeVisible();
     expect(screen.queryByText("*** Begin Patch")).not.toBeInTheDocument();
     // A hosted search has no result record; its own status settles it.
     expect(screen.getByTitle("Searched vitest docs")).not.toHaveClass(
-      "town-shimmer-text",
+      "activity-shimmer",
     );
     expect(screen.getByText("green").tagName).toBe("STRONG");
     // The reply reads as the turn's prose, not a chat bubble among its steps.
     expect(
       screen.getByText("green").closest(".room-message-bubble"),
     ).toBeNull();
-    fireEvent.click(ran);
-    expect(ran.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(ranButton);
+    expect(ranButton).toHaveAttribute("aria-expanded", "false");
   });
 
   it("splits Claude Code messages into calls and leaves private thinking out", () => {
@@ -153,13 +161,13 @@ describe("RuntimeTrajectoryView", () => {
     expect(screen.getByText("Looking first.")).toBeVisible();
     fireEvent.click(screen.getByTitle("Ran ls"));
     expect(screen.getByText("readme.txt")).toBeVisible();
-    expect(screen.getByTitle("Ran ls")).not.toHaveClass("town-shimmer-text");
+    expect(screen.getByTitle("Ran ls")).not.toHaveClass("activity-shimmer");
     expect(screen.getByTitle("Edited notes.md")).toHaveClass(
-      "town-shimmer-text",
+      "activity-shimmer",
     );
     rerender(<RuntimeTrajectoryView live={false} records={records} />);
     expect(screen.getByTitle("Edited notes.md")).not.toHaveClass(
-      "town-shimmer-text",
+      "activity-shimmer",
     );
   });
 
@@ -287,10 +295,16 @@ describe("RuntimeTrajectoryView", () => {
     expect(screen.getByTitle("Listed src")).toBeVisible();
     expect(screen.getByTitle("Searched antigravity in apps")).toBeVisible();
     fireEvent.click(screen.getByTitle("Edited docs/notes.md"));
-    expect(screen.getByText("-stale line")).toHaveClass("text-app-danger");
-    expect(screen.getByText("+updated line")).toHaveClass("text-app-success");
+    expect(screen.getByText("-stale line")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(screen.getByText("+updated line")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
     fireEvent.click(screen.getByTitle("Wrote docs/new.md"));
-    expect(screen.getByText("+hello world")).toHaveClass("text-app-success");
+    expect(screen.getByText("+hello world")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
   });
 });
 

@@ -246,9 +246,11 @@ describe("TaskSidebar", () => {
     expect(
       screen.queryByText("Generating response text"),
     ).not.toBeInTheDocument();
-    expect(screen.getAllByText("Searching for information")[0]!).toBeVisible();
-    fireEvent.click(screen.getAllByText("Searching for information")[0]!);
-    expect(screen.getAllByText("Searching for information")[1]).toBeVisible();
+    const searchToggle = screen.getByRole("button", { name: /Searched web/ });
+    expect(searchToggle).toBeVisible();
+    expect(searchToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(searchToggle);
+    expect(searchToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByText("COMMAND")).not.toBeInTheDocument();
     expect(screen.queryByText("Current activity")).not.toBeInTheDocument();
     expect(
