@@ -296,13 +296,19 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
 
   async #refreshHeld(): Promise<void> {
     const keys = [...this.#held];
+    let failure: PromiseRejectedResult | undefined;
     for (let offset = 0; offset < keys.length; offset += REFRESH_CONCURRENCY) {
-      await Promise.all(
+      const results = await Promise.allSettled(
         keys
           .slice(offset, offset + REFRESH_CONCURRENCY)
+          .filter((key) => this.#held.has(key))
           .map((key) => this.claimByKey(key, true, "changed")),
       );
+      // A failed Context still needs a retry, but other held Contexts may
+      // already have missed a terminal or residency change.
+      failure ??= results.find((result) => result.status === "rejected");
     }
+    if (failure) throw failure.reason;
   }
 
   /**

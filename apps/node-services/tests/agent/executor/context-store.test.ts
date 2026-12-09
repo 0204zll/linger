@@ -264,6 +264,79 @@ describe("TeamHub Execution Context store", () => {
     }
   });
 
+  it("applies later Context changes even when an earlier read keeps failing", async () => {
+    const rooms = Array.from({ length: 10 }, (_, i) =>
+      runtimeContext("active", `room-${i}`),
+    );
+    const contexts = new Map(
+      rooms.map((context) => [context.context_key, context]),
+    );
+    const getContext = vi.fn(async (key: string) => contexts.get(key)!);
+    const store = await startedStore({ getContext });
+    try {
+      for (const key of contexts.keys()) await store.claimByKey(key);
+      const unavailable = new TeamHubRuntimeStateError(
+        503,
+        "unavailable",
+        undefined,
+      );
+      const first = rooms[0]!;
+      const last = rooms.at(-1)!;
+      contexts.set(last.context_key, {
+        ...last,
+        target_residency: "suspended",
+        state_revision: "2",
+        terminal_reason: "context_deleted",
+        terminated_at: "2026-11-03T00:00:00.000Z",
+      });
+      getContext.mockImplementation(async (key) => {
+        if (key === first.context_key) throw unavailable;
+        return contexts.get(key)!;
+      });
+      const published: ExecutionContextRecord[] = [];
+      store.subscribe((record) => published.push(record));
+      await expect(store.refreshAvailableContexts()).rejects.toBe(unavailable);
+      expect(published.map((record) => record.terminalReason)).toEqual([
+        "context_deleted",
+      ]);
+      expect(await store.list()).toHaveLength(rooms.length - 1);
+      await expect(store.refreshAvailableContexts()).rejects.toBe(unavailable);
+      expect(published).toHaveLength(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("skips a Context released while an earlier refresh batch is in flight", async () => {
+    const rooms = Array.from({ length: 9 }, (_, i) =>
+      runtimeContext("suspended", `room-${i}`),
+    );
+    const contexts = new Map(
+      rooms.map((context) => [context.context_key, context]),
+    );
+    const getContext = vi.fn(async (key: string) => contexts.get(key)!);
+    const store = await startedStore({ getContext });
+    try {
+      for (const key of contexts.keys()) await store.claimByKey(key);
+      let finishRead!: (context: RuntimeContext) => void;
+      getContext.mockClear().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRead = resolve;
+          }),
+      );
+      const refresh = store.refreshAvailableContexts();
+      const last = rooms.at(-1)!;
+      await store.releaseIfIdle({ ...roomRef, roomId: "room-8" });
+      finishRead(rooms[0]!);
+      await refresh;
+      expect(getContext).not.toHaveBeenCalledWith(last.context_key);
+      expect(await store.list()).toHaveLength(rooms.length - 1);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("applies an acceptance's committed state and follows its own Run claim revision", async () => {
     const context = runtimeContext("suspended");
     const getContext = vi.fn(async () => context);
