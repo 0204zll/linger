@@ -121,24 +121,19 @@ func PiDaemonStaticGuides(serviceCommand []string, toolGuide, hostEnvironmentGui
 	return daemonStaticGuidesFor("trusted", "pi", runtime.GOOS, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI, windowsGitBash)
 }
 
-// codexUIExecDirectGuide gives Codex Code Mode the exact mcp__computer__ui_exec
-// signature and synchronous yield budget in developer instructions so it does
-// not waste turn 0 scanning ALL_TOOLS or spinning in short exec wait loops.
-const codexUIExecDirectGuide = "Codex Code Mode direct UI call: tools.mcp__computer__ui_exec({ code, timeout_ms? }) and tools.mcp__computer__ui_reset({}) are already bound—call tools.mcp__computer__ui_exec directly on turn 1 without running ALL_TOOLS.filter(...). Print results with `for (const c of r.content) if (c.type === \"text\") text(c.text); else if (c.type === \"image\") image(c);`. Pass `yield_time_ms: 30000` on exec calls invoking ui_exec so 3-15s UI workflows return synchronously without wait polling."
-
 func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool) []string {
-	return daemonStaticGuidesForOptions(hostAccess, runtimeType, goos, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI, windowsGitBash, false)
+	return daemonStaticGuidesForOptions(hostAccess, runtimeType, goos, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI, windowsGitBash, "")
 }
 
-func daemonStaticGuidesForOptions(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash, codexGuideV2 bool) []string {
+func daemonStaticGuidesForOptions(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool, codexDirectGuide string) []string {
 	var guides []string
 	if hostAccess == "trusted" {
 		guides = append(guides, trustedHostServiceInstructions, boundServiceInstructions(serviceCommand))
 	}
 	if toolGuide != "" {
 		guides = append(guides, toolGuide)
-		if codexGuideV2 && runtimeType == "codex" {
-			guides = append(guides, codexUIExecDirectGuide)
+		if strings.TrimSpace(codexDirectGuide) != "" && runtimeType == "codex" {
+			guides = append(guides, codexDirectGuide)
 		}
 	}
 	if hostEnvironmentGuide != "" {
@@ -214,7 +209,7 @@ type ExecutionResolver struct {
 	TeamHubCLIBin        string
 	TeamHubCLINodePath   string
 	ToolGuide            string // describes the Computer's local tools to every Operation
-	CodexGuideV2         bool   // appends Codex Code Mode direct ui_exec call guide when guide_v2 is enabled
+	CodexDirectGuide     string // injected from localtools.CodexUIExecDirectGuide when guide_v2 is enabled
 	HostEnvironmentGuide string // describes host OS environment caveats to every Operation
 	// WindowsGitBash reports whether a usable non-WSL Git Bash binary is
 	// available for Windows Pi Runs, enabling dual bash+powershell guidance.
@@ -336,7 +331,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		installation.ModelGateway,
 		cliInstalled && r.TeamHubCLIBin != "",
 		r.windowsGitBashEnabled(),
-		r.CodexGuideV2,
+		r.CodexDirectGuide,
 	)
 	resolvedBase, resolvedDeveloper, systemPrompt, baseHadMarker, devHadMarker := assembleResolvedInstructions(
 		instructionValue(request.SessionOptions.BaseInstructions),

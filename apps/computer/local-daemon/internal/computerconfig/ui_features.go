@@ -1,6 +1,9 @@
 package computerconfig
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // UIFeaturesEnvKey is the single process environment variable controlling
 // rollback toggles for Computer-Use and Browser-Use optimizations.
@@ -11,16 +14,16 @@ const UIFeaturesEnvKey = "LINGER_COMPUTER_UI_FEATURES"
 // "all"; setting LINGER_COMPUTER_UI_FEATURES to "off" restores baseline
 // behavior, and "-<flag>" disables individual slices without reverting others.
 type UIFeatures struct {
-	GuideV2     bool
-	SettleV2    bool
-	SaveV2      bool
-	AXBoost     bool
-	BrowserFast bool
-	Mask        bool
-	ThinkGears  bool
-	MicroPrefix bool
-	AppHints    bool
-	PiP         bool
+	GuideV2     bool `json:"guide_v2"`
+	SettleV2    bool `json:"settle_v2"`
+	SaveV2      bool `json:"save_v2"`
+	AXBoost     bool `json:"ax_boost"`
+	BrowserFast bool `json:"browser_fast"`
+	Mask        bool `json:"mask"`
+	ThinkGears  bool `json:"think_gears"`
+	MicroPrefix bool `json:"micro_prefix"`
+	AppHints    bool `json:"app_hints"`
+	PiP         bool `json:"pip"`
 }
 
 // DefaultUIFeatures returns the default toggle set with every slice enabled.
@@ -191,4 +194,15 @@ func (f UIFeatures) Encode() string {
 		enabled = append(enabled, "pip")
 	}
 	return strings.Join(enabled, ",")
+}
+
+// EncodeJSON serializes f into pre-resolved JSON booleans so downstream JS
+// adapters consume Go's single canonical parser output without re-parsing
+// LINGER_COMPUTER_UI_FEATURES.
+func (f UIFeatures) EncodeJSON() string {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
 }

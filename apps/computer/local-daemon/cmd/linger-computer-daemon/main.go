@@ -456,7 +456,9 @@ func run(args []string) (resultErr error) {
 			return err
 		}
 		toolBinder, piExtension = toolManager, toolInstallation.PiExtension
-		resolver.CodexGuideV2 = computer.UIFeatures.GuideV2
+		if computer.UIFeatures.GuideV2 {
+			resolver.CodexDirectGuide = localtools.CodexUIExecDirectGuide
+		}
 		if runtime.GOOS == "darwin" {
 			resolver.ToolGuide = localtools.MacToolGuide
 		} else if runtime.GOOS == "linux" {
@@ -607,7 +609,8 @@ func run(args []string) (resultErr error) {
 			ManagedPiRoots:        managedPiRoots.Roots,
 			WithPiSettingsSync:    withPiSettingsSync,
 			ShellTextHook:         executable,
-			UIFeatures:            computer.UIFeatures.Encode(),
+			UIFeaturesJSON:        computer.UIFeatures.EncodeJSON(),
+			DisableMicroPrefix:    !computer.UIFeatures.MicroPrefix,
 		}, OperationResolver: resolver,
 		Ledger: daemon.NewMemoryLedger(), Registrations: registrationStore, Assignments: assignmentStore, ContextViews: views,
 		LocalSkills: localSkills, LocalTools: toolBinder,

@@ -1,6 +1,9 @@
 package computerconfig
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestParseUIFeatures(t *testing.T) {
 	t.Parallel()
@@ -27,6 +30,13 @@ func TestParseUIFeatures(t *testing.T) {
 	roundTrip := ParseUIFeatures(sub.Encode())
 	if roundTrip != sub {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", roundTrip, sub)
+	}
+	var decoded UIFeatures
+	if err := json.Unmarshal([]byte(sub.EncodeJSON()), &decoded); err != nil {
+		t.Fatalf("EncodeJSON invalid JSON: %v", err)
+	}
+	if decoded != sub {
+		t.Fatalf("EncodeJSON round-trip mismatch: got %+v, want %+v", decoded, sub)
 	}
 }
 

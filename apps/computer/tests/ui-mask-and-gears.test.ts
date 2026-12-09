@@ -18,11 +18,18 @@ interface SyntheticCompaction {
   summary: string;
   firstKeptEntryId: string;
   tokensBefore: number;
+  details?: {
+    zeroLlmUiCompaction?: boolean;
+    maskedUiObservations?: number;
+    readFiles?: string[];
+    modifiedFiles?: string[];
+  };
 }
 
 interface PiMcpExports {
   THINKING_GEAR_PLANNING_TOKENS: number;
   THINKING_GEAR_REACTION_TOKENS: number;
+  resolveUiFeatures: (raw: unknown) => Record<string, boolean>;
   buildUiObservationMaskStub: (entry: Record<string, unknown>) => string;
   buildZeroLlmUiCompaction: (
     event: unknown,
@@ -261,6 +268,85 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     ),
   ).toBeUndefined();
 
+  // Split-turn compaction inspects turnPrefixMessages, preserves fileOps, and caps previousSummary.
+  const longPreviousSummary = "PREV_HEAD_" + "p".repeat(3000) + "_PREV_TAIL";
+  const splitSynthetic = buildZeroLlmUiCompaction(
+    {
+      reason: "threshold",
+      preparation: {
+        isSplitTurn: true,
+        previousSummary: longPreviousSummary,
+        messagesToSummarize: [obs1],
+        turnPrefixMessages: [
+          { role: "user", content: "Continue filling invoice #42" },
+          obs3,
+        ],
+        fileOps: {
+          read: new Set(["/tmp/input.csv", "/tmp/report.txt"]),
+          written: new Set(["/tmp/report.txt"]),
+          edited: new Set(["/tmp/notes.md"]),
+        },
+        firstKeptEntryId: "e4",
+        tokensBefore: 21000,
+      },
+    },
+    {},
+    { enabled: true },
+  );
+  expect(splitSynthetic).toBeDefined();
+  expect(splitSynthetic!.summary).toContain("Continue filling invoice #42");
+  expect(splitSynthetic!.summary).toContain("memo.total=5192");
+  expect(splitSynthetic!.summary).toContain("_PREV_TAIL");
+  expect(splitSynthetic!.summary).not.toContain("PREV_HEAD_");
+  expect(splitSynthetic!.summary).toContain("<read-files>");
+  expect(splitSynthetic!.summary).toContain("<modified-files>");
+  expect(splitSynthetic!.details?.readFiles).toEqual(["/tmp/input.csv"]);
+  expect(splitSynthetic!.details?.modifiedFiles).toEqual([
+    "/tmp/notes.md",
+    "/tmp/report.txt",
+  ]);
+
+  // Split-turn with non-UI tool or oversized prose in turnPrefixMessages defers to LLM compaction.
+  expect(
+    buildZeroLlmUiCompaction(
+      {
+        reason: "threshold",
+        preparation: {
+          isSplitTurn: true,
+          messagesToSummarize: [obs1],
+          turnPrefixMessages: [
+            {
+              role: "toolResult",
+              toolName: "bash",
+              isError: false,
+              content: [{ type: "text", text: "shell build output" }],
+            },
+          ],
+          firstKeptEntryId: "e4",
+          tokensBefore: 21000,
+        },
+      },
+      {},
+      { enabled: true },
+    ),
+  ).toBeUndefined();
+  expect(
+    buildZeroLlmUiCompaction(
+      {
+        reason: "threshold",
+        preparation: {
+          isSplitTurn: true,
+          messagesToSummarize: [obs1],
+          turnPrefixMessages: [{ role: "user", content: "w".repeat(3300) }],
+          firstKeptEntryId: "e4",
+          tokensBefore: 21000,
+        },
+      },
+      {},
+      { enabled: true },
+    ),
+  ).toBeUndefined();
+
   // Rollback (enabled: false) disables both masking and zero-LLM synthetic compaction.
   expect(registerUiObservationMasking(pi, { enabled: false })).toBe(false);
   expect(
@@ -283,12 +369,23 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(stub).toContain("computer.click:confirmed");
 });
 
-it("applies dual-gear thinking budgets only on local reasoning backends without touching max_tokens or templates", async () => {
-  const {
-    THINKING_GEAR_PLANNING_TOKENS,
-    THINKING_GEAR_REACTION_TOKENS,
-    registerThinkingBudgetGears,
-  } = await loadPiMcp();
+it("reads pre-resolved Go UI feature JSON with safe off fallback", async () => {
+  const { resolveUiFeatures } = await loadPiMcp();
+  expect(resolveUiFeatures(undefined).mask).toBe(true);
+  expect(resolveUiFeatures("off").mask).toBe(false);
+  expect(resolveUiFeatures("off").think_gears).toBe(false);
+  const parsed = resolveUiFeatures(
+    JSON.stringify({ mask: false, think_gears: true, app_hints: false }),
+  );
+  expect(parsed.mask).toBe(false);
+  expect(parsed.think_gears).toBe(true);
+  expect(parsed.app_hints).toBe(false);
+  expect(parsed.guide_v2).toBe(true);
+});
+
+it("applies reaction-gear thinking budgets only on local reasoning backends after clean ui_exec and never on BYOK or Turn 0", async () => {
+  const { THINKING_GEAR_REACTION_TOKENS, registerThinkingBudgetGears } =
+    await loadPiMcp();
 
   const handlers = new Map<string, Handler[]>();
   const pi = {
@@ -318,63 +415,95 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
   const cloudCtx = {
     model: { provider: "openai", id: "gpt-6.2-sol", reasoning: true },
   };
-
-  // Cloud models are untouched.
-  expect(
-    emit(
-      "before_provider_request",
-      { payload: { max_tokens: 4096 } },
-      cloudCtx,
-    ),
-  ).toBeUndefined();
-
-  // Turn 0 uses planning gear (512) and returns the flat provider payload directly (Pi SDK contract).
-  const turn0 = emit(
-    "before_provider_request",
-    { payload: { max_tokens: 4096, messages: [] } },
-    localCtx,
-  ) as Record<string, unknown>;
-  expect(turn0.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
-  expect(turn0.max_tokens).toBe(4096);
-  expect("payload" in turn0).toBe(false);
-  emit("message_end", {
-    message: { role: "assistant", stopReason: "toolUse" },
-  });
-
-  // After a clean ui_exec result, shifts down to reaction gear (96).
-  emit("tool_result", {
+  const byokCtx = {
+    model: {
+      provider: "localmodels-byok",
+      id: "claude-sonnet-4-6",
+      reasoning: true,
+    },
+  };
+  const legacyByokCtx = {
+    model: {
+      provider: "localmodels",
+      id: "localmodels-byok",
+      reasoning: true,
+    },
+  };
+  const cleanUiResult = {
     toolName: "mcp__computer__ui_exec",
     isError: false,
     content: [
       { type: "text", text: "window_id=1 ok" },
       { type: "text", text: JSON.stringify({ generation: 1, receipts: [] }) },
     ],
-  });
-  const turn1 = emit(
-    "before_provider_request",
-    { payload: { max_tokens: 4096 } },
-    localCtx,
-  ) as Record<string, unknown>;
-  expect(turn1.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
-  expect(turn1.max_tokens).toBe(4096);
+  };
+
+  // Turn 0 is untouched for cloud, BYOK, and local models alike (preserves reasoning_effort).
+  for (const ctx of [cloudCtx, byokCtx, legacyByokCtx, localCtx]) {
+    expect(
+      emit("before_provider_request", { payload: { max_tokens: 4096 } }, ctx),
+    ).toBeUndefined();
+  }
   emit("message_end", {
     message: { role: "assistant", stopReason: "toolUse" },
   });
 
-  // After a bot_wall / error result, shifts back up to planning gear (512).
+  // Non-UI tool runs (e.g. bash) leave local requests untouched.
+  emit("tool_result", {
+    toolName: "bash",
+    isError: false,
+    content: [{ type: "text", text: "ok" }],
+  });
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
+
+  // After a clean ui_exec result, local backend shifts to reaction gear (96), while cloud and BYOK stay untouched.
+  emit("tool_result", cleanUiResult);
+  for (const ctx of [cloudCtx, byokCtx, legacyByokCtx]) {
+    expect(
+      emit("before_provider_request", { payload: { max_tokens: 4096 } }, ctx),
+    ).toBeUndefined();
+  }
+
+  const turn1 = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096, messages: [] } },
+    localCtx,
+  ) as Record<string, unknown>;
+  expect(turn1.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(turn1.max_tokens).toBe(4096);
+  expect("payload" in turn1).toBe(false);
+  emit("message_end", {
+    message: { role: "assistant", stopReason: "toolUse" },
+  });
+
+  // After a bot_wall / error result, returns to unmodified planning effort (no reasoning_budget injected).
   emit("tool_result", {
     toolName: "mcp__computer__ui_exec",
     isError: true,
     content: [{ type: "text", text: "COMPUTER_BOT_WALL detected" }],
   });
-  const turn2 = emit(
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
+
+  // After recovery with a clean ui_exec, reaction gear resumes and HTTP 400 auto-disables that model.
+  emit("tool_result", cleanUiResult);
+  const turn3 = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     localCtx,
   ) as Record<string, unknown>;
-  expect(turn2.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
-
-  // If the backend rejects the request with structured HTTP 400 via after_provider_response, auto-disables for that model.
+  expect(turn3.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
   emit("after_provider_response", { status: 400, headers: {} });
   emit("message_end", {
     message: { role: "assistant", stopReason: "error" },
@@ -387,7 +516,7 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
     ),
   ).toBeUndefined();
 
-  // OpenAI-compatible SDK throws HTTP 400 before after_provider_response fires: message_end structured status must also auto-disable.
+  // OpenAI-compatible SDK throws HTTP 400 before after_provider_response fires: message_end structured status auto-disables.
   const localCtx2 = {
     model: {
       provider: "localmodels-lib-vllm",
@@ -395,12 +524,13 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
       reasoning: true,
     },
   };
+  emit("tool_result", cleanUiResult);
   const firstVllm = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     localCtx2,
   ) as Record<string, unknown>;
-  expect(firstVllm.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  expect(firstVllm.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
   emit("message_end", {
     message: {
       role: "assistant",
@@ -416,7 +546,7 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
     ),
   ).toBeUndefined();
 
-  // Plain "localmodels" provider (used by local llama.cpp profiles) must also activate gears.
+  // Plain "localmodels" provider (used by local llama.cpp profiles) activates reaction gear after clean ui_exec.
   const plainLocalCtx = {
     model: {
       provider: "localmodels",
@@ -424,12 +554,13 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
       reasoning: true,
     },
   };
+  emit("tool_result", cleanUiResult);
   const plainLocalReq = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     plainLocalCtx,
   ) as Record<string, unknown>;
-  expect(plainLocalReq.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  expect(plainLocalReq.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
 
   // Rollback disables gears cleanly.
   expect(registerThinkingBudgetGears(pi, { enabled: false })).toBe(false);

@@ -318,8 +318,8 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	if p.guardsShellText(spec) {
 		env[piShellTextHookEnvKey] = spec.ShellTextHook
 	}
-	if strings.TrimSpace(spec.UIFeatures) != "" && p.profile.ManagedMCPExtension != "" {
-		env[piUIFeaturesEnvKey] = strings.TrimSpace(spec.UIFeatures)
+	if strings.TrimSpace(spec.UIFeaturesJSON) != "" && p.profile.ManagedMCPExtension != "" {
+		env[piUIFeaturesEnvKey] = strings.TrimSpace(spec.UIFeaturesJSON)
 	}
 	if p.profile.RetainProcessTemp != nil {
 		if releaseTemp, err = p.profile.RetainProcessTemp(); err != nil {

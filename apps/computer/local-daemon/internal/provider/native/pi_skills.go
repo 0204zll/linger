@@ -15,6 +15,9 @@ import (
 // in apps/node-services/src/agent/prompt/instruction-tier.ts: models at or below
 // this window omit Pi's full-description --skill expansion and read a compact
 // inline skill index instead. Keep both constants equal.
+// Note: disabling micro_prefix on the Local Computer Daemon reverts only this
+// local Pi skill-index cutoff to 16K; Agent Service's server-side 32K minimal
+// prompt tier remains a static cross-service baseline.
 const piMinimalSkillsMaxContextWindow = 32 * 1024
 const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
 
@@ -24,46 +27,9 @@ const (
 	piSkillHintMaxRunes         = 56
 )
 
-func piMicroPrefixEnabled(rawFeatures string) bool {
-	trimmed := strings.TrimSpace(strings.ToLower(rawFeatures))
-	if trimmed == "" || trimmed == "all" {
-		return true
-	}
-	if trimmed == "off" || trimmed == "none" || trimmed == "0" || trimmed == "false" {
-		return false
-	}
-	tokens := strings.Split(trimmed, ",")
-	hasPositiveAllowlist := false
-	for _, raw := range tokens {
-		t := strings.TrimSpace(raw)
-		if t == "" || t == "all" || strings.HasPrefix(t, "-") || strings.HasPrefix(t, "!") {
-			continue
-		}
-		hasPositiveAllowlist = true
-		break
-	}
-	enabled := !hasPositiveAllowlist
-	for _, raw := range tokens {
-		t := strings.TrimSpace(raw)
-		switch t {
-		case "", "all":
-			if t == "all" {
-				enabled = true
-			}
-		case "off", "none", "0", "false":
-			enabled = false
-		case "-micro_prefix", "!micro_prefix":
-			enabled = false
-		case "micro_prefix", "+micro_prefix":
-			enabled = true
-		}
-	}
-	return enabled
-}
-
 func usesMinimalSkillIndex(spec RunSpec) bool {
 	limit := piMinimalSkillsMaxContextWindow
-	if !piMicroPrefixEnabled(spec.UIFeatures) {
+	if spec.DisableMicroPrefix {
 		limit = piLegacyMinimalSkillsMaxContextWindow
 	}
 	return spec.ContextWindow > 0 && spec.ContextWindow <= limit

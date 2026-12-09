@@ -1021,3 +1021,55 @@ func TestAssembleWarmupSystemPromptMatchesExecutionResolverPrefix(t *testing.T) 
 		}
 	}
 }
+
+func TestExecutionResolverInjectsCodexDirectGuideOnlyForCodex(t *testing.T) {
+	const directGuide = "## Canonical Codex UI Exec Guide\nUse ui_exec directly."
+	resolver := ExecutionResolver{
+		Providers: map[string]ProviderInstallation{
+			"codex": {Type: "codex", ExecutablePath: "/local/bin/codex"},
+			"pi":    {Type: "pi", ExecutablePath: "/local/bin/pi"},
+		},
+		WorkspaceGrants:  map[string]WorkspaceGrant{"grant-local": {GrantID: "grant-local", TenantID: "tenant-acme", Path: "/local/workspace"}},
+		Views:            testContextViews{root: "/local/workspace"},
+		ToolGuide:        "Local computer tools guide.",
+		CodexDirectGuide: directGuide,
+		Registrations: map[string]RegistrationBinding{
+			"registration-codex": {RegistrationID: "registration-codex", TenantID: "tenant-acme", OwnerActorID: "actor-alice", ProviderType: "codex", Status: registration.StatusOnline},
+			"registration-pi":    {RegistrationID: "registration-pi", TenantID: "tenant-acme", OwnerActorID: "actor-alice", ProviderType: "pi", Status: registration.StatusOnline},
+		},
+	}
+
+	codexSpec, err := resolver.Resolve(context.Background(), protocol.Command{
+		TenantID: "tenant-acme", RegistrationID: "registration-codex", AssignmentRevision: 1,
+		WorkspaceGrantID: "grant-local", RuntimeType: "codex", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+	}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex","model":"gpt-5"},"session":{"threadId":"thread-1"},"input":{"type":"text","text":"Go"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(codexSpec.SystemPrompt, directGuide) {
+		t.Fatalf("codex SystemPrompt omitted configured CodexDirectGuide:\n%s", codexSpec.SystemPrompt)
+	}
+
+	piSpec, err := resolver.Resolve(context.Background(), protocol.Command{
+		TenantID: "tenant-acme", RegistrationID: "registration-pi", AssignmentRevision: 1,
+		WorkspaceGrantID: "grant-local", RuntimeType: "pi", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+	}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"pi","model":"localmodels/model-a"},"session":{},"input":{"type":"text","text":"Go"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(piSpec.SystemPrompt, directGuide) {
+		t.Fatalf("pi SystemPrompt unexpectedly included CodexDirectGuide:\n%s", piSpec.SystemPrompt)
+	}
+
+	resolver.CodexDirectGuide = ""
+	rollbackSpec, err := resolver.Resolve(context.Background(), protocol.Command{
+		TenantID: "tenant-acme", RegistrationID: "registration-codex", AssignmentRevision: 1,
+		WorkspaceGrantID: "grant-local", RuntimeType: "codex", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+	}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex","model":"gpt-5"},"session":{"threadId":"thread-1"},"input":{"type":"text","text":"Go"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rollbackSpec.SystemPrompt, directGuide) {
+		t.Fatalf("rollback Codex SystemPrompt unexpectedly included cleared CodexDirectGuide")
+	}
+}

@@ -47,6 +47,8 @@ async function stagedBundle(target: string) {
   const piEntry = piRuntimeEntry(target);
   const files: Record<string, Buffer> = {
     "extensions/pi-mcp.mjs": Buffer.from("export default {}\n"),
+    "extensions/pi-ui-masking.mjs": Buffer.from("export {}\n"),
+    "extensions/pi-think-gears.mjs": Buffer.from("export {}\n"),
     "node_modules/@playwright/mcp/cli.js": Buffer.from("console.log(1)\n"),
     "node_modules/native/prebuilt.node": macho("native"),
     [piEntry]: Buffer.from(

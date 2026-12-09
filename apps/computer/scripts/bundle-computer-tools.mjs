@@ -593,10 +593,16 @@ export async function stageComputerTools(
   await assertPlaywrightPatched(root, packages);
   assertPiExtensionLoader(packages);
   await mkdir(path.join(root, "extensions"), { recursive: true });
-  await cp(
-    path.join(computerRoot, "tools/pi-mcp.mjs"),
-    path.join(root, "extensions/pi-mcp.mjs"),
-  );
+  for (const filename of [
+    "pi-mcp.mjs",
+    "pi-ui-masking.mjs",
+    "pi-think-gears.mjs",
+  ]) {
+    await cp(
+      path.join(computerRoot, "tools", filename),
+      path.join(root, "extensions", filename),
+    );
+  }
   await stagePiLauncher(root, target);
   const cua = CUA_ARCHIVES[target];
   if (cua) {
@@ -655,6 +661,8 @@ export async function validatedComputerToolAssets(bundle, target) {
   for (const required of [
     manifest.playwright_entry,
     manifest.pi_extension,
+    "extensions/pi-ui-masking.mjs",
+    "extensions/pi-think-gears.mjs",
     manifest.pi_entry,
     ...QUICKJS_TOOL_ASSETS,
     ...(CUA_ARCHIVES[target]?.required ?? []),

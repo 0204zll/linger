@@ -1702,10 +1702,10 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 
 	// Rollback (micro_prefix=false) restores legacy 16K cutoff so 32K passes --skill.
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
-		AssignSessionID: "compact-32k-rollback",
-		SystemPrompt:    staticPrefix,
-		ContextWindow:   32 * 1024,
-		UIFeatures:      "-micro_prefix",
+		AssignSessionID:    "compact-32k-rollback",
+		SystemPrompt:       staticPrefix,
+		ContextWindow:      32 * 1024,
+		DisableMicroPrefix: true,
 	}))
 	if outcome.Status != statusCompleted {
 		t.Fatalf("32K rollback run outcome = %+v", outcome)
@@ -1757,25 +1757,24 @@ func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
 	}
 }
 
-func TestPiMicroPrefixEnabledParsingMatchesAllowlistAndNegations(t *testing.T) {
+func TestPiMinimalSkillIndexHonorsDisableMicroPrefix(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		raw  string
-		want bool
+		name               string
+		contextWindow      int
+		disableMicroPrefix bool
+		want               bool
 	}{
-		{"", true},
-		{"all", true},
-		{"off", false},
-		{"-micro_prefix", false},
-		{"-pip,-think_gears", true},
-		{"guide_v2,settle_v2", false},
-		{"guide_v2,micro_prefix", true},
-		{"all,-micro_prefix", false},
-		{"off,+micro_prefix", true},
+		{name: "16K default", contextWindow: 16 * 1024, disableMicroPrefix: false, want: true},
+		{name: "16K rollback", contextWindow: 16 * 1024, disableMicroPrefix: true, want: true},
+		{name: "32K default", contextWindow: 32 * 1024, disableMicroPrefix: false, want: true},
+		{name: "32K rollback", contextWindow: 32 * 1024, disableMicroPrefix: true, want: false},
+		{name: "64K default", contextWindow: 64 * 1024, disableMicroPrefix: false, want: false},
 	}
 	for _, tc := range cases {
-		if got := piMicroPrefixEnabled(tc.raw); got != tc.want {
-			t.Errorf("piMicroPrefixEnabled(%q) = %v, want %v", tc.raw, got, tc.want)
+		spec := RunSpec{ContextWindow: tc.contextWindow, DisableMicroPrefix: tc.disableMicroPrefix}
+		if got := usesMinimalSkillIndex(spec); got != tc.want {
+			t.Errorf("%s: usesMinimalSkillIndex = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
