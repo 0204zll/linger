@@ -35,7 +35,9 @@ import {
   type ReactNode,
   forwardRef,
   lazy,
+  memo,
   Suspense,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -91,7 +93,7 @@ import {
 } from "./composer-agent-peek";
 import { formatMentionToken } from "./message-mentions";
 import {
-  formatSkillToken,
+  lookupSkillToken,
   type MessageDocumentOption,
   type MessageSkillOption,
 } from "./message-composer-references";
@@ -289,6 +291,14 @@ const MessageComposerContent = forwardRef<
   );
 });
 
+const EMPTY_CATALOG_DOCUMENT_OPTIONS: MessageDocumentOption[] = [];
+const EMPTY_DOCUMENT_CONTEXTS: RoomComposerDocumentContext[] = [];
+const EMPTY_DOCUMENT_REFERENCES: RoomComposerDocumentReference[] = [];
+const EMPTY_MENTION_OPTIONS: TeamHubActorRef[] = [];
+const EMPTY_SKILL_OPTIONS: MessageSkillOption[] = [];
+const EMPTY_SKILL_REFERENCES: TeamHubMessageSkillReference[] = [];
+const EMPTY_CONTEXT_MESSAGES: TeamHubMessage[] = [];
+
 function useMessageComposer(
   {
     agentOptionsReady,
@@ -298,15 +308,15 @@ function useMessageComposer(
     autoFocus = false,
     disabled = false,
     documentMentionsEnabled = true,
-    documentOptions: catalogDocumentOptions = [],
+    documentOptions: catalogDocumentOptions = EMPTY_CATALOG_DOCUMENT_OPTIONS,
     documentOptionsReady,
     historyScope,
-    initialDocumentReferences = [],
-    initialDocumentContexts = [],
-    initialMentions = [],
-    initialSkillReferences = [],
+    initialDocumentReferences = EMPTY_DOCUMENT_REFERENCES,
+    initialDocumentContexts = EMPTY_DOCUMENT_CONTEXTS,
+    initialMentions = EMPTY_MENTION_OPTIONS,
+    initialSkillReferences = EMPTY_SKILL_REFERENCES,
     initialValue = "",
-    mentionOptions = [],
+    mentionOptions = EMPTY_MENTION_OPTIONS,
     onCancelAttachment,
     onDocumentQueryChange,
     onDraftStateChange,
@@ -321,8 +331,8 @@ function useMessageComposer(
     onStageAttachment,
     placeholder,
     resolveDocumentLink,
-    selectedContextMessages = [],
-    skillOptions = [],
+    selectedContextMessages = EMPTY_CONTEXT_MESSAGES,
+    skillOptions = EMPTY_SKILL_OPTIONS,
     submitLabel,
     voiceModeTarget,
     isVoiceDraftCurrent,
@@ -477,6 +487,7 @@ function useMessageComposer(
     skillQuery: picker.skillQuery,
     skillOptions,
     skillReferences: currentReferences.skillReferences,
+    skillTokenMap: picker.skillTokenMap,
     submitting: draft.submitting,
     textareaRef: draft.textareaRef,
     updateBody,
@@ -641,8 +652,8 @@ function ComposerPickerMenus({
     onLoadMoreDocuments,
     setMentionSelection,
     setMentionTab,
-    skillOptions,
     skillQuery,
+    skillTokenMap,
   },
 }: {
   controller: MessageComposerController;
@@ -661,6 +672,7 @@ function ComposerPickerMenus({
             setMentionTab(tab);
             setMentionSelection(0);
           }}
+          queryKey={`${mentionTab}:${mentionQuery.query}`}
           tab={mentionTab}
           tabs={availableMentionTabs}
         />
@@ -671,9 +683,9 @@ function ComposerPickerMenus({
           agent={skillQuery.agent}
           items={matchingSkills}
           listId={mentionListId}
-          options={skillOptions}
           onSelect={insertSkill}
           onSelectionChange={setMentionSelection}
+          tokenMap={skillTokenMap}
         />
       ) : null}
     </>
@@ -1176,6 +1188,13 @@ function findComposerReferenceMatches(
   skillReferences: TeamHubMessageSkillReference[],
   skillOptions: MessageSkillOption[],
 ) {
+  if (
+    mentions.length === 0 &&
+    documentReferences.length === 0 &&
+    skillReferences.length === 0
+  ) {
+    return [];
+  }
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
       teamHubMentionTokenAliases(actor).map((token) => [token, actor] as const),
@@ -1791,12 +1810,39 @@ function attachmentTokenPresentation(file: File) {
 
 /** Starts the next Docs page about two rows before the list runs out. */
 const MENTION_LIST_LOAD_MORE_THRESHOLD_PX = 96;
+/** Fixed pixel row height matching `h-[44px]` for virtualized mention lists. */
+const MENTION_OPTION_ROW_HEIGHT_PX = 44;
+/** Fixed pixel listbox vertical padding matching `p-[6px]`. */
+const MENTION_LIST_PADDING_PX = 6;
+/** Lists above this count mount only the visible slice + overscan rows. */
+const MENTION_VIRTUALIZE_THRESHOLD = 40;
+const MENTION_OVERSCAN_ROWS = 8;
+const MENTION_DEFAULT_VIEWPORT_HEIGHT_PX = 360;
 
 const mentionTabMessages = {
   all: composerMessages.mentionTabAll,
   docs: composerMessages.mentionTabDocs,
   people: composerMessages.mentionTabPeople,
 } satisfies Record<MentionTab, Message>;
+
+function computeMentionWindow({
+  itemCount,
+  scrollStart,
+  visibleRows,
+}: {
+  itemCount: number;
+  scrollStart: number;
+  visibleRows: number;
+}) {
+  const windowSize = visibleRows + MENTION_OVERSCAN_ROWS * 2;
+  const maxStart = Math.max(0, itemCount - windowSize);
+  const start = Math.min(
+    maxStart,
+    Math.max(0, scrollStart - MENTION_OVERSCAN_ROWS),
+  );
+  const end = Math.min(itemCount, start + windowSize);
+  return { end, start };
+}
 
 function MentionMenu({
   activeIndex,
@@ -1806,17 +1852,19 @@ function MentionMenu({
   onSelect,
   onSelectionChange,
   onTabChange,
+  queryKey,
   tab,
   tabs,
 }: {
   activeIndex: number;
   items: AtPickerItem[];
   listId: string;
-  /** Called when the list is scrolled, or keyboard-navigated, near its end. */
+  /** Called when the list is scrolled near its end. */
   onReachEnd?: () => void;
   onSelect: (item: AtPickerItem) => void;
   onSelectionChange: (index: number) => void;
   onTabChange: (tab: MentionTab) => void;
+  queryKey: string;
   tab: MentionTab;
   tabs: readonly MentionTab[];
 }) {
@@ -1824,6 +1872,50 @@ function MentionMenu({
   const listRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Partial<Record<MentionTab, HTMLButtonElement>>>({});
+  const onSelectRef = useRef(onSelect);
+  const prevActiveIndexRef = useRef(activeIndex);
+  const prevQueryKeyRef = useRef(queryKey);
+  const [scrollWindow, setScrollWindow] = useState({
+    start: 0,
+    visibleRows: Math.ceil(
+      MENTION_DEFAULT_VIEWPORT_HEIGHT_PX / MENTION_OPTION_ROW_HEIGHT_PX,
+    ),
+  });
+  const [syncedActiveIndex, setSyncedActiveIndex] = useState(activeIndex);
+  const [syncedQueryKey, setSyncedQueryKey] = useState(queryKey);
+  const virtualized = items.length > MENTION_VIRTUALIZE_THRESHOLD;
+
+  if (queryKey !== syncedQueryKey) {
+    setSyncedQueryKey(queryKey);
+    setSyncedActiveIndex(activeIndex);
+    if (scrollWindow.start !== 0) {
+      setScrollWindow((current) => ({ ...current, start: 0 }));
+    }
+  } else if (activeIndex !== syncedActiveIndex) {
+    setSyncedActiveIndex(activeIndex);
+    if (
+      activeIndex < scrollWindow.start ||
+      activeIndex >= scrollWindow.start + scrollWindow.visibleRows
+    ) {
+      const nextStart =
+        activeIndex < scrollWindow.start
+          ? activeIndex
+          : Math.max(0, activeIndex - scrollWindow.visibleRows + 1);
+      setScrollWindow((current) =>
+        current.start === nextStart
+          ? current
+          : { ...current, start: nextStart },
+      );
+    }
+  }
+
+  useLayoutEffect(() => {
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
+
+  const handleOptionSelect = useCallback((item: AtPickerItem) => {
+    onSelectRef.current(item);
+  }, []);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -1883,15 +1975,66 @@ function MentionMenu({
 
   useLayoutEffect(() => {
     const list = listRef.current;
-    const option = list?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (!list || !option) return;
+    const queryChanged = prevQueryKeyRef.current !== queryKey;
+    const activeChanged = prevActiveIndexRef.current !== activeIndex;
+    prevQueryKeyRef.current = queryKey;
+    prevActiveIndexRef.current = activeIndex;
+    if (!list) return;
+    if (queryChanged) {
+      list.scrollTop = 0;
+      return;
+    }
+    if (!activeChanged || items.length === 0) return;
+    if (virtualized) {
+      const clientHeight = list.clientHeight;
+      if (clientHeight <= 0) return;
+      const itemTop =
+        MENTION_LIST_PADDING_PX + activeIndex * MENTION_OPTION_ROW_HEIGHT_PX;
+      const itemBottom = itemTop + MENTION_OPTION_ROW_HEIGHT_PX;
+      if (itemTop < list.scrollTop + MENTION_LIST_PADDING_PX) {
+        list.scrollTop = Math.max(0, itemTop - MENTION_LIST_PADDING_PX);
+      } else if (
+        itemBottom >
+        list.scrollTop + clientHeight - MENTION_LIST_PADDING_PX
+      ) {
+        list.scrollTop = itemBottom - clientHeight + MENTION_LIST_PADDING_PX;
+      }
+      return;
+    }
+    const option = list.children.item(activeIndex) as HTMLElement | null;
+    if (!option) return;
     const bounds = list.getBoundingClientRect();
     const selected = option.getBoundingClientRect();
     // Only scroll the choices; scrollIntoView also moves the document/panel.
     if (selected.top < bounds.top) list.scrollTop += selected.top - bounds.top;
     else if (selected.bottom > bounds.bottom)
       list.scrollTop += selected.bottom - bounds.bottom;
-  }, [activeIndex]);
+  }, [activeIndex, items.length, queryKey, virtualized]);
+
+  const { end: renderEnd, start: renderStart } = virtualized
+    ? computeMentionWindow({
+        itemCount: items.length,
+        scrollStart: scrollWindow.start,
+        visibleRows: scrollWindow.visibleRows,
+      })
+    : { end: items.length, start: 0 };
+
+  const renderedIndices = virtualized ? ([] as number[]) : null;
+  if (renderedIndices) {
+    if (
+      activeIndex >= 0 &&
+      activeIndex < renderStart &&
+      activeIndex < items.length
+    ) {
+      renderedIndices.push(activeIndex);
+    }
+    for (let index = renderStart; index < renderEnd; index += 1) {
+      renderedIndices.push(index);
+    }
+    if (activeIndex >= renderEnd && activeIndex < items.length) {
+      renderedIndices.push(activeIndex);
+    }
+  }
 
   return (
     <div
@@ -1953,10 +2096,33 @@ function MentionMenu({
       >
         <div
           aria-label={t(composerMessages.mentionPicker)}
-          className="workspace-scrollbar min-h-0 flex-1 overflow-y-auto p-1.5"
+          className="workspace-scrollbar min-h-0 flex-1 overflow-y-auto p-[6px]"
           id={listId}
           onScroll={(event) => {
             const list = event.currentTarget;
+            // Always track scrollWindow even before crossing the virtualization
+            // threshold so appending items from <=40 to >40 never blanks out
+            // the already-scrolled viewport.
+            const nextStart = Math.max(
+              0,
+              Math.floor(
+                Math.max(0, list.scrollTop - MENTION_LIST_PADDING_PX) /
+                  MENTION_OPTION_ROW_HEIGHT_PX,
+              ),
+            );
+            const nextVisibleRows = Math.max(
+              1,
+              Math.ceil(
+                (list.clientHeight || MENTION_DEFAULT_VIEWPORT_HEIGHT_PX) /
+                  MENTION_OPTION_ROW_HEIGHT_PX,
+              ),
+            );
+            setScrollWindow((current) =>
+              current.start === nextStart &&
+              current.visibleRows === nextVisibleRows
+                ? current
+                : { start: nextStart, visibleRows: nextVisibleRows },
+            );
             if (
               list.scrollTop + list.clientHeight >=
               list.scrollHeight - MENTION_LIST_LOAD_MORE_THRESHOLD_PX
@@ -1967,20 +2133,53 @@ function MentionMenu({
           role="listbox"
         >
           {items.length ? (
-            items.map((item, index) => (
-              <MentionOption
-                active={index === activeIndex}
-                id={`${listId}-${index}`}
-                item={item}
-                key={
-                  item.kind === "actor"
-                    ? `actor-${item.actor.id}`
-                    : `document-${item.document.documentId}`
-                }
-                onSelect={() => onSelect(item)}
-                onSelectionChange={() => onSelectionChange(index)}
-              />
-            ))
+            virtualized && renderedIndices ? (
+              <div
+                className="relative"
+                role="presentation"
+                style={{
+                  height: items.length * MENTION_OPTION_ROW_HEIGHT_PX,
+                }}
+              >
+                {renderedIndices.map((index) => {
+                  const item = items[index]!;
+                  return (
+                    <MentionOption
+                      active={index === activeIndex}
+                      id={`${listId}-${index}`}
+                      index={index}
+                      item={item}
+                      key={
+                        item.kind === "actor"
+                          ? `actor-${item.actor.id}`
+                          : `document-${item.document.documentId}`
+                      }
+                      onSelect={handleOptionSelect}
+                      onSelectionChange={onSelectionChange}
+                      posInSet={index + 1}
+                      setSize={items.length}
+                      virtualizedTop={index * MENTION_OPTION_ROW_HEIGHT_PX}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              items.map((item, index) => (
+                <MentionOption
+                  active={index === activeIndex}
+                  id={`${listId}-${index}`}
+                  index={index}
+                  item={item}
+                  key={
+                    item.kind === "actor"
+                      ? `actor-${item.actor.id}`
+                      : `document-${item.document.documentId}`
+                  }
+                  onSelect={handleOptionSelect}
+                  onSelectionChange={onSelectionChange}
+                />
+              ))
+            )
           ) : (
             <p className="px-3 py-5 text-center text-xs text-app-muted">
               {t(
@@ -1998,18 +2197,26 @@ function MentionMenu({
   );
 }
 
-function MentionOption({
+const MentionOption = memo(function MentionOption({
   active,
   id,
+  index,
   item,
   onSelect,
   onSelectionChange,
+  posInSet,
+  setSize,
+  virtualizedTop,
 }: {
   active: boolean;
   id: string;
+  index: number;
   item: AtPickerItem;
-  onSelect: () => void;
-  onSelectionChange: () => void;
+  onSelect: (item: AtPickerItem) => void;
+  onSelectionChange: (index: number) => void;
+  posInSet?: number;
+  setSize?: number;
+  virtualizedTop?: number;
 }) {
   const translation = useTranslation();
   const { t } = translation;
@@ -2017,16 +2224,28 @@ function MentionOption({
   return (
     <button
       aria-disabled={disabled || undefined}
+      aria-posinset={posInSet}
       aria-selected={active && !disabled}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left ${
+      aria-setsize={setSize}
+      className={`flex h-[44px] w-full items-center gap-2 rounded-md px-2 text-left ${
         active ? "bg-app-selected" : "hover:bg-app-hover"
       } ${disabled ? "cursor-not-allowed opacity-55" : ""}`}
       disabled={disabled}
       id={id}
-      onClick={() => (disabled ? undefined : onSelect())}
+      onClick={() => (disabled ? undefined : onSelect(item))}
       onMouseDown={(event) => event.preventDefault()}
-      onMouseEnter={() => (disabled ? undefined : onSelectionChange())}
+      onMouseEnter={() => (disabled ? undefined : onSelectionChange(index))}
       role="option"
+      style={
+        virtualizedTop === undefined
+          ? undefined
+          : {
+              left: 0,
+              position: "absolute",
+              right: 0,
+              top: virtualizedTop,
+            }
+      }
       tabIndex={-1}
       type="button"
     >
@@ -2065,24 +2284,24 @@ function MentionOption({
       </span>
     </button>
   );
-}
+});
 
 function SkillMenu({
   activeIndex,
   agent,
   items,
   listId,
-  options,
   onSelect,
   onSelectionChange,
+  tokenMap,
 }: {
   activeIndex: number;
   agent: TeamHubActorRef;
   items: MessageSkillOption[];
   listId: string;
-  options: MessageSkillOption[];
   onSelect: (skill: MessageSkillOption) => void;
   onSelectionChange: (index: number) => void;
+  tokenMap: ReadonlyMap<string, string>;
 }) {
   const t = useT();
   const listRef = useRef<HTMLDivElement>(null);
@@ -2140,7 +2359,7 @@ function SkillMenu({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">
-                    {formatSkillToken(skill, options)}
+                    {lookupSkillToken(tokenMap, skill)}
                   </span>
                   <span className="block truncate text-[12px] text-app-subtle">
                     {skill.name}
@@ -2167,7 +2386,7 @@ function SkillMenu({
           {selectedSkill ? (
             <>
               <p className="text-sm font-semibold text-app-ink">
-                {formatSkillToken(selectedSkill, options)}
+                {lookupSkillToken(tokenMap, selectedSkill)}
               </p>
               <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-app-body">
                 {selectedSkill.description || t(composerMessages.noDescription)}

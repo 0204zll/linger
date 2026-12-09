@@ -2,7 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
 
-import { findDocumentCandidates } from "./message-composer-references";
+import {
+  buildDocumentSearchIndex,
+  buildDocumentTokenMap,
+  buildSkillSearchIndex,
+  buildSkillTokenMap,
+  findDocumentCandidates,
+  findSkillCandidates,
+  formatDocumentToken,
+  formatSkillToken,
+  lookupSkillToken,
+  type MessageDocumentOption,
+  type MessageSkillOption,
+} from "./message-composer-references";
 import {
   activeMessageMentions,
   findMessageMentionQuery,
@@ -137,5 +149,112 @@ describe("a token after an astral character", () => {
     // U+1D400 is a Latin mathematical letter, so the at-sign stays literal.
     const mathBold = "\u{1D400}@";
     expect(findMessageMentionQuery(mathBold, mathBold.length)).toBeNull();
+  });
+});
+
+describe("precomputed document and skill token maps", () => {
+  it("preserves exact suffix disambiguation when natural suffixes collide with duplicates", () => {
+    const documents: MessageDocumentOption[] = [
+      { documentId: "doc-01", name: "image_png_2", updatedAt: "" },
+      { documentId: "doc-02", name: "image.png", updatedAt: "" },
+      { documentId: "doc-03", name: "image.png", updatedAt: "" },
+      { documentId: "doc-04", name: "image.png", updatedAt: "" },
+      { documentId: "doc-05", name: "image_png_2", updatedAt: "" },
+    ];
+    const tokenMap = buildDocumentTokenMap(documents);
+    expect(documents.map((doc) => tokenMap.get(doc.documentId))).toEqual([
+      "@image_png_2",
+      "@image_png",
+      "@image_png_3",
+      "@image_png_4",
+      "@image_png_2_2",
+    ]);
+    expect(documents.map((doc) => formatDocumentToken(doc, documents))).toEqual(
+      [
+        "@image_png_2",
+        "@image_png",
+        "@image_png_3",
+        "@image_png_4",
+        "@image_png_2_2",
+      ],
+    );
+  });
+
+  it("disambiguates skill tokens per Agent without cross-Agent collisions", () => {
+    const skills: MessageSkillOption[] = [
+      {
+        agent: codex,
+        manifestVersion: "1.0.0",
+        name: "Review",
+        skillId: "s-1",
+      },
+      {
+        agent: codex,
+        manifestVersion: "1.0.0",
+        name: "Review",
+        skillId: "s-2",
+      },
+      {
+        agent: claude,
+        manifestVersion: "1.0.0",
+        name: "Review",
+        skillId: "s-3",
+      },
+    ];
+    const tokenMap = buildSkillTokenMap(skills);
+    expect(skills.map((skill) => lookupSkillToken(tokenMap, skill))).toEqual([
+      "/review",
+      "/review-2",
+      "/review",
+    ]);
+    expect(skills.map((skill) => formatSkillToken(skill, skills))).toEqual([
+      "/review",
+      "/review-2",
+      "/review",
+    ]);
+
+    const skillIndex = buildSkillSearchIndex(skills, tokenMap);
+    expect(
+      findSkillCandidates(
+        { agent: codex, end: 9, query: "review-2", start: 0 },
+        skills,
+        skillIndex,
+      ).map((skill) => skill.skillId),
+    ).toEqual(["s-2"]);
+  });
+
+  it("filters 500 duplicate-name documents in sub-linear-per-query time", () => {
+    const documents: MessageDocumentOption[] = Array.from(
+      { length: 500 },
+      (_, index) => ({
+        documentId: `doc-${String(index).padStart(4, "0")}`,
+        name: "image.png",
+        updatedAt: "2026-08-09T00:00:00Z",
+      }),
+    );
+
+    const index = buildDocumentSearchIndex(documents);
+
+    const emptyMatches = findDocumentCandidates(
+      { end: 8, query: "nomatch", start: 0 },
+      documents,
+      index,
+    );
+    const exactSuffixMatches = findDocumentCandidates(
+      { end: 14, query: "image_png_499", start: 0 },
+      documents,
+      index,
+    );
+    const allMatches = findDocumentCandidates(
+      { end: 1, query: "", start: 0 },
+      documents,
+      index,
+    );
+
+    expect(emptyMatches).toEqual([]);
+    expect(exactSuffixMatches.map((doc) => doc.documentId)).toEqual([
+      "doc-0498",
+    ]);
+    expect(allMatches).toHaveLength(500);
   });
 });

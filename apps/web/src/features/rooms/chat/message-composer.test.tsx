@@ -2320,6 +2320,228 @@ describe("Message Composer reference tokens", () => {
       "/review-2",
     ]);
   });
+
+  it("virtualizes large mention lists and keeps keyboard navigation responsive", () => {
+    const documents = Array.from({ length: 120 }, (_, index) => ({
+      documentId: `doc-${String(index).padStart(3, "0")}`,
+      name: index === 75 ? "target-report.md" : "image.png",
+      updatedAt: "2026-08-09T00:00:00Z",
+    }));
+    const onSend = vi.fn();
+    render(
+      <MessageComposer
+        documentOptions={documents}
+        documentOptionsReady
+        onSend={onSend}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
+    const renderedOptions = screen.getAllByRole("option");
+    expect(renderedOptions.length).toBeLessThan(50);
+    expect(renderedOptions[0]).toHaveAttribute("aria-setsize", "120");
+    expect(renderedOptions[0]).toHaveAttribute("aria-posinset", "1");
+
+    const listbox = screen.getByRole("listbox");
+    Object.defineProperties(listbox, {
+      clientHeight: { configurable: true, value: 360 },
+      scrollHeight: { configurable: true, value: 120 * 44 + 12 },
+    });
+
+    // Navigate down beyond the initial rendered slice and confirm the active
+    // option stays mounted and wired to aria-activedescendant.
+    for (let step = 0; step < 75; step += 1) {
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+    }
+    const activeId = editor.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    const activeOption = document.getElementById(activeId!);
+    expect(activeOption).toBeInTheDocument();
+    expect(activeOption).toHaveTextContent("target-report.md");
+    expect(activeOption).toHaveAttribute("aria-selected", "true");
+    expect(activeOption).toHaveAttribute("aria-posinset", "76");
+
+    // Select via Enter and verify the exact document token is inserted.
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(editor).toHaveValue("@target-report_md ");
+  });
+
+  it("mounts scrolled rows without snapping back to activeIndex on wheel scroll or pagination", () => {
+    const page1 = Array.from({ length: 50 }, (_, index) => ({
+      documentId: `doc-${String(index).padStart(3, "0")}`,
+      name: `doc-${String(index).padStart(3, "0")}.md`,
+      updatedAt: "2026-08-09T00:00:00Z",
+    }));
+    const page2 = Array.from({ length: 70 }, (_, offset) => {
+      const index = 50 + offset;
+      return {
+        documentId: `doc-${String(index).padStart(3, "0")}`,
+        name: `doc-${String(index).padStart(3, "0")}.md`,
+        updatedAt: "2026-08-09T00:00:00Z",
+      };
+    });
+
+    const { rerender } = render(
+      <MessageComposer
+        documentOptions={page1}
+        documentOptionsReady
+        onSend={vi.fn()}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
+
+    const listbox = screen.getByRole("listbox");
+    Object.defineProperties(listbox, {
+      clientHeight: { configurable: true, value: 360 },
+      scrollHeight: { configurable: true, value: 50 * 44 + 12 },
+    });
+
+    // Scroll near the bottom of page 1 while activeIndex stays at 0.
+    listbox.scrollTop = 1800;
+    fireEvent.scroll(listbox);
+    expect(screen.getByRole("option", { name: /doc-045\.md/ })).toBeVisible();
+    // Active index 0 stays mounted so aria-activedescendant never dangles.
+    expect(
+      document.getElementById(editor.getAttribute("aria-activedescendant")!),
+    ).toBeInTheDocument();
+
+    // Appending page 2 must preserve scrollTop instead of snapping back to 0.
+    Object.defineProperty(listbox, "scrollHeight", {
+      configurable: true,
+      value: 120 * 44 + 12,
+    });
+    rerender(
+      <MessageComposer
+        documentOptions={[...page1, ...page2]}
+        documentOptionsReady
+        onSend={vi.fn()}
+      />,
+    );
+    expect(listbox.scrollTop).toBe(1800);
+
+    // Scroll further down to row 80 while activeIndex is still 0.
+    listbox.scrollTop = 80 * 44;
+    fireEvent.scroll(listbox);
+    expect(screen.getByRole("option", { name: /doc-082\.md/ })).toBeVisible();
+
+    // Keyboard-navigate to row 75, then wheel-scroll back to top: row 0 must render.
+    for (let step = 0; step < 75; step += 1) {
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+    }
+    expect(screen.getByRole("option", { name: /doc-075\.md/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    listbox.scrollTop = 0;
+    fireEvent.scroll(listbox);
+    expect(screen.getByRole("option", { name: /doc-000\.md/ })).toBeVisible();
+    expect(
+      document.getElementById(editor.getAttribute("aria-activedescendant")!),
+    ).toHaveTextContent("doc-075.md");
+  });
+
+  it("keeps scrolled rows mounted when pagination crosses the virtualization threshold (35 -> 75 items)", () => {
+    const page1 = Array.from({ length: 35 }, (_, index) => ({
+      documentId: `doc-${String(index).padStart(3, "0")}`,
+      name: `doc-${String(index).padStart(3, "0")}.md`,
+      updatedAt: "2026-08-09T00:00:00Z",
+    }));
+    const page2 = Array.from({ length: 40 }, (_, offset) => {
+      const index = 35 + offset;
+      return {
+        documentId: `doc-${String(index).padStart(3, "0")}`,
+        name: `doc-${String(index).padStart(3, "0")}.md`,
+        updatedAt: "2026-08-09T00:00:00Z",
+      };
+    });
+
+    const { rerender } = render(
+      <MessageComposer
+        documentOptions={page1}
+        documentOptionsReady
+        onSend={vi.fn()}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
+
+    const listbox = screen.getByRole("listbox");
+    Object.defineProperties(listbox, {
+      clientHeight: { configurable: true, value: 360 },
+      scrollHeight: { configurable: true, value: 35 * 44 + 12 },
+    });
+
+    // Scroll to the bottom while non-virtualized (<= 40 items).
+    listbox.scrollTop = 27 * 44;
+    fireEvent.scroll(listbox);
+
+    // Crossing the > 40 virtualization threshold must keep rows around index 27-34 mounted.
+    Object.defineProperty(listbox, "scrollHeight", {
+      configurable: true,
+      value: 75 * 44 + 12,
+    });
+    rerender(
+      <MessageComposer
+        documentOptions={[...page1, ...page2]}
+        documentOptionsReady
+        onSend={vi.fn()}
+      />,
+    );
+    expect(listbox.scrollTop).toBe(27 * 44);
+    expect(screen.getByRole("option", { name: /doc-034\.md/ })).toBeVisible();
+  });
+
+  it("handles backspacing into an existing Agent mention across large duplicate catalogs", () => {
+    const agent = {
+      display_name: "IssueTracker",
+      id: "actor-tracker",
+      kind: "agent" as const,
+      tenant_id: "tenant-1",
+    };
+    const documents = Array.from({ length: 250 }, (_, index) => ({
+      documentId: `doc-${String(index).padStart(4, "0")}`,
+      name: "image.png",
+      updatedAt: "2026-08-09T00:00:00Z",
+    }));
+    render(
+      <MessageComposer
+        documentOptions={documents}
+        documentOptionsReady
+        initialMentions={[agent]}
+        initialValue="@IssueTracker "
+        mentionOptions={[agent]}
+        onSend={vi.fn()}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    // Simulate repeated Backspace steps deleting through `@IssueTracker`.
+    const steps = [
+      "@IssueTracker",
+      "@IssueTracke",
+      "@IssueTrack",
+      "@IssueTrac",
+      "@IssueTra",
+      "@IssueTr",
+      "@IssueT",
+      "@Issue",
+      "@Issu",
+      "@Iss",
+      "@Is",
+      "@I",
+      "@",
+      "",
+    ];
+    for (const nextValue of steps) {
+      fireEvent.change(editor, {
+        target: { selectionStart: nextValue.length, value: nextValue },
+      });
+    }
+    expect(editor).toHaveValue("");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
 });
 
 describe("MessageComposer history", () => {

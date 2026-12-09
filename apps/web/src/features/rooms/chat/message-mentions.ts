@@ -37,15 +37,19 @@ export function findMessageMentionQuery(
 
 export function findMessageMentionCandidates(
   query: MessageMentionQuery | null,
-  options: TeamHubActorRef[],
+  options: readonly TeamHubActorRef[],
 ) {
-  if (!query) {
+  if (!query || options.length === 0) {
     return [];
   }
 
   const normalizedQuery = query.query.toLocaleLowerCase();
-  const matcher = new RegExp(escapeRegExp(normalizedQuery), "u");
-  return options.filter((actor) => matcher.test(mentionSearchText(actor)));
+  if (!normalizedQuery) {
+    return [...options];
+  }
+  return options.filter((actor) =>
+    mentionSearchText(actor).includes(normalizedQuery),
+  );
 }
 
 export function replaceMessageMention(
@@ -66,6 +70,9 @@ export function activeMessageMentions(
   body: string,
   mentions: TeamHubActorRef[],
 ) {
+  if (mentions.length === 0) {
+    return [];
+  }
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
       teamHubMentionTokenAliases(actor).map((token) => [token, actor] as const),
@@ -91,8 +98,4 @@ export function activeMessageMentions(
 
 function mentionSearchText(actor: TeamHubActorRef) {
   return formatMentionToken(actor).slice(1).toLocaleLowerCase();
-}
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

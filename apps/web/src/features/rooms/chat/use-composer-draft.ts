@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import type { TeamHubMessageSkillReference } from "@/features/teamhub/teamhub-message-content";
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
@@ -59,15 +59,18 @@ export function useComposerDraft({
   const [resolvedDocumentOptions, setResolvedDocumentOptions] = useState<
     MessageDocumentOption[]
   >([]);
-  const documentOptions = [
-    ...catalogDocumentOptions,
-    ...resolvedDocumentOptions.filter(
-      (resolved) =>
-        !catalogDocumentOptions.some(
-          (catalog) => catalog.documentId === resolved.documentId,
-        ),
-    ),
-  ];
+  const documentOptions = useMemo(() => {
+    if (resolvedDocumentOptions.length === 0) return catalogDocumentOptions;
+    const catalogIds = new Set(
+      catalogDocumentOptions.map((catalog) => catalog.documentId),
+    );
+    const extra = resolvedDocumentOptions.filter(
+      (resolved) => !catalogIds.has(resolved.documentId),
+    );
+    return extra.length > 0
+      ? [...catalogDocumentOptions, ...extra]
+      : catalogDocumentOptions;
+  }, [catalogDocumentOptions, resolvedDocumentOptions]);
   const [documentContexts, setDocumentContexts] = useState(
     initialDocumentContexts,
   );

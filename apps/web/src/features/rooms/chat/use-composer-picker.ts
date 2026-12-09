@@ -1,7 +1,10 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
 import {
+  buildDocumentSearchIndex,
+  buildSkillSearchIndex,
+  buildSkillTokenMap,
   findDocumentCandidates,
   findMessageSkillQuery,
   findSkillCandidates,
@@ -18,6 +21,11 @@ import type { ComposerDraft } from "./use-composer-draft";
 
 const mentionTabs = ["all", "people", "docs"] as const;
 const peopleMentionTabs = ["all", "people"] as const;
+const EMPTY_ACTORS: TeamHubActorRef[] = [];
+const EMPTY_DOCUMENTS: MessageDocumentOption[] = [];
+const EMPTY_AT_PICKER_ITEMS: AtPickerItem[] = [];
+const EMPTY_SKILLS: MessageSkillOption[] = [];
+const EMPTY_TOKEN_MAP: ReadonlyMap<string, string> = new Map();
 export type MentionTab = (typeof mentionTabs)[number];
 
 export type AtPickerItem =
@@ -47,45 +55,111 @@ export function useComposerPicker({
   const [mentionTab, setMentionTab] = useState<MentionTab>("all");
   const [skillQuery, setSkillQuery] = useState<MessageSkillQuery | null>(null);
   const mentionListId = useId();
-  const matchingRoomMentions = findMessageMentionCandidates(
-    mentionQuery,
-    mentionOptions,
+  const hasNonEmptyMentionQuery = Boolean(mentionQuery?.query);
+  const matchingRoomMentions = useMemo(() => {
+    if (!mentionQuery || mentionTab === "docs") return EMPTY_ACTORS;
+    return findMessageMentionCandidates(mentionQuery, mentionOptions);
+  }, [mentionOptions, mentionQuery, mentionTab]);
+  const needsDocumentSearchIndex =
+    documentMentionsEnabled &&
+    mentionTab !== "people" &&
+    hasNonEmptyMentionQuery &&
+    documentOptions.length > 0;
+  const documentSearchIndex = useMemo(
+    () =>
+      needsDocumentSearchIndex
+        ? buildDocumentSearchIndex(documentOptions)
+        : null,
+    [documentOptions, needsDocumentSearchIndex],
   );
-  const matchingDocuments = findDocumentCandidates(
+  const matchingDocuments = useMemo(() => {
+    if (!documentMentionsEnabled || !mentionQuery || mentionTab === "people") {
+      return EMPTY_DOCUMENTS;
+    }
+    if (!mentionQuery.query) {
+      return documentOptions;
+    }
+    return findDocumentCandidates(
+      mentionQuery,
+      documentOptions,
+      documentSearchIndex ?? undefined,
+    );
+  }, [
+    documentMentionsEnabled,
+    documentOptions,
+    documentSearchIndex,
     mentionQuery,
-    documentMentionsEnabled ? documentOptions : [],
-  );
+    mentionTab,
+  ]);
   const availableMentionTabs = documentMentionsEnabled
     ? mentionTabs
     : peopleMentionTabs;
-  const atPickerItems: AtPickerItem[] = [
-    ...(mentionTab === "docs"
-      ? []
-      : matchingRoomMentions.map((actor) => ({
-          actor,
-          kind: "actor" as const,
-        }))),
-    ...(mentionTab === "people"
-      ? []
-      : matchingDocuments.map((document) => ({
-          document,
-          kind: "document" as const,
-        }))),
-  ];
-  const matchingSkills = findSkillCandidates(skillQuery, skillOptions);
-  const selectablePickerIndices = skillQuery
-    ? matchingSkills.map((_, index) => index)
-    : atPickerItems.flatMap((item, index) =>
-        isAtPickerItemSelectable(item) ? [index] : [],
-      );
+  const atPickerItems = useMemo<AtPickerItem[]>(() => {
+    if (!mentionQuery) return EMPTY_AT_PICKER_ITEMS;
+    const items: AtPickerItem[] = [];
+    if (mentionTab !== "docs") {
+      for (const actor of matchingRoomMentions) {
+        items.push({ actor, kind: "actor" });
+      }
+    }
+    if (mentionTab !== "people") {
+      for (const document of matchingDocuments) {
+        items.push({ document, kind: "document" });
+      }
+    }
+    return items;
+  }, [matchingDocuments, matchingRoomMentions, mentionQuery, mentionTab]);
+  const hasSkillQuery = skillQuery !== null;
+  const hasNonEmptySkillQuery = Boolean(skillQuery?.query);
+  const skillTokenMap = useMemo(
+    () =>
+      hasSkillQuery && skillOptions.length > 0
+        ? buildSkillTokenMap(skillOptions)
+        : EMPTY_TOKEN_MAP,
+    [hasSkillQuery, skillOptions],
+  );
+  const skillSearchIndex = useMemo(
+    () =>
+      hasNonEmptySkillQuery && skillOptions.length > 0
+        ? buildSkillSearchIndex(skillOptions, skillTokenMap)
+        : null,
+    [hasNonEmptySkillQuery, skillOptions, skillTokenMap],
+  );
+  const matchingSkills = useMemo(() => {
+    if (!skillQuery) return EMPTY_SKILLS;
+    return findSkillCandidates(
+      skillQuery,
+      skillOptions,
+      skillSearchIndex ?? undefined,
+    );
+  }, [skillOptions, skillQuery, skillSearchIndex]);
+  const selectablePickerIndices = useMemo(
+    () =>
+      hasSkillQuery
+        ? matchingSkills.map((_, index) => index)
+        : atPickerItems.flatMap((item, index) =>
+            isAtPickerItemSelectable(item) ? [index] : [],
+          ),
+    [atPickerItems, hasSkillQuery, matchingSkills],
+  );
   const activePickerLength = selectablePickerIndices.length;
-  const activeMentionIndex = selectablePickerIndices.includes(mentionSelection)
-    ? mentionSelection
-    : (selectablePickerIndices[0] ?? 0);
+  const activeMentionIndex =
+    selectablePickerIndices[mentionSelection] === mentionSelection ||
+    selectablePickerIndices.includes(mentionSelection)
+      ? mentionSelection
+      : (selectablePickerIndices[0] ?? 0);
 
   /** Opens or closes the `@` picker and reports the Document query to the owner. */
   function applyMentionQuery(nextMentionQuery: MessageMentionQuery | null) {
-    setMentionQuery(nextMentionQuery);
+    setMentionQuery((current) =>
+      current &&
+      nextMentionQuery &&
+      current.start === nextMentionQuery.start &&
+      current.end === nextMentionQuery.end &&
+      current.query === nextMentionQuery.query
+        ? current
+        : nextMentionQuery,
+    );
     onDocumentQueryChange?.(
       documentMentionsEnabled && nextMentionQuery
         ? nextMentionQuery.query
@@ -99,11 +173,20 @@ export function useComposerPicker({
     const nextSkillQuery = nextMentionQuery
       ? null
       : findMessageSkillQuery(nextBody, cursor, selectedMentionsRef.current);
-    setSkillQuery(
+    const validSkillQuery =
       nextSkillQuery &&
-        skillOptions.some((skill) => skill.agent.id === nextSkillQuery.agent.id)
+      skillOptions.some((skill) => skill.agent.id === nextSkillQuery.agent.id)
         ? nextSkillQuery
-        : null,
+        : null;
+    setSkillQuery((current) =>
+      current &&
+      validSkillQuery &&
+      current.start === validSkillQuery.start &&
+      current.end === validSkillQuery.end &&
+      current.query === validSkillQuery.query &&
+      current.agent.id === validSkillQuery.agent.id
+        ? current
+        : validSkillQuery,
     );
     setMentionSelection(0);
     // A fresh query opens the picker on the first tab, and so does jumping to
@@ -135,6 +218,7 @@ export function useComposerPicker({
     setMentionTab,
     setSkillQuery,
     skillQuery,
+    skillTokenMap,
     updateMentionQuery,
   };
 }
@@ -146,7 +230,10 @@ export function adjacentSelectableIndex(
   current: number,
   direction: -1 | 1,
 ) {
-  const position = Math.max(0, indices.indexOf(current));
+  const position =
+    indices[current] === current
+      ? current
+      : Math.max(0, indices.indexOf(current));
   return indices[
     Math.min(indices.length - 1, Math.max(0, position + direction))
   ]!;

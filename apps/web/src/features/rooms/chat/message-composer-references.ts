@@ -34,32 +34,120 @@ export type MessageSkillQuery = MessageMentionQuery & {
   agent: TeamHubActorRef;
 };
 
-export function formatDocumentToken(
-  document: MessageDocumentOption,
-  options: MessageDocumentOption[] = [document],
-) {
-  return `@${uniqueTokenLabel({
-    currentKey: document.documentId,
+export interface DocumentSearchEntry {
+  document: MessageDocumentOption;
+  searchText: string;
+}
+
+export interface SkillSearchEntry {
+  searchText: string;
+  skill: MessageSkillOption;
+}
+
+export function buildDocumentTokenMap(
+  options: readonly MessageDocumentOption[],
+): ReadonlyMap<string, string> {
+  const labels = buildUniqueTokenLabels({
     fallback: "document",
-    items: options,
     itemKey: (item) => item.documentId,
     itemName: (item) => item.name,
+    items: options,
     separator: "_",
-  })}`;
+  });
+  const tokens = new Map<string, string>();
+  for (const [key, label] of labels) {
+    tokens.set(key, `@${label}`);
+  }
+  return tokens;
+}
+
+export function buildSkillTokenMap(
+  options: readonly MessageSkillOption[],
+): ReadonlyMap<string, string> {
+  const byAgent = new Map<string, MessageSkillOption[]>();
+  for (const skill of options) {
+    const group = byAgent.get(skill.agent.id);
+    if (group) group.push(skill);
+    else byAgent.set(skill.agent.id, [skill]);
+  }
+  const tokens = new Map<string, string>();
+  for (const [agentId, agentSkills] of byAgent) {
+    const labels = buildUniqueTokenLabels({
+      fallback: "skill",
+      itemKey: skillOptionKey,
+      itemName: (item) => item.name.toLocaleLowerCase(),
+      items: agentSkills,
+      separator: "-",
+    });
+    for (const [key, label] of labels) {
+      tokens.set(`${agentId}\u0000${key}`, `/${label}`);
+    }
+  }
+  return tokens;
+}
+
+export function lookupSkillToken(
+  tokenMap: ReadonlyMap<string, string>,
+  skill: MessageSkillOption,
+) {
+  return tokenMap.get(skillTokenMapKey(skill)) ?? "/skill";
+}
+
+export function buildDocumentSearchIndex(
+  options: readonly MessageDocumentOption[],
+): DocumentSearchEntry[] {
+  if (options.length === 0) return [];
+  const tokenMap = buildDocumentTokenMap(options);
+  return options.map((document) => ({
+    document,
+    searchText:
+      `${document.name} ${tokenMap.get(document.documentId) ?? "@document"}`.toLocaleLowerCase(),
+  }));
+}
+
+export function buildSkillSearchIndex(
+  options: readonly MessageSkillOption[],
+  tokenMap: ReadonlyMap<string, string> = buildSkillTokenMap(options),
+): SkillSearchEntry[] {
+  if (options.length === 0) return [];
+  return options.map((skill) => ({
+    searchText:
+      `${skill.name} ${skill.skillId} ${lookupSkillToken(tokenMap, skill)}`.toLocaleLowerCase(),
+    skill,
+  }));
+}
+
+export function formatDocumentToken(
+  document: MessageDocumentOption,
+  options: readonly MessageDocumentOption[] = [document],
+) {
+  if (options.length === 1 && options[0]?.documentId === document.documentId) {
+    return `@${normalizeTokenLabel(document.name, "document", "_")}`;
+  }
+  return buildDocumentTokenMap(options).get(document.documentId) ?? "@document";
 }
 
 export function formatSkillToken(
   skill: MessageSkillOption,
-  options: MessageSkillOption[] = [skill],
+  options: readonly MessageSkillOption[] = [skill],
 ) {
-  return `/${uniqueTokenLabel({
-    currentKey: skillOptionKey(skill),
+  if (
+    options.length === 1 &&
+    skillTokenMapKey(options[0]!) === skillTokenMapKey(skill)
+  ) {
+    return `/${normalizeTokenLabel(skill.name.toLocaleLowerCase(), "skill", "-")}`;
+  }
+  const agentSkills = options.filter(
+    (item) => item.agent.id === skill.agent.id,
+  );
+  const labels = buildUniqueTokenLabels({
     fallback: "skill",
-    items: options.filter((item) => item.agent.id === skill.agent.id),
     itemKey: skillOptionKey,
     itemName: (item) => item.name.toLocaleLowerCase(),
+    items: agentSkills,
     separator: "-",
-  })}`;
+  });
+  return `/${labels.get(skillOptionKey(skill)) ?? "skill"}`;
 }
 
 export function findMessageSkillQuery(
@@ -87,12 +175,24 @@ export function findMessageSkillQuery(
 
 export function findDocumentCandidates(
   query: MessageMentionQuery | null,
-  options: MessageDocumentOption[],
+  options: readonly MessageDocumentOption[],
+  searchIndex?: readonly DocumentSearchEntry[],
 ) {
-  if (!query) return [];
+  if (!query || options.length === 0) return [];
   const normalized = query.query.toLocaleLowerCase();
+  if (!normalized) return [...options];
+  if (searchIndex) {
+    const matched: MessageDocumentOption[] = [];
+    for (const entry of searchIndex) {
+      if (entry.searchText.includes(normalized)) {
+        matched.push(entry.document);
+      }
+    }
+    return matched;
+  }
+  const tokenMap = buildDocumentTokenMap(options);
   return options.filter((document) =>
-    `${document.name} ${formatDocumentToken(document, options)}`
+    `${document.name} ${tokenMap.get(document.documentId) ?? "@document"}`
       .toLocaleLowerCase()
       .includes(normalized),
   );
@@ -100,16 +200,33 @@ export function findDocumentCandidates(
 
 export function findSkillCandidates(
   query: MessageSkillQuery | null,
-  options: MessageSkillOption[],
+  options: readonly MessageSkillOption[],
+  searchIndex?: readonly SkillSearchEntry[],
 ) {
-  if (!query) return [];
+  if (!query || options.length === 0) return [];
   const normalized = query.query.toLocaleLowerCase();
-  return options.filter(
-    (skill) =>
-      skill.agent.id === query.agent.id &&
-      `${skill.name} ${skill.skillId} ${formatSkillToken(skill, options)}`
-        .toLocaleLowerCase()
-        .includes(normalized),
+  if (searchIndex) {
+    const matched: MessageSkillOption[] = [];
+    for (const entry of searchIndex) {
+      if (
+        entry.skill.agent.id === query.agent.id &&
+        (!normalized || entry.searchText.includes(normalized))
+      ) {
+        matched.push(entry.skill);
+      }
+    }
+    return matched;
+  }
+  const agentSkills = options.filter(
+    (skill) => skill.agent.id === query.agent.id,
+  );
+  if (agentSkills.length === 0) return [];
+  if (!normalized) return agentSkills;
+  const tokenMap = buildSkillTokenMap(agentSkills);
+  return agentSkills.filter((skill) =>
+    `${skill.name} ${skill.skillId} ${lookupSkillToken(tokenMap, skill)}`
+      .toLocaleLowerCase()
+      .includes(normalized),
   );
 }
 
@@ -138,6 +255,7 @@ export function activeSkillReferences(
   references: TeamHubMessageSkillReference[],
   mentions: TeamHubActorRef[],
 ) {
+  if (references.length === 0 || mentions.length === 0) return [];
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
       teamHubMentionTokenAliases(actor).map((token) => [token, actor] as const),
@@ -177,6 +295,7 @@ function activeTokenReferences<T extends { token: string }>(
   body: string,
   references: T[],
 ) {
+  if (references.length === 0) return [];
   const byToken = new Map(
     references.map((reference) => [reference.token, reference]),
   );
@@ -230,45 +349,55 @@ function normalizeTokenLabel(
   return normalized || fallback;
 }
 
-function uniqueTokenLabel<T>({
-  currentKey,
+function buildUniqueTokenLabels<T>({
   fallback,
   itemKey,
   itemName,
   items,
   separator,
 }: {
-  currentKey: string;
   fallback: string;
   itemKey: (item: T) => string;
   itemName: (item: T) => string;
-  items: T[];
+  items: readonly T[];
   separator: "-" | "_";
 }) {
   const used = new Set<string>();
+  const nextSuffixByBase = new Map<string, number>();
   const labelsByKey = new Map<string, string>();
   // The catalog and a freshly resolved link can describe the same Document.
   // Only distinct identities compete for a label; the latest metadata wins.
-  const uniqueItems = new Map(items.map((item) => [itemKey(item), item]));
+  const uniqueItems = new Map<string, T>();
+  for (const item of items) {
+    uniqueItems.set(itemKey(item), item);
+  }
   const ordered = [...uniqueItems.values()].sort((left, right) =>
     compareTokenKeys(itemKey(left), itemKey(right)),
   );
   for (const item of ordered) {
     const base = normalizeTokenLabel(itemName(item), fallback, separator);
     let label = base;
-    let suffix = 2;
-    while (used.has(label)) {
+    if (used.has(label)) {
+      let suffix = nextSuffixByBase.get(base) ?? 2;
       label = `${base}${separator}${suffix}`;
-      suffix += 1;
+      while (used.has(label)) {
+        suffix += 1;
+        label = `${base}${separator}${suffix}`;
+      }
+      nextSuffixByBase.set(base, suffix + 1);
     }
     used.add(label);
     labelsByKey.set(itemKey(item), label);
   }
-  return labelsByKey.get(currentKey) ?? fallback;
+  return labelsByKey;
 }
 
 function skillOptionKey(skill: MessageSkillOption) {
   return `${skill.skillId}\u0000${skill.manifestVersion}`;
+}
+
+function skillTokenMapKey(skill: MessageSkillOption) {
+  return `${skill.agent.id}\u0000${skillOptionKey(skill)}`;
 }
 
 function compareTokenKeys(left: string, right: string) {
