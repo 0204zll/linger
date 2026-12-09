@@ -198,6 +198,10 @@ export async function startMemoryService({
     scheduler.stop();
     await server.close();
     await wikiIndex.close();
+    // A periodic poll can launch a Session run whose acknowledgement outlives
+    // its scheduler lane. Drain both before closing their shared resources.
+    await scheduler.idle();
+    await triggers.idle();
     await chunkIndex.close();
     await closeMemoryDatabase();
   };

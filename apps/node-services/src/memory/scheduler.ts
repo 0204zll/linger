@@ -520,7 +520,7 @@ export class MemoryScheduler {
         continue;
       entry.running = true;
       entry.lastRunAt = this.#now;
-      void entry.work
+      const pass = entry.work
         .run(now)
         .catch(() => {
           writeMemoryLog(
@@ -532,6 +532,7 @@ export class MemoryScheduler {
         .finally(() => {
           entry.running = false;
         });
+      void this.#track(pass);
     }
     const local = zonedDate(now, this.#config.timeZone);
     if (this.#calendar) {
