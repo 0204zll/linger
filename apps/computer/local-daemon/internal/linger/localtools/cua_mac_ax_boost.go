@@ -190,7 +190,11 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 	if front, err := frontmostPID(ctx); err == nil && front == pid {
 		return nil, false, nil
 	}
-	res, err := backgroundAXTypeFunc(ctx, pid, text, false)
+	var windowID int64
+	if widVal, ok := asFloat64(arguments["window_id"]); ok && widVal > 0 {
+		windowID = int64(widVal)
+	}
+	res, err := backgroundAXTypeFunc(ctx, pid, windowID, text, false)
 	if err != nil {
 		if errors.Is(err, errNotSent) {
 			return nil, false, nil

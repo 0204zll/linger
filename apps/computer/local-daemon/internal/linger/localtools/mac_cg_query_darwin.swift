@@ -431,9 +431,12 @@ private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
     axCopyStringAttr(element, attr).value
 }
 
-private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [String: Any] {
+private func backgroundAXTypeText(pid: Int, windowID: Int64, text: String, replaceAll: Bool) -> [String: Any] {
     guard pid > 0, pid <= Int(Int32.max), AXIsProcessTrusted() else {
         return ["status": "ineligible", "reason": "not_trusted_or_invalid_pid"]
+    }
+    if windowID > Int64(UInt32.max) {
+        return ["status": "ineligible", "reason": "invalid_window_id"]
     }
     let app = AXUIElementCreateApplication(pid_t(pid))
     AXUIElementSetMessagingTimeout(app, 0.25)
@@ -460,6 +463,7 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     }
     var ancestor = focused
     var reachedNativeRoot = false
+    var matchedRequestedWindow = windowID <= 0
     for _ in 0..<64 {
         var rawParent: CFTypeRef?
         let parentErr = AXUIElementCopyAttributeValue(ancestor, kAXParentAttribute as CFString, &rawParent)
@@ -484,7 +488,18 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
         if parentRole == "AXWebArea" || parentRole == "AXSecureTextField" || parentSubrole == "AXSecureTextField" || parentSubrole == "AXPasswordField" {
             return ["status": "ineligible", "reason": "secure_or_web_area", "role": parentRole]
         }
-        if parentRole == "AXApplication" || parentRole == "AXWindow" {
+        if parentRole == "AXWindow" {
+            if windowID > 0 {
+                var wid: CGWindowID = 0
+                if lingerCGQueryAXGetWindow(parent, &wid) != .success || wid != CGWindowID(windowID) {
+                    return ["status": "ineligible", "reason": "window_mismatch", "role": role]
+                }
+                matchedRequestedWindow = true
+            }
+            reachedNativeRoot = true
+            break
+        }
+        if parentRole == "AXApplication" {
             reachedNativeRoot = true
             break
         }
@@ -492,6 +507,9 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     }
     guard reachedNativeRoot else {
         return ["status": "ineligible", "reason": "ancestor_root_unreached", "role": role]
+    }
+    guard matchedRequestedWindow else {
+        return ["status": "ineligible", "reason": "window_mismatch", "role": role]
     }
 
     // Lock 3: Whole-value write semantics on native editable text controls only (fail-closed if existing value cannot be confirmed empty).
@@ -604,6 +622,7 @@ private func backgroundAXPress(
     var head = 0
     var visited = 0
     let maxNodes = 512
+    var truncated = false
     var matches: [AXUIElement] = []
     while head < queue.count && visited < maxNodes {
         guard let t = remainingSec() else {
@@ -638,32 +657,48 @@ private func backgroundAXPress(
         var rawKids: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &rawKids) == .success,
            let kids = rawKids as? [AXUIElement] {
-            for kid in kids where queue.count < maxNodes {
-                queue.append(kid)
+            for kid in kids {
+                if queue.count < maxNodes {
+                    queue.append(kid)
+                } else {
+                    truncated = true
+                }
             }
         }
     }
-    if matches.isEmpty {
-        return ["status": "ineligible", "reason": "not_found"]
+    if head < queue.count {
+        truncated = true
     }
-    if matches.count > 1 && !identifier.isEmpty && !label.isEmpty {
-        let refined = matches.filter { el in
+    if matches.isEmpty {
+        return ["status": "ineligible", "reason": truncated ? "tree_truncated" : "not_found"]
+    }
+    // Always verify label when both identifier and label are provided (including single-match)
+    // so a stale or truncated snapshot never presses an unrelated button sharing an identifier.
+    if !identifier.isEmpty && !label.isEmpty {
+        matches = matches.filter { el in
             axStringAttr(el, kAXTitleAttribute as CFString) == label ||
                 axStringAttr(el, kAXDescriptionAttribute as CFString) == label
         }
-        if !refined.isEmpty {
-            matches = refined
+        if matches.isEmpty {
+            return ["status": "ineligible", "reason": "label_mismatch"]
         }
     }
-    if matches.count > 1 && hasPoint {
+    // Always verify frame geometry whenever a snapshot screen point is present,
+    // including single-match, so truncated or mutated trees cannot click the wrong control.
+    var frameVerified = false
+    if hasPoint {
         let pt = CGPoint(x: screenX, y: screenY)
-        let byFrame = matches.filter { el in
+        matches = matches.filter { el in
             guard let frame = axElementFrame(el) else { return false }
             return frame.insetBy(dx: -4, dy: -4).contains(pt)
         }
-        if !byFrame.isEmpty {
-            matches = byFrame
+        if matches.isEmpty {
+            return ["status": "ineligible", "reason": "point_mismatch"]
         }
+        frameVerified = true
+    }
+    if truncated && !frameVerified {
+        return ["status": "ineligible", "reason": "tree_truncated"]
     }
     guard matches.count == 1, let target = matches.first else {
         return ["status": "ineligible", "reason": "ambiguous_match", "count": matches.count]
@@ -758,12 +793,13 @@ private func runMacCGQueryDaemon() {
                 ])
             case "background_ax_type":
                 let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let wid = (object["window_id"] as? NSNumber)?.int64Value ?? 0
                 let text = (object["text"] as? String) ?? ""
                 let replaceAll = (object["replace_all"] as? Bool) == true
                 emitMacCGQueryJSON([
                     "id": reqID,
                     "ok": true,
-                    "result": backgroundAXTypeText(pid: pid, text: text, replaceAll: replaceAll),
+                    "result": backgroundAXTypeText(pid: pid, windowID: wid, text: text, replaceAll: replaceAll),
                 ])
             case "background_ax_press":
                 let pid = (object["pid"] as? NSNumber)?.intValue ?? 0

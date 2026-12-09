@@ -36,10 +36,8 @@ func TestSaveReceiptTrackerVerifiesOnlyNewlyWrittenRegularFiles(t *testing.T) {
 		t.Fatalf("missing file returned verified receipt: %+v", rec)
 	}
 
-	// 3. Newly written regular file at or after dispatchTime returns verified=true with exact size.
+	// 3. Newly written regular file verified with real time.Now() (no clock shift).
 	newPath := filepath.Join(dir, "saved.txt")
-	now := time.Now().Add(-2 * time.Second)
-	tracker.nowFn = func() time.Time { return now }
 	tokNew := tracker.Mark(newPath)
 	payload := []byte("hello saved file")
 	if err := os.WriteFile(newPath, payload, 0o600); err != nil {
@@ -51,6 +49,29 @@ func TestSaveReceiptTrackerVerifiesOnlyNewlyWrittenRegularFiles(t *testing.T) {
 	}
 	if last := tracker.LastVerified(); last == nil || last.Path != newPath || last.SizeBytes != int64(len(payload)) {
 		t.Fatalf("LastVerified() = %+v, want path=%s size=%d", last, newPath, len(payload))
+	}
+
+	// 3b. Coarse-mtime filesystem (e.g. NTFS 15.6ms or ext4 4ms tick earlier than dispatchTime)
+	// MUST still verify newly created regular files while rejecting untouched pre-existing files.
+	coarsePath := filepath.Join(dir, "coarse-new.txt")
+	tokCoarse := tracker.Mark(coarsePath)
+	if err := os.WriteFile(coarsePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	coarseTime := time.Now().Add(-15 * time.Millisecond)
+	if err := os.Chtimes(coarsePath, coarseTime, coarseTime); err != nil {
+		t.Fatal(err)
+	}
+	if recCoarse, okCoarse := tracker.Verify(tokCoarse); !okCoarse || !recCoarse.Verified {
+		t.Fatalf("newly created file with coarse mtime failed verification: rec=%+v ok=%v", recCoarse, okCoarse)
+	}
+	recentUntouched := filepath.Join(dir, "recent-untouched.txt")
+	if err := os.WriteFile(recentUntouched, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokUntouched := tracker.Mark(recentUntouched)
+	if recUntouched, okUntouched := tracker.Verify(tokUntouched); okUntouched || recUntouched.Verified {
+		t.Fatalf("recent untouched pre-existing file leaked receipt: rec=%+v ok=%v", recUntouched, okUntouched)
 	}
 
 	// 4. Empty (0-byte) file is rejected.

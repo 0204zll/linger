@@ -87,17 +87,19 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 		t.Fatalf("expected exactly one activation for Lark pid 101, got %v", activated)
 	}
 
-	// 2. Background verified write succeeds with 0 focus stealing.
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	// 2. Background verified write succeeds with 0 focus stealing and forwards window_id.
+	var capturedWindowID int64
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+		capturedWindowID = windowID
 		return macBackgroundAXTypeResult{Status: "verified", Role: "AXTextField"}, nil
 	}
-	res, handled, bgErr := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "hello"})
-	if bgErr != nil || !handled || !strings.Contains(string(res), `"focus_stolen":false`) || !strings.Contains(string(res), `"readback_verified":true`) {
-		t.Fatalf("verified background AX type failed: handled=%v err=%v res=%s", handled, bgErr, res)
+	res, handled, bgErr := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "window_id": float64(4242), "text": "hello"})
+	if bgErr != nil || !handled || capturedWindowID != 4242 || !strings.Contains(string(res), `"focus_stolen":false`) || !strings.Contains(string(res), `"readback_verified":true`) {
+		t.Fatalf("verified background AX type failed: handled=%v err=%v wid=%d res=%s", handled, bgErr, capturedWindowID, res)
 	}
 
 	// 3. Lock 4: readback_mismatch MUST be handled without falling back to HID keyboard replay.
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{Status: "readback_mismatch", Role: "AXTextField", Written: true}, nil
 	}
 	resMismatch, handledMismatch, errMismatch := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "secret"})
@@ -106,19 +108,19 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 	}
 
 	// 3b. Unknown transport/timeout failure or ambiguous AX set error MUST return errOutcomeUnknown (never replay HID).
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{}, context.DeadlineExceeded
 	}
 	if _, handledUnknown, errUnknown := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); !handledUnknown || !errors.Is(errUnknown, errOutcomeUnknown) {
 		t.Fatalf("post-send timeout must fail closed with errOutcomeUnknown: handled=%v err=%v", handledUnknown, errUnknown)
 	}
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{Status: "write_unknown", AXError: -25204}, nil
 	}
 	if _, handledAXUnknown, errAXUnknown := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); !handledAXUnknown || !errors.Is(errAXUnknown, errOutcomeUnknown) {
 		t.Fatalf("write_unknown must fail closed with errOutcomeUnknown: handled=%v err=%v", handledAXUnknown, errAXUnknown)
 	}
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{Status: "write_not_applied", AXError: -25205}, nil
 	}
 	if _, handledNotApplied, errNotApplied := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); handledNotApplied || errNotApplied != nil {
@@ -126,7 +128,7 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 	}
 
 	// 3c. Pre-send failure (errNotSent) may safely fall through.
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{}, errNotSent
 	}
 	if _, handledUnsent, errUnsent := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "retry"}); handledUnsent || errUnsent != nil {
@@ -135,7 +137,7 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 
 	// 4. Browser PID (202) and unresolved PID (303) MUST fail closed (never use background AXValue).
 	typeCalled := false
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		typeCalled = true
 		return macBackgroundAXTypeResult{Status: "verified"}, nil
 	}
@@ -152,18 +154,21 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 		t.Fatalf("unresolved pid must fail closed without invoking background AXValue write (handled=%v err=%v called=%v)", handledUnresolved, errUnresolved, typeCalled)
 	}
 
-	// 5. Ineligible (e.g. AXSecureTextField or non-empty) cleanly falls through.
-	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	// 5. Ineligible (e.g. AXSecureTextField, non-empty, or window_mismatch) cleanly falls through.
+	backgroundAXTypeFunc = func(_ context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{Status: "ineligible", Reason: "secure_or_web_area"}, nil
 	}
 	if _, handledIneligible, errIneligible := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "pw"}); handledIneligible || errIneligible != nil {
 		t.Fatalf("ineligible control should fall through cleanly: handled=%v err=%v", handledIneligible, errIneligible)
 	}
 
-	// 6. Rollback flag ax_boost=false disables both activation and background typing.
+	// 6. Rollback flag ax_boost=false disables only AXBoost while keeping unrelated flags active.
 	fOff := computerconfig.DefaultUIFeatures()
 	fOff.AXBoost = false
-	mOff := &Manager{options: Options{UIFeatures: &fOff}}
+	mOff := &Manager{uiFeatures: fOff}
+	if !mOff.features().SettleV2 || !mOff.features().GuideV2 || !mOff.features().SaveV2 {
+		t.Fatalf("unrelated UI features unexpectedly disabled: %+v", mOff.features())
+	}
 	cOff := &cuaSession{op: &operation{manager: mOff}}
 	activated = nil
 	typeCalled = false
@@ -294,10 +299,14 @@ func TestMacBackgroundAXPressFastPathAndSafetyLocks(t *testing.T) {
 		t.Fatalf("post-send deadline must fail closed with errOutcomeUnknown: handled=%v err=%v", h, e)
 	}
 
-	// 6. Rollback (-settle_v2) disables background AXPress completely.
+	// 6. Rollback (-settle_v2) disables only background AXPress while keeping unrelated flags enabled.
 	fOff := computerconfig.DefaultUIFeatures()
 	fOff.SettleV2 = false
-	cOff := &cuaSession{op: &operation{manager: &Manager{options: Options{UIFeatures: &fOff}}}, snapshots: snaps}
+	mPressOff := &Manager{uiFeatures: fOff}
+	if !mPressOff.features().AXBoost || !mPressOff.features().GuideV2 || !mPressOff.features().SaveV2 {
+		t.Fatalf("unrelated UI features unexpectedly disabled: %+v", mPressOff.features())
+	}
+	cOff := &cuaSession{op: &operation{manager: mPressOff}, snapshots: snaps}
 	called = false
 	backgroundAXPressFunc = func(_ context.Context, _ macBackgroundAXPressRequest) (macBackgroundAXPressResult, error) {
 		called = true

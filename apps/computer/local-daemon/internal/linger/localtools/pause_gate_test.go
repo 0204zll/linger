@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,37 +58,102 @@ func TestPauseGateWaitResumeAndRevisionBump(t *testing.T) {
 	}
 }
 
+type fakePauseTimer struct {
+	ch      chan time.Time
+	stopped atomic.Bool
+}
+
+func (f *fakePauseTimer) Chan() <-chan time.Time { return f.ch }
+func (f *fakePauseTimer) Stop() bool             { return !f.stopped.Swap(true) }
+
 func TestPauseAwareBudgetExtendsAcrossPauseWithoutKillingSandbox(t *testing.T) {
 	t.Parallel()
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
 	gate := newPauseGate(2 * time.Second)
+	gate.now = getNow
 	defer gate.Close()
 
+	type armedStep struct {
+		paused bool
+		limit  time.Duration
+		timer  *fakePauseTimer
+	}
+	armedCh := make(chan armedStep, 8)
+	var latestMu sync.Mutex
+	var latestTimer *fakePauseTimer
+	clk := pauseBudgetClock{
+		now: getNow,
+		newTimer: func(_ time.Duration) pauseBudgetTimer {
+			ft := &fakePauseTimer{ch: make(chan time.Time, 1)}
+			latestMu.Lock()
+			latestTimer = ft
+			latestMu.Unlock()
+			return ft
+		},
+		onStepArmed: func(paused bool, limit time.Duration) {
+			latestMu.Lock()
+			ft := latestTimer
+			latestMu.Unlock()
+			armedCh <- armedStep{paused: paused, limit: limit, timer: ft}
+		},
+	}
+
 	// Active budget is 100ms, pause lasts 180ms (> active budget).
-	// The context MUST survive the pause and remain live after resume.
-	ctx, cancel := pauseAwareBudgetContext(context.Background(), 100*time.Millisecond, 2*time.Second, gate)
+	// Deterministic clock guarantees zero wall-clock flake under CI load.
+	ctx, cancel := pauseAwareBudgetContextWithClock(context.Background(), 100*time.Millisecond, 2*time.Second, gate, clk)
 	defer cancel()
 
-	time.Sleep(20 * time.Millisecond)
+	// Step 1: initial active step armed with 100ms.
+	step1 := <-armedCh
+	if step1.paused || step1.limit != 100*time.Millisecond {
+		t.Fatalf("initial armed step = (%v, %v), want (false, 100ms)", step1.paused, step1.limit)
+	}
+
+	// Spend 20ms active, then pause -> step 2 arms with 2s pause budget.
+	advance(20 * time.Millisecond)
 	gate.SetPaused(true)
-	time.Sleep(180 * time.Millisecond)
+	step2 := <-armedCh
+	if !step2.paused || step2.limit != 2*time.Second {
+		t.Fatalf("paused armed step = (%v, %v), want (true, 2s)", step2.paused, step2.limit)
+	}
+
+	// Spend 180ms paused (> active budget): context MUST remain live.
+	advance(180 * time.Millisecond)
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("context expired during pause: %v", err)
 	}
-	gate.SetPaused(false)
 
-	// Right after resume, remaining active budget (~80ms) must still keep ctx alive.
-	time.Sleep(15 * time.Millisecond)
+	// Resume -> step 3 MUST arm with remaining 80ms active budget.
+	gate.SetPaused(false)
+	step3 := <-armedCh
+	if step3.paused || step3.limit != 80*time.Millisecond {
+		t.Fatalf("resumed armed step = (%v, %v), want (false, 80ms)", step3.paused, step3.limit)
+	}
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("context expired immediately after resume: %v", err)
 	}
 
-	// Once remaining active budget finishes, context expires with DeadlineExceeded.
+	// Firing the remaining 80ms active timer expires ctx with DeadlineExceeded.
+	advance(80 * time.Millisecond)
+	step3.timer.ch <- getNow()
 	select {
 	case <-ctx.Done():
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			t.Fatalf("ctx.Err() = %v, want DeadlineExceeded", ctx.Err())
 		}
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("context did not expire after remaining active budget elapsed")
 	}
 }

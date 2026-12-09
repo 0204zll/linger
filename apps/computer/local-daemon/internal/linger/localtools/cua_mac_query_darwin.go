@@ -958,16 +958,20 @@ func (c *macCGQueryClient) queryOnceNoRetry(ctx context.Context, payload map[str
 	return nil, callErr
 }
 
-func queryMacBackgroundAXType(ctx context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+func queryMacBackgroundAXType(ctx context.Context, pid int, windowID int64, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 	if pid <= 0 {
 		return macBackgroundAXTypeResult{Status: "ineligible", Reason: "invalid_pid"}, nil
 	}
-	raw, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, map[string]any{
+	payload := map[string]any{
 		"op":          "background_ax_type",
 		"pid":         pid,
 		"text":        text,
 		"replace_all": replaceAll,
-	})
+	}
+	if windowID > 0 {
+		payload["window_id"] = windowID
+	}
+	raw, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, payload)
 	if err != nil {
 		return macBackgroundAXTypeResult{}, err
 	}

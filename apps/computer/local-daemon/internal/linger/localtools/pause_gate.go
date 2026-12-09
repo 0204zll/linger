@@ -189,12 +189,40 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 	}
 }
 
+type pauseBudgetTimer interface {
+	Chan() <-chan time.Time
+	Stop() bool
+}
+
+type realPauseBudgetTimer struct {
+	t *time.Timer
+}
+
+func (r realPauseBudgetTimer) Chan() <-chan time.Time { return r.t.C }
+func (r realPauseBudgetTimer) Stop() bool             { return r.t.Stop() }
+
+type pauseBudgetClock struct {
+	now         func() time.Time
+	newTimer    func(time.Duration) pauseBudgetTimer
+	onStepArmed func(paused bool, limit time.Duration)
+}
+
+func defaultPauseBudgetClock() pauseBudgetClock {
+	return pauseBudgetClock{
+		now: time.Now,
+		newTimer: func(d time.Duration) pauseBudgetTimer {
+			return realPauseBudgetTimer{t: time.NewTimer(d)}
+		},
+	}
+}
+
 type pauseBudgetContext struct {
 	context.Context
 	mu              sync.Mutex
 	activeDeadline  time.Time
 	activeRemaining time.Duration
 	paused          bool
+	now             func() time.Time
 }
 
 func (c *pauseBudgetContext) Err() error {
@@ -213,11 +241,15 @@ func (c *pauseBudgetContext) Deadline() (time.Time, bool) {
 	paused := c.paused
 	rem := c.activeRemaining
 	activeDL := c.activeDeadline
+	nowFn := c.now
 	c.mu.Unlock()
 
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	var computed time.Time
 	if paused {
-		computed = time.Now().Add(rem)
+		computed = nowFn().Add(rem)
 	} else {
 		computed = activeDL
 	}
@@ -232,18 +264,29 @@ func (c *pauseBudgetContext) Deadline() (time.Time, bool) {
 // an in-flight ui_exec sandbox. When gate is nil it falls back to
 // context.WithTimeout with zero extra goroutines.
 func pauseAwareBudgetContext(parent context.Context, activeBudget, maxPause time.Duration, gate *pauseGate) (context.Context, context.CancelFunc) {
+	return pauseAwareBudgetContextWithClock(parent, activeBudget, maxPause, gate, defaultPauseBudgetClock())
+}
+
+func pauseAwareBudgetContextWithClock(parent context.Context, activeBudget, maxPause time.Duration, gate *pauseGate, clk pauseBudgetClock) (context.Context, context.CancelFunc) {
 	if gate == nil {
 		return context.WithTimeout(parent, activeBudget)
 	}
 	if maxPause <= 0 {
 		maxPause = defaultMaxPauseBudget
 	}
+	if clk.now == nil {
+		clk.now = time.Now
+	}
+	if clk.newTimer == nil {
+		clk.newTimer = defaultPauseBudgetClock().newTimer
+	}
 	base, cancelCause := context.WithCancelCause(parent)
-	now := time.Now()
+	now := clk.now()
 	pctx := &pauseBudgetContext{
 		Context:         base,
 		activeDeadline:  now.Add(activeBudget),
 		activeRemaining: activeBudget,
+		now:             clk.now,
 	}
 	done := make(chan struct{})
 	var stopOnce sync.Once
@@ -261,7 +304,7 @@ func pauseAwareBudgetContext(parent context.Context, activeBudget, maxPause time
 			if closed {
 				paused = false
 			}
-			stepStart := time.Now()
+			stepStart := clk.now()
 			pctx.mu.Lock()
 			pctx.paused = paused
 			pctx.activeRemaining = remActive
@@ -280,10 +323,13 @@ func pauseAwareBudgetContext(parent context.Context, activeBudget, maxPause time
 				cancelCause(timeoutErr)
 				return
 			}
-			timer := time.NewTimer(limit)
+			timer := clk.newTimer(limit)
+			if clk.onStepArmed != nil {
+				clk.onStepArmed(paused, limit)
+			}
 			if stateCh == nil {
 				select {
-				case <-timer.C:
+				case <-timer.Chan():
 					cancelCause(timeoutErr)
 					return
 				case <-done:
@@ -295,7 +341,7 @@ func pauseAwareBudgetContext(parent context.Context, activeBudget, maxPause time
 				}
 			}
 			select {
-			case <-timer.C:
+			case <-timer.Chan():
 				cancelCause(timeoutErr)
 				return
 			case <-done:
@@ -306,7 +352,7 @@ func pauseAwareBudgetContext(parent context.Context, activeBudget, maxPause time
 				return
 			case <-stateCh:
 				timer.Stop()
-				elapsed := time.Since(stepStart)
+				elapsed := clk.now().Sub(stepStart)
 				if elapsed > 0 {
 					if paused {
 						remPause -= elapsed

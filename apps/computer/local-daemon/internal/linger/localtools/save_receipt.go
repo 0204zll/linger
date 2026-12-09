@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const maxTrackedSaveMarks = 32
+const (
+	maxTrackedSaveMarks         = 32
+	saveReceiptCoarseMtimeSlack = 20 * time.Millisecond
+)
 
 type verifiedFileReceipt struct {
 	Verified  bool   `json:"verified"`
@@ -22,6 +25,7 @@ type verifiedFileReceipt struct {
 type saveReceiptMark struct {
 	path         string
 	dispatchTime time.Time
+	preMissing   bool
 	preExisted   bool
 	preModTime   time.Time
 	preSize      int64
@@ -70,6 +74,8 @@ func (t *saveReceiptTracker) Mark(rawPath string) string {
 		mark.preExisted = true
 		mark.preModTime = info.ModTime()
 		mark.preSize = info.Size()
+	} else if os.IsNotExist(err) {
+		mark.preMissing = true
 	}
 	token := randomSaveToken()
 	t.mu.Lock()
@@ -105,13 +111,17 @@ func (t *saveReceiptTracker) Verify(token string) (verifiedFileReceipt, bool) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return verifiedFileReceipt{}, false
 	}
-	// Reject files whose modification time predates dispatchTime so untouched
-	// pre-existing files never leak existence or size through file_receipt.
-	if info.ModTime().Before(mark.dispatchTime) {
-		return verifiedFileReceipt{}, false
-	}
-	if mark.preExisted && !info.ModTime().After(mark.preModTime) && info.Size() == mark.preSize {
-		return verifiedFileReceipt{}, false
+	// Newly created regular files (path did not exist at Mark) are verified
+	// without failing coarse filesystem mtime ticks (ext4 1-4ms, NTFS 15.6ms).
+	// For pre-existing or non-missing paths, allow a bounded coarse-mtime slack
+	// while still rejecting untouched pre-existing files.
+	if !mark.preMissing {
+		if info.ModTime().Before(mark.dispatchTime.Add(-saveReceiptCoarseMtimeSlack)) {
+			return verifiedFileReceipt{}, false
+		}
+		if mark.preExisted && !info.ModTime().After(mark.preModTime) && info.Size() == mark.preSize {
+			return verifiedFileReceipt{}, false
+		}
 	}
 	receipt := verifiedFileReceipt{
 		Verified:  true,
