@@ -76,7 +76,9 @@ take precedence.
   composition, serialized admission boundary, and Runtime. A configuration or
   Runtime change replaces the whole executor. The registry consumes TeamHub
   configuration/Context snapshots; an executor reaches registry state only
-  through `ExecutorHost`.
+  through `ExecutorHost`. During shutdown, the registry skips queued startup
+  restores. A binding that finishes opening during startup restore or a
+  deferred retry is released by shutdown without starting its Runtime.
 - AgentContextHost owns Context workspace and Runtime View plans, including the
   dedicated Document Comment input. Ordinary product resources use the CLI.
   TeamHub owns message bodies, stable Message identities, database Inbox state,

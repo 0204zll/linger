@@ -608,6 +608,7 @@ export class ExecutorRegistry<
         restoreRecords.map(({ bootstrap, record }) =>
           this.#restoreOperations.run(
             async () => {
+              if (this.#closePromise) return;
               const contextKey = encodeExecutionContextRef(record.ref);
               if (options?.onlyUnmaterialized && this.#contexts.has(contextKey))
                 return;
@@ -617,6 +618,8 @@ export class ExecutorRegistry<
               if (configurationFailures.has(record.ref.agentId))
                 throw configurationFailures.get(record.ref.agentId);
               const ghost = await this.#ghostStore.get(record.ref.agentId);
+              // The next restore phase may contact TeamHub or the Computer.
+              if (this.#closePromise) return;
               if (!ghost) {
                 throw new AgentManagerError(
                   "agent_not_registered",
@@ -628,6 +631,7 @@ export class ExecutorRegistry<
                   record,
                   ghost.runtime,
                 );
+                if (this.#closePromise) return;
                 if (record.targetResidency === "active") {
                   if (shouldActivate) {
                     activationCandidateCount += 1;
@@ -647,7 +651,7 @@ export class ExecutorRegistry<
                   record,
                   bootstrap,
                 );
-                if (shouldActivate) {
+                if (shouldActivate && !this.#closePromise) {
                   await context.requestActive("restore");
                 }
               } catch (error) {
@@ -1665,6 +1669,7 @@ export class ExecutorRegistry<
       try {
         const context = await this.#materializeContext(record, bootstrap);
         if (
+          !this.#closePromise &&
           record.targetResidency === "active" &&
           !this.#lazyRestoreReasons.has(key)
         ) {
@@ -1872,6 +1877,7 @@ export class ExecutorRegistry<
       return;
     }
     if (
+      this.#closePromise ||
       !current ||
       current.targetResidency !== record.targetResidency ||
       current.terminalReason !== undefined
@@ -1880,10 +1886,10 @@ export class ExecutorRegistry<
     // get() refreshes the record. list() exposes only the Contexts this
     // process holds; a readable unheld Context cannot authorize
     // rematerialization after an unbind.
+    const held = await this.#contextStore.list();
     if (
-      !(await this.#contextStore.list()).some(
-        ({ ref }) => encodeExecutionContextRef(ref) === key,
-      )
+      this.#closePromise ||
+      !held.some(({ ref }) => encodeExecutionContextRef(ref) === key)
     )
       return;
     try {
@@ -1891,13 +1897,13 @@ export class ExecutorRegistry<
         current,
         bootstrap,
       );
-      if (
+      if (this.#closePromise) return;
+      const shouldActivate =
         current.targetResidency === "active" &&
-        (!this.#lazyRestoreReasons.has(
-          encodeExecutionContextRef(current.ref),
-        ) ||
-          (await this.#restoreRequiresActivation(current, context.runtime)))
-      ) {
+        (!this.#lazyRestoreReasons.has(key) ||
+          (await this.#restoreRequiresActivation(current, context.runtime)));
+      if (this.#closePromise) return;
+      if (shouldActivate) {
         await context.requestActive("restore_retry");
       }
       this.#contextLogger(record.ref).log(

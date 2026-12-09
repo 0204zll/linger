@@ -1467,6 +1467,133 @@ describe("Execution Context AgentManager", () => {
     ).toHaveLength(refs.length);
   });
 
+  it.each(["configuration", "eligibility", "open"] as const)(
+    "stops restoring active Contexts when shutdown begins during %s",
+    async (stage) => {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = createInMemoryExecutionContextStore();
+      await seedGhost(ghostStore);
+      const first = roomMetaRef("first");
+      const queued = roomMetaRef("queued");
+      for (const ref of [first, queued])
+        await contextStore.ensure(ref, "active");
+      const entered = new Deferred();
+      const release = new Deferred();
+      const inspected: string[] = [];
+      if (stage === "configuration") {
+        const readGhost = ghostStore.get.bind(ghostStore);
+        vi.spyOn(ghostStore, "get").mockImplementationOnce(async (agentId) => {
+          entered.resolve();
+          await release.promise;
+          return readGhost(agentId);
+        });
+      }
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        restoreConcurrency: 1,
+        shouldActivateOnRestore: async ({ ref }) => {
+          inspected.push(encodeExecutionContextRef(ref));
+          if (stage === "eligibility" && inspected.length === 1) {
+            entered.resolve();
+            await release.promise;
+          }
+          return true;
+        },
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          if (stage === "open") {
+            fake.createGate = release;
+            entered.resolve();
+          }
+          return fake;
+        },
+      });
+
+      const restoring = harness.manager.restore();
+      await entered.promise;
+      const closing = harness.manager.close();
+      release.resolve();
+      await Promise.all([restoring, closing]);
+
+      const firstKey = encodeExecutionContextRef(first);
+      expect({
+        inspected,
+        runtimes: [...harness.fakes].map(([key, fake]) => [key, fake.calls]),
+      }).toEqual({
+        inspected: stage === "configuration" ? [] : [firstKey],
+        runtimes: stage === "open" ? [[firstKey, ["create", "stop"]]] : [],
+      });
+    },
+  );
+
+  it("cleans up a background restore awaiting binding creation on shutdown", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    await ghostStore.insert({ ...registration, agentId: "agent-1" });
+    const contextStore = createInMemoryExecutionContextStore();
+    await contextStore.ensure(metaRef(), "active");
+    const entered = new Deferred();
+    const release = new Deferred();
+    const fake = new FakeRuntime();
+    fake.createGate = release;
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      createRuntime: () => {
+        entered.resolve();
+        return fake;
+      },
+    });
+
+    await harness.manager.restore();
+    await entered.promise;
+    const closing = harness.manager.close();
+    release.resolve();
+    await closing;
+    expect(fake.calls).toEqual(["create", "stop"]);
+  });
+
+  it("closes a late binding without activating a restore retry during shutdown", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    await seedGhost(ghostStore);
+    await contextStore.ensure(metaRef(), "active");
+    const offline = new Error("Local Computer unavailable");
+    const entered = new Deferred();
+    const release = new Deferred();
+    const attempts: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        if (attempts.length === 0) {
+          fake.onOpen = () => {
+            throw offline;
+          };
+        } else {
+          fake.createGate = release;
+          entered.resolve();
+        }
+        attempts.push(fake);
+        return fake;
+      },
+      restoreRecovery: {
+        isRecoverable: ({ error }) => error === offline,
+        retryDelayMs: 60_000,
+      },
+    });
+
+    await harness.manager.restore();
+    expect(harness.manager.wakeDeferredContextRestores(() => true)).toBe(1);
+    await entered.promise;
+    const closing = harness.manager.close();
+    release.resolve();
+    await closing;
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]!.calls).toEqual(["create", "stop"]);
+  });
+
   it("activates only restored Contexts with authoritative pending work", async () => {
     const ghostStore = createInMemoryGhostStore<TestRuntime>();
     const contextStore = createInMemoryExecutionContextStore();
