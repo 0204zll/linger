@@ -422,29 +422,34 @@ before a Run, the downloaded model that Run's Agent names.
   compatibly (unknown `engine` or out-of-range `concurrency` is omitted,
   `engine_label` is clipped) and sent only when `runner.welcome`'s
   `service_features` names `local_models_engine` (Computer 0.61.0 or later).
-  For a `loaded` model with a positive `effective_posture.slots`, the Daemon
-  clamps configured `concurrency` to `effective_posture.slots` whether or not
-  probing is enabled; when `effective_posture.slots` is `1`, it always reports
-  `concurrency: 1` (even if `concurrency` was unset) and skips probing without
-  overwriting cached multi-slot probe entries. Otherwise, when a `loaded` model
-  still has configured `concurrency > 1` after clamping, the Daemon runs a
-  one-time loopback concurrency probe
+  For a loaded PolyStrata model, the Daemon reads serving slots from loopback
+  `GET /v1/status`, with `GET /props` as a fallback within the same 300 ms
+  HTTP budget. It uses the deployment's bearer key when present, skips the
+  fallback on dial failure, and caches the lookup for the loaded endpoint and
+  configuration. A valid serving count sets `concurrency` on the same refresh
+  and takes precedence over the hardware cap, effective posture, and generation
+  probe.
+  With no serving count, models on discrete GPUs with total VRAM `<= 8 GiB`
+  report `concurrency: 1` and skip generation probing. For other loaded models,
+  positive `effective_posture.slots` bounds configured concurrency. A
+  single-slot posture reports `concurrency: 1` even if concurrency was unset
+  and leaves cached multi-slot probe entries intact. If configured concurrency
+  still exceeds one, the Daemon reuses a measured result or runs a one-time
+  loopback generation probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
   label, pool, effective context tokens, effective slots and KV-cache
   quantization when loaded, configured concurrency, tool version, and probe
   version; looking up deploy auth bearer tokens and endpoint model names in
-  `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
-  probing runs, the row is overlaid as `state: "loading"` with
+  `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). Only
+  the generation probe overlays the loaded row as `state: "loading"` with
   `concurrency_probing: true` (sent only when `runner.welcome`'s
   `service_features` names `local_models_concurrency_probe`, Computer 0.64.0
   or later) and `EnsureLoaded` waits for probing to finish. A measured result
   sets `concurrency` (`1` or `2`); transient probe errors or timeouts are not
   cached, omit `concurrency` for that load so scheduling falls back to
   adaptive limits, and retry on the next load. Models with omitted or `<= 1`
-  configured concurrency skip probing. Models placed on discrete GPUs with total
-  VRAM `<= 8 GiB` are capped to `concurrency: 1` in the Daemon snapshot
-  (overriding configured or cached values) and skip probing.
+  configured concurrency skip generation probing.
   After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
   `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
   prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens a

@@ -165,14 +165,17 @@ type Library struct {
 	// status read (catalogKey); nil before the first one.
 	catalog *string
 	// unreadable is whether the last status read failed.
-	unreadable    bool
-	jobs          map[string]*job
-	probes        map[string]*activeProbe
-	probeUnknown  map[string]probeFingerprint
-	prober        *concurrencyProber
-	warmupPrefix  func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	prefixWarmups map[string]*activePrefixWarmup
-	prefixWarmed  map[string]prefixWarmupFingerprint
+	unreadable   bool
+	jobs         map[string]*job
+	probes       map[string]*activeProbe
+	probeUnknown map[string]probeFingerprint
+	polySlots    map[string]polySlotResult
+	// polySlotGenerations fences in-flight slot lookups against lifecycle changes.
+	polySlotGenerations map[string]uint64
+	prober              *concurrencyProber
+	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	prefixWarmups       map[string]*activePrefixWarmup
+	prefixWarmed        map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -310,7 +313,9 @@ func New(options Options) *Library {
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
 		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
-		prefixWarmups: make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
+		polySlots:           make(map[string]polySlotResult),
+		polySlotGenerations: make(map[string]uint64),
+		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
@@ -395,14 +400,8 @@ func (l *Library) ActiveJobCount() int {
 		}
 	}
 	if l.current != nil {
-		for _, model := range l.current.Models {
-			if model.State != "downloading" && model.State != "loading" {
-				continue
-			}
-			if _, probing := l.probes[model.ID]; probing {
-				continue
-			}
-			if _, supervised := l.jobs[model.ID]; !supervised {
+		for i := range l.current.Models {
+			if l.isAdoptedJobLocked(&l.current.Models[i]) {
 				count++
 			}
 		}
@@ -1309,7 +1308,11 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	var effectiveSpecs []DirectPiModelSpec
 	var refreshGen uint64
 	if snapshot.Available {
-		l.reconcileProbes(&snapshot)
+		l.reconcileProbes(ctx, &snapshot)
+		if ctx.Err() != nil {
+			l.refreshMu.Unlock()
+			return snapshot
+		}
 		toolStateDir := ""
 		if tool != nil {
 			toolStateDir = tool.StateDirectory
@@ -2543,7 +2546,11 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	if event.Phase == "load" || event.Phase == "warm" {
 		applyProgress(&snapshot, event)
 	}
-	l.reconcileProbes(&snapshot)
+	l.reconcileProbes(l.ctx, &snapshot)
+	if l.ctx.Err() != nil {
+		l.refreshMu.Unlock()
+		return
+	}
 	l.publishMu.Lock()
 	l.mu.Lock()
 	l.preserveSupervisedDownloadsLocked(&snapshot)
@@ -2782,14 +2789,9 @@ func (l *Library) pollAdopted(retryFailedRead bool) {
 
 func (l *Library) adoptedJobIDsLocked(snapshot wire.LocalModelsSnapshot) []string {
 	var ids []string
-	for _, model := range snapshot.Models {
-		if model.State != "downloading" && model.State != "loading" {
-			continue
-		}
-		if _, probing := l.probes[model.ID]; probing {
-			continue
-		}
-		if _, supervised := l.jobs[model.ID]; !supervised {
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		if l.isAdoptedJobLocked(model) {
 			ids = append(ids, model.ID)
 		}
 	}
@@ -2848,6 +2850,9 @@ func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob)
 		// Never revert a model that already transitioned to a terminal state
 		// (idle, loaded, failed, absent) while reading disk job files.
 		if model.State != "downloading" && model.State != "loading" {
+			return false, false
+		}
+		if model.ConcurrencyProbing != nil && *model.ConcurrencyProbing {
 			return false, false
 		}
 		switch job.Kind {
@@ -2915,18 +2920,25 @@ func (l *Library) needsRereadLocked(snapshot wire.LocalModelsSnapshot) bool {
 }
 
 func (l *Library) hasAdoptedJobLocked(snapshot wire.LocalModelsSnapshot) bool {
-	for _, model := range snapshot.Models {
-		if model.State != "downloading" && model.State != "loading" {
-			continue
-		}
-		if _, probing := l.probes[model.ID]; probing {
-			continue
-		}
-		if _, supervised := l.jobs[model.ID]; !supervised {
+	for i := range snapshot.Models {
+		if l.isAdoptedJobLocked(&snapshot.Models[i]) {
 			return true
 		}
 	}
 	return false
+}
+
+func (l *Library) isAdoptedJobLocked(model *wire.LocalModel) bool {
+	if model.State != "downloading" && model.State != "loading" {
+		return false
+	}
+	// The probing overlay can outlive its entry in l.probes until the next refresh.
+	if model.ConcurrencyProbing != nil && *model.ConcurrencyProbing {
+		return false
+	}
+	_, probing := l.probes[model.ID]
+	_, supervised := l.jobs[model.ID]
+	return !probing && !supervised
 }
 
 // LocalModelLoadError says why the model a Run names could not be made

@@ -236,11 +236,11 @@ take precedence.
   Daemon talking to an older Agent Service strips `concurrency_probing` from
   `LocalModel` rows. `ModelQueue` trusts `LocalModel.concurrency` only from
   Computers at or above `FIRST_LOCAL_MODELS_CONCURRENCY_PROBE_COMPUTER_VERSION`:
-  a verified `1` locks `{ initial: 1, max: 1 }`, while a verified `N >= 2`
-  starts at `{ initial: N, max: 8 }` and retains adaptive growth above `N`
-  (older Computers and unprobed/unmeasured loads fall back to
-  `{ initial: 1, max: 8 }`). Loading another model in the library does not drop
-  the endpoint to `1` or reset an existing learned limit.
+  a verified `N >= 1` pins the queue to `{ initial: N, max: N }`, disabling
+  adaptive growth and reductions. The cooldown gate applies to BYOK.
+  Older Computers and unmeasured loads use the adaptive range
+  `{ initial: 1, max: 8 }`. An already loaded model keeps its slot count while
+  another library model loads.
 - `local_models_external_holders`, `local_models_admission_v2`, and
   `local_model_loading_status` are advertised to every Computer (a Daemon
   ignores an unknown feature); a Daemon talking to an older Agent Service

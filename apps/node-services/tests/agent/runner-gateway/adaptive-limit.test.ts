@@ -3,34 +3,37 @@ import { AdaptiveLimit } from "../../../src/agent/runner-gateway/adaptive-limit.
 
 describe("AdaptiveLimit", () => {
   describe("fixed concurrency", () => {
-    it("pins the limit, refuses probing, and ignores overloads while keeping latency telemetry", () => {
-      const limit = new AdaptiveLimit({ initial: 4, max: 4, fixed: true });
-      expect(limit.value).toBe(4);
-      expect(limit.canStartProbe(1_000)).toBe(false);
-      expect(limit.canStartBatchProbe(1_000, "memory|m|low")).toBe(false);
-      expect(limit.startProbe()).toBeUndefined();
+    it.each([{ fixed: true }, { pinned: true }])(
+      "holds the slot count with %o",
+      (policy) => {
+        const limit = new AdaptiveLimit({ initial: 4, max: 4, ...policy });
+        expect(limit.value).toBe(4);
+        expect(limit.canStartProbe(1_000)).toBe(false);
+        expect(limit.canStartBatchProbe(1_000, "memory|m|low")).toBe(false);
+        expect(limit.startProbe()).toBeUndefined();
 
-      const overload = limit.observe(
-        { type: "overload", reason: "rate_limit" },
-        { concurrency: { mean: 4, peak: 4 }, saturated: true, now: 2_000 },
-      );
-      expect(overload.change).toBeUndefined();
-      expect(limit.value).toBe(4);
+        const overload = limit.observe(
+          { type: "overload", reason: "rate_limit" },
+          { concurrency: { mean: 4, peak: 4 }, saturated: true, now: 2_000 },
+        );
+        expect(overload.change).toBeUndefined();
+        expect(limit.value).toBe(4);
 
-      const latency = limit.observe(
-        {
-          type: "latency",
-          source: "call",
-          latencyMs: 4_000,
-          endedMsAgo: 0,
-          workTokens: 2_000,
-        },
-        { concurrency: { mean: 1, peak: 1 }, saturated: false, now: 3_000 },
-      );
-      expect(latency.change).toBeUndefined();
-      expect(latency.latency?.perThousand).toBe(2_000);
-      expect(limit.value).toBe(4);
-    });
+        const latency = limit.observe(
+          {
+            type: "latency",
+            source: "call",
+            latencyMs: 4_000,
+            endedMsAgo: 0,
+            workTokens: 2_000,
+          },
+          { concurrency: { mean: 1, peak: 1 }, saturated: false, now: 3_000 },
+        );
+        expect(latency.change).toBeUndefined();
+        expect(latency.latency?.perThousand).toBe(2_000);
+        expect(limit.value).toBe(4);
+      },
+    );
   });
 
   describe("batch_tps strategy", () => {

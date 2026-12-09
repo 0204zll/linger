@@ -6,15 +6,14 @@ one runtime on one computer, decides what reaches the model: each unit of work
 waits its turn by priority. Codex runs with its sub-agents turned off, because
 their requests would reach the model beside the Run's own without waiting.
 
-| Endpoint                                                       | Starts at | Grows to |
-| -------------------------------------------------------------- | --------- | -------- |
-| A runtime whose models go through a gateway or key             | 1         | 8        |
-| A BYOK endpoint with configured concurrency or `/props` slots  | `N`       | `N`      |
-| A BYOK endpoint without explicit or probed slots               | 1         | 8        |
-| A runtime whose every model is on your account                 | 10        | 10       |
-| A computer that does not say how it reaches them               | 1         | 8        |
-| A local library model probed as single-slot (`concurrency: 1`) | 1         | 1        |
-| A local library model probed at `N >= 2`                       | `N`       | 8        |
+| Endpoint                                                      | Starts at | Grows to |
+| ------------------------------------------------------------- | --------- | -------- |
+| A runtime whose models go through a gateway or key            | 1         | 8        |
+| A BYOK endpoint with configured concurrency or `/props` slots | `N`       | `N`      |
+| A BYOK endpoint without explicit or probed slots              | 1         | 8        |
+| A runtime whose every model is on your account                | 10        | 10       |
+| A computer that does not say how it reaches them              | 1         | 8        |
+| A local library model with verified concurrency               | `N`       | `N`      |
 
 BYOK scheduling uses three buckets:
 
@@ -31,21 +30,24 @@ BYOK scheduling uses three buckets:
    through an endpoint-wide cooldown gate with a single high-priority half-open
    probe without lowering `L`.
 
-When a Computer loads a local library model whose configured concurrency
-exceeds one, its Daemon runs a one-time loopback concurrency probe before
-reporting the model loaded (showing `"Probing max concurrency"` via
-`concurrency_probing: true` while `state: "loading"`). Measured probe outcomes
-(`1` or `2`) are cached by model, engine, placement, context length, configured
-slots, and tool version, and override the raw slot count on the loaded model;
-transient probe errors and timeouts are not cached, omit `concurrency` for
-that load (falling back to `{ initial: 1, max: 8 }`), and retry on the next
-load. Only Computers that negotiate `local_models_concurrency_probe` (`0.64.0`
-or later) have their loaded `concurrency` applied by `ModelQueue`; older
-Computers stay on `{ initial: 1, max: 8 }`. A verified `1` caps the endpoint at
-`{ initial: 1, max: 1 }` without background probing, while a verified `N >= 2`
-sets `{ initial: N, max: 8 }` so the queue starts immediately at `N` and still
-allows adaptive background probing upward (and loading another local model does
-not force an already-loaded model down to `1` or reset what was learned).
+For loaded PolyStrata models, the Daemon resolves serving slots on the same
+refresh via loopback `GET /v1/status`, with `GET /props` as a fallback within
+the same 300 ms HTTP budget. It skips the fallback on dial failure and reuses
+the lookup until the model unloads, the endpoint changes, or the configuration
+changes. A valid serving count takes precedence over the hardware cap,
+effective posture, and generation probe. If the engine cannot report its
+slots, the Daemon applies the discrete GPU cap for cards with at most 8 GiB of
+VRAM, then the effective posture and generation probe rules. Only a pending
+generation probe overlays the loaded row as `state: "loading"` with
+`concurrency_probing: true` and shows `"Probing max concurrency"`. That probe
+measures one or two slots when the effective configured concurrency exceeds one.
+
+Computers that support `local_models_concurrency_probe` (`0.64.0` or later)
+can report verified concurrency. The queue pins that value as both the
+initial and maximum capacity and keeps it through slow requests and overload
+signals. The BYOK cooldown gate applies to BYOK endpoints. Older Computers
+and local models without a reported slot count use `{ initial: 1, max: 8 }`.
+An already loaded model keeps its slot count while another model loads.
 
 The number of units at once adapts to how the endpoint answers. Each request
 counts at the number of units that actually ran while it was timed, not at
@@ -61,8 +63,8 @@ by one; if any colliding probe call slows past 1.3x or the endpoint refuses
 work, the probe stops immediately and the confirmed limit stays unchanged, and
 a wave with only brief overlap aborts inconclusively without recording a
 ceiling.
-This rule applies to every API-link endpoint (both local gateways without a
-reported slot count and hosted APIs): a noisy endpoint whose normal per-call
+This rule applies to API-link endpoints using latency-based adaptation,
+including local gateways without a reported slot count. A noisy endpoint whose normal per-call
 latency occasionally exceeds 1.3x its lone-call median backs off conservatively
 and retries after the ceiling cooldown rather than risking background
 saturation. If

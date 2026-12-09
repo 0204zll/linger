@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -735,6 +736,230 @@ func loadedModelWithConcurrency(baseURL, engine string, concurrency any) map[str
 	return row
 }
 
+func TestLibraryReadsPolyStrataSlotsBeforeGenerationProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, statusBody, propsBody string
+		configured, effective, want         uint64
+		smallGPU, timeOut, indexedKey       bool
+		statusErr                           error
+		wantMetadata, wantGeneration        int32
+	}{
+		{name: "serving slots on 8 GiB", engine: "PoLyStRaTa", statusBody: `{"concurrency":{"serving":2,"requested":4}}`, configured: 1, effective: 1, want: 2, smallGPU: true, wantMetadata: 1},
+		{name: "404 falls back to props", engine: "Strata-Poly", propsBody: `{"default_generation_settings":{},"total_slots":2}`, want: 2, wantMetadata: 2, indexedKey: true},
+		{name: "invalid serving count falls back to props", engine: "strata", statusBody: `{"concurrency":{"serving":1.5,"requested":4}}`, propsBody: `{"model_path":"model.gguf","total_slots":4}`, configured: 2, want: 4, wantMetadata: 2},
+		{name: "timeout falls back to effective posture", engine: "polystrata", configured: 4, effective: 1, want: 1, timeOut: true, wantMetadata: 1},
+		{name: "connection refusal skips props", engine: "polystrata", statusErr: syscall.ECONNREFUSED, configured: 1, want: 1, wantMetadata: 1},
+		{name: "missing metadata falls back to 8 GiB cap", engine: "polystrata", configured: 4, want: 1, smallGPU: true, wantMetadata: 2},
+		{name: "missing metadata falls back to generation probe", engine: "polystrata", configured: 2, want: 2, wantMetadata: 2, wantGeneration: 3},
+		{name: "llama.cpp still uses generation probe", engine: "llama.cpp", configured: 2, want: 2, wantGeneration: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var metadataCalls, generationCalls atomic.Int32
+			const baseURL = "http://127.0.0.1:18101"
+			const apiKey = "test-polystrata-key"
+			fake := newFakeTool(t)
+			deployDir := t.TempDir()
+			keyFile := filepath.Join(deployDir, "api-key")
+			if err := os.WriteFile(keyFile, []byte(apiKey), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.indexedKey {
+				fake.write(runtimeIndexFilename, rawRuntimeIndex{
+					Schema: runtimeIndexSchemaV1,
+					Models: []rawRuntimeIndexModel{{ID: testModel, State: "loaded", BaseURL: baseURL, APIKeyFile: keyFile}},
+				})
+			} else {
+				recordDir := filepath.Join(fake.state, "library", "models")
+				if err := os.MkdirAll(recordDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				deployJSON := fmt.Sprintf(`{"id":%q,"plan":{"endpoint":{"base_url":%q},"service":{"deploy_dir":%q}}}`,
+					testModel, baseURL+"/v1", deployDir)
+				if err := os.WriteFile(filepath.Join(recordDir, sanitizeModelFilename(testModel)+".json"), []byte(deployJSON), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := loadedModelWithConcurrency(baseURL, tc.engine, nil)
+			if tc.configured > 0 {
+				row["concurrency"] = tc.configured
+			}
+			if tc.effective > 0 {
+				row["effective_posture"] = map[string]any{"context_tokens": 32768, "slots": tc.effective}
+			}
+			doc := status(row)
+			if tc.smallGPU {
+				doc["host"].(map[string]any)["gpus"] = []any{
+					map[string]any{"index": 0, "uuid": "GPU-1", "name": "RTX 5060", "total_bytes": 8 << 30, "free_bytes": 7 << 30},
+				}
+				doc["pools"] = []any{
+					map[string]any{"id": "gpu:0", "total_bytes": 8 << 30, "used_bytes": 0, "holders": []any{}},
+				}
+			}
+			fake.write("status.json", doc)
+			record := &recorder{}
+			library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+			library.progressInterval = time.Hour
+			library.prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Authorization") != "Bearer "+apiKey {
+					t.Errorf("missing deployment authorization for %s", req.URL.Path)
+				}
+				var body string
+				switch req.Method + " " + req.URL.String() {
+				case "GET " + baseURL + "/v1/status":
+					metadataCalls.Add(1)
+					if tc.timeOut {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					if tc.statusErr != nil {
+						return nil, tc.statusErr
+					}
+					body = tc.statusBody
+				case "GET " + baseURL + "/props":
+					metadataCalls.Add(1)
+					body = tc.propsBody
+				case "GET " + baseURL + "/v1/models":
+					body = `{}`
+				case "POST " + baseURL + "/v1/chat/completions":
+					generationCalls.Add(1)
+					body = `{"choices":[{"message":{"content":"OK"}}]}`
+				default:
+					t.Errorf("unexpected %s %s", req.Method, req.URL)
+				}
+				code := http.StatusOK
+				if body == "" {
+					code = http.StatusNotFound
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			if tc.wantGeneration > 0 {
+				var once sync.Once
+				library.withPiSettingsSync = func(syncProfile func()) {
+					once.Do(func() {
+						waitFor(t, "generation probe completion before snapshot commit", func() bool {
+							library.mu.Lock()
+							defer library.mu.Unlock()
+							return library.probes[testModel] == nil
+						})
+					})
+					syncProfile()
+				}
+			}
+
+			first := modelState(library.Refresh(context.Background()), testModel)
+			hasResolvedSlots := func(row *wire.LocalModel) bool {
+				return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil &&
+					row.Endpoint != nil && row.Concurrency != nil && *row.Concurrency == tc.want
+			}
+			if tc.wantGeneration > 0 {
+				if first == nil || first.State != "loading" || first.ConcurrencyProbing == nil || !*first.ConcurrencyProbing ||
+					first.Endpoint != nil || first.Concurrency != nil {
+					t.Fatalf("first refresh did not publish pending generation probe: %+v", first)
+				}
+				library.mu.Lock()
+				polling := library.polling
+				library.mu.Unlock()
+				if polling {
+					t.Fatal("generation probe overlay was treated as an adopted job")
+				}
+				waitFor(t, "loaded model with measured slots", func() bool {
+					return hasResolvedSlots(modelState(record.last(), testModel))
+				})
+			} else if !hasResolvedSlots(first) {
+				t.Fatalf("first refresh = %+v, want loaded with %d slots", first, tc.want)
+			}
+			library.Refresh(context.Background())
+			if metadataCalls.Load() != tc.wantMetadata || generationCalls.Load() != tc.wantGeneration {
+				t.Fatalf("metadata/generation calls = %d/%d, want %d/%d",
+					metadataCalls.Load(), generationCalls.Load(), tc.wantMetadata, tc.wantGeneration)
+			}
+		})
+	}
+}
+
+func TestLibraryInvalidatesPolyStrataSlotsOnDeploymentChange(t *testing.T) {
+	var calls atomic.Int32
+	var slots atomic.Uint64
+	slots.Store(2)
+	const first = "http://127.0.0.1:18101"
+	const second = "http://127.0.0.1:18102"
+	fake := newFakeTool(t)
+	record := &recorder{}
+	library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+	library.progressInterval = time.Hour
+	library.prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/v1/status" {
+			t.Errorf("unexpected %s %s", req.Method, req.URL)
+		}
+		calls.Add(1)
+		body := fmt.Sprintf(`{"concurrency":{"serving":%d}}`, slots.Load())
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+
+	verify := func(baseURL string, configured, serving uint64, wantCalls int32) {
+		t.Helper()
+		slots.Store(serving)
+		fake.write("status.json", status(loadedModelWithConcurrency(baseURL, "polystrata", configured)))
+		row := modelState(library.Refresh(context.Background()), testModel)
+		if row == nil || row.State != "loaded" || row.Concurrency == nil || *row.Concurrency != serving {
+			t.Fatalf("refresh = %+v, want loaded with %d serving slots", row, serving)
+		}
+		if got := calls.Load(); got != wantCalls {
+			t.Fatalf("status calls = %d, want %d", got, wantCalls)
+		}
+	}
+	verify(first, 2, 2, 1)
+	verify(first, 2, 2, 1)
+	verify(second, 2, 3, 2)
+	verify(second, 4, 4, 3)
+
+	fake.write("status.json", status(model(testModel, "idle")))
+	library.Refresh(context.Background())
+	verify(second, 4, 5, 4)
+}
+
+func TestLibraryDiscardsInvalidatedPolyStrataSlotLookup(t *testing.T) {
+	for _, invalidation := range []string{"caller cancellation", "deployment cancellation", "cancel all"} {
+		t.Run(invalidation, func(t *testing.T) {
+			fake := newFakeTool(t)
+			fake.write("status.json", status(loadedModelWithConcurrency("http://127.0.0.1:18101", "polystrata", 1)))
+			library := newProbeTestLibrary(t, fake, t.TempDir(), &recorder{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls int
+			library.prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.Path != "/v1/status" {
+					t.Errorf("unexpected %s %s", req.Method, req.URL)
+				}
+				calls++
+				slots := 3
+				if calls == 1 {
+					switch invalidation {
+					case "caller cancellation":
+						cancel()
+					case "deployment cancellation":
+						library.cancelProbe(testModel)
+					case "cancel all":
+						library.cancelAllProbes()
+					}
+					slots = 2
+				}
+				body := fmt.Sprintf(`{"concurrency":{"serving":%d}}`, slots)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+
+			first := modelState(library.Refresh(ctx), testModel)
+			if first == nil || first.State != "loaded" || first.Concurrency == nil || *first.Concurrency != 1 {
+				t.Fatalf("invalidated refresh = %+v, want the original loaded row", first)
+			}
+			next := modelState(library.Refresh(t.Context()), testModel)
+			if next == nil || next.State != "loaded" || next.Concurrency == nil || *next.Concurrency != 3 || calls != 2 {
+				t.Fatalf("next refresh = %+v after %d slot reads, want loaded with fresh serving slots", next, calls)
+			}
+		})
+	}
+}
+
 func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
 	gate := make(chan struct{})
 	var closeGate sync.Once
@@ -1303,10 +1528,10 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 
 			var m map[string]any
 			if tc.state == "loaded" {
-				m = loadedModelWithConcurrency(server.URL, "polystrata", tc.concurrency)
+				m = loadedModelWithConcurrency(server.URL, "llama.cpp", tc.concurrency)
 			} else {
 				m = model(testModel, "idle")
-				m["engine"] = "polystrata"
+				m["engine"] = "llama.cpp"
 				if tc.concurrency != nil {
 					m["concurrency"] = tc.concurrency
 				}
@@ -1317,7 +1542,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 			if tc.seedCache {
 				fp := probeFingerprintFor("0.9.0", wire.LocalModel{
 					ID:            testModel,
-					Engine:        "polystrata",
+					Engine:        "llama.cpp",
 					EngineLabel:   "llama.cpp b11370",
 					Pool:          "gpu:0",
 					ContextTokens: 32768,
@@ -1360,7 +1585,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 				{ID: testModel, Fit: "gpu", Pool: "gpu:0", State: "loaded", Concurrency: uint64Ptr(2)},
 			},
 		}
-		(&Library{}).reconcileProbes(&snap)
+		(&Library{}).reconcileProbes(t.Context(), &snap)
 		if snap.Models[0].Concurrency == nil || *snap.Models[0].Concurrency != 1 {
 			t.Fatalf("Concurrency = %v, want 1", snap.Models[0].Concurrency)
 		}
@@ -1613,7 +1838,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 						},
 					},
 				}
-				(&Library{}).reconcileProbes(&snap)
+				(&Library{}).reconcileProbes(t.Context(), &snap)
 				got := snap.Models[0]
 				if got.State != tc.state || got.ConcurrencyProbing != nil {
 					t.Fatalf("model = %+v, want state=%s and nil concurrency_probing", got, tc.state)
@@ -1908,18 +2133,7 @@ func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
 		t.Fatal("expected llama.cpp and polystrata on unified pool to have distinct probe fingerprints")
 	}
 
-	// PolyStrata reporting concurrency=1 on macOS unified memory skips live probing with zero HTTP calls.
-	var httpCalls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/props" {
-			http.NotFound(w, r)
-			return
-		}
-		httpCalls.Add(1)
-		http.Error(w, "unexpected probe call", http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
+	// A single-slot PolyStrata deployment stays usable when slot metadata is unavailable.
 	fake := newFakeTool(t)
 	mPoly := model("inkling-2-mini-q4-poly:UD-Q4_K_XL", "loaded")
 	mPoly["engine"] = "polystrata"
@@ -1927,7 +2141,7 @@ func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
 	mPoly["fit"] = "unified"
 	mPoly["pool"] = "unified"
 	mPoly["concurrency"] = 1
-	mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "Inkling-2-Mini"}
+	mPoly["endpoint"] = map[string]any{"base_url": "http://127.0.0.1:18101/v1", "gateway_model": "Inkling-2-Mini"}
 
 	doc := status(mPoly)
 	doc["host"].(map[string]any)["platform"] = "darwin"
@@ -1941,13 +2155,21 @@ func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
 	record := &recorder{}
 	library := newProbeTestLibrary(t, fake, t.TempDir(), record)
 	library.progressInterval = time.Hour
+	var paths []string
+	library.prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet {
+			t.Errorf("unexpected %s %s", req.Method, req.URL)
+		}
+		paths = append(paths, req.URL.Path)
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	})
 
-	snap := library.Refresh(context.Background())
-	row := modelState(snap, "inkling-2-mini-q4-poly:UD-Q4_K_XL")
-	if row == nil || row.State != "loaded" || row.Concurrency == nil || *row.Concurrency != 1 || row.ConcurrencyProbing != nil {
-		t.Fatalf("macOS unified polystrata concurrency=1 row = %+v, want loaded concurrency=1 without probing", row)
+	row := modelState(library.Refresh(t.Context()), polyModel.ID)
+	if row == nil || row.State != "loaded" || row.Endpoint == nil ||
+		row.Concurrency == nil || *row.Concurrency != 1 || row.ConcurrencyProbing != nil {
+		t.Fatalf("first refresh = %+v, want a loaded single-slot model", row)
 	}
-	if httpCalls.Load() != 0 {
-		t.Fatalf("httpCalls = %d, want 0 when polystrata reports concurrency=1", httpCalls.Load())
+	if want := []string{"/v1/status", "/props"}; !slices.Equal(paths, want) {
+		t.Fatalf("request paths = %v, want %v", paths, want)
 	}
 }

@@ -594,6 +594,15 @@ func TestApplyDiskAdoptedJobsIgnoresTerminalAndSupervisedModels(t *testing.T) {
 		t.Fatalf("applyDiskLibraryJob mutated terminal loaded model: changed=%v model=%+v", changed, libSnap.Models[0])
 	}
 
+	// A disk record can arrive after a generation probe finishes but before
+	// its refresh replaces the probing overlay.
+	probing := true
+	libSnap.Models[0] = wire.LocalModel{ID: testModel, State: "loading", ConcurrencyProbing: &probing}
+	changed, _ = applyDiskLibraryJob(libSnap, diskLibraryJob{Model: testModel, Kind: "load"})
+	if changed || libSnap.Models[0].ConcurrencyProbing == nil {
+		t.Fatalf("applyDiskLibraryJob replaced the probe overlay: changed=%v model=%+v", changed, libSnap.Models[0])
+	}
+
 	// Speech: idle model and supervised downloading model must both be skipped.
 	speechSnap := &wire.LocalSpeechSnapshot{
 		Available: true,

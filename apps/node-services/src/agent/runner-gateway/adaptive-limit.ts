@@ -8,9 +8,10 @@ export type OverloadReason = "rate_limit" | "transient";
 export interface ConcurrencyRange {
   readonly initial: number;
   readonly max: number;
-  /** True when the concurrency is pinned by a user override or a trusted
-   * server slot count, keeping adaptive probing and limit drops disabled. */
+  /** A BYOK override or trusted private server slot count. */
   readonly fixed?: boolean;
+  /** A verified local library slot count. */
+  readonly pinned?: boolean;
   /** Probing strategy for unfixed endpoints; defaults to `"latency"`. */
   readonly strategy?: AdaptiveStrategy;
 }
@@ -198,6 +199,10 @@ export class AdaptiveLimit {
     return this.#ceiling;
   }
 
+  get #isPinned(): boolean {
+    return this.range.fixed === true || this.range.pinned === true;
+  }
+
   /** Whether a comparable baseline batch has been recorded at the current limit. */
   hasBatchBaseline(batchKey: string): boolean {
     return this.#batchBaselines.get(batchKey)?.level === this.#limit;
@@ -205,7 +210,7 @@ export class AdaptiveLimit {
 
   /** Whether a background probe for one more unit may start now. */
   canStartProbe(now: number): boolean {
-    if (this.range.fixed || this.range.strategy === "batch_tps") return false;
+    if (this.#isPinned || this.range.strategy === "batch_tps") return false;
     if (this.#probing !== undefined || this.#limit >= this.range.max)
       return false;
     const calls = this.#latencies.get("call");
@@ -221,7 +226,7 @@ export class AdaptiveLimit {
 
   /** Whether a `batch_tps` trial cohort may start for `batchKey` now. */
   canStartBatchProbe(now: number, batchKey: string): boolean {
-    if (this.range.fixed || this.range.strategy !== "batch_tps") return false;
+    if (this.#isPinned || this.range.strategy !== "batch_tps") return false;
     if (this.#probing !== undefined || this.#limit >= this.range.max)
       return false;
     if (now < this.#cooldownUntil) return false;
@@ -237,7 +242,7 @@ export class AdaptiveLimit {
   /** Enters a background probe for one more unit above the confirmed limit. */
   startProbe(): number | undefined {
     if (
-      this.range.fixed ||
+      this.#isPinned ||
       this.#probing !== undefined ||
       this.#limit >= this.range.max
     )
@@ -259,7 +264,7 @@ export class AdaptiveLimit {
 
   /** Evaluates one completed comparable background batch under `batch_tps`. */
   observeBatch(sample: BatchSample): BatchDecision {
-    if (this.range.fixed || this.range.strategy !== "batch_tps") {
+    if (this.#isPinned || this.range.strategy !== "batch_tps") {
       return { outcome: "unknown" };
     }
     if (
@@ -369,7 +374,7 @@ export class AdaptiveLimit {
       readonly now: number;
     },
   ): Observation {
-    if (this.range.fixed) {
+    if (this.#isPinned) {
       if (signal.type === "overload") return {};
       return { latency: this.#recordTelemetry(signal, endpoint.concurrency) };
     }

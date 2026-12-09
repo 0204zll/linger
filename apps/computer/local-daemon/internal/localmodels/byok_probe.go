@@ -355,7 +355,7 @@ func fetchLlamaPropsDoc(ctx context.Context, client *http.Client, baseURL, apiKe
 	return parsed, false
 }
 
-func extractLlamaPropsSlots(doc map[string]any) uint64 {
+func extractLlamaPropsSlots(doc map[string]any, limit uint64) uint64 {
 	if doc == nil {
 		return 0
 	}
@@ -365,7 +365,7 @@ func extractLlamaPropsSlots(doc map[string]any) uint64 {
 	if !hasGenSettings && strings.TrimSpace(modelPath) == "" && strings.TrimSpace(buildInfo) == "" {
 		return 0
 	}
-	slots, ok := parsePositiveUint64(doc["total_slots"], maxByokConcurrency)
+	slots, ok := parsePositiveUint64(doc["total_slots"], limit)
 	if !ok {
 		return 0
 	}
@@ -1181,7 +1181,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 				cancel()
 				if doc != nil {
 					if wantSlots {
-						probedSlots = extractLlamaPropsSlots(doc)
+						probedSlots = extractLlamaPropsSlots(doc, maxByokConcurrency)
 					}
 					if wantThinking {
 						if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {

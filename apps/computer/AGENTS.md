@@ -50,6 +50,15 @@
     `service_features` declares `byok_concurrency`, and stripped from
     `runner.hello` and for older Agent Services that do not advertise the
     feature.
+  - Loaded PolyStrata models get their serving concurrency on the same status
+    refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
+    within the same 300 ms HTTP budget. The Daemon uses the deployment's
+    bearer key when present and caches the lookup for the loaded endpoint and
+    configuration. A valid slot count takes precedence over the discrete GPU
+    cap and effective posture. Unavailable slot metadata falls back to the
+    hardware cap, effective posture, and generation probe rules. Only a
+    pending generation probe overlays the loaded row as `loading` with
+    `concurrency_probing: true`.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in

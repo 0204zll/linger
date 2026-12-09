@@ -1900,7 +1900,7 @@ describe("ModelQueue limit", () => {
     second.value!.release(done);
   });
 
-  it("grows adaptively above probed concurrency 2 and preserves learned limit while another model loads", async () => {
+  it("keeps two verified local slots through background load, slow requests, and overload", async () => {
     const seconds = (n: number) => vi.advanceTimersByTime(n * 1_000);
     const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
     const piModelA = "localmodels-library/qwen3/Qwen3-4B";
@@ -1932,23 +1932,16 @@ describe("ModelQueue limit", () => {
       bg.release(done);
     }
 
-    // Probe 3 starts immediately from initial=2 and promotes confirmed limit to 3.
-    const p1 = await queue.acquire(pi, call("wiki", "p1"), signal);
-    const p2 = track(queue.acquire(pi, call("wiki", "p2"), signal));
-    const p3 = track(queue.acquire(pi, call("wiki", "p3"), signal));
+    const background = await queue.acquire(pi, call("wiki", "b1"), signal);
+    const waiting = new AbortController();
+    const b2 = track(queue.acquire(pi, call("wiki", "b2"), waiting.signal));
+    const b3 = track(queue.acquire(pi, call("wiki", "b3"), waiting.signal));
     await flush();
-    expect(p2.value).toBeDefined();
-    expect(p3.value).toBeDefined();
-    seconds(10);
-    queue.observe(pi, callLatency(520));
-    p1.release(done);
-    queue.observe(pi, callLatency(520));
-    p2.value!.release(done);
-    queue.observe(pi, callLatency(520));
-    p3.value!.release(done);
-    await flush();
+    expect(b2.value).toBeUndefined();
+    expect(b3.value).toBeUndefined();
+    waiting.abort();
+    background.release(done);
 
-    // Loading a second model does not change the range or reset learned concurrency 3.
     snapshot = localModelsSnapshot([
       baseModel({ pi_model: piModelA, state: "loaded", concurrency: 2 }),
       baseModel({
@@ -1961,13 +1954,23 @@ describe("ModelQueue limit", () => {
     queue.refreshEndpoint(pi);
 
     const r1 = await queue.acquire(pi, run("r1"), signal);
-    const r2 = track(queue.acquire(pi, run("r2"), signal));
+    for (let i = 0; i < 3; i++) {
+      seconds(10);
+      queue.observe(pi, latency(500));
+    }
+    const r2 = await queue.acquire(pi, run("r2"), signal);
     const r3 = track(queue.acquire(pi, run("r3"), signal));
     await flush();
-    expect(r2.value).toBeDefined();
-    expect(r3.value).toBeDefined();
+    expect(r3.value).toBeUndefined();
+    for (let i = 0; i < 4; i++) {
+      seconds(10);
+      queue.observe(pi, latency(1_500));
+    }
+    queue.observe(pi, { type: "overload", reason: "rate_limit" });
     r1.release(done);
-    r2.value!.release(done);
+    await flush();
+    expect(r3.value).toBeDefined();
+    r2.release(done);
     r3.value!.release(done);
   });
 
@@ -2862,17 +2865,28 @@ describe("endpointConcurrency", () => {
     expect(endpointConcurrency(undefined)).toEqual(api);
   });
 
-  it("caps single-slot verified models at 1, allows adaptive growth from 2, and leaves loaded concurrency intact while another model loads", () => {
+  it("pins verified local slots from the catalog or a loaded snapshot", () => {
     const piModel = "localmodels-library/qwen3/Qwen3-4B";
     expect(
       endpointConcurrency([{ id: piModel, link: "api", concurrency: 2 }]),
-    ).toEqual({ initial: 2, max: 8 });
+    ).toEqual({ initial: 2, max: 2, pinned: true });
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-lib-qwen/qwen",
+          link: "api",
+          concurrency: 2,
+          concurrencyFixed: true,
+        },
+        { id: "account", link: "subscription", concurrency: 1 },
+      ]),
+    ).toEqual({ initial: 2, max: 2, pinned: true });
     expect(
       endpointConcurrency([
         { id: piModel, link: "api", concurrency: 2 },
         { id: "other", link: "api", concurrency: 1 },
       ]),
-    ).toEqual({ initial: 1, max: 1 });
+    ).toEqual({ initial: 1, max: 1, pinned: true });
 
     const probingSnapshot = localModelsSnapshot([
       baseModel({
@@ -2915,10 +2929,11 @@ describe("endpointConcurrency", () => {
         ],
         mixedSnapshot,
       ),
-    ).toEqual({ initial: 2, max: 8 });
+    ).toEqual({ initial: 2, max: 2, pinned: true });
     expect(endpointConcurrency(undefined, mixedSnapshot)).toEqual({
       initial: 2,
-      max: 8,
+      max: 2,
+      pinned: true,
     });
 
     const loadedTwoSnapshot = localModelsSnapshot([
@@ -2930,8 +2945,15 @@ describe("endpointConcurrency", () => {
     ]);
     expect(endpointConcurrency(undefined, loadedTwoSnapshot)).toEqual({
       initial: 2,
-      max: 8,
+      max: 2,
+      pinned: true,
     });
+    expect(
+      endpointConcurrency([{ id: piModel, link: "api" }], loadedTwoSnapshot),
+    ).toEqual({ initial: 2, max: 2, pinned: true });
+    expect(
+      endpointConcurrency([{ id: "external", link: "api" }], loadedTwoSnapshot),
+    ).toEqual({ initial: 1, max: 8 });
 
     const legacyLoadedSnapshot = localModelsSnapshot([
       baseModel({
@@ -2980,7 +3002,7 @@ describe("endpointConcurrency", () => {
           concurrencyFixed: true,
         },
       ]),
-    ).toEqual({ initial: 1, max: 1 });
+    ).toEqual({ initial: 1, max: 1, pinned: true });
 
     // Coexisting BYOK at index 0 must not hijack local concurrency when no model is marked isDefault.
     expect(
@@ -2999,7 +3021,7 @@ describe("endpointConcurrency", () => {
           concurrency: 1,
         },
       ]),
-    ).toEqual({ initial: 1, max: 1 });
+    ).toEqual({ initial: 1, max: 1, pinned: true });
 
     // A pure-BYOK catalog without an explicit isDefault still resolves to BYOK concurrency.
     expect(

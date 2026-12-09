@@ -19,6 +19,10 @@ import {
   type ModelSignal,
 } from "./adaptive-limit.js";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
+import {
+  managedPiModelSource,
+  normalizeLocalPiModel,
+} from "@linger/service-kit/local-pi-model";
 import type {
   LocalComputerModel,
   LocalRuntimeType,
@@ -100,11 +104,8 @@ function isByokManagedRange(range: ConcurrencyRange): boolean {
   return Boolean(range.fixed) || range.strategy === "batch_tps";
 }
 
-function probedConcurrencyRange(limit: number): ConcurrencyRange {
-  if (limit <= 1) {
-    return { initial: 1, max: 1 };
-  }
-  return { initial: limit, max: Math.max(limit, API_CONCURRENCY.max) };
+function pinnedLocalConcurrency(limit: number): ConcurrencyRange {
+  return { initial: limit, max: limit, pinned: true };
 }
 
 /**
@@ -112,8 +113,8 @@ function probedConcurrencyRange(limit: number): ConcurrencyRange {
  * take it. The signed-in account serves many requests and starts high.
  * BYOK endpoints follow three buckets: pinned manual or trusted private
  * `/props` concurrency (`fixed: true`), or unfixed auto probing (`1..8` via
- * comparable batch TPS). Local library models on Computers supporting
- * concurrency probing keep their verified post-load concurrency behavior.
+ * comparable batch TPS). Verified local library concurrency stays pinned at
+ * the reported slot count.
  */
 export function endpointConcurrency(
   models:
@@ -146,22 +147,36 @@ export function endpointConcurrency(
     }
     return BYOK_AUTO_CONCURRENCY;
   }
+  const localCatalog = models?.filter(
+    (model) =>
+      model.link !== "subscription" &&
+      !isByokModelId(model.id) &&
+      (!model.concurrencyFixed || managedPiModelSource(model.id) === "local"),
+  );
   const explicitConcurrencies =
-    models
-      ?.filter((model) => !isByokModelId(model.id) && !model.concurrencyFixed)
-      .map((model) => model.concurrency)
+    localCatalog
+      ?.map((model) => model.concurrency)
       .filter(isValidConcurrency) ?? [];
   if (explicitConcurrencies.length > 0) {
-    return probedConcurrencyRange(Math.min(...explicitConcurrencies));
+    return pinnedLocalConcurrency(Math.min(...explicitConcurrencies));
   }
   const libraryRows = localModels?.available ? localModels.models : undefined;
-  if (!models?.length && libraryRows?.length) {
+  if (libraryRows?.length) {
+    const modelIds = new Set(
+      localCatalog?.map((model) => normalizeLocalPiModel(model.id)),
+    );
     const loadedConcurrencies = libraryRows
-      .filter((row) => row.state === "loaded")
+      .filter(
+        (row) =>
+          row.state === "loaded" &&
+          (!models?.length ||
+            (row.pi_model &&
+              modelIds.has(normalizeLocalPiModel(row.pi_model)))),
+      )
       .map((row) => row.concurrency)
       .filter(isValidConcurrency);
     if (loadedConcurrencies.length > 0) {
-      return probedConcurrencyRange(Math.min(...loadedConcurrencies));
+      return pinnedLocalConcurrency(Math.min(...loadedConcurrencies));
     }
   }
   return API_CONCURRENCY;
@@ -648,6 +663,7 @@ export class ModelQueue {
       limit.range.initial !== range.initial ||
       limit.range.max !== range.max ||
       Boolean(limit.range.fixed) !== Boolean(range.fixed) ||
+      Boolean(limit.range.pinned) !== Boolean(range.pinned) ||
       (limit.range.strategy ?? "latency") !== (range.strategy ?? "latency")
     ) {
       limit = new AdaptiveLimit(range);
