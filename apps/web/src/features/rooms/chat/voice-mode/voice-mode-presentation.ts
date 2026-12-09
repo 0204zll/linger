@@ -7,6 +7,8 @@ import { voiceWindowMessages } from "./voice-window.messages";
 export interface VoiceModePresentation {
   entered: boolean;
   text: string;
+  heardTurns?: VoiceModeState["heardTurns"];
+  speakingText?: string;
   status?: VoiceModeState["status"];
   sending?: boolean;
   flushing?: boolean;

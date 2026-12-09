@@ -548,6 +548,8 @@ export function createVoiceModeSessionEngine({
   ): VoiceModePresentation => ({
     entered: true,
     text: next.text,
+    heardTurns: next.heardTurns,
+    speakingText: next.speakingText,
     error: next.error,
     errorCode: next.errorCode,
     status: next.status,

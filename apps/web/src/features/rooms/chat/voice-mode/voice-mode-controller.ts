@@ -16,12 +16,19 @@ export type VoiceModeEvent =
   | { kind: "partial"; text: string; endOffsetMs: number }
   | { kind: "speech" | "turn"; id: string; text: string; endOffsetMs: number };
 
+export interface VoiceModeHeardTurn {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface VoiceModeState {
   status: "idle" | "connecting" | "listening" | "closing" | "paused" | "error";
   /** Everything heard and not yet sent: `heardText`, then `speakingText`. */
   text: string;
   /** Finished turns still waiting to be sent. */
   heardText?: string;
+  /** Individual finished turns waiting to enter the outbox, in spoken order. */
+  heardTurns?: readonly VoiceModeHeardTurn[];
   /** The turn already handed to the outbox while its server commit is in flight. */
   sendingText?: string;
   /** The committed Message ID once the in-flight turn lands in the Room query. */
@@ -76,6 +83,8 @@ type TurnSend = ((
 ) => Promise<void>) & {
   keepsText?: boolean;
   sendingImmediately?: boolean;
+  /** True once a newer continuation turn supersedes this turn before save. */
+  isContinued?: () => boolean;
 };
 interface Turn {
   id: string;
@@ -444,13 +453,20 @@ export class VoiceModeController {
   }
 
   private publish(update: Partial<VoiceModeState>) {
-    const queuedText: string[] = [];
-    for (const turn of this.queue)
-      if (turn.id !== this.inFlightId || (turn.send?.keepsText && !turn.queued))
-        queuedText.push(turn.text);
+    const heardTurns: VoiceModeHeardTurn[] = [];
+    for (const turn of this.queue) {
+      if (turn.send?.isContinued?.()) continue;
+      if (
+        turn.id !== this.inFlightId ||
+        (turn.send?.keepsText && !turn.queued)
+      ) {
+        const trimmed = turn.text.trim();
+        if (trimmed) heardTurns.push({ id: turn.id, text: trimmed });
+      }
+    }
     // Submitted text is retained by the ordinary durable outbox, not also
     // copied into an editable draft while its result is still unknown.
-    const heardText = queuedText.filter(Boolean).join("\n");
+    const heardText = heardTurns.map((turn) => turn.text).join("\n");
     // A live turn waiting for its reply to end is not being sent yet: it
     // shows as heard words, and sending starts once the outbox has it.
     const inFlight = this.queue.find((turn) => turn.id === this.inFlightId);
@@ -479,6 +495,7 @@ export class VoiceModeController {
       sending: this.delivering && !waiting,
       text: [heardText, speakingText].filter(Boolean).join("\n"),
       heardText,
+      heardTurns,
       sendingText,
       sendingMessageId,
       speakingText,

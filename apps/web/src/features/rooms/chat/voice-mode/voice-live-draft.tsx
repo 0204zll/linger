@@ -11,15 +11,27 @@ import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-
 import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { useT } from "@/i18n/use-translation";
+import { MessageBubble } from "../message-bubble";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 import { FadingText } from "./fading-text";
 import { useOptionalVoiceModeSession } from "./voice-mode-session";
 
+export interface VoiceLiveDraftTurn {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface VoiceLiveDraft {
   actor: TeamHubActorRef;
   error?: string;
   errorCode?: string;
+  /** Finalized user turns from the live transcript that may already be persisted. */
+  settledTurnIds?: ReadonlySet<string>;
+  /** Finalized turns waiting to enter the outbox, each kept as its own bubble. */
+  turns?: readonly VoiceLiveDraftTurn[];
+  /** Currently spoken partial words after any finalized turns. */
+  speakingText?: string;
   /** Epoch ms when this draft first appeared, for conversation-time grouping. */
   startedAt?: number;
   statusLabel: string;
@@ -32,6 +44,181 @@ export interface VoiceLiveReply {
   /** True while the live model is still generating this reply. */
   pending: boolean;
   text: string;
+}
+
+export type VoiceLiveTimelineEntry =
+  | {
+      readonly animateEnter: boolean;
+      readonly draft: VoiceLiveDraft;
+      readonly isFirstDraft: boolean;
+      readonly key: string;
+      readonly kind: "draft";
+    }
+  | {
+      readonly key: string;
+      readonly kind: "reply";
+      readonly reply: VoiceLiveReply;
+    };
+
+function liveReplyTurnId(replyId: string): string | undefined {
+  return replyId.endsWith(":reply")
+    ? replyId.slice(0, -":reply".length)
+    : undefined;
+}
+
+/** Counts how many draft rows `buildVoiceLiveTimelineEntries` will emit. */
+export function countVoiceLiveDraftEntries(
+  draft: VoiceLiveDraft | null | undefined,
+): number {
+  if (!draft) return 0;
+  if (draft.turns === undefined) {
+    return draft.text || draft.error ? 1 : 0;
+  }
+  const turns = draft.turns.filter((turn) => turn.text.trim() !== "");
+  const rawSpeaking = (draft.speakingText ?? "").trim();
+  const speakingText =
+    rawSpeaking ||
+    (turns.length === 0 && !draft.error ? draft.text.trim() : "");
+  return (
+    turns.length + (speakingText || (draft.error && turns.length === 0) ? 1 : 0)
+  );
+}
+
+/**
+ * Orders unsettled live user turns, active partial speech, and live Agent
+ * replies into one stable timeline sequence so each user turn keeps its own
+ * bubble and each reply stays paired beneath its turn across `reply_done` and
+ * outbox handoff.
+ */
+export function buildVoiceLiveTimelineEntries({
+  draft,
+  pendingTurnIds,
+  replies,
+}: {
+  draft?: VoiceLiveDraft;
+  pendingTurnIds?: ReadonlySet<string>;
+  replies: readonly VoiceLiveReply[];
+}): {
+  readonly entries: readonly VoiceLiveTimelineEntry[];
+  readonly hasLeadingReplies: boolean;
+} {
+  if (!draft) {
+    return {
+      entries: replies.map((reply) => ({
+        key: reply.id,
+        kind: "reply" as const,
+        reply,
+      })),
+      hasLeadingReplies: replies.length > 0,
+    };
+  }
+
+  // Legacy callers that supply a single flat draft keep the two-slot ordering.
+  if (draft.turns === undefined) {
+    const leading = replies.filter((reply) => !reply.pending);
+    const trailing = replies.filter((reply) => reply.pending);
+    const entries: VoiceLiveTimelineEntry[] = leading.map((reply) => ({
+      key: reply.id,
+      kind: "reply",
+      reply,
+    }));
+    if (draft.text || draft.error) {
+      entries.push({
+        animateEnter: true,
+        draft,
+        isFirstDraft: true,
+        key: "voice-live-draft",
+        kind: "draft",
+      });
+    }
+    for (const reply of trailing) {
+      entries.push({ key: reply.id, kind: "reply", reply });
+    }
+    return { entries, hasLeadingReplies: leading.length > 0 };
+  }
+
+  const turns = draft.turns.filter((turn) => turn.text.trim() !== "");
+  const turnIds = new Set(turns.map((turn) => turn.id));
+  const repliesByTurnId = new Map<string, VoiceLiveReply[]>();
+  const leadingReplies: VoiceLiveReply[] = [];
+  const trailingReplies: VoiceLiveReply[] = [];
+
+  for (const reply of replies) {
+    const turnId = liveReplyTurnId(reply.id);
+    if (turnId && turnIds.has(turnId)) {
+      const list = repliesByTurnId.get(turnId);
+      if (list) list.push(reply);
+      else repliesByTurnId.set(turnId, [reply]);
+    } else if (
+      !reply.pending ||
+      (turnId &&
+        (pendingTurnIds?.has(turnId) || draft.settledTurnIds?.has(turnId)))
+    ) {
+      leadingReplies.push(reply);
+    } else {
+      trailingReplies.push(reply);
+    }
+  }
+
+  const rawSpeaking = (draft.speakingText ?? "").trim();
+  const speakingText =
+    rawSpeaking ||
+    (turns.length === 0 && !draft.error ? draft.text.trim() : "");
+
+  const entries: VoiceLiveTimelineEntry[] = leadingReplies.map((reply) => ({
+    key: reply.id,
+    kind: "reply",
+    reply,
+  }));
+  let emittedFirstDraft = false;
+
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index]!;
+    const attachErrorHere =
+      Boolean(draft.error) && !speakingText && index === turns.length - 1;
+    entries.push({
+      animateEnter: false,
+      draft: {
+        actor: draft.actor,
+        ...(attachErrorHere
+          ? { error: draft.error, errorCode: draft.errorCode }
+          : {}),
+        startedAt: draft.startedAt,
+        statusLabel: draft.statusLabel,
+        text: turn.text,
+      },
+      isFirstDraft: !emittedFirstDraft,
+      key: `voice-live-turn:${turn.id}`,
+      kind: "draft",
+    });
+    emittedFirstDraft = true;
+    for (const reply of repliesByTurnId.get(turn.id) ?? []) {
+      entries.push({ key: reply.id, kind: "reply", reply });
+    }
+  }
+
+  if (speakingText || (draft.error && turns.length === 0)) {
+    entries.push({
+      animateEnter: true,
+      draft: {
+        actor: draft.actor,
+        error: draft.error,
+        errorCode: draft.errorCode,
+        startedAt: draft.startedAt,
+        statusLabel: draft.statusLabel,
+        text: speakingText,
+      },
+      isFirstDraft: !emittedFirstDraft,
+      key: "voice-live-speaking",
+      kind: "draft",
+    });
+  }
+
+  for (const reply of trailingReplies) {
+    entries.push({ key: reply.id, kind: "reply", reply });
+  }
+
+  return { entries, hasLeadingReplies: leadingReplies.length > 0 };
 }
 
 /** Clock-skew buffer when matching live transcript lines to persisted messages. */
@@ -59,6 +246,7 @@ export function resolveRoomLiveReplies({
   startedAt: string;
   transcript: readonly VoiceLiveLine[];
 }): {
+  finalizedUserTurnIds: ReadonlySet<string>;
   replies: VoiceLiveReply[];
   settledMessageIds: ReadonlySet<string>;
 } {
@@ -73,10 +261,15 @@ export function resolveRoomLiveReplies({
           message.raw_message.trim() !== "",
       )
     : [];
+  const finalizedUserTurnIds = new Set<string>();
   const settledMessageIds = new Set<string>();
   const replies: VoiceLiveReply[] = [];
   let nextPersistedIndex = 0;
   for (const line of transcript) {
+    if (line.speaker === "you" && !line.pending && line.id) {
+      finalizedUserTurnIds.add(line.id);
+      continue;
+    }
     if (line.speaker !== "live" || !line.text.trim()) continue;
     if (!line.pending && !line.id.endsWith(":reply")) continue;
     const normalized = normalizeLiveReplyText(line.text);
@@ -112,13 +305,35 @@ export function resolveRoomLiveReplies({
       });
     }
   }
-  return { replies, settledMessageIds };
+  return { finalizedUserTurnIds, replies, settledMessageIds };
+}
+
+function VoiceLiveParagraphs({ text }: { text: string }) {
+  // Split blank-line paragraph breaks into separate <p> elements so spacing
+  // matches MessageMarkdown's 8px paragraph margin instead of a full empty line.
+  const paragraphs = text.split(/\n[ \t]*\n+/u).filter((part) => part !== "");
+  const items = paragraphs.length > 0 ? paragraphs : [text];
+  return items.map((paragraph, index) => (
+    <p
+      className={
+        index > 0
+          ? "whitespace-pre-line voice-live-fade-in"
+          : "whitespace-pre-line"
+      }
+      key={index}
+    >
+      <FadingText text={paragraph} />
+    </p>
+  ));
 }
 
 export function VoiceLiveReplyRow({
+  hasReply = false,
   reply,
   startsGroup = true,
 }: {
+  /** Reserves the same action-button lane width as committed MessageRow. */
+  hasReply?: boolean;
   reply: VoiceLiveReply;
   startsGroup?: boolean;
 }) {
@@ -131,6 +346,7 @@ export function VoiceLiveReplyRow({
       data-author-kind="agent"
       data-current-actor="false"
       data-group-start={startsGroup}
+      data-has-reply={hasReply ? "true" : undefined}
       data-voice-live-reply="true"
     >
       <div className="room-message-avatar">
@@ -155,15 +371,17 @@ export function VoiceLiveReplyRow({
         ) : null}
         <div className="room-message-body-line flex min-w-0 items-end">
           <div className="room-message-body-main min-w-0">
-            <div className="room-message-bubble voice-live-fade-in min-w-0">
+            <MessageBubble
+              className="room-message-bubble voice-live-fade-in min-w-0"
+              contentKey={reply.text}
+              streaming={reply.pending}
+            >
               <div className="message-row-body text-app-ink">
                 <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">
-                  <p className="whitespace-pre-line">
-                    <FadingText text={reply.text} />
-                  </p>
+                  <VoiceLiveParagraphs text={reply.text} />
                 </div>
               </div>
-            </div>
+            </MessageBubble>
           </div>
         </div>
       </div>
@@ -172,11 +390,16 @@ export function VoiceLiveReplyRow({
 }
 
 export function VoiceLiveDraftRow({
+  animateEnter = true,
   draft,
+  hasReply = false,
   startsGroup = true,
   tenantId,
 }: {
+  animateEnter?: boolean;
   draft: VoiceLiveDraft;
+  /** Reserves the same action-button lane width as committed MessageRow. */
+  hasReply?: boolean;
   startsGroup?: boolean;
   tenantId?: string;
 }) {
@@ -199,6 +422,7 @@ export function VoiceLiveDraftRow({
       data-author-kind="human"
       data-current-actor="true"
       data-group-start={startsGroup}
+      data-has-reply={hasReply ? "true" : undefined}
       data-voice-live-draft="true"
     >
       <div className="room-message-avatar">
@@ -219,15 +443,21 @@ export function VoiceLiveDraftRow({
           // rows share the exact same max-width and line wrapping without jumping.
           <div className="room-message-body-line flex min-w-0 items-end">
             <div className="room-message-body-main min-w-0">
-              <div className="room-message-bubble voice-live-fade-in min-w-0">
+              <MessageBubble
+                className={
+                  animateEnter
+                    ? "room-message-bubble voice-live-fade-in min-w-0"
+                    : "room-message-bubble min-w-0"
+                }
+                contentKey={draft.text}
+                streaming={animateEnter}
+              >
                 <div className="message-row-body text-app-ink">
                   <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">
-                    <p className="whitespace-pre-line">
-                      <FadingText text={draft.text} />
-                    </p>
+                    <VoiceLiveParagraphs text={draft.text} />
                   </div>
                 </div>
-              </div>
+              </MessageBubble>
             </div>
           </div>
         ) : null}

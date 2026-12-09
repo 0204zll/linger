@@ -22,6 +22,7 @@ import type { MessageSkillOption } from "./message-composer-references";
 import type { VoiceLiveLine } from "./voice-mode/live/voice-live-arbiter";
 import type { VoiceModePresentation } from "./voice-mode/voice-mode-controls";
 import {
+  countVoiceLiveDraftEntries,
   resolveRoomLiveReplies,
   type VoiceLiveDraft,
   type VoiceLiveReply,
@@ -202,7 +203,7 @@ export function useRoomChatConversationState({
     ...dock,
     t,
   });
-  const reserveDockSlot = Boolean(roomVoiceSession);
+  const reserveDockSlot = Boolean(roomVoiceSession || activeRoomLiveSession);
   const timelineBottomClearance: MessageTimelineBottomClearance =
     (dockVisible || reserveDockSlot) && backgroundTasks.length > 0
       ? "dock_with_pill"
@@ -388,14 +389,29 @@ export function useRoomChatConversationState({
       actor: currentActor,
       error: presentation.error,
       errorCode: presentation.errorCode,
+      turns: presentation.heardTurns,
+      speakingText: presentation.speakingText,
       startedAt: previous?.startedAt ?? Date.now(),
       statusLabel,
       text: presentation.text,
     }));
   }
+  const effectiveVoiceLiveDraft = useMemo(
+    () =>
+      voiceLiveDraft && activeLiveResolution?.finalizedUserTurnIds.size
+        ? {
+            ...voiceLiveDraft,
+            settledTurnIds: activeLiveResolution.finalizedUserTurnIds,
+          }
+        : voiceLiveDraft,
+    [activeLiveResolution?.finalizedUserTurnIds, voiceLiveDraft],
+  );
   const liveRepliesVersion = voiceLiveReplies
     .map((reply) => `${reply.id}:${reply.pending ? 1 : 0}:${reply.text}`)
     .join("|");
+  const voiceLiveDraftCount = countVoiceLiveDraftEntries(
+    effectiveVoiceLiveDraft,
+  );
   const timeline = useRoomTimelineScroll({
     scope: draftScope,
     firstMessageId,
@@ -404,9 +420,7 @@ export function useRoomChatConversationState({
       linkedInTimeline || linkedMessage.data?.id === linkedMessageId,
     messageCount: orderedMessages.length,
     pendingMessageCount:
-      delivery.outgoing.length +
-      (voiceLiveDraft ? 1 : 0) +
-      voiceLiveReplies.length,
+      delivery.outgoing.length + voiceLiveDraftCount + voiceLiveReplies.length,
     progressVersion: `${agentStreaming.progressVersion}:${voiceLiveDraft?.statusLabel ?? ""}:${voiceLiveDraft?.text ?? ""}:${liveRepliesVersion}:${timelineBottomClearance}`,
     smoothAutoFollow: Boolean(roomVoiceSession),
   });
@@ -451,7 +465,7 @@ export function useRoomChatConversationState({
     timeline,
     timelineBottomClearance,
     updateVoiceLiveDraft,
-    voiceLiveDraft,
+    voiceLiveDraft: effectiveVoiceLiveDraft,
     voiceLiveReplies,
   };
 }

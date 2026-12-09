@@ -70,11 +70,13 @@ import {
   type AgentStatusLineShown,
 } from "./agent-status-line";
 import {
+  buildVoiceLiveTimelineEntries,
   VoiceLiveDraftRow,
   VoiceLiveReplyRow,
   type VoiceLiveDraft,
   type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
+import { voiceTurnEventIdFromKey } from "./voice-mode/voice-turn-key";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
 import { ActorAvatar } from "../members/actor-avatar";
@@ -290,25 +292,42 @@ export function MessageTimeline({
     terminalRunNotices.length ||
     terminalNotice,
   );
-  // Replies that already finished generating belong to turns already in
-  // candidateMessages/pendingMessages (above any next-turn voiceLiveDraft);
-  // actively generating replies follow the current voiceLiveDraft.
-  const settledPendingLiveReplies = voiceLiveReplies.filter(
-    (reply) => !reply.pending,
-  );
-  const streamingLiveReplies = voiceLiveReplies.filter(
-    (reply) => reply.pending,
+  const pendingTurnIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of pendingMessages) {
+      if (message.voiceLiveTurn?.turn_id) {
+        ids.add(message.voiceLiveTurn.turn_id);
+      }
+      const clientTurnId = voiceTurnEventIdFromKey(message.clientId);
+      if (clientTurnId) {
+        ids.add(clientTurnId);
+      }
+    }
+    return ids;
+  }, [pendingMessages]);
+  const {
+    entries: voiceLiveEntries,
+    hasLeadingReplies: hasLeadingLiveReplies,
+  } = useMemo(
+    () =>
+      buildVoiceLiveTimelineEntries({
+        draft: voiceLiveDraft,
+        pendingTurnIds,
+        replies: voiceLiveReplies,
+      }),
+    [pendingTurnIds, voiceLiveDraft, voiceLiveReplies],
   );
   const draftStartsConversation = Boolean(
     voiceLiveDraft &&
     pendingMessages.length === 0 &&
-    settledPendingLiveReplies.length === 0 &&
+    !hasLeadingLiveReplies &&
     voiceLiveDraft.startedAt !== undefined &&
     timeStartsConversation(
       voiceLiveDraft.startedAt,
       candidateMessages.at(-1)?.created_at,
     ),
   );
+  const hasReplyAction = Boolean(onReply);
   const avatarContext = useMemo(
     () => ({
       statuses: new Map(
@@ -464,6 +483,7 @@ export function MessageTimeline({
                       actorDisplayNames[currentActorId ?? ""] ??
                       t(commonMessages.you)
                     }
+                    hasReply={hasReplyAction}
                     startsGroup={
                       startsConversation || (index === 0 && startsOwnGroup)
                     }
@@ -475,72 +495,70 @@ export function MessageTimeline({
                 </Fragment>
               );
             })}
-            {settledPendingLiveReplies.map((reply, index) => {
-              const previous = candidateMessages.at(-1);
-              const startsGroup =
-                index === 0
-                  ? pendingMessages.length > 0 ||
-                    previous?.author.id !== reply.actor.id ||
-                    isRoomNotice(previous)
-                  : settledPendingLiveReplies[index - 1]!.actor.id !==
-                    reply.actor.id;
-              return (
-                <VoiceLiveReplyRow
-                  key={reply.id}
-                  reply={reply}
-                  startsGroup={startsGroup}
-                />
+            {(() => {
+              const lastCommitted = candidateMessages.at(-1);
+              let previousAuthorId =
+                pendingMessages.length > 0
+                  ? currentActorId
+                  : lastCommitted?.author.id;
+              let previousIsNotice = Boolean(
+                pendingMessages.length === 0 &&
+                lastCommitted &&
+                isRoomNotice(lastCommitted),
               );
-            })}
-            {voiceLiveDraft ? (
-              <>
-                {draftStartsConversation &&
-                voiceLiveDraft.startedAt !== undefined ? (
-                  <div className="room-conversation-time text-center text-xs text-app-subtle">
-                    <time
-                      dateTime={new Date(
-                        voiceLiveDraft.startedAt,
-                      ).toISOString()}
-                    >
-                      {formatMessageTime(
-                        new Date(voiceLiveDraft.startedAt).toISOString(),
-                        translation,
-                      )}
-                    </time>
-                  </div>
-                ) : null}
-                <VoiceLiveDraftRow
-                  draft={voiceLiveDraft}
-                  startsGroup={
-                    draftStartsConversation ||
-                    settledPendingLiveReplies.length > 0 ||
-                    (pendingMessages.length === 0 && startsOwnGroup)
-                  }
-                  tenantId={tenantId}
-                />
-              </>
-            ) : null}
-            {streamingLiveReplies.map((reply, index) => {
-              const previous = candidateMessages.at(-1);
-              const startsGroup =
-                index === 0
-                  ? Boolean(voiceLiveDraft) ||
-                    pendingMessages.length > 0 ||
-                    (settledPendingLiveReplies.length === 0
-                      ? previous?.author.id !== reply.actor.id ||
-                        isRoomNotice(previous)
-                      : settledPendingLiveReplies.at(-1)!.actor.id !==
-                        reply.actor.id)
-                  : streamingLiveReplies[index - 1]!.actor.id !==
-                    reply.actor.id;
-              return (
-                <VoiceLiveReplyRow
-                  key={reply.id}
-                  reply={reply}
-                  startsGroup={startsGroup}
-                />
-              );
-            })}
+              return voiceLiveEntries.map((entry) => {
+                if (entry.kind === "reply") {
+                  const startsGroup =
+                    previousAuthorId !== entry.reply.actor.id ||
+                    previousIsNotice;
+                  previousAuthorId = entry.reply.actor.id;
+                  previousIsNotice = false;
+                  return (
+                    <VoiceLiveReplyRow
+                      hasReply={hasReplyAction}
+                      key={entry.key}
+                      reply={entry.reply}
+                      startsGroup={startsGroup}
+                    />
+                  );
+                }
+                const showDivider =
+                  entry.isFirstDraft &&
+                  draftStartsConversation &&
+                  entry.draft.startedAt !== undefined;
+                const startsGroup =
+                  showDivider ||
+                  previousAuthorId !== entry.draft.actor.id ||
+                  previousIsNotice;
+                previousAuthorId = entry.draft.actor.id;
+                previousIsNotice = false;
+                return (
+                  <Fragment key={entry.key}>
+                    {showDivider && entry.draft.startedAt !== undefined ? (
+                      <div className="room-conversation-time text-center text-xs text-app-subtle">
+                        <time
+                          dateTime={new Date(
+                            entry.draft.startedAt,
+                          ).toISOString()}
+                        >
+                          {formatMessageTime(
+                            new Date(entry.draft.startedAt).toISOString(),
+                            translation,
+                          )}
+                        </time>
+                      </div>
+                    ) : null}
+                    <VoiceLiveDraftRow
+                      animateEnter={entry.animateEnter}
+                      draft={entry.draft}
+                      hasReply={hasReplyAction}
+                      startsGroup={startsGroup}
+                      tenantId={tenantId}
+                    />
+                  </Fragment>
+                );
+              });
+            })()}
             <TerminalRunNoticeRows
               onOpenAgentActivity={onOpenAgentActivity}
               redeliverRoomRun={redeliverRoomRun}

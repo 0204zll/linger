@@ -373,8 +373,12 @@ export function createVoiceLiveArbiter(options: {
             );
           })(),
         );
-      // The words stay shown until the turn is saved.
-      return Object.assign(sendHeardTurn, { keepsText: true });
+      // The words stay shown until the turn is saved, unless a continuation
+      // turn has already superseded it.
+      return Object.assign(sendHeardTurn, {
+        keepsText: true,
+        isContinued: () => Boolean(turn.continued),
+      });
     },
     receive(event: TeamHubVoiceLiveRuntimeEvent) {
       if (disposed || !options.active()) return;

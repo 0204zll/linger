@@ -9,3 +9,9 @@ export function voiceTurnIdempotencyKey(eventId: string) {
 export function isVoiceTurnIdempotencyKey(key: string | undefined) {
   return Boolean(key?.startsWith(VOICE_TURN_KEY_PREFIX));
 }
+
+/** Extracts the voice turn event ID from a Voice Mode idempotency key. */
+export function voiceTurnEventIdFromKey(key: string | undefined) {
+  if (!key || !key.startsWith(VOICE_TURN_KEY_PREFIX)) return undefined;
+  return key.slice(VOICE_TURN_KEY_PREFIX.length) || undefined;
+}

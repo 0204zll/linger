@@ -12,6 +12,8 @@ import type {
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import {
+  buildVoiceLiveTimelineEntries,
+  countVoiceLiveDraftEntries,
   resolveRoomLiveReplies,
   VoiceLiveDraftRow,
   VoiceLiveReplyRow,
@@ -357,6 +359,232 @@ describe("VoiceLiveReplyRow", () => {
     expect(
       screen.getByRole("article", { name: "Live voice reply" }),
     ).toHaveTextContent("Second line");
+  });
+
+  it("reserves reply action width and splits blank-line paragraphs to match committed MessageRow", () => {
+    render(
+      <>
+        <VoiceLiveDraftRow
+          draft={{
+            actor,
+            statusLabel: "Listening",
+            text: "First paragraph\n\nSecond paragraph",
+          }}
+          hasReply
+        />
+        <VoiceLiveReplyRow
+          hasReply
+          reply={{
+            actor: agentActor,
+            id: "lt_3:reply",
+            pending: true,
+            text: "Reply paragraph one\n\nReply paragraph two",
+          }}
+        />
+      </>,
+    );
+    const draftRow = screen.getByRole("article", { name: "Live voice draft" });
+    const replyRow = screen.getByRole("article", { name: "Live voice reply" });
+    expect(draftRow).toHaveAttribute("data-has-reply", "true");
+    expect(replyRow).toHaveAttribute("data-has-reply", "true");
+    expect(
+      [...draftRow.querySelectorAll(".message-markdown > p")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["First paragraph", "Second paragraph"]);
+    expect(
+      [...replyRow.querySelectorAll(".message-markdown > p")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["Reply paragraph one", "Reply paragraph two"]);
+  });
+});
+
+describe("buildVoiceLiveTimelineEntries", () => {
+  it("keeps a reply beneath its finalized turn across reply_done before outbox handoff", () => {
+    const draft = {
+      actor,
+      speakingText: "",
+      statusLabel: "Listening",
+      text: "Check my calendar",
+      turns: [{ id: "lt_1", text: "Check my calendar" }],
+    };
+    const streaming = buildVoiceLiveTimelineEntries({
+      draft,
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: true,
+          text: "You have one meeting at three.",
+        },
+      ],
+    });
+    const settledBeforeQueue = buildVoiceLiveTimelineEntries({
+      draft,
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: false,
+          text: "You have one meeting at three.",
+        },
+      ],
+    });
+
+    expect(streaming.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+      "lt_1:reply",
+    ]);
+    expect(settledBeforeQueue.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+      "lt_1:reply",
+    ]);
+    expect(settledBeforeQueue.hasLeadingReplies).toBe(false);
+  });
+
+  it("keeps a new spoken turn in its own bubble below the active turn and reply instead of merging them", () => {
+    const result = buildVoiceLiveTimelineEntries({
+      draft: {
+        actor,
+        speakingText: "Actually make it tomorrow",
+        statusLabel: "Listening",
+        text: "Check my calendar\nActually make it tomorrow",
+        turns: [{ id: "lt_1", text: "Check my calendar" }],
+      },
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: true,
+          text: "Sure, checking today.",
+        },
+      ],
+    });
+
+    expect(result.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+      "lt_1:reply",
+      "voice-live-speaking",
+    ]);
+    expect(
+      result.entries[0]?.kind === "draft" ? result.entries[0].draft.text : "",
+    ).toBe("Check my calendar");
+    expect(
+      result.entries[2]?.kind === "draft" ? result.entries[2].draft.text : "",
+    ).toBe("Actually make it tomorrow");
+  });
+
+  it("places a pending turn's reply ahead of the next turn once the first turn enters pendingMessages", () => {
+    const result = buildVoiceLiveTimelineEntries({
+      draft: {
+        actor,
+        speakingText: "And send an invite",
+        statusLabel: "Listening",
+        text: "And send an invite",
+        turns: [],
+      },
+      pendingTurnIds: new Set(["lt_1"]),
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: true,
+          text: "Done.",
+        },
+      ],
+    });
+
+    expect(result.hasLeadingReplies).toBe(true);
+    expect(result.entries.map((entry) => entry.key)).toEqual([
+      "lt_1:reply",
+      "voice-live-speaking",
+    ]);
+  });
+
+  it("keeps an early streaming reply below active partial speech before user_turn finalizes", () => {
+    const result = buildVoiceLiveTimelineEntries({
+      draft: {
+        actor,
+        speakingText: "Hello there",
+        statusLabel: "Listening",
+        text: "Hello there",
+        turns: [],
+      },
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: true,
+          text: "Hi!",
+        },
+      ],
+    });
+
+    expect(result.hasLeadingReplies).toBe(false);
+    expect(result.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-speaking",
+      "lt_1:reply",
+    ]);
+  });
+
+  it("keeps a still-streaming reply for an already-settled turn ahead of a newer turn", () => {
+    const result = buildVoiceLiveTimelineEntries({
+      draft: {
+        actor,
+        settledTurnIds: new Set(["lt_1"]),
+        speakingText: "Actually check Friday instead",
+        statusLabel: "Listening",
+        text: "Actually check Friday instead",
+        turns: [],
+      },
+      replies: [
+        {
+          actor: agentActor,
+          id: "lt_1:reply",
+          pending: true,
+          text: "Checking your Thursday schedule.",
+        },
+      ],
+    });
+
+    expect(result.hasLeadingReplies).toBe(true);
+    expect(result.entries.map((entry) => entry.key)).toEqual([
+      "lt_1:reply",
+      "voice-live-speaking",
+    ]);
+  });
+
+  it("matches countVoiceLiveDraftEntries to emitted draft rows across error and fallback cases", () => {
+    const cases = [
+      {
+        actor,
+        error: "Disconnected",
+        statusLabel: "Stopped",
+        text: "First turn",
+        turns: [{ id: "lt_1", text: "First turn" }],
+      },
+      {
+        actor,
+        statusLabel: "Listening",
+        text: "Fallback speaking text",
+        turns: [],
+      },
+      {
+        actor,
+        error: "Disconnected",
+        statusLabel: "Stopped",
+        text: "",
+        turns: [],
+      },
+    ];
+    for (const draft of cases) {
+      const emittedDrafts = buildVoiceLiveTimelineEntries({
+        draft,
+        replies: [],
+      }).entries.filter((entry) => entry.kind === "draft").length;
+      expect(countVoiceLiveDraftEntries(draft)).toBe(emittedDrafts);
+    }
   });
 });
 

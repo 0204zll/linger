@@ -515,4 +515,58 @@ describe("Voice Mode microphone refusal", () => {
     });
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it("exposes individual heardTurns and drops continued turns immediately", async () => {
+    let receive!: (event: VoiceModeEvent) => void;
+    let continuedFirst = false;
+    let releaseFirst!: () => void;
+    const firstDone = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const controller = new VoiceModeController({
+      open: async (next) => {
+        receive = next;
+        return {
+          close: async () => undefined,
+          commit: async () => undefined,
+        };
+      },
+      send: async () => undefined,
+      prepareSend: (turn) => {
+        if (turn.id === "lt_1") {
+          return Object.assign(() => firstDone, {
+            keepsText: true,
+            isContinued: () => continuedFirst,
+          });
+        }
+        continuedFirst = true;
+        return Object.assign(() => new Promise<void>(() => undefined), {
+          keepsText: true,
+        });
+      },
+    });
+    await controller.start();
+    receive({
+      kind: "turn",
+      id: "lt_1",
+      text: "Check my",
+      endOffsetMs: 2,
+    });
+    expect(controller.getState().heardTurns).toEqual([
+      { id: "lt_1", text: "Check my" },
+    ]);
+
+    receive({
+      kind: "turn",
+      id: "lt_2",
+      text: "Check my calendar",
+      endOffsetMs: 4,
+    });
+    expect(controller.getState().heardTurns).toEqual([
+      { id: "lt_2", text: "Check my calendar" },
+    ]);
+    expect(controller.getState().heardText).toBe("Check my calendar");
+    releaseFirst();
+    await tick();
+  });
 });
