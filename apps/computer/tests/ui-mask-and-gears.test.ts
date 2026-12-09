@@ -27,7 +27,6 @@ interface SyntheticCompaction {
 }
 
 interface PiMcpExports {
-  THINKING_GEAR_PLANNING_TOKENS: number;
   THINKING_GEAR_REACTION_TOKENS: number;
   resolveUiFeatures: (raw: unknown) => Record<string, boolean>;
   buildUiObservationMaskStub: (entry: Record<string, unknown>) => string;

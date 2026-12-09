@@ -4,13 +4,14 @@ import { readFileSync, lstatSync } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
 import {
   buildUiObservationMaskStub,
-  buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl,
   extractUiExecObservationMeta,
   fallbackCompactionReserveTokens,
-  registerUiObservationMasking as registerUiObservationMaskingImpl,
-} from "./pi-ui-masking.mjs";
+  isPlainRecord,
+  positiveInt,
+} from "./pi-ui-obs-meta.mjs";
+import { buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl } from "./pi-ui-compaction.mjs";
+import { registerUiObservationMasking as registerUiObservationMaskingImpl } from "./pi-ui-masking.mjs";
 import {
-  THINKING_GEAR_PLANNING_TOKENS,
   THINKING_GEAR_REACTION_TOKENS,
   registerThinkingBudgetGears as registerThinkingBudgetGearsImpl,
 } from "./pi-think-gears.mjs";
@@ -1266,10 +1267,6 @@ export function registerStrataPinHooks(pi, pinSpec) {
 
 export const PROVIDER_REQUEST_STATUS_KEY = "linger.provider_request";
 
-function positiveInt(value) {
-  return Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
 /**
  * Extracts the outgoing provider request's effective output-token cap across
  * OpenAI, Anthropic, Google, and Bedrock payload shapes.
@@ -2182,10 +2179,6 @@ function extractStructuredFieldsFromText(text, state) {
       // Keep scanning in case a non-JSON brace precedes an embedded JSON object.
     }
   }
-}
-
-function isPlainRecord(value) {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function extractProviderStreamErrorEvent(streamEvent) {
@@ -3225,7 +3218,6 @@ export function registerIncompleteResponseGuard(pi) {
 }
 
 export {
-  THINKING_GEAR_PLANNING_TOKENS,
   THINKING_GEAR_REACTION_TOKENS,
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,

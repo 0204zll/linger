@@ -32,7 +32,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
-const unifiedToolTimeout = 20 * time.Minute
+const unifiedToolTimeout = 10 * time.Minute
 const uiImageBudget = 12 * 1024 * 1024
 
 // maxReturnedTextBytes caps a single returned observation or text value sent
@@ -177,7 +177,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
 	maxWall := 9 * time.Minute
 	if u.pauseGate != nil {
-		maxWall = 19 * time.Minute
+		maxWall = 9*time.Minute + defaultMaxPauseBudget
 	}
 	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: maxWall, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
@@ -185,7 +185,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return err
 	}
 	u.engine = engine
-	server, err := openToolServer(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout)
+	server, err := openToolServerWithPauseGate(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout, u.pauseGate)
 	if err != nil {
 		return errors.Join(err, u.close())
 	}
@@ -193,7 +193,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if err = set.PrivatizeComputerTools(identity, spec.PermissionReview); err != nil {
 		return errors.Join(err, u.close())
 	}
-	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: unifiedToolTimeout}); err != nil {
+	bindingTimeout := unifiedToolTimeout
+	if u.pauseGate != nil {
+		bindingTimeout = unifiedToolTimeout + defaultMaxPauseBudget
+	}
+	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout}); err != nil {
 		return errors.Join(err, u.close())
 	}
 	return nil
@@ -2497,11 +2501,7 @@ func (u *uiExecution) rpc(ctx context.Context, endpoint mcpproxy.ToolEndpoint, m
 		if budget <= toolResponseMargin {
 			return nil, fmt.Errorf("%w: response budget exhausted", errNotSent)
 		}
-		headerBudget := budget
-		if u.pauseGate != nil {
-			headerBudget = min(budget+defaultMaxPauseBudget, unifiedToolTimeout-time.Second)
-		}
-		request.Header.Set("X-Linger-Tool-Budget-Ms", strconv.FormatInt(headerBudget.Milliseconds(), 10))
+		request.Header.Set("X-Linger-Tool-Budget-Ms", strconv.FormatInt(budget.Milliseconds(), 10))
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {

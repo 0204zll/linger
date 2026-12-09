@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   COMPUTER_TOOL_VERSIONS,
+  PI_EXTENSION_ASSETS,
   QUICKJS_TOOL_ASSETS,
   nodeRuntimeEntry,
   piRuntimeEntry,
@@ -46,15 +47,14 @@ async function stagedBundle(target: string) {
   const tools = path.join(bundle, "cli/computer-tools");
   const piEntry = piRuntimeEntry(target);
   const files: Record<string, Buffer> = {
-    "extensions/pi-mcp.mjs": Buffer.from("export default {}\n"),
-    "extensions/pi-ui-masking.mjs": Buffer.from("export {}\n"),
-    "extensions/pi-think-gears.mjs": Buffer.from("export {}\n"),
     "node_modules/@playwright/mcp/cli.js": Buffer.from("console.log(1)\n"),
     "node_modules/native/prebuilt.node": macho("native"),
     [piEntry]: Buffer.from(
       target.startsWith("win32-") ? "MZ" : "#!/bin/sh\nexit 0\n",
     ),
   };
+  for (const name of PI_EXTENSION_ASSETS)
+    files[name] = Buffer.from("export default {}\n");
   for (const name of QUICKJS_TOOL_ASSETS) files[name] = Buffer.from("engine");
   if (target.startsWith("darwin-")) {
     files["cua/CuaDriver.app/Contents/MacOS/cua-driver"] = macho("app");

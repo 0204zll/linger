@@ -178,6 +178,19 @@ func New(options Options) (*Manager, error) {
 	return m, nil
 }
 
+// pauseGateEnabled reports whether this Manager enables mid-operation PiP pause
+// coordination (macOS only, when the pip rollout flag is active).
+func (m *Manager) pauseGateEnabled() bool {
+	if m == nil || !m.features().PiP || m.localLinux() {
+		return false
+	}
+	targetOS := runtime.GOOS
+	if m.goos != "" {
+		targetOS = m.goos
+	}
+	return targetOS == "darwin"
+}
+
 // features returns the resolved UI rollout toggle set for this Manager.
 func (m *Manager) features() computerconfig.UIFeatures {
 	if m == nil {
@@ -318,7 +331,7 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	}
 	opCtx, cancel := context.WithCancel(ctx)
 	var gate *pauseGate
-	if m.features().PiP {
+	if m.pauseGateEnabled() {
 		gate = newPauseGate(defaultMaxPauseBudget)
 	}
 	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text(), pauseGate: gate}
@@ -365,11 +378,7 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 		{"computer", computerTools, computerCall, op.computerEvidence, nil, computerResolveTarget},
 		{"browser", browserTools, browserCall, op.browserEvidence, op.browserAllowed, nil},
 	} {
-		innerTimeout := mcpproxy.LocalToolTimeout
-		if op.pauseGate != nil {
-			innerTimeout = unifiedToolTimeout
-		}
-		server, err := openToolServer(opCtx, identity, binding.tools, op.wrap(binding.call), innerTimeout)
+		server, err := openToolServerWithPauseGate(opCtx, identity, binding.tools, op.wrap(binding.call), mcpproxy.LocalToolTimeout, op.pauseGate)
 		if err != nil {
 			return errors.Join(err, op.close())
 		}

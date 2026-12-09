@@ -47,6 +47,16 @@ const quickjsFiles = [
 export const QUICKJS_TOOL_ASSETS = Object.freeze(
   quickjsFiles.map((name) => `node_modules/quickjs-wasi/${name}`),
 );
+const piExtensionFiles = [
+  "pi-mcp.mjs",
+  "pi-ui-obs-meta.mjs",
+  "pi-ui-compaction.mjs",
+  "pi-ui-masking.mjs",
+  "pi-think-gears.mjs",
+];
+export const PI_EXTENSION_ASSETS = Object.freeze(
+  piExtensionFiles.map((name) => `extensions/${name}`),
+);
 // Pinned Cua desktop drivers per release target. Windows drives the signed-in
 // desktop through the standalone driver; it needs no app bundle or SDK.
 const cuaArchive = (name, sha256, entry, required) =>
@@ -593,11 +603,7 @@ export async function stageComputerTools(
   await assertPlaywrightPatched(root, packages);
   assertPiExtensionLoader(packages);
   await mkdir(path.join(root, "extensions"), { recursive: true });
-  for (const filename of [
-    "pi-mcp.mjs",
-    "pi-ui-masking.mjs",
-    "pi-think-gears.mjs",
-  ]) {
+  for (const filename of piExtensionFiles) {
     await cp(
       path.join(computerRoot, "tools", filename),
       path.join(root, "extensions", filename),
@@ -661,8 +667,7 @@ export async function validatedComputerToolAssets(bundle, target) {
   for (const required of [
     manifest.playwright_entry,
     manifest.pi_extension,
-    "extensions/pi-ui-masking.mjs",
-    "extensions/pi-think-gears.mjs",
+    ...PI_EXTENSION_ASSETS,
     manifest.pi_entry,
     ...QUICKJS_TOOL_ASSETS,
     ...(CUA_ARCHIVES[target]?.required ?? []),

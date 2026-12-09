@@ -1,14 +1,21 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 )
 
 func TestPauseGateWaitResumeAndRevisionBump(t *testing.T) {
@@ -253,5 +260,105 @@ func TestCuaSessionBatchCallAbortsOnMidBatchPauseWithoutBlocking(t *testing.T) {
 	}
 	if reads.hasBaseline(100, 200) {
 		t.Fatal("expected snapshots invalidated on mid-batch revision-change abort")
+	}
+}
+
+func TestManagerPauseGateOnlyCreatedOnMacOSWithPiP(t *testing.T) {
+	t.Parallel()
+	allOn := computerconfig.DefaultUIFeatures()
+	pipOff := computerconfig.ParseUIFeatures("-pip")
+
+	cases := []struct {
+		name     string
+		goos     string
+		features computerconfig.UIFeatures
+		want     bool
+	}{
+		{name: "darwin with pip enabled", goos: "darwin", features: allOn, want: true},
+		{name: "darwin with pip disabled", goos: "darwin", features: pipOff, want: false},
+		{name: "windows with pip enabled", goos: "windows", features: allOn, want: false},
+		{name: "linux with pip enabled", goos: "linux", features: allOn, want: false},
+	}
+	for _, tc := range cases {
+		m := &Manager{goos: tc.goos, uiFeatures: tc.features}
+		if got := m.pauseGateEnabled(); got != tc.want {
+			t.Errorf("%s: pauseGateEnabled() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestToolServerWithPauseGateBoundsUnpausedExecutionAndRPCBudgetHeader(t *testing.T) {
+	t.Parallel()
+	gate := newPauseGate(defaultMaxPauseBudget)
+	defer gate.Close()
+
+	// 1. Inner toolServer with pauseGate must enforce active X-Linger-Tool-Budget-Ms
+	// strictly when unpaused instead of inflating the deadline to 10-20 minutes.
+	callCtxCanceled := make(chan error, 1)
+	srv, err := openToolServerWithPauseGate(
+		t.Context(),
+		mcpproxy.OperationIdentity{OperationID: "op-1", ExecutionLeaseID: "lease-1"},
+		[]tool{{Name: "click"}},
+		func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+			<-ctx.Done()
+			callCtxCanceled <- ctx.Err()
+			return nil, ctx.Err()
+		},
+		mcpproxy.LocalToolTimeout,
+		gate,
+	)
+	if err != nil {
+		t.Fatalf("openToolServerWithPauseGate: %v", err)
+	}
+	defer func() { _ = srv.server.Close() }()
+
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"click","arguments":{}}}`)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// toolResponseMargin is 5s, so 5150ms leaves a 150ms active inner-tool budget.
+	req.Header.Set("X-Linger-Tool-Budget-Ms", strconv.FormatInt((toolResponseMargin+150*time.Millisecond).Milliseconds(), 10))
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST toolServer: %v", err)
+	}
+	_ = resp.Body.Close()
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("unpaused hung inner call took %v, want ~150ms (not inflated to pause budget)", elapsed)
+	}
+	select {
+	case cerr := <-callCtxCanceled:
+		if !errors.Is(cerr, context.DeadlineExceeded) {
+			t.Fatalf("inner call ctx.Err() = %v, want DeadlineExceeded", cerr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("inner tool call context did not cancel promptly")
+	}
+
+	// 2. uiExecution.rpc must forward only the remaining active budget (never +defaultMaxPauseBudget).
+	var gotBudgetHeader string
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBudgetHeader = r.Header.Get("X-Linger-Tool-Budget-Ms")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`))
+	}))
+	defer echo.Close()
+
+	u := &uiExecution{pauseGate: gate}
+	ctx, cancel := pauseAwareBudgetContext(t.Context(), 30*time.Second, defaultMaxPauseBudget, gate)
+	defer cancel()
+	if _, err := u.rpc(ctx, mcpproxy.ToolEndpoint{Name: "computer", URL: echo.URL}, "tools/call", map[string]any{"name": "click"}); err != nil {
+		t.Fatalf("u.rpc: %v", err)
+	}
+	gotMS, err := strconv.ParseInt(gotBudgetHeader, 10, 64)
+	if err != nil {
+		t.Fatalf("invalid X-Linger-Tool-Budget-Ms %q: %v", gotBudgetHeader, err)
+	}
+	if gotMS > 30_000 {
+		t.Fatalf("X-Linger-Tool-Budget-Ms = %dms, want <= 30000ms (must not add defaultMaxPauseBudget)", gotMS)
 	}
 }

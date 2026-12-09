@@ -4,19 +4,12 @@
 import {
   estimateContentCharsAndImages,
   extractUiExecObservationMeta,
+  isPlainRecord,
   isUiExecToolName,
-} from "./pi-ui-masking.mjs";
+  positiveInt,
+} from "./pi-ui-obs-meta.mjs";
 
-export const THINKING_GEAR_PLANNING_TOKENS = 512;
 export const THINKING_GEAR_REACTION_TOKENS = 96;
-
-function isPlainRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function positiveInt(value) {
-  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
 
 function isLocalReasoningModel(model) {
   const provider = typeof model?.provider === "string" ? model.provider : "";
