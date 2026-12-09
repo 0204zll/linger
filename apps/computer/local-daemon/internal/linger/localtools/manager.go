@@ -181,14 +181,13 @@ func New(options Options) (*Manager, error) {
 // pauseGateEnabled reports whether this Manager enables mid-operation PiP pause
 // coordination (macOS only, when the pip rollout flag is active).
 func (m *Manager) pauseGateEnabled() bool {
-	if m == nil || !m.features().PiP || m.localLinux() {
+	if m == nil || !m.features().PiP {
 		return false
 	}
-	targetOS := runtime.GOOS
 	if m.goos != "" {
-		targetOS = m.goos
+		return m.goos == "darwin"
 	}
-	return targetOS == "darwin"
+	return runtime.GOOS == "darwin" && !m.localLinux()
 }
 
 // features returns the resolved UI rollout toggle set for this Manager.
