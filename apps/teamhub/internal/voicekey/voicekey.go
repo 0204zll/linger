@@ -40,7 +40,7 @@ const (
 // MaxKeyBytes bounds a saved key.
 const MaxKeyBytes = 512
 
-// Save's refusals; the handler maps each to its error code.
+// Save refusals; the handler maps each to its error code.
 var (
 	ErrInvalid             = errors.New("the voice provider API key is invalid")
 	ErrFromEnvironment     = errors.New("the voice provider API key is set by the deployment")

@@ -65,23 +65,30 @@ func buildVoiceMediaPolicyResponse(
 	transcription := available && activeProvider != httpapi.VoiceMediaActiveSpeechProviderNone
 	localSpeechAvailable := available && speech.LocalSpeechAvailable
 	localSpeechReady := available && speech.LocalSpeechReady
-	live := available && xai.Source != voicekey.SourceNone && speech.Settings.SpeechProvider != voice.SpeechProviderLocal
-	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
-	response := httpapi.VoiceMediaPolicy{
-		LiveSupported:        &live,
-		LiveEnabled:          &live,
-		VoiceMediaSupported:  transcription,
-		ActiveSpeechProvider: &activeProvider,
-		LocalSpeechEnabled:   &localSpeechEnabled,
-		LocalSpeechAvailable: &localSpeechAvailable,
-		LocalSpeechReady:     &localSpeechReady,
-		VoiceAvailable:       &available,
-		SonioxKey:            &sonioxStatus,
-		XaiKey:               &xaiStatus,
+	configuredSpeechProvider := speech.Settings.SpeechProvider
+	if configuredSpeechProvider == "" {
+		configuredSpeechProvider = voice.SpeechProviderAuto
 	}
-	if speech.Settings.SpeechProvider != "" {
-		speechProvider := httpapi.VoiceSpeechProvider(speech.Settings.SpeechProvider)
-		response.SpeechProvider = &speechProvider
+	usingLocalSource := localSpeechEnabled &&
+		(configuredSpeechProvider == voice.SpeechProviderLocal ||
+			(configuredSpeechProvider == voice.SpeechProviderAuto && activeProvider == httpapi.VoiceMediaActiveSpeechProviderLocal))
+	live := available && xai.Source != voicekey.SourceNone && !usingLocalSource
+	cascadedLive := transcription && speech.Dispatch != nil && voice.SupportsCascadedLiveTts(speech.Dispatch.Tts)
+	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
+	speechProvider := httpapi.VoiceSpeechProvider(configuredSpeechProvider)
+	response := httpapi.VoiceMediaPolicy{
+		LiveSupported:         &live,
+		CascadedLiveSupported: &cascadedLive,
+		LiveEnabled:           &live,
+		VoiceMediaSupported:   transcription,
+		ActiveSpeechProvider:  &activeProvider,
+		SpeechProvider:        &speechProvider,
+		LocalSpeechEnabled:    &localSpeechEnabled,
+		LocalSpeechAvailable:  &localSpeechAvailable,
+		LocalSpeechReady:      &localSpeechReady,
+		VoiceAvailable:        &available,
+		SonioxKey:             &sonioxStatus,
+		XaiKey:                &xaiStatus,
 	}
 	if activeRoomID != "" {
 		response.ActiveRoomId = &activeRoomID

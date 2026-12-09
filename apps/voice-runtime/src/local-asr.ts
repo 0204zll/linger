@@ -17,6 +17,20 @@ const DEFAULT_FIRST_PARTIAL_MS = 450;
 const DEFAULT_PARTIAL_INTERVAL_MS = 700;
 const LONG_SEGMENT_PARTIAL_THRESHOLD_MS = 10_000;
 const LONG_SEGMENT_PARTIAL_INTERVAL_MS = 1_200;
+// Backends whose single-decode latency stays at or below this threshold keep
+// fast first-partial captions without risking collisions with short segment
+// closes; slower backends scale first-partial delay and cadence upward.
+const ADAPTIVE_FAST_DECODE_MS = 250;
+const ADAPTIVE_FIRST_PARTIAL_CAP_MS = 1_500;
+const ADAPTIVE_PARTIAL_INTERVAL_CAP_MS = 2_500;
+const ADAPTIVE_PARTIAL_INTERVAL_MULTIPLIER = 1.5;
+const ADAPTIVE_DECODE_EWMA_ALPHA = 0.5;
+const ADAPTIVE_SPIKE_RISE_EWMA_ALPHA = 0.35;
+const ADAPTIVE_SHORT_CLIP_MAX_MS = 1_800;
+const ADAPTIVE_SHORT_CLIP_INITIAL_CAP_MS = 700;
+const ADAPTIVE_OUTLIER_INITIAL_CAP_MS = 900;
+const ADAPTIVE_OUTLIER_MAX_RATIO = 1.6;
+const ADAPTIVE_OUTLIER_MIN_HEADROOM_MS = 250;
 const DEFAULT_MAX_SEGMENT_MS = 22_000;
 // Dictation keeps segments shorter so incremental partials stay fast on
 // CPU-bound single-worker local ASR models instead of re-decoding 15-22 s of
@@ -31,7 +45,7 @@ const DICTATION_SOFT_CUT_PAUSE_MS = 180;
 // speech gap before firing the next partial so the worker lock is not pinned at
 // 100% utilization when a segment closes.
 const MIN_POST_PARTIAL_COOLDOWN_MS = 250;
-const MAX_POST_PARTIAL_COOLDOWN_MS = 500;
+const MAX_POST_PARTIAL_COOLDOWN_MS = 800;
 const DEFAULT_PROGRESS_INTERVAL_MS = 500;
 // A short pause closes the segment and decodes it as a final; only a longer
 // one ends a dictation turn. Decoding at every breath keeps segments short and
@@ -128,10 +142,46 @@ export interface LocalASRProviderOptions {
   readonly createVad?: () => Promise<SpeechActivityDetector>;
   /** The pause after speech that closes a segment and decodes it as a final. */
   readonly segmentCloseMs?: number;
+  /**
+   * Extended pause (ms) required to close a segment when it has accumulated
+   * less detected speech than `shortSegmentMaxSpeechMs`, so brief breath pauses
+   * after short openings do not split them into low-context isolated clips.
+   */
+  readonly shortSegmentCloseMs?: number;
+  /** Detected speech threshold (ms) below which `shortSegmentCloseMs` applies. */
+  readonly shortSegmentMaxSpeechMs?: number;
   /** The pause after speech that ends a dictation turn with utterance_end. */
   readonly turnEndMs?: number;
+  /** Delay before the first partial of a new segment fires (adapts upward on slow backends). */
+  readonly firstPartialMs?: number;
+  /** Upper bound on adaptive first-partial delay (ms). Defaults to 1500 ms. */
+  readonly firstPartialCapMs?: number;
   readonly partialIntervalMs?: number;
+  /** Upper bound on adaptive partial cadence (ms). Defaults to 2500 ms. */
+  readonly partialIntervalCapMs?: number;
+  /** Upper bound on post-partial cooldown (ms). Defaults to 800 ms. */
+  readonly postPartialCooldownCapMs?: number;
+  /**
+   * Separates short-clip latency from long finals and clamps upward outlier
+   * decode spikes so one slow decode does not stall the next turn's first partial.
+   */
+  readonly durationAwarePacing?: boolean;
+  /** Minimum segment duration (ms) before a brief pause soft-cuts a segment. */
+  readonly softCutMinMs?: number;
+  /** Pause duration (ms) that triggers a soft-cut once softCutMinMs is reached. */
+  readonly softCutPauseMs?: number;
   readonly maxSegmentMs?: number;
+  /**
+   * When positive, closing a segment without a tail cut reuses the segment's
+   * latest completed or in-flight partial as the final whenever at most this
+   * many milliseconds of new detected speech arrived after the partial snapshot.
+   */
+  readonly reusePartialMaxNewSpeechMs?: number;
+  /**
+   * Skip opening an internal VAD when the caller passes precomputed
+   * `SpeechActivity[]` observations to `sendPCM(frame, vadActivities)`.
+   */
+  readonly externalVad?: boolean;
   readonly preRollMs?: number;
   readonly progressIntervalMs?: number;
   /**
@@ -257,9 +307,12 @@ export class LocalASRProvider implements ASRProvider {
     signal.throwIfAborted();
     if (this.loadFailure) throw this.loadFailure;
     const warmup = this.warmUp(signal);
-    const vad = await openVad(this.options.createVad);
+    const vad =
+      this.options.externalVad && !this.options.createVad
+        ? undefined
+        : await openVad(this.options.createVad);
     if (signal.aborted) {
-      vad.close();
+      vad?.close();
       signal.throwIfAborted();
     }
     return new LocalASRStream(
@@ -329,16 +382,34 @@ function localCode(code: string | undefined, status: number): string {
     : `${LOCAL_ASR_FAILURE_PREFIX}${code}`;
 }
 
+interface ActivePartialTrack {
+  readonly segmentId: number;
+  readonly snapshotEndSample: number;
+  readonly snapshotSpeechSamples: number;
+  promise: Promise<LocalASRTranscribeOutput | undefined>;
+  result?: LocalASRTranscribeOutput;
+  settled: boolean;
+}
+
 class LocalASRStream implements ASRStream {
   private readonly queue = new ASREventQueue();
   private readonly controller = new AbortController();
   private readonly onCallerAbort: () => void;
   private readonly segmentCloseSamples: number;
+  private readonly shortSegmentCloseSamples: number;
+  private readonly shortSegmentMaxSpeechSamples: number;
   private readonly turnEndSamples: number;
+  private readonly baseFirstPartialSamples: number;
+  private readonly firstPartialCapMs: number;
   private readonly partialIntervalSamples: number;
+  private readonly partialIntervalCapMs: number;
+  private readonly postPartialCooldownCapMs: number;
+  private readonly adaptivePartialPacing: boolean;
+  private readonly durationAwarePacing: boolean;
   private readonly maxSegmentSamples: number;
   private readonly softCutMinSamples: number;
   private readonly softCutPauseSamples: number;
+  private readonly reusePartialMaxNewSpeechSamples: number;
   private readonly preRollSamples: number;
   private readonly progressIntervalMs: number;
 
@@ -354,6 +425,8 @@ class LocalASRStream implements ASRStream {
 
   private inSpeech = false;
   private segmentId = 0;
+  private finalizedSegmentId = 0;
+  private discardGeneration = 0;
   private segmentStartSample = 0;
   private segmentChunks: Int16Array[] = [];
   private segmentSampleCount = 0;
@@ -366,13 +439,22 @@ class LocalASRStream implements ASRStream {
   // A dictation segment closed since the last utterance_end, so the turn ends
   // once the pause reaches turnEndSamples.
   private turnOpen = false;
+  private segmentPartialDispatched = false;
   private lastPartialSample = 0;
   private lastPartialEndMs?: number;
   private partialToken = 0;
   private partialFailures = 0;
-  private partialInFlight?: Promise<void>;
+  private partialInFlight?: Promise<LocalASRTranscribeOutput | undefined>;
+  private partialSegmentId?: number;
   private partialController?: AbortController;
+  private finalController?: AbortController;
+  private lastPartialTrack?: ActivePartialTrack;
   private pendingFinals = 0;
+  private readonly closedSegmentEndMs = new Map<number, number>();
+  private readonly emittedPartialEndMsBySegment = new Map<number, number>();
+  private warmupSettled: boolean;
+  private observedDecodeMs?: number;
+  private observedShortDecodeMs?: number;
 
   private maxFinalEndMs = 0;
   private lastProgressMs = -1;
@@ -385,11 +467,16 @@ class LocalASRStream implements ASRStream {
   constructor(
     private readonly options: LocalASRProviderOptions,
     private readonly transcribeFn: LocalASRTranscribeFn,
-    private readonly vad: SpeechActivityDetector,
+    private readonly vad: SpeechActivityDetector | undefined,
     private readonly callerSignal: AbortSignal,
     warmup: Promise<void> = Promise.resolve(),
   ) {
-    warmup.catch((error: unknown) => this.failWith(error));
+    this.warmupSettled = !options.warmUp;
+    void warmup
+      .catch((error: unknown) => this.failWith(error))
+      .finally(() => {
+        this.warmupSettled = true;
+      });
     this.segmentCloseSamples = Math.max(
       RMS_WINDOW_SAMPLES,
       Math.round(
@@ -402,6 +489,23 @@ class LocalASRStream implements ASRStream {
         (options.turnEndMs ?? DEFAULT_LOCAL_TURN_END_MS) * SAMPLES_PER_MS,
       ),
     );
+    this.shortSegmentMaxSpeechSamples =
+      options.shortSegmentMaxSpeechMs !== undefined &&
+      options.shortSegmentMaxSpeechMs > 0
+        ? Math.round(options.shortSegmentMaxSpeechMs * SAMPLES_PER_MS)
+        : 0;
+    this.shortSegmentCloseSamples =
+      this.shortSegmentMaxSpeechSamples > 0 &&
+      options.shortSegmentCloseMs !== undefined &&
+      options.shortSegmentCloseMs > 0
+        ? Math.min(
+            this.turnEndSamples,
+            Math.max(
+              this.segmentCloseSamples,
+              Math.round(options.shortSegmentCloseMs * SAMPLES_PER_MS),
+            ),
+          )
+        : this.segmentCloseSamples;
     this.partialIntervalSamples = Math.max(
       RMS_WINDOW_SAMPLES,
       Math.round(
@@ -409,6 +513,37 @@ class LocalASRStream implements ASRStream {
           SAMPLES_PER_MS,
       ),
     );
+    this.adaptivePartialPacing =
+      options.partialIntervalMs === undefined ||
+      options.firstPartialMs !== undefined;
+    this.durationAwarePacing = options.durationAwarePacing === true;
+    this.firstPartialCapMs = Math.max(
+      1,
+      options.firstPartialCapMs ?? ADAPTIVE_FIRST_PARTIAL_CAP_MS,
+    );
+    this.partialIntervalCapMs = Math.max(
+      1,
+      options.partialIntervalCapMs ?? ADAPTIVE_PARTIAL_INTERVAL_CAP_MS,
+    );
+    this.postPartialCooldownCapMs = Math.max(
+      0,
+      options.postPartialCooldownCapMs ?? MAX_POST_PARTIAL_COOLDOWN_MS,
+    );
+    this.baseFirstPartialSamples =
+      options.firstPartialMs !== undefined
+        ? Math.min(
+            this.partialIntervalSamples,
+            Math.max(
+              RMS_WINDOW_SAMPLES,
+              Math.round(options.firstPartialMs * SAMPLES_PER_MS),
+            ),
+          )
+        : options.partialIntervalMs === undefined
+          ? Math.min(
+              this.partialIntervalSamples,
+              DEFAULT_FIRST_PARTIAL_MS * SAMPLES_PER_MS,
+            )
+          : this.partialIntervalSamples;
     const defaultMaxSegmentMs =
       options.mode === "chat_dictation"
         ? DEFAULT_DICTATION_MAX_SEGMENT_MS
@@ -420,16 +555,33 @@ class LocalASRStream implements ASRStream {
       ),
     );
     this.softCutMinSamples =
-      options.mode === "chat_dictation" && options.maxSegmentMs === undefined
+      options.softCutMinMs !== undefined
         ? Math.min(
             this.maxSegmentSamples,
-            Math.round(DICTATION_SOFT_CUT_MIN_MS * SAMPLES_PER_MS),
+            Math.max(0, Math.round(options.softCutMinMs * SAMPLES_PER_MS)),
           )
-        : 0;
+        : options.mode === "chat_dictation" &&
+            options.maxSegmentMs === undefined
+          ? Math.min(
+              this.maxSegmentSamples,
+              Math.round(DICTATION_SOFT_CUT_MIN_MS * SAMPLES_PER_MS),
+            )
+          : 0;
     this.softCutPauseSamples = Math.min(
       this.segmentCloseSamples,
-      Math.round(DICTATION_SOFT_CUT_PAUSE_MS * SAMPLES_PER_MS),
+      Math.max(
+        RMS_WINDOW_SAMPLES,
+        Math.round(
+          (options.softCutPauseMs ?? DICTATION_SOFT_CUT_PAUSE_MS) *
+            SAMPLES_PER_MS,
+        ),
+      ),
     );
+    this.reusePartialMaxNewSpeechSamples =
+      options.reusePartialMaxNewSpeechMs !== undefined &&
+      options.reusePartialMaxNewSpeechMs > 0
+        ? Math.round(options.reusePartialMaxNewSpeechMs * SAMPLES_PER_MS)
+        : 0;
     this.preRollSamples = Math.max(
       0,
       Math.round((options.preRollMs ?? DEFAULT_PRE_ROLL_MS) * SAMPLES_PER_MS),
@@ -444,7 +596,10 @@ class LocalASRStream implements ASRStream {
     callerSignal.addEventListener("abort", this.onCallerAbort, { once: true });
   }
 
-  async sendPCM(frame: Int16Array): Promise<void> {
+  async sendPCM(
+    frame: Int16Array,
+    vadActivities?: readonly SpeechActivity[],
+  ): Promise<void> {
     if (this.closed || this.finishing) {
       throw new Error("Local ASR stream is closed");
     }
@@ -456,13 +611,25 @@ class LocalASRStream implements ASRStream {
     this.vadPendingChunks.push(copy);
     this.vadPendingLength += copy.length;
 
-    const activities = await this.vad.pushPCM(copy);
+    let activities: readonly SpeechActivity[];
+    if (vadActivities !== undefined) {
+      activities = vadActivities;
+    } else if (this.vad) {
+      activities = await this.vad.pushPCM(copy);
+    } else {
+      throw new Error(
+        "Local ASR stream with externalVad requires vadActivities",
+      );
+    }
     for (const activity of activities) {
-      const count = activity.throughSample - this.vadConsumedSamples;
+      const count = Math.min(
+        this.vadPendingLength,
+        activity.throughSample - this.vadConsumedSamples,
+      );
       if (count <= 0) continue;
       const windowSamples = this.takeVadPending(count);
       const windowStartSample = this.vadConsumedSamples;
-      const windowEndSample = activity.throughSample;
+      const windowEndSample = windowStartSample + count;
       this.vadConsumedSamples = windowEndSample;
       this.processedSamples = windowEndSample;
       this.handleVadWindow(
@@ -479,17 +646,20 @@ class LocalASRStream implements ASRStream {
     if (this.failure) throw asError(this.failure);
     this.controller.signal.throwIfAborted();
 
-    this.abortPartial();
     this.flushVadPendingIntoActiveSegment();
     if (this.inSpeech && this.segmentSampleCount > 0) {
       this.closeActiveSegment(this.processedSamples, {
         emitUtteranceEnd: false,
       });
+    } else if (this.pendingFinals === 0) {
+      this.abortPartial();
     }
     // A manual commit ends the turn with finalization_ack, not utterance_end.
     this.turnOpen = false;
     const targetSample = this.processedSamples;
+    const generation = this.discardGeneration;
     void this.enqueueSerial(async () => {
+      if (this.closed || this.discardGeneration !== generation) return;
       this.committedThroughSample = Math.max(
         this.committedThroughSample,
         targetSample,
@@ -503,6 +673,32 @@ class LocalASRStream implements ASRStream {
         });
       }
     }).catch(() => undefined);
+  }
+
+  discardPending(): void {
+    if (this.closed || this.finishing) return;
+    this.discardGeneration += 1;
+    this.abortPartial();
+    this.abortInFlightFinal();
+    this.lastPartialTrack = undefined;
+    this.closedSegmentEndMs.clear();
+    this.emittedPartialEndMsBySegment.clear();
+    this.inSpeech = false;
+    this.turnOpen = false;
+    this.segmentId += 1;
+    this.finalizedSegmentId = Math.max(this.finalizedSegmentId, this.segmentId);
+    this.segmentChunks = [];
+    this.segmentSampleCount = 0;
+    this.segmentSpeechSamples = 0;
+    this.segmentWindows = [];
+    this.trailingSilenceSamples = 0;
+    this.segmentPartialDispatched = false;
+    this.lastPartialEndMs = undefined;
+    this.clearPreRoll();
+    this.committedThroughSample = Math.max(
+      this.committedThroughSample,
+      this.processedSamples,
+    );
   }
 
   finish(): Promise<void> {
@@ -548,10 +744,14 @@ class LocalASRStream implements ASRStream {
     if (this.closed) return;
     this.closed = true;
     this.abortPartial();
+    this.abortInFlightFinal();
+    this.lastPartialTrack = undefined;
+    this.closedSegmentEndMs.clear();
+    this.emittedPartialEndMsBySegment.clear();
     this.pendingFinals = 0;
     this.callerSignal.removeEventListener("abort", this.onCallerAbort);
     this.controller.abort();
-    this.vad.close();
+    this.vad?.close();
     this.queue.end();
   }
 
@@ -598,17 +798,9 @@ class LocalASRStream implements ASRStream {
           },
         ];
         this.trailingSilenceSamples = 0;
-        // Let the first partial of a new segment fire sooner than steady-state
-        // updates so captions appear promptly when the user starts speaking.
-        this.lastPartialSample =
-          this.options.partialIntervalMs === undefined
-            ? windowEndSample -
-              Math.max(
-                0,
-                this.partialIntervalSamples -
-                  DEFAULT_FIRST_PARTIAL_MS * SAMPLES_PER_MS,
-              )
-            : windowEndSample;
+        this.segmentPartialDispatched = false;
+        this.lastPartialTrack = undefined;
+        this.lastPartialSample = windowEndSample;
         this.lastPartialEndMs = undefined;
         this.clearPreRoll();
         return;
@@ -659,7 +851,12 @@ class LocalASRStream implements ASRStream {
       this.trailingSilenceSamples += windowSamples.length;
     }
 
-    if (this.trailingSilenceSamples >= this.segmentCloseSamples) {
+    const effectiveSegmentCloseSamples =
+      this.shortSegmentCloseSamples > this.segmentCloseSamples &&
+      this.segmentSpeechSamples < this.shortSegmentMaxSpeechSamples
+        ? this.shortSegmentCloseSamples
+        : this.segmentCloseSamples;
+    if (this.trailingSilenceSamples >= effectiveSegmentCloseSamples) {
       const endsTurn =
         this.options.mode === "chat_dictation" &&
         this.trailingSilenceSamples >= this.turnEndSamples;
@@ -708,29 +905,112 @@ class LocalASRStream implements ASRStream {
     // before segment close never triggers a wasted partial that blocks the
     // final decode on a single-worker backend. Keeping lastPartialSample
     // unadvanced lets an overdue partial fire immediately if speech resumes.
+    const requiredElapsedSamples = this.segmentPartialDispatched
+      ? this.effectivePartialIntervalSamples()
+      : this.effectiveFirstPartialSamples();
     if (
       speech &&
       this.segmentSpeechSamples >= MINIMUM_SPEECH_SAMPLES &&
-      windowEndSample - this.lastPartialSample >=
-        this.effectivePartialIntervalSamples() &&
+      windowEndSample - this.lastPartialSample >= requiredElapsedSamples &&
       this.schedulePartial(windowEndSample)
     ) {
+      this.segmentPartialDispatched = true;
       this.lastPartialSample = windowEndSample;
     }
   }
 
-  private effectivePartialIntervalSamples(): number {
+  private recordDecodeLatency(
+    startedAtMs: number,
+    startedUncontendedAfterWarmup: boolean,
+    audioMs: number,
+  ): void {
+    if (!startedUncontendedAfterWarmup) return;
+    const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+    if (!this.durationAwarePacing) {
+      this.observedDecodeMs =
+        this.observedDecodeMs === undefined
+          ? elapsedMs
+          : Math.round(
+              this.observedDecodeMs * (1 - ADAPTIVE_DECODE_EWMA_ALPHA) +
+                elapsedMs * ADAPTIVE_DECODE_EWMA_ALPHA,
+            );
+      return;
+    }
+    this.observedDecodeMs = updateOutlierResistantEwma(
+      this.observedDecodeMs,
+      elapsedMs,
+      ADAPTIVE_OUTLIER_INITIAL_CAP_MS,
+    );
+    if (audioMs <= ADAPTIVE_SHORT_CLIP_MAX_MS) {
+      this.observedShortDecodeMs = updateOutlierResistantEwma(
+        this.observedShortDecodeMs,
+        elapsedMs,
+        ADAPTIVE_SHORT_CLIP_INITIAL_CAP_MS,
+      );
+    } else if (this.observedShortDecodeMs === undefined) {
+      // Seed short-clip latency proportionally from an initial long decode so
+      // long finals never inflate the next turn's short first-partial delay.
+      const scaledShortMs = Math.round(
+        elapsedMs * (1_000 / Math.max(1_000, audioMs)),
+      );
+      this.observedShortDecodeMs = Math.min(
+        scaledShortMs,
+        ADAPTIVE_SHORT_CLIP_INITIAL_CAP_MS,
+      );
+    }
+  }
+
+  private effectiveFirstPartialSamples(): number {
+    const observedMs = this.durationAwarePacing
+      ? (this.observedShortDecodeMs ?? this.observedDecodeMs)
+      : this.observedDecodeMs;
     if (
-      this.options.partialIntervalMs === undefined &&
+      !this.adaptivePartialPacing ||
+      observedMs === undefined ||
+      observedMs <= ADAPTIVE_FAST_DECODE_MS
+    ) {
+      return this.baseFirstPartialSamples;
+    }
+    const baseFirstMs = samplesToMs(this.baseFirstPartialSamples);
+    const intervalMs = samplesToMs(this.effectivePartialIntervalSamples());
+    const extraMs = observedMs - ADAPTIVE_FAST_DECODE_MS;
+    const capMs = Math.min(
+      intervalMs,
+      Math.max(baseFirstMs, this.firstPartialCapMs),
+    );
+    const targetMs = Math.min(capMs, baseFirstMs + extraMs);
+    return Math.round(targetMs * SAMPLES_PER_MS);
+  }
+
+  private effectivePartialIntervalSamples(): number {
+    let intervalSamples = this.partialIntervalSamples;
+    if (
+      this.adaptivePartialPacing &&
       this.segmentSampleCount >=
         LONG_SEGMENT_PARTIAL_THRESHOLD_MS * SAMPLES_PER_MS
     ) {
-      return Math.max(
-        this.partialIntervalSamples,
+      intervalSamples = Math.max(
+        intervalSamples,
         LONG_SEGMENT_PARTIAL_INTERVAL_MS * SAMPLES_PER_MS,
       );
     }
-    return this.partialIntervalSamples;
+    if (
+      this.adaptivePartialPacing &&
+      this.observedDecodeMs !== undefined &&
+      this.observedDecodeMs > ADAPTIVE_FAST_DECODE_MS
+    ) {
+      const adaptiveMs = Math.min(
+        this.partialIntervalCapMs,
+        Math.round(
+          this.observedDecodeMs * ADAPTIVE_PARTIAL_INTERVAL_MULTIPLIER,
+        ),
+      );
+      intervalSamples = Math.max(
+        intervalSamples,
+        Math.round(adaptiveMs * SAMPLES_PER_MS),
+      );
+    }
+    return intervalSamples;
   }
 
   private progressDue(committedMs: number): boolean {
@@ -752,8 +1032,25 @@ class LocalASRStream implements ASRStream {
   }
 
   private abortPartial(): void {
+    this.partialToken += 1;
+    this.partialInFlight = undefined;
+    this.partialSegmentId = undefined;
     this.partialController?.abort();
     this.partialController = undefined;
+  }
+
+  private abortInFlightFinal(): void {
+    this.finalController?.abort();
+    this.finalController = undefined;
+  }
+
+  private abortPartialThroughSegment(segmentId: number): void {
+    if (
+      this.partialSegmentId !== undefined &&
+      this.partialSegmentId <= segmentId
+    ) {
+      this.abortPartial();
+    }
   }
 
   private schedulePartial(snapshotEndSample: number): boolean {
@@ -769,99 +1066,153 @@ class LocalASRStream implements ASRStream {
     )
       return false;
     const activeSegmentId = this.segmentId;
+    const generation = this.discardGeneration;
     const segStartSample = this.segmentStartSample;
     const segStartMs = samplesToMs(segStartSample);
     const snapshotEndMs = samplesToMs(snapshotEndSample);
+    const snapshotSpeechSamples = this.segmentSpeechSamples;
     const pcmSnapshot = concatInt16(
       this.segmentChunks,
       this.segmentSampleCount,
     );
+    const snapshotAudioMs = samplesToMs(pcmSnapshot.length);
     const wav = encodePcm16Wav(pcmSnapshot);
 
     const token = ++this.partialToken;
     const startedAtMs = Date.now();
+    const measureLatency = this.warmupSettled;
     const partialController = new AbortController();
     this.partialController = partialController;
+    this.partialSegmentId = activeSegmentId;
     const partialSignal = AbortSignal.any([
       this.controller.signal,
       partialController.signal,
     ]);
-    this.partialInFlight = (async () => {
-      try {
-        const result = await this.transcribeFn({
-          wav,
-          modelId: this.options.modelId,
-          language: this.options.language,
-          useGpu: this.options.useGpu,
-          keepLoadedSeconds: this.options.keepLoadedSeconds,
-          partial: true,
-          signal: partialSignal,
-        });
-        this.partialFailures = 0;
-        if (
-          this.closed ||
-          this.finishing ||
-          !this.inSpeech ||
-          this.segmentId !== activeSegmentId
-        ) {
-          return;
-        }
-        const text = result.text.trim();
-        if (!text) return;
-        const endMs = Math.max(snapshotEndMs, this.lastPartialEndMs ?? 0);
-        this.lastPartialEndMs = endMs;
-        this.queue.push({
-          kind: "partial",
-          startOffsetMs: segStartMs,
-          endOffsetMs: endMs,
-          committedThroughMs: segStartMs,
-          text,
-        });
-      } catch (error) {
-        // One failed partial is not fatal: the segment's final still runs.
-        // Repeated model failures mean the engine is down, and waiting for
-        // the final would keep the person talking into nothing for up to a
-        // whole segment. An offline Computer or a timeout may recover.
-        if (this.controller.signal.aborted || !isLocalModelFailure(error))
-          return;
-        this.partialFailures += 1;
-        if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
-          this.failWith(error);
-      } finally {
-        const elapsedMs = Date.now() - startedAtMs;
-        if (
-          this.options.partialIntervalMs === undefined &&
-          this.inSpeech &&
-          this.segmentId === activeSegmentId &&
-          this.processedSamples > snapshotEndSample &&
-          elapsedMs >= MIN_POST_PARTIAL_COOLDOWN_MS
-        ) {
-          const cooldownMs = Math.min(
-            MAX_POST_PARTIAL_COOLDOWN_MS,
-            Math.max(
-              MIN_POST_PARTIAL_COOLDOWN_MS,
-              Math.round(elapsedMs * 0.45),
-            ),
+    const track: ActivePartialTrack = {
+      segmentId: activeSegmentId,
+      snapshotEndSample,
+      snapshotSpeechSamples,
+      promise: Promise.resolve(undefined),
+      settled: false,
+    };
+    const partialPromise: Promise<LocalASRTranscribeOutput | undefined> =
+      (async () => {
+        try {
+          const result = await this.transcribeFn({
+            wav,
+            modelId: this.options.modelId,
+            language: this.options.language,
+            useGpu: this.options.useGpu,
+            keepLoadedSeconds: this.options.keepLoadedSeconds,
+            partial: true,
+            signal: partialSignal,
+          });
+          this.recordDecodeLatency(
+            startedAtMs,
+            measureLatency,
+            snapshotAudioMs,
           );
-          const intervalSamples = this.effectivePartialIntervalSamples();
-          const minNextLastPartial =
-            this.processedSamples -
-            Math.max(
-              0,
-              intervalSamples - Math.round(cooldownMs * SAMPLES_PER_MS),
+          this.partialFailures = 0;
+          if (
+            this.closed ||
+            this.finishing ||
+            this.discardGeneration !== generation ||
+            activeSegmentId <= this.finalizedSegmentId
+          ) {
+            return undefined;
+          }
+          const text = result.text.trim();
+          if (!text) return undefined;
+          const outcome: LocalASRTranscribeOutput = {
+            text,
+            ...(result.language ? { language: result.language } : {}),
+          };
+          track.result = outcome;
+          let endMs: number;
+          if (this.inSpeech && this.segmentId === activeSegmentId) {
+            endMs = Math.max(snapshotEndMs, this.lastPartialEndMs ?? 0);
+            this.lastPartialEndMs = endMs;
+          } else {
+            // The segment closed while this non-preemptible partial was already
+            // decoding; keep its caption visible until the queued final lands.
+            const closedEndMs = this.closedSegmentEndMs.get(activeSegmentId);
+            if (closedEndMs === undefined) return outcome;
+            endMs = Math.max(segStartMs, Math.min(snapshotEndMs, closedEndMs));
+            if (endMs <= this.maxFinalEndMs) return outcome;
+            this.emittedPartialEndMsBySegment.set(
+              activeSegmentId,
+              Math.max(
+                this.emittedPartialEndMsBySegment.get(activeSegmentId) ?? 0,
+                endMs,
+              ),
             );
-          if (minNextLastPartial > this.lastPartialSample) {
-            this.lastPartialSample = minNextLastPartial;
+          }
+          this.queue.push({
+            kind: "partial",
+            startOffsetMs: segStartMs,
+            endOffsetMs: endMs,
+            committedThroughMs: Math.max(segStartMs, this.maxFinalEndMs),
+            text,
+          });
+          return outcome;
+        } catch (error) {
+          // One failed partial is not fatal: the segment's final still runs.
+          // Repeated model failures mean the engine is down, and waiting for
+          // the final would keep the person talking into nothing for up to a
+          // whole segment. An offline Computer or a timeout may recover.
+          if (
+            this.controller.signal.aborted ||
+            partialSignal.aborted ||
+            this.discardGeneration !== generation ||
+            activeSegmentId <= this.finalizedSegmentId ||
+            !isLocalModelFailure(error)
+          )
+            return undefined;
+          this.partialFailures += 1;
+          if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
+            this.failWith(error);
+          return undefined;
+        } finally {
+          track.settled = true;
+          const elapsedMs = Date.now() - startedAtMs;
+          const minCooldownMs = Math.min(
+            MIN_POST_PARTIAL_COOLDOWN_MS,
+            this.postPartialCooldownCapMs,
+          );
+          if (
+            this.inSpeech &&
+            this.segmentId === activeSegmentId &&
+            this.processedSamples > snapshotEndSample &&
+            this.postPartialCooldownCapMs > 0 &&
+            elapsedMs >= minCooldownMs
+          ) {
+            const cooldownMs = Math.min(
+              this.postPartialCooldownCapMs,
+              Math.max(minCooldownMs, Math.round(elapsedMs * 0.45)),
+            );
+            const intervalSamples = this.effectivePartialIntervalSamples();
+            const minNextLastPartial =
+              this.processedSamples -
+              Math.max(
+                0,
+                intervalSamples - Math.round(cooldownMs * SAMPLES_PER_MS),
+              );
+            if (minNextLastPartial > this.lastPartialSample) {
+              this.lastPartialSample = minNextLastPartial;
+            }
+          }
+          if (this.partialToken === token) {
+            this.partialInFlight = undefined;
+            this.partialSegmentId = undefined;
+            if (this.partialController === partialController) {
+              this.partialController = undefined;
+            }
           }
         }
-        if (this.partialToken === token) {
-          this.partialInFlight = undefined;
-          if (this.partialController === partialController) {
-            this.partialController = undefined;
-          }
-        }
-      }
-    })();
+      })();
+    track.promise = partialPromise;
+    this.partialInFlight = partialPromise;
+    this.lastPartialTrack = track;
     return true;
   }
 
@@ -888,8 +1239,11 @@ class LocalASRStream implements ASRStream {
       readonly windowEndSample?: number;
     },
   ): void {
-    // Cancel any stale in-flight partial so the final decode is not queued behind it.
-    this.abortPartial();
+    // Keep any in-flight partial for this segment alive until its final lands:
+    // local ONNX backends cannot preempt an active decode mid-flight, so
+    // aborting here only discards paid-for captions while leaving the worker
+    // locked. Any partial still hanging after the final settles is aborted then.
+    const closingSegmentId = this.segmentId;
     // Audio without enough detected speech is never decoded: its range only
     // advances coverage, and the turn it closes ends as it would have.
     const decode = options.speechSamples >= MINIMUM_SPEECH_SAMPLES;
@@ -899,7 +1253,19 @@ class LocalASRStream implements ASRStream {
       this.turnOpen = !options.emitUtteranceEnd && turnHasSpeech;
     }
     const capturedPartialEndMs = this.lastPartialEndMs;
+    const candidatePartial =
+      decode &&
+      this.reusePartialMaxNewSpeechSamples > 0 &&
+      !options.carryTail &&
+      this.lastPartialTrack?.segmentId === closingSegmentId &&
+      this.lastPartialTrack.snapshotEndSample <= endSample &&
+      options.speechSamples - this.lastPartialTrack.snapshotSpeechSamples <=
+        this.reusePartialMaxNewSpeechSamples
+        ? this.lastPartialTrack
+        : undefined;
+    this.lastPartialTrack = undefined;
     const endMs = samplesToMs(endSample);
+    this.closedSegmentEndMs.set(closingSegmentId, endMs);
     let carriedPartialEndMs: number | undefined;
     let partialForThisSegment = capturedPartialEndMs;
 
@@ -927,15 +1293,8 @@ class LocalASRStream implements ASRStream {
       );
       this.trailingSilenceSamples = 0;
       const tailEndSample = options.windowEndSample ?? endSample;
-      this.lastPartialSample =
-        this.options.partialIntervalMs === undefined
-          ? tailEndSample -
-            Math.max(
-              0,
-              this.partialIntervalSamples -
-                DEFAULT_FIRST_PARTIAL_MS * SAMPLES_PER_MS,
-            )
-          : tailEndSample;
+      this.segmentPartialDispatched = false;
+      this.lastPartialSample = tailEndSample;
       this.lastPartialEndMs = carriedPartialEndMs;
     } else {
       this.inSpeech = false;
@@ -945,42 +1304,97 @@ class LocalASRStream implements ASRStream {
       this.segmentSpeechSamples = 0;
       this.segmentWindows = [];
       this.trailingSilenceSamples = 0;
+      this.segmentPartialDispatched = false;
       this.lastPartialEndMs = undefined;
       this.clearPreRoll();
     }
 
     const wav = decode ? encodePcm16Wav(pcm) : undefined;
+    const finalAudioMs = samplesToMs(pcm.length);
+    const generation = this.discardGeneration;
     if (wav) this.pendingFinals += 1;
     void this.enqueueSerial(async () => {
-      let result: LocalASRTranscribeOutput;
+      let result: LocalASRTranscribeOutput | undefined;
+      let finalController: AbortController | undefined;
       try {
-        result = wav
-          ? await this.transcribeFn({
+        if (this.discardGeneration !== generation) return;
+        if (candidatePartial) {
+          const reused = candidatePartial.settled
+            ? candidatePartial.result
+            : await candidatePartial.promise;
+          if (this.closed || this.discardGeneration !== generation) return;
+          if (reused && reused.text.trim().length > 0) {
+            result = reused;
+          }
+        }
+        if (!result) {
+          const startedAtMs = Date.now();
+          const measureLatency =
+            Boolean(wav) && this.warmupSettled && !this.partialInFlight;
+          if (wav) {
+            finalController = new AbortController();
+            this.finalController = finalController;
+            const finalSignal = AbortSignal.any([
+              this.controller.signal,
+              finalController.signal,
+            ]);
+            result = await this.transcribeFn({
               wav,
               modelId: this.options.modelId,
               language: this.options.language,
               useGpu: this.options.useGpu,
               keepLoadedSeconds: this.options.keepLoadedSeconds,
               partial: false,
-              signal: this.controller.signal,
-            })
-          : { text: "" };
+              signal: finalSignal,
+            });
+          } else {
+            result = { text: "" };
+          }
+          if (!this.closed && this.discardGeneration === generation) {
+            this.recordDecodeLatency(startedAtMs, measureLatency, finalAudioMs);
+          }
+        }
+      } catch (error) {
+        if (
+          this.closed ||
+          this.discardGeneration !== generation ||
+          finalController?.signal.aborted
+        ) {
+          return;
+        }
+        throw error;
       } finally {
+        if (finalController && this.finalController === finalController) {
+          this.finalController = undefined;
+        }
         if (wav) this.pendingFinals = Math.max(0, this.pendingFinals - 1);
+        this.closedSegmentEndMs.delete(closingSegmentId);
+        this.finalizedSegmentId = Math.max(
+          this.finalizedSegmentId,
+          closingSegmentId,
+        );
+        this.abortPartialThroughSegment(closingSegmentId);
       }
-      if (this.closed) return;
+      const latePartialEndMs =
+        this.emittedPartialEndMsBySegment.get(closingSegmentId);
+      this.emittedPartialEndMsBySegment.delete(closingSegmentId);
+      if (this.closed || this.discardGeneration !== generation) return;
+      const effectivePartialEndMs =
+        latePartialEndMs !== undefined
+          ? Math.max(partialForThisSegment ?? 0, latePartialEndMs)
+          : partialForThisSegment;
       const text = result.text.trim();
       const rawStartMs = samplesToMs(segStartSample);
       const startMs = Math.max(rawStartMs, this.maxFinalEndMs);
       const targetEndMs =
         this.options.mode === "chat_dictation"
-          ? Math.max(endMs, partialForThisSegment ?? 0, startMs)
+          ? Math.max(endMs, effectivePartialEndMs ?? 0, startMs)
           : Math.max(endMs, startMs);
 
       const mustConfirmPartial =
         this.options.mode === "chat_dictation" &&
-        partialForThisSegment !== undefined &&
-        partialForThisSegment > this.maxFinalEndMs;
+        effectivePartialEndMs !== undefined &&
+        effectivePartialEndMs > this.maxFinalEndMs;
 
       if (text.length > 0 || mustConfirmPartial) {
         this.queue.push({
@@ -1349,6 +1763,28 @@ function concatInt16(chunks: readonly Int16Array[], totalLength: number) {
 
 function samplesToMs(samples: number): number {
   return Math.round(samples / SAMPLES_PER_MS);
+}
+
+function updateOutlierResistantEwma(
+  previous: number | undefined,
+  rawMs: number,
+  initialCapMs: number,
+): number {
+  if (previous === undefined) {
+    return Math.min(rawMs, initialCapMs);
+  }
+  const clamped = Math.min(
+    rawMs,
+    Math.max(
+      previous * ADAPTIVE_OUTLIER_MAX_RATIO,
+      previous + ADAPTIVE_OUTLIER_MIN_HEADROOM_MS,
+    ),
+  );
+  const alpha =
+    clamped > previous
+      ? ADAPTIVE_SPIKE_RISE_EWMA_ALPHA
+      : ADAPTIVE_DECODE_EWMA_ALPHA;
+  return Math.round(previous * (1 - alpha) + clamped * alpha);
 }
 
 function windowLevelDb(window: Int16Array): number {

@@ -72,25 +72,60 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	roomID := c.Param("roomId")
 	var speechConfig json.RawMessage
 	if purpose == voicemedia.PurposeChatLive {
-		// Live runs on xAI alone; the key is read now so a recent save counts.
-		// An explicit local voice choice never streams microphone audio to Cloud xAI.
-		if a.resolveRoomSpeech != nil || a.voice != nil {
+		requestedEngine := ""
+		if request.LiveEngine != nil {
+			requestedEngine = string(*request.LiveEngine)
+			if requestedEngine != voicemedia.LiveEngineXAI && requestedEngine != voicemedia.LiveEngineCascaded {
+				a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_LIVE_ENGINE", "Voice live engine is invalid")
+				return
+			}
+		}
+		if requestedEngine == voicemedia.LiveEngineCascaded {
+			sonioxKey, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.Soniox)
+			if a.writeVoiceMediaError(c, "resolve Soniox key", err) {
+				return
+			}
 			accountID := currentPrincipal(c).Session.AccountID
-			speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, false)
+			speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, sonioxKey != "")
 			if a.writeVoiceMediaError(c, "resolve voice speech state", err) {
 				return
 			}
-			if speech.Settings.SpeechProvider == voice.SpeechProviderLocal {
-				a.writeVoiceMediaError(c, "resolve voice live provider", voicemedia.ErrProviderUnavailable)
+			if speech.ActiveSpeechProvider == "none" || speech.Dispatch == nil || !voice.SupportsCascadedLiveTts(speech.Dispatch.Tts) {
+				a.writeVoiceMediaError(c, "resolve cascaded live speech provider", voicemedia.ErrProviderUnavailable)
 				return
 			}
-		}
-		key, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.XAI)
-		if err == nil && key == "" {
-			err = voicemedia.ErrProviderUnavailable
-		}
-		if a.writeVoiceMediaError(c, "resolve voice provider key", err) {
-			return
+			dispatchCopy := *speech.Dispatch
+			dispatchCopy.LiveEngine = voicemedia.LiveEngineCascaded
+			encoded, err := json.Marshal(&dispatchCopy)
+			if a.writeVoiceMediaError(c, "encode voice speech dispatch config", err) {
+				return
+			}
+			speechConfig = encoded
+		} else {
+			// Live runs on xAI when requested or by default; the key is read now so a recent save counts.
+			// Local voice settings (explicit local or auto resolving to local) never stream microphone audio to Cloud xAI.
+			if a.resolveRoomSpeech != nil || a.voice != nil {
+				sonioxKey, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.Soniox)
+				if a.writeVoiceMediaError(c, "resolve Soniox key", err) {
+					return
+				}
+				accountID := currentPrincipal(c).Session.AccountID
+				speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, sonioxKey != "")
+				if a.writeVoiceMediaError(c, "resolve voice speech state", err) {
+					return
+				}
+				if speech.Settings.SpeechProvider == voice.SpeechProviderLocal || speech.ActiveSpeechProvider == "local" {
+					a.writeVoiceMediaError(c, "resolve voice live provider", voicemedia.ErrProviderUnavailable)
+					return
+				}
+			}
+			key, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.XAI)
+			if err == nil && key == "" {
+				err = voicemedia.ErrProviderUnavailable
+			}
+			if a.writeVoiceMediaError(c, "resolve voice provider key", err) {
+				return
+			}
 		}
 	} else {
 		// Dictation and recording use either local speech or cloud Soniox

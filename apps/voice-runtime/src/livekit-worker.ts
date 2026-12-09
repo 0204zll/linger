@@ -1427,6 +1427,7 @@ export interface VoiceTtsDispatchMetadata {
 
 export interface VoiceSpeechDispatchMetadata {
   readonly provider: "local" | "cloud";
+  readonly liveEngine?: "xai" | "cascaded";
   readonly computerId?: string;
   readonly modelId?: string;
   readonly language?: string;
@@ -1504,8 +1505,13 @@ export function voiceSpeechFromMetadata(
       };
     }
   }
+  const liveEngine =
+    record.live_engine === "xai" || record.live_engine === "cascaded"
+      ? record.live_engine
+      : undefined;
   return {
     provider: record.provider,
+    ...(liveEngine ? { liveEngine } : {}),
     computerId: optionalString(record.computer_id),
     modelId: optionalString(record.model_id),
     language: optionalString(record.language),

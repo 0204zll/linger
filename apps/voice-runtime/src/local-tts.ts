@@ -22,6 +22,7 @@ export interface LocalTTSSynthesizeInput {
   readonly speed?: number;
   readonly useGpu?: boolean;
   readonly keepLoadedSeconds?: number;
+  readonly contextId?: string;
   readonly signal: AbortSignal;
 }
 
@@ -476,6 +477,7 @@ export function createLocalTtsStreamer(
     if (input.keepLoadedSeconds !== undefined) {
       payload.keep_loaded_seconds = input.keepLoadedSeconds;
     }
+    if (input.contextId) payload.context_id = input.contextId;
 
     let response: Response;
     try {
@@ -638,6 +640,7 @@ export function createLocalTtsSynthesizer(
     if (input.keepLoadedSeconds !== undefined) {
       payload.keep_loaded_seconds = input.keepLoadedSeconds;
     }
+    if (input.contextId) payload.context_id = input.contextId;
 
     let response: Response;
     try {

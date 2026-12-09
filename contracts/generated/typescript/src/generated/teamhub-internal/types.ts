@@ -1602,6 +1602,14 @@ export interface components {
        * @enum {string}
        */
       client?: "web" | "mobile";
+      /**
+       * @description Live voice backend engine selected for this session; absent means xai.
+       * @enum {string}
+       */
+      live_engine?: "xai" | "cascaded";
+      tenant_id?: components["schemas"]["VoiceId"];
+      owner_actor_id?: components["schemas"]["VoiceId"];
+      agent_actor_id?: components["schemas"]["VoiceId"];
     };
     VoiceLiveReply: {
       event_id: components["schemas"]["VoiceId"];

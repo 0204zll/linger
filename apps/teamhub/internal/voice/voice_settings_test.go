@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 )
 
 func TestEvaluateSpeechResolution(t *testing.T) {
@@ -226,8 +227,19 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		{kokoroInt8ID, "af_sol"},
 		{kokoroInt8ID, "bf_vale"},
 		{mossTtsNanoID, "Studio-Heart"},
+		{mossTtsNanoID, "studio-heart"},
+		{mossTtsNanoID, "STUDIO-HEART"},
+		{mossTtsNanoID, "sTuDiO-Warm"},
 		{mossTtsNanoID, "Trump"},
 		{mossTtsNanoID, "trump"},
+		{mossTtsNanoID, "Junhao"},
+		{mossTtsNanoID, "junhao"},
+		{mossTtsNanoID, "Zhiming"},
+		{mossTtsNanoID, "Weiguo"},
+		{mossTtsNanoID, "Sakura"},
+		{mossTtsNanoID, "Yui"},
+		{mossTtsNanoID, "Aoi"},
+		{mossTtsNanoID, "Hina"},
 	} {
 		for name, modelID := range map[string]pgtype.Text{
 			"explicit": {String: tc.model, Valid: true},
@@ -268,7 +280,7 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 	}{
 		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zf_xiaoyi"},
 		{pgtype.Text{}, "zm_yunxi"},
-		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Junhao"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Yuewen"},
 		{pgtype.Text{}, "Ava"},
 	} {
 		row := store.VoiceSetting{
@@ -281,6 +293,16 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		if cfg.TtsVoice == nil || *cfg.TtsVoice != tc.voice || cfg.TtsSpeed != 1.1 {
 			t.Fatalf("active voice %q should be preserved: %+v", tc.voice, cfg)
 		}
+	}
+
+	// RetiredLocalVoice treats the MOSS Studio- prefix case-insensitively.
+	for _, voice := range []string{"Studio-Heart", "studio-heart", "STUDIO-HEART", " sTuDiO-Warm "} {
+		if !RetiredLocalVoice(mossTtsNanoID, voice) || !RetiredLocalVoice("", voice) {
+			t.Fatalf("expected %q to be treated as a retired MOSS voice", voice)
+		}
+	}
+	if RetiredLocalVoice(mossTtsNanoID, "Studio") {
+		t.Fatal("expected voice without Studio- prefix not to match retired prefix")
 	}
 }
 
@@ -321,6 +343,31 @@ func TestEvaluateLocalTtsDispatch(t *testing.T) {
 	}
 	settings.TtsEngine = TtsEngineLocal
 
+	// When the snapshot enumerates voices for the explicitly selected model,
+	// drop saved voices that are absent or retired so dispatch falls back to
+	// the model default instead of failing synthesis.
+	listedVoicesSnap := map[string][]byte{
+		"comp_ready": []byte(`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"idle","voices":[{"id":"Ava"},{"id":"Yuewen"}]}]}`),
+	}
+	for voice, want := range map[string]string{
+		"Yuewen":    "Yuewen",
+		"Junhao":    "",
+		"zf_xiaoyi": "",
+	} {
+		v := voice
+		settings.TtsVoice = &v
+		got := evaluateLocalTtsDispatch(settings, computers, listedVoicesSnap, "ten_1", "act_1", now)
+		if got == nil || got.ModelID != mossTtsNanoID || got.Voice != want {
+			t.Fatalf("explicit model with listed voices (%q): got %+v, want voice %q", voice, got, want)
+		}
+	}
+	retiredMossVoice := "Junhao"
+	settings.TtsVoice = &retiredMossVoice
+	if got := evaluateLocalTtsDispatch(settings, computers, map[string][]byte{"comp_ready": readyTts}, "ten_1", "act_1", now); got == nil || got.Voice != "" {
+		t.Fatalf("retired MOSS voice must be dropped even when snapshot omits voices: got %+v", got)
+	}
+	settings.TtsVoice = &voice
+
 	// A Computer with nothing to speak with gets no dispatch, so the worker
 	// neither publishes a reply track nor warms a model that cannot load.
 	for name, snapshots := range map[string]map[string][]byte{
@@ -333,6 +380,20 @@ func TestEvaluateLocalTtsDispatch(t *testing.T) {
 	} {
 		if got := evaluateLocalTtsDispatch(settings, computers, snapshots, "ten_1", "act_1", now); got != nil {
 			t.Fatalf("%s: expected nil dispatch config, got %+v", name, got)
+		}
+	}
+}
+
+func TestSupportsCascadedLiveTts(t *testing.T) {
+	if SupportsCascadedLiveTts(nil) {
+		t.Fatal("expected nil TTS dispatch to be unsupported")
+	}
+	if !SupportsCascadedLiveTts(&voicemedia.TtsDispatchConfig{Engine: TtsEngineLocal, ModelID: "kokoro-v1.0-int8"}) {
+		t.Fatal("expected local TTS dispatch to be supported")
+	}
+	for _, engine := range []string{TtsEngineSystem, TtsEngineCloud, ""} {
+		if SupportsCascadedLiveTts(&voicemedia.TtsDispatchConfig{Engine: engine, ComputerID: "comp_1"}) {
+			t.Fatalf("expected %q TTS engine to be unsupported for Cascaded Live", engine)
 		}
 	}
 }

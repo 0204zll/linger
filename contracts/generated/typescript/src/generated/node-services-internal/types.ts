@@ -857,6 +857,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/internal/v1/voice/live-llm/stream": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Stream one foreground Standard Live LLM turn as Server-Sent Events
+     * @description Voice Runtime calls this internal endpoint on node-services for Standard cascaded Live turns. Node Services forces minimum reasoning effort (`effort: "none"`) and high interactive priority on the owner's Agent Runtime, compacting tool definitions for Standard Live and streaming `delta`, `tool_calls`, `done`, and `error` SSE events.
+     */
+    post: operations["streamVoiceLiveLlm"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/local-computer-tools:call": {
     parameters: {
       query?: never;
@@ -947,6 +967,7 @@ export interface components {
      */
     ModelCallKind:
       | "approval"
+      | "voice_live"
       | "voice_ask"
       | "meeting_notes"
       | "memory"
@@ -1104,6 +1125,8 @@ export interface components {
       scope?: "originals" | "summaries";
       /** @description Result page of the same search; a response with nextPage has more. */
       page?: number;
+      /** @description Optional cap on UTF-16 characters of JSON in the response, further bounded by the owner's model budget. Tight callers such as live voice use this so Memory lays out items, summaries and facts fairly within one budget instead of downstream truncation. */
+      output_budget_chars?: number;
     };
     /** @description One search returns two separately ranked lists, so long derived reports never crowd out original evidence. Items are original sources and summaries are derived Wiki pages and Daily/Weekly reports. The top entries of each list carry content around their best match; the rest carry a snippet and sections to read. */
     PersonalKnowledgeQueryResponse: {
@@ -1560,6 +1583,29 @@ export interface components {
       result: {
         [key: string]: unknown;
       };
+    };
+    VoiceLiveLlmToolDefinition: {
+      name: string;
+      description: string;
+      parameters: {
+        [key: string]: unknown;
+      };
+    };
+    VoiceLiveLlmStreamRequest: {
+      tenant_id: string;
+      owner_actor_id?: string;
+      agent_actor_id?: string;
+      /** @description Optional stateful Runtime thread key reused across Live turns. */
+      session_key?: string;
+      /** @description Optional resident session instance ID required to continue a previously seeded session without amnesia. */
+      expected_session_instance_id?: string;
+      turn_key: string;
+      instructions: string;
+      input: string;
+      tools?: components["schemas"]["VoiceLiveLlmToolDefinition"][];
+      timeout_ms?: number;
+      /** @description True when pre-warming a resident Live session without expecting user-facing speech or tool calls. */
+      warmup?: boolean;
     };
     /**
      * @description Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -4294,6 +4340,42 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+    };
+  };
+  streamVoiceLiveLlm: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VoiceLiveLlmStreamRequest"];
+      };
+    };
+    responses: {
+      /** @description Server-Sent Events (`text/event-stream`) emitting `delta`, `tool_calls`, `done`, or `error` JSON payloads. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/event-stream": string;
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      /** @description Method not allowed. */
+      405: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   callLocalComputerTool: {

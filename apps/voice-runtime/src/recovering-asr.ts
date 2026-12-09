@@ -36,6 +36,7 @@ export class RecoveringASRStream implements ASRStream {
   private bufferedSamples = 0;
   private totalSamples = 0;
   private committedSamples = 0;
+  private discardBeforeSamples = 0;
   private readonly confirmedFinals: ASREvent[] = [];
   private confirmedBytes = 0;
   private attemptedRecovery = false;
@@ -114,6 +115,14 @@ export class RecoveringASRStream implements ASRStream {
     }
   }
 
+  discardPending(): void {
+    this.discardBeforeSamples = Math.max(
+      this.discardBeforeSamples,
+      this.totalSamples,
+    );
+    this.state?.stream.discardPending?.();
+  }
+
   async finish(): Promise<void> {
     if (this.wantsFinish || this.closed) return;
     this.wantsFinish = true;
@@ -187,6 +196,13 @@ export class RecoveringASRStream implements ASRStream {
         if (this.closed || this.state !== state) return;
         const baseMs = (state.baseSamples / sampleRate) * 1000;
         const projected = offsetASREvent(event, baseMs);
+        if (
+          this.discardBeforeSamples > 0 &&
+          (projected.kind === "partial" || projected.kind === "final") &&
+          projected.endOffsetMs <=
+            (this.discardBeforeSamples / sampleRate) * 1000
+        )
+          continue;
         // Replayed PCM continues this logical stream's verified prefix. A
         // provider reconnection changes token offsets, not the coverage origin.
         if (projected.kind === "progress") projected.startOffsetMs = 0;
@@ -390,13 +406,18 @@ export class RecoveringASRStream implements ASRStream {
       }
       for (let start = 0; start < replay.length; ) {
         if (this.closed || this.state !== next) throw cause;
+        const discardCut = this.discardBeforeSamples;
         const end = Math.min(
           start + 1600,
           replay.length,
           cut !== undefined && cut > base + start ? cut - base : Infinity,
+          discardCut > base + start ? discardCut - base : Infinity,
         );
         await stream.sendPCM(replay.subarray(start, end));
         start = end;
+        if (discardCut > 0 && base + start === discardCut) {
+          stream.discardPending?.();
+        }
         if (cut !== undefined && base + start === cut) {
           if (!stream.finalize)
             throw new Error("ASR stream cannot replay finalization");

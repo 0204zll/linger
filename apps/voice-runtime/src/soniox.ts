@@ -131,6 +131,7 @@ export class SonioxASRStream implements ASRStream {
   private finalizeTimer?: ReturnType<typeof setTimeout>;
   private finalizeThroughMs?: number;
   private sentSamples = 0;
+  private discardBeforeMs = 0;
   private lastFinalEndMs = 0;
   private lastAudioAtMs = Date.now();
   private responseTimer?: ReturnType<typeof setTimeout>;
@@ -271,6 +272,18 @@ export class SonioxASRStream implements ASRStream {
     );
     // The PCM writer awaits only this write, never the later <fin>.
     await this.write(JSON.stringify({ type: "finalize" }));
+  }
+
+  discardPending(): void {
+    // Drop unfinalized Turn-1 tokens and ignore late tokens ending at or before
+    // the current audio cursor so a fast Turn 2 within Soniox's 1.8 s endpoint
+    // window never concatenates Turn 1's pendingFinals onto Turn 2.
+    this.discardBeforeMs = Math.max(
+      this.discardBeforeMs,
+      this.sentSamples / 16,
+    );
+    this.pendingFinals = [];
+    this.pendingPartialEndMs = undefined;
   }
 
   async finish(): Promise<void> {
@@ -419,6 +432,8 @@ export class SonioxASRStream implements ASRStream {
         continue;
       }
       if (!token.text) continue;
+      if (this.discardBeforeMs > 0 && this.isDiscardedToken(token, processedMs))
+        continue;
       if (token.is_final) {
         const lastSpeaker = sonioxSpeakerIndex(
           this.pendingFinals.at(-1)?.speaker,
@@ -440,6 +455,13 @@ export class SonioxASRStream implements ASRStream {
         [...this.pendingFinals, ...nonFinals],
         processedMs,
       );
+  }
+
+  private isDiscardedToken(token: SonioxToken, processedMs: number): boolean {
+    if (typeof token.end_ms === "number") {
+      return token.end_ms <= this.discardBeforeMs;
+    }
+    return processedMs <= this.discardBeforeMs;
   }
 
   /** Releases a held speaker run that paused or grew too long; see above. */

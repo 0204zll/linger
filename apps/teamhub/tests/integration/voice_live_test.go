@@ -109,6 +109,14 @@ func voiceRuntimeCall(t *testing.T, env *testEnv, method, path string, payload a
 func TestVoiceLiveTurnsAreWithheldFromAgentsAndRepliesSavedOnce(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice, roomID, sessionID := newVoiceLiveRoom(t)
+	// Earlier Room chat from before the call is not preloaded into live-context
+	// history; the live session reads it on demand via search_messages instead.
+	env.createMessage(alice, roomID, "Earlier chat before the call", "pre-call-chat")
+	var initial teamhubinternal.VoiceLiveContext
+	decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-context", nil, http.StatusOK), &initial)
+	if len(initial.History) != 0 {
+		t.Fatalf("new live call preloaded pre-call history=%+v", initial.History)
+	}
 	messagesPath := "/v0/rooms/" + roomID + "/messages"
 	turn := func(turnID string) map[string]any {
 		return map[string]any{
@@ -323,6 +331,12 @@ func TestVoiceLiveToolCallsReplayByCallIDAndStopAfterMembershipRevocation(t *tes
 	if output := call("call-4", "search_messages", `{"query":"four"}`, http.StatusOK); !strings.Contains(output, "Meeting moved to four") {
 		t.Fatalf("search=%s", output)
 	}
+	if output := call("call-4-recent", "search_messages", `{}`, http.StatusOK); !strings.Contains(output, "Meeting moved to four") {
+		t.Fatalf("recent current-room search=%s", output)
+	}
+	if output := call("call-4-invalid-all", "search_messages", `{"all_rooms":true,"query":""}`, http.StatusOK); output != `{"error":"invalid_arguments"}` {
+		t.Fatalf("invalid cross-room search=%s", output)
+	}
 	// A confirmation is used once: another yes in a later turn is asked again.
 	if output := call("call-6", "send_message", `{"text":"Meeting moved to four","confirmed":true}`, http.StatusOK); !strings.Contains(output, "needs_confirmation") || humanMessages() != before+1 {
 		t.Fatalf("reused confirmation=%s", output)
@@ -341,7 +355,7 @@ func TestVoiceLiveToolCallsReplayByCallIDAndStopAfterMembershipRevocation(t *tes
 	if output := call("call-5", "open_safe", `{}`, http.StatusOK); output != `{"error":"unknown_tool"}` {
 		t.Fatalf("unknown tool=%s", output)
 	}
-	if countRows(t, env, `SELECT count(*) FROM voice_live_tool_calls WHERE voice_session_id=$1`, sessionID) != 10 {
+	if countRows(t, env, `SELECT count(*) FROM voice_live_tool_calls WHERE voice_session_id=$1`, sessionID) != 12 {
 		t.Fatal("tool calls were not stored once per call ID")
 	}
 	if _, err := env.pool.Exec(t.Context(), `DELETE FROM room_members WHERE room_id=$1 AND actor_id='actor_acme_alice'`, roomID); err != nil {

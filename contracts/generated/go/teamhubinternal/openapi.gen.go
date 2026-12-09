@@ -2687,6 +2687,24 @@ func (e VoiceLiveContextClient) Valid() bool {
 	}
 }
 
+// Defines values for VoiceLiveContextLiveEngine.
+const (
+	Cascaded VoiceLiveContextLiveEngine = "cascaded"
+	Xai      VoiceLiveContextLiveEngine = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveContextLiveEngine enum.
+func (e VoiceLiveContextLiveEngine) Valid() bool {
+	switch e {
+	case Cascaded:
+		return true
+	case Xai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceLiveContextMessageRole.
 const (
 	VoiceLiveContextMessageRoleAssistant VoiceLiveContextMessageRole = "assistant"
@@ -5805,18 +5823,27 @@ type VoiceLiveAlert struct {
 
 // VoiceLiveContext defines model for VoiceLiveContext.
 type VoiceLiveContext struct {
-	AgentName string `json:"agent_name"`
+	AgentActorId *VoiceId `json:"agent_actor_id,omitempty"`
+	AgentName    string   `json:"agent_name"`
 
 	// Client The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web; absent means web.
 	Client       *VoiceLiveContextClient   `json:"client,omitempty"`
 	History      []VoiceLiveContextMessage `json:"history"`
 	Instructions string                    `json:"instructions"`
-	RoomId       VoiceId                   `json:"room_id"`
-	Tools        []VoiceLiveTool           `json:"tools"`
+
+	// LiveEngine Live voice backend engine selected for this session; absent means xai.
+	LiveEngine   *VoiceLiveContextLiveEngine `json:"live_engine,omitempty"`
+	OwnerActorId *VoiceId                    `json:"owner_actor_id,omitempty"`
+	RoomId       VoiceId                     `json:"room_id"`
+	TenantId     *VoiceId                    `json:"tenant_id,omitempty"`
+	Tools        []VoiceLiveTool             `json:"tools"`
 }
 
 // VoiceLiveContextClient The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web; absent means web.
 type VoiceLiveContextClient string
+
+// VoiceLiveContextLiveEngine Live voice backend engine selected for this session; absent means xai.
+type VoiceLiveContextLiveEngine string
 
 // VoiceLiveContextMessage defines model for VoiceLiveContextMessage.
 type VoiceLiveContextMessage struct {

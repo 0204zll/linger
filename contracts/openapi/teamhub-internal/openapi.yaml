@@ -1471,6 +1471,16 @@ components:
           description:
             The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web;
             absent means web.
+        live_engine:
+          type: string
+          enum: [xai, cascaded]
+          description: Live voice backend engine selected for this session; absent means xai.
+        tenant_id:
+          $ref: "#/components/schemas/VoiceId"
+        owner_actor_id:
+          $ref: "#/components/schemas/VoiceId"
+        agent_actor_id:
+          $ref: "#/components/schemas/VoiceId"
     VoiceLiveReply:
       type: object
       additionalProperties: false

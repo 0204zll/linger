@@ -1,4 +1,19 @@
+import type { SpeechActivity } from "./voice-activity.js";
+
 /** Provider-independent events. Audio/turn boundaries may be locally observed. */
+export interface LiveAudioFrameMeta {
+  /** Downsampled 16 kHz mono PCM already produced by the worker's resampler. */
+  readonly pcm16k: Int16Array;
+  /**
+   * Local VAD observations emitted while processing `pcm16k`, with `speech`
+   * reflecting the worker's foreground/barge-in gate. Present when the worker
+   * owns a live VAD detector so the session does not run a duplicate VAD.
+   */
+  readonly vadActivities?: readonly SpeechActivity[];
+  /** True when the worker replaced this frame with digital silence while gated. */
+  readonly gatedSilence?: boolean;
+}
+
 export interface LiveTool {
   name: string;
   description: string;
@@ -9,6 +24,10 @@ export interface LiveSetup {
   instructions: string;
   tools: LiveTool[];
   history: Array<{ role: "user" | "assistant"; text: string }>;
+  tenantId?: string;
+  ownerActorId?: string;
+  agentActorId?: string;
+  liveEngine?: "xai" | "cascaded";
 }
 
 export interface LiveFunctionCall {
@@ -35,6 +54,11 @@ export type LiveEvent =
       calls: LiveFunctionCall[];
       /** Calls of an update composed with tell(), before or after its words. */
       update: boolean;
+      /**
+       * Complete opening speech already queued for TTS alongside these calls in
+       * a cascaded session, before the first audio/text frame has emitted.
+       */
+      plannedSpeech?: string;
     }
   /** The model began a reply to the user (not an update). */
   | { type: "response_started" }
@@ -51,7 +75,10 @@ export type LiveEvent =
 
 export interface LiveSession {
   /** Await each append: a provider may pace buffered microphone frames. */
-  appendAudio(frame: Int16Array): void | Promise<void>;
+  appendAudio(
+    frame: Int16Array,
+    meta?: LiveAudioFrameMeta,
+  ): void | Promise<void>;
   mute(): void;
   unmute(): void;
   /** Drop old output immediately. Local speech waits for provider onset before editing the conversation. */

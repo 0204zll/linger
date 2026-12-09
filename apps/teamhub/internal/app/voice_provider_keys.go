@@ -13,7 +13,7 @@ import (
 
 // saveVoiceProviderKey stores the deployment's API key for one voice provider
 // after the provider accepts it. Any signed-in Human may save, as for
-// Composio. The key is never returned, logged or echoed in an error.
+// Composio. The save response never echoes or logs the key.
 func (a *App) saveVoiceProviderKey(c *gin.Context) {
 	provider := voicekey.Provider(c.Param("provider"))
 	var request httpapi.SaveVoiceProviderKeyRequest

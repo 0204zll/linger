@@ -80,13 +80,14 @@ export function workerKeys(
       digest: sha256Hex(JSON.stringify([soniox])),
     });
   }
-  if (xai) {
+  if (xai || soniox || localAsrEnabled) {
     workers.set("live", {
       env: {
-        SONIOX_API_KEY: "",
+        SONIOX_API_KEY: soniox,
         XAI_API_KEY: xai,
+        VOICE_LOCAL_ASR_URL: localAsrUrl,
       },
-      digest: sha256Hex(xai),
+      digest: sha256Hex(JSON.stringify([xai, soniox, localAsrUrl])),
     });
   }
   return workers;
@@ -321,7 +322,7 @@ export async function startVoiceService(options: {
         // Keys travel only in the child's environment. Provider variables are
         // set explicitly, so a key inherited by node-services never wins.
         const localRelayEnv =
-          worker === "asr"
+          worker === "asr" || worker === "live"
             ? {
                 ...(options.http.url
                   ? { NODE_SERVICES_INTERNAL_URL: options.http.url }

@@ -108,6 +108,22 @@ func putVoiceKey(a *App, provider, body string) *httptest.ResponseRecorder {
 	return response
 }
 
+// Stored voice provider keys are never disclosed back to browsers over the
+// public API; GET /v0/voice-provider-keys/:provider is not mounted.
+func TestGetVoiceProviderKeyRouteIsNotMounted(t *testing.T) {
+	a, _ := newVoiceKeyTestApp(t, voicekey.Config{Enabled: true, Box: testSecretBox(t)}, nil)
+	if err := a.voiceKeys.Save(t.Context(), voicekey.XAI, testVoiceKey); err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	a.registerContractRoutes(engine)
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v0/voice-provider-keys/xai", nil))
+	if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), testVoiceKey) {
+		t.Fatalf("GET voice provider key = %d %s", response.Code, response.Body)
+	}
+}
+
 // A save answers only after Node Services reports its voice workers ready, so
 // a session started right after the save finds a registered worker.
 func TestSaveVoiceProviderKeyWaitsForVoiceWorkers(t *testing.T) {

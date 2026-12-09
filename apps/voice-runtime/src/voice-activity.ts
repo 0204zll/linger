@@ -128,3 +128,64 @@ function levelDb(window: Int16Array) {
   for (const sample of window) sum += sample * sample;
   return 10 * Math.log10(Math.max(sum / window.length, 1) / 32_768 ** 2);
 }
+
+const resampleCutoff = 0.29;
+const resampleHalfWidth = 12;
+
+function buildSincKernel(offset: number, halfWidth: number) {
+  const length = halfWidth * 2 + 1;
+  const kernel = new Float64Array(length);
+  let sum = 0;
+  for (let i = 0; i < length; i++) {
+    const t = i - halfWidth - offset;
+    const sinc =
+      Math.abs(t) < 1e-9
+        ? 2 * resampleCutoff
+        : Math.sin(2 * Math.PI * resampleCutoff * t) / (Math.PI * t);
+    // 25-tap Blackman-windowed sinc (~18 dB attenuation at 8 kHz, ~41 dB at
+    // 9 kHz, >50 dB above 9.5 kHz) suppresses >8 kHz aliasing into 16 kHz audio.
+    const n = i - offset;
+    const clamped = Math.max(0, Math.min(length - 1, n));
+    const window =
+      0.42 -
+      0.5 * Math.cos((2 * Math.PI * clamped) / (length - 1)) +
+      0.08 * Math.cos((4 * Math.PI * clamped) / (length - 1));
+    kernel[i] = sinc * window;
+    sum += kernel[i]!;
+  }
+  for (let i = 0; i < length; i++) kernel[i] = kernel[i]! / sum;
+  return kernel;
+}
+
+const sincPhase0 = buildSincKernel(0, resampleHalfWidth);
+const sincPhaseHalf = buildSincKernel(0.5, resampleHalfWidth);
+const resampleOverlap = resampleHalfWidth * 2;
+
+/**
+ * Stateful 24 kHz -> 16 kHz anti-aliasing resampler that keeps the previous
+ * 24 input samples across frames (0.5 ms causal FIR group delay) so frame
+ * boundaries never clamp to repeated edge values.
+ */
+export function createDetectorResampler() {
+  const history = new Int16Array(resampleOverlap);
+  return function resample(frame: Int16Array) {
+    const len = frame.length;
+    const out = new Int16Array(Math.floor((len * 2) / 3));
+    if (len === 0) return out;
+    const buf = new Int16Array(resampleOverlap + len);
+    buf.set(history, 0);
+    buf.set(frame, resampleOverlap);
+    for (let index = 0; index < out.length; index++) {
+      const at = resampleHalfWidth + (index * 3) / 2;
+      const low = Math.floor(at);
+      const kernel = at === low ? sincPhase0 : sincPhaseHalf;
+      let acc = 0;
+      for (let tap = 0; tap < kernel.length; tap++) {
+        acc += buf[low + tap - resampleHalfWidth]! * kernel[tap]!;
+      }
+      out[index] = Math.max(-32_768, Math.min(32_767, Math.round(acc)));
+    }
+    history.set(buf.subarray(buf.length - resampleOverlap));
+    return out;
+  };
+}

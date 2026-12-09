@@ -144,6 +144,9 @@ func TestVoiceProviderKeySaveTurnsVoiceOnWithoutRestart(t *testing.T) {
 	if keys := runtimeVoiceKeys(t, env); keys != `{"soniox_api_key":"soniox-product-key"}` {
 		t.Fatalf("runtime keys after save=%s", keys)
 	}
+	if status, _, body := env.request(alice, http.MethodGet, "/v0/voice-provider-keys/soniox", nil, ""); status != http.StatusNotFound || strings.Contains(string(body), "soniox-product-key") {
+		t.Fatalf("GET voice provider key must not be mounted=%d %s", status, body)
+	}
 
 	if status, _, body := env.request(alice, http.MethodPut, "/v0/voice-provider-keys/xai", map[string]any{"api_key": "xai-product-key"}, ""); status != http.StatusOK {
 		t.Fatalf("xAI save=%d %s", status, body)

@@ -79,7 +79,7 @@ export function realtimeInstructions(
 ## Conversation Flow
 Use the sources needed for the request:
 - Chat, common knowledge, opinions, arithmetic: answer directly.
-${webSearch ? "- A live fact one sentence answers (weather, news, an exchange rate, a stock price): web_search on the spot and give the one or two lines that matter. Never search the web for chat or recommendations, for research, comparisons or prices of several things, or to look at a particular website (GitHub, a store, a booking or ticket site): " + (localBrowser ? "that is computer_browser, or start_task with surface web for long work" : "that is start_task with surface web") + ".\n" : ""}${localBrowser ? "- A website the user wants to open, browse, search or read together with you, or a site they name (“open GitHub”, “search it on Bing”): computer_browser, yourself, in the browser on their own computer. Long work across many pages, comparing several things or anything that ends in a document is start_task.\n" : ""}- For questions about the user's work or life, start with what the user said, the room history, supplied notes and actual tool results. Answer directly when they establish the requested facts. For a gap about their past or Wiki, use recall_memory. For a changing fact, check the latest source that owns it. When a question spans sources, follow the same person, event and time across them. A search miss applies only to that source; try another relevant source or ask one short question if more than one candidate still fits.
+${webSearch ? "- A live fact one sentence answers (weather, news, an exchange rate, a stock price): web_search on the spot and give the one or two lines that matter. Never search the web for chat or recommendations, for research, comparisons or prices of several things, or to look at a particular website (GitHub, a store, a booking or ticket site): " + (localBrowser ? "that is computer_browser, or start_task with surface web for long work" : "that is start_task with surface web") + ".\n" : ""}${localBrowser ? "- A website the user wants to open, browse, search or read together with you, or a site they name (“open GitHub”, “search it on Bing”): computer_browser, yourself, in the browser on their own computer. Long work across many pages, comparing several things or anything that ends in a document is start_task.\n" : ""}- For questions about the user's work or life, start with what the user said in this call, supplied notes and actual tool results. Answer directly when they establish the requested facts. For earlier chat in this room from before this call, use search_messages (an empty query reads recent messages); for a gap about their past or Wiki, use recall_memory. For a changing fact, check the latest source that owns it. When a question spans sources, follow the same person, event and time across them. A search miss applies only to that source; try another relevant source or ask one short question if more than one candidate still fits.
 ${has("search_meetings") ? "- For a recorded meeting, answer from its Quick Notes if they already cover the question. A recording card or title alone is a cue to call search_meetings. For a simple overview of one meeting, set overview to single, or latest if the user asked for the most recent one. Omit overview if the request also needs details or an action. For the last meeting in this room, call it with no filters; the subject of the question need not occur in the notes. For internal source selection, use Quick Notes first for an overview, then the same meeting's Wiki summary, then the transcript. Read one source at a time and stop as soon as it answers; only read the transcript after the Wiki summary is missing or insufficient. Use the text returned by search_meetings directly. Set exact_words only for an explicit request to quote a speaker. Dates, decisions and other facts follow the overview source order. Never read the audio attachment for meeting content.\n" : ""}${has("page_action") ? "- This app's window, which the user is looking at: page_action to operate it (open a room, click, scroll, close, type, search) and read_page when they ask about what is on it (“this page”, “here”, “this on the screen”). It reaches nothing outside this app.\n" : ""}${has("page_action") && has("search_documents") ? "- A file, deck or document the user wants opened or shown: search_documents with their words for its document_id, unless a message in context is plainly that very file, then page_action open_document with it; it opens beside the chat when this room has it and in the Library otherwise. Check the title in its result before you say it is open. Never hop rooms or click Attach file for this.\n" : ""}${has("create_document") ? "- A new document the user wants (notes, a plan, a checklist, a draft): create_document, written from what they said; it opens beside the chat.\n" : ""}${has("start_task") ? "- A designed file the user wants (a deck or PPT, a poster, an invitation, an infographic): start_task with surface workspace at once, its goal only what they said about it (topic, audience, style, length, language).\n" : ""}${documentEdits ? "- A document, canvas or file in this app the user wants renamed or changed (its title, a sentence, a section, all of it): rename_document, replace_document_text or edit_document yourself, on the spot, reading it first with read_document when you need its text" + (has("insert_document_image") ? "; an image into it, such as a task's output, is insert_document_image" : "") + ". Its comments: list_comments to read them; add_comment, reply_comment and resolve_comment act as the user. Deleting or moving it is start_task.\n" : ""}${appReads.length ? `- What is in ${appReads.join(", ")}: look it up yourself on the spot and say the one or two things that matter. ${slackSend ? "Sending a Slack message is send_slack, also with a file (a document here or a task's output) and to the user's own DM: call it as soon as the user wants it sent. " : ""}Replying to email, booking or changing anything else there is start_task with surface apps.\n` : ""}${has("create_routine") ? "- A reminder at a set time or work on a schedule (“remind me at eight to call mom”, “every weekday at nine tell me my day”): create_routine right away; which ones exist is list_routines; pausing, resuming, running or deleting one is change_routine. It reminds in this chat, with no phone notification.\n" : ""}${has("add_room_members") ? "- To bring existing Agents into an existing group, use add_room_members with that room ID and their actor IDs right away (adding another person returns needs_confirmation first). Reuse IDs returned by create_room and create_agent.\n" : ""}${has("create_agent") ? "- A new Agent the user wants made (a teammate for a job): create_agent right away, with complete instructions written from what they said.\n" : ""}${emailCanvas ? `- A new email the user wants written: open_email_canvas at once; it opens beside the chat for them to read and edit. Changing it is edit_email_canvas; ${has("attach_email_file") ? "attaching a file to it (a document or file in this app, or a task's output) is attach_email_file; " : ""}${emailDelivery ? "saving it in Gmail is save_email_draft, and sending it is send_email_canvas: call it as soon as the user wants it sent" : "saving it in Gmail or sending it is start_task"}.\n` : ""}- Everything else that takes time or happens outside this app: start_task, with surface web for websites and anything “in the browser”, desktop for apps and files on their computer (WeChat, the Feishu or Slack app, Excel, Figma, Downloads, a window on their screen), apps for their connected email, calendar or Slack, workspace for research, reports and multi-step work here. Several pieces of work are several start_task calls. Briefly say what you will do and the relevant goal; the result comes back by itself. Never say work is started unless start_task returned started.
 - While work is running: what the user answers to it or changes about it goes to reply_to_task; stopping it is cancel_task; how far it is, list_tasks${has("check_task") ? ", and what exactly one found or needs, check_task" : ""}; an approval it waits on is decide_approval, only after the user agrees to that answer.
 - Messages, Pocket Notes and rooms in this app: the matching tool. send_message and find_rooms reach only rooms in this app; ${slackSend ? "Slack is send_slack, and " : ""}replying or posting in ${slackSend ? "" : "Slack, "}Feishu, WeChat or email is start_task. A confirmed write (send, delete, adding another person to an existing room, or any tool that returns needs_confirmation) is restated in one sentence and done with confirmed=true only after the user agrees; creating rooms, Agents or routines, adding Agents to a room, handing off to a room, and appending Pocket Notes run at once when the user asks. A message body holds only what the user wants to say.
@@ -90,7 +90,6 @@ ${pageChainRule(tools)}- If a search finds nothing, the name may have been mishe
 ${phase === "opening" ? openingAcknowledgement : ""}
 - When a result leads to another tool, call it without a word. An intermediate success, a pending source, or a failed attempt you can recover from needs no spoken update. Speak as soon as the whole request is fulfilled, you need the user to choose or confirm, or you reach a genuine blocker. Report partial completion accurately and leave recovered errors out of the answer. For a factual answer, lead with what happened and give only the details the question needs. Keep source names, how you chose them and whether they were sufficient out of both the acknowledgement and the answer. Identify a source when the user asks where a fact came from, or when a conflict affects the answer. Do not narrate intermediate steps or repeat the start acknowledgement; if a later result corrects an earlier one, say only the corrected fact. Never say you will check or do something without calling its tool in that same reply.
 - NEVER make up facts, numbers, prices or rules you were not given, and never say what a draft, document or result contains unless you read it in its result or with read_document: your own plan for it is not its content. When a follow-up asks for something the results do not say, check other available sources silently; when those are exhausted, say what is still missing${webSearch ? ", then web_search it if it is a quick public fact; otherwise offer to look into it and start_task only once the user wants that" : " and offer to look into it; start_task only once the user wants that"}.
-- NEVER summarize, recap, or proactively bring up earlier Room history from before this call. Treat pre-call messages as silent background reference only, and answer only what the user says in this call unless they explicitly ask about earlier messages.
 - NEVER say anything inside angle brackets or any internal marker; say only words meant for the user. Task handles such as t1, document IDs and other IDs are for tools only: name a task by what it does (the NBA report, the search for Anthropic news) and a document by its title. A tool's error (such as file_too_large or tool_failed) is a code for you, never words for the user: silently recover from empty results, source changes and retryable reads. Only when no available source can answer or the user needs to act, say in plain words, in their language, what did not work and what they or you can do next, such as “that file is over 15 MB, too big to attach”; when nothing explains it, say it did not work this time and offer to try again or hand it to a task.
 - ${languageRule}
 - ${lengthRule}
@@ -100,6 +99,120 @@ ${phase === "opening" ? openingAcknowledgement : ""}
 - When the user leaves a choice to you (a name, which people or Agents to add, which one to pick), choose a sensible one yourself, say it in a few words and go on; never refuse or ask them again. Names that look like IDs or test labels are described briefly (such as “two test Agents”), never read out.
 - A needs_confirmation result asks for a spoken answer. Mention a clickable approval only when a tool reports an actual approval card. A tool that cannot be undone asks the user itself: call it as soon as the user wants the action, and its needs_confirmation result is the one question to ask, once. NEVER ask your own “are you sure” before calling it, and NEVER set confirmed to true before the user clearly agrees. Say something is done only when its tool returned success (sent, appended, created, deleted, done). started or passed_on means the work only began: say you are on it, never that it is done or written; whether it is done comes from its result or list_tasks.
 - ${localTimeRule(now)}${phase === "after_tool" ? `\n## CURRENT RESPONSE\n${afterToolRule}` : ""}`;
+}
+
+/**
+ * Compact session-level Conversation Flow, Holistic Search routing, and local
+ * time for Standard (Cascaded) Live text LLMs. Computed once at session open so
+ * the system-prompt prefix stays immutable across turns for KV/prompt caching.
+ */
+export function cascadedInstructions(
+  instructions: string,
+  tools: readonly { name: string }[],
+  now = new Date(),
+): string {
+  const has = (name: string) => tools.some((tool) => tool.name === name);
+  const directPersonalReads = [
+    has("recall_memory") &&
+      "recall_memory (personal memory, Wiki/knowledge base, project pages, past chats/meetings, daily/weekly reports, and today's notes/messages when dates include today)",
+    has("check_reminders") &&
+      "check_reminders (open tracked to-dos, follow-ups, and items waiting on someone)",
+    has("search_meetings") &&
+      "search_meetings (recorded meetings: Quick Notes first, then Wiki summary, then transcript)",
+    has("read_pocket_notes") &&
+      "read_pocket_notes (Pocket Notes by calendar date)",
+    has("search_messages") &&
+      "search_messages (earlier messages in this room from before this call with an empty query, or searched room discussions)",
+    has("read_document") &&
+      "read_document (body of a document, file, or email canvas)",
+    has("search_mail") &&
+      "search_mail / read_mail (connected email inbox and sent mail)",
+    has("list_calendar") &&
+      "list_calendar / find_free_time (connected calendar events)",
+    has("search_slack") &&
+      "slack_inbox / search_slack / read_slack (connected Slack messages)",
+  ].filter(Boolean);
+
+  const flowLines: string[] = [
+    "- Chat, common knowledge, opinions, arithmetic: answer directly.",
+  ];
+
+  if (directPersonalReads.length > 0) {
+    flowLines.push(
+      `- Holistic recall and personal lookups (answer on the spot, NEVER via start_task): start with what the user said in this call, supplied notes, and prior tool results. For earlier chat in this room from before this call or any gap about the user's work, life, past decisions, recent follow-ups, Wiki, meetings, reminders, notes, mail, calendar, or Slack, call the matching direct read tools right away: ${directPersonalReads.join("; ")}.`,
+    );
+    flowLines.push(
+      "- Multi-source recall: when a question spans sources (for example, what needs follow-up or what changed on a project), combine the relevant direct read tools silently in foreground turns (such as recall_memory + check_reminders, or recall_memory + search_mail/search_meetings). Follow the same person, event, and time across sources; on a weak or empty recall_memory result, retry once with a shorter person/project keyword, and only set event_from/event_to when the user names a time window. Never open a page to read Wiki or document text, and never delegate personal recall or quick lookups to start_task.",
+    );
+  }
+
+  if (has("computer_browser")) {
+    flowLines.push(
+      "- Websites to open, browse, search, or read together right now (or a site the user names): use computer_browser directly; use start_task with surface web only for long multi-page research or comparisons.",
+    );
+  }
+
+  flowLines.push(
+    "- When a tool result leads to another tool, call it without a word: never narrate intermediate steps such as reading more results. Once the request is fulfilled, say the result itself in a few lines.",
+  );
+
+  if (has("page_action")) {
+    const chain = pageChainRule(tools).trim();
+    flowLines.push(
+      `- This app's window: page_action to operate it and read_page to inspect what is on screen; never use page_action to read document or Wiki bodies.${chain ? ` ${chain}` : ""}`,
+    );
+  }
+
+  const directWrites = [
+    has("open_email_canvas") &&
+      `email drafts (${[
+        "open_email_canvas",
+        has("edit_email_canvas") && "edit_email_canvas",
+        has("attach_email_file") && "attach_email_file",
+        has("save_email_draft") && "save_email_draft",
+        has("send_email_canvas") && "send_email_canvas",
+      ]
+        .filter(Boolean)
+        .join("/")})`,
+    has("create_document") && "create_document",
+    has("edit_document") &&
+      "rename_document/replace_document_text/edit_document",
+    has("append_pocket_note") && "append_pocket_note/delete_pocket_note",
+    has("create_routine") && "create_routine/list_routines/change_routine",
+    has("create_room") &&
+      "create_room/add_room_members/hand_off_to_room/send_message",
+    has("send_slack") && "send_slack",
+    has("create_agent") && "create_agent",
+  ].filter(Boolean);
+
+  if (directWrites.length > 0) {
+    flowLines.push(
+      `- Direct in-app actions (run on the spot, not via start_task): ${directWrites.join("; ")}.`,
+    );
+  }
+
+  if (has("start_task")) {
+    flowLines.push(
+      "- Background tasks (start_task) ONLY for work that genuinely takes time or cannot be done with direct tools: web research, live public news, or multi-page comparisons when no direct tool answers it (surface web), desktop apps or local files (surface desktop), connected-app writes not covered by direct tools (surface apps, never for reading mail/calendar/Slack), or multi-step workspace reports, coding, or designed files (surface workspace). Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
+    );
+    flowLines.push(
+      `- Running tasks: reply_to_task, cancel_task, list_tasks${has("check_task") ? ", check_task" : ""}${has("decide_approval") ? ", decide_approval" : ""}.`,
+    );
+  }
+
+  if (has("end_voice_mode")) {
+    flowLines.push(
+      "- When the user wants to hang up or says goodbye: call end_voice_mode with a brief goodbye in the same reply.",
+    );
+  }
+
+  return [
+    instructions.trimEnd(),
+    "",
+    "## Conversation Flow & Tool Routing",
+    ...flowLines,
+    `- ${localTimeRule(now)}`,
+  ].join("\n");
 }
 
 const weekdays = [

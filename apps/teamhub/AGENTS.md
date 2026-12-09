@@ -477,10 +477,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `POST /v0/agent-runtime/local-computers/local-tts` publishing `local-tts`
   invalidations). `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
-  stays identical across reconnects and reconciles. Its `tts` part is set only
-  when the account's read-aloud engine is local and an online Computer reports
-  a downloaded TTS model (the selected one, when a model is selected), so a
-  session without one publishes no reply track and warms no model. Archive transcript
+  stays identical across reconnects and reconciles. Its `tts` part is set when
+  the account's read-aloud engine is `local` and an online Computer
+  reports a downloaded TTS model (the selected one, when a model is selected),
+  enabling Cascaded Live (`cascaded_live_supported`) only for ready local TTS
+  while keeping sessions without an eligible online target free of reply tracks
+  or model warmups. Archive transcript
   recovery routes `provider: "local"` sessions back to local ASR (via Node
   Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
@@ -489,10 +491,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `speech_provider`, `local_speech_enabled`,
-  `local_speech_available`, and `local_speech_ready`. An explicit
-  `speech_provider: "local"` gates cloud xAI `live_supported` to `false` and
-  refuses `chat_live` session creation so local-mode callers never stream
-  microphone audio to Cloud xAI.
+  `local_speech_available`, and `local_speech_ready`, and keeps `live_supported`
+  and `live_enabled` false whenever local speech is the selected or active
+  source so xAI Cloud Live never leaks past a local voice choice.
   `LINGER_LOCAL_SPEECH` (`on`/`off`, on by default) gates local speech: off,
   speech resolution reads
   no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference

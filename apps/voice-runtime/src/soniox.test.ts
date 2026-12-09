@@ -803,4 +803,144 @@ describe("Soniox streaming", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("discards unfinalized Turn-1 pendingFinals on discardPending() so a fast Turn 2 within 1.8 s never concatenates Turn 1", async () => {
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    const port = await listen(server);
+    let serverSocket: import("ws").WebSocket | undefined;
+    server.on("connection", (socket) => {
+      serverSocket = socket;
+    });
+    const stream = await new SonioxASRProvider({
+      apiKey: "test",
+      model: "stt-rt-v6",
+      webSocketUrl: `ws://127.0.0.1:${port}`,
+      dictation: true,
+    }).open(new AbortController().signal);
+    const seen: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) seen.push(event);
+    })();
+    try {
+      // Turn 1: 1,000 ms of PCM (16,000 samples); Soniox finalizes the first
+      // word into pendingFinals without sending <end> yet (within 1.8 s).
+      await stream.sendPCM(new Int16Array(16_000));
+      await vi.waitFor(() => expect(serverSocket).toBeDefined());
+      serverSocket!.send(
+        JSON.stringify({
+          total_audio_proc_ms: 800,
+          final_audio_proc_ms: 400,
+          tokens: [
+            { text: "Check", is_final: true, start_ms: 100, end_ms: 400 },
+            {
+              text: " my weather",
+              is_final: false,
+              start_ms: 400,
+              end_ms: 800,
+            },
+          ],
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(seen).toContainEqual(
+          expect.objectContaining({
+            kind: "partial",
+            text: "Check my weather",
+            endOffsetMs: 800,
+          }),
+        ),
+      );
+
+      // Turn 1 commits on partial at 1,000 ms and discards pending ASR state.
+      stream.discardPending?.();
+
+      // Turn 2 audio arrives within 1.8 s (1,000..2,000 ms). Soniox finalizes
+      // the rest of Turn 1 and streams Turn 2 without an intervening <end>.
+      await stream.sendPCM(new Int16Array(16_000));
+      serverSocket!.send(
+        JSON.stringify({
+          total_audio_proc_ms: 2_000,
+          final_audio_proc_ms: 1_600,
+          tokens: [
+            {
+              text: " my weather",
+              is_final: true,
+              start_ms: 400,
+              end_ms: 800,
+            },
+            {
+              text: "What time",
+              is_final: true,
+              start_ms: 1_200,
+              end_ms: 1_600,
+            },
+            {
+              text: " is it?",
+              is_final: false,
+              start_ms: 1_600,
+              end_ms: 2_000,
+            },
+          ],
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(
+          seen.filter(
+            (event) => event.kind === "partial" && event.endOffsetMs > 1_000,
+          ),
+        ).toContainEqual(
+          expect.objectContaining({
+            text: "What time is it?",
+            startOffsetMs: 1_200,
+            endOffsetMs: 2_000,
+          }),
+        ),
+      );
+      serverSocket!.send(
+        JSON.stringify({
+          total_audio_proc_ms: 2_000,
+          final_audio_proc_ms: 2_000,
+          tokens: [
+            {
+              text: " is it?",
+              is_final: true,
+              start_ms: 1_600,
+              end_ms: 2_000,
+            },
+            { text: "<end>", is_final: true },
+          ],
+        }),
+      );
+
+      await vi.waitFor(() =>
+        expect(seen.some((event) => event.kind === "final")).toBe(true),
+      );
+      const turn2Partials = seen.filter(
+        (event) => event.kind === "partial" && event.endOffsetMs > 1_000,
+      );
+      const turn2Finals = seen.filter((event) => event.kind === "final");
+      expect(turn2Partials).toContainEqual(
+        expect.objectContaining({
+          text: "What time is it?",
+          startOffsetMs: 1_200,
+          endOffsetMs: 2_000,
+        }),
+      );
+      expect(turn2Finals).toEqual([
+        expect.objectContaining({
+          text: "What time is it?",
+          startOffsetMs: 1_200,
+          endOffsetMs: 2_000,
+        }),
+      ]);
+      for (const event of [...turn2Partials, ...turn2Finals]) {
+        expect(event.text).not.toContain("Check");
+        expect(event.text).not.toContain("weather");
+      }
+    } finally {
+      await stream.close();
+      await reading.catch(() => undefined);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

@@ -27,6 +27,12 @@ const (
 	PurposeChatLive        = "chat_live"
 )
 
+// Live voice backend engines selected for a chat_live session.
+const (
+	LiveEngineXAI      = "xai"
+	LiveEngineCascaded = "cascaded"
+)
+
 // The client that publishes a VoiceSession's microphone. A mobile Live
 // session has no page to read or operate.
 const (
@@ -74,6 +80,7 @@ type TtsDispatchConfig struct {
 // voice-runtime selects the resolved transcription provider and parameters.
 type SpeechDispatchConfig struct {
 	Provider          string             `json:"provider"`
+	LiveEngine        string             `json:"live_engine,omitempty"`
 	ComputerID        string             `json:"computer_id,omitempty"`
 	ModelID           string             `json:"model_id,omitempty"`
 	Language          string             `json:"language,omitempty"`

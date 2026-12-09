@@ -1,7 +1,8 @@
 -- name: GetVoiceLiveReplyAgent :one
 -- The live reply speaks as the Agent of an Agent direct Room, otherwise as the
 -- Human's own AnotherMe when it is an active member of the Room.
-SELECT agent.id,agent.tenant_id,agent.kind,agent.display_name,agent.account_id,agent.handle,agent.created_at
+SELECT agent.id,agent.tenant_id,agent.kind,agent.display_name,agent.account_id,agent.handle,agent.created_at,
+       registration.agent_type
 FROM actors agent
 JOIN agent_registrations registration
   ON registration.actor_id=agent.id AND registration.tenant_id=agent.tenant_id AND registration.status='active'
@@ -331,7 +332,14 @@ SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments, m.me
        coalesce(direct_peer.display_name,'')::text AS direct_peer_display_name,
        (r.parent_room_id IS NOT NULL)::boolean AS is_thread,
        coalesce(r.parent_room_id,'')::text AS parent_room_id,
-       coalesce(r.root_message_id,'')::text AS root_message_id
+       coalesce(r.root_message_id,'')::text AS root_message_id,
+       ARRAY(SELECT DISTINCT reference->>'document_id' FROM agent_history_messages history
+        CROSS JOIN LATERAL jsonb_array_elements(history.resource_references) reference
+        WHERE history.message_id=m.id AND history.tenant_id=m.tenant_id
+        ORDER BY reference->>'document_id')::text[] AS document_ids,
+       coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(m.segments) segment
+        JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=m.tenant_id
+        WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
 FROM page
 JOIN messages m ON m.id=page.id
 JOIN rooms r ON r.id=m.room_id
@@ -370,6 +378,34 @@ ORDER BY voice.created_at DESC,voice.id DESC LIMIT 1;
 INSERT INTO agent_live_handover_receipts(context_key,voice_session_id,input_id)
 VALUES(sqlc.arg(context_key)::text,sqlc.arg(voice_session_id)::text,sqlc.arg(input_id)::text)
 ON CONFLICT(context_key,voice_session_id) DO UPDATE SET input_id=excluded.input_id,created_at=clock_timestamp();
+
+-- name: ListVoiceLiveSessionMessages :many
+-- Lists conversation messages recorded in this live VoiceSession only, so a
+-- new call starts with empty history and a mid-call reconnect restores only
+-- turns from this call instead of replaying pre-call Room chat.
+WITH session_messages AS (
+  SELECT turn.human_message_id AS message_id
+  FROM voice_live_turns turn
+  WHERE turn.voice_session_id=sqlc.arg(voice_session_id)::text
+  UNION
+  SELECT reply.message_id AS message_id
+  FROM voice_live_replies reply
+  WHERE reply.voice_session_id=sqlc.arg(voice_session_id)::text
+)
+SELECT message.id,message.author_actor_id,author.display_name AS author,author.kind AS author_kind,message.created_at,
+ left(message.body,1500)::text AS body,(char_length(message.body)>1500)::boolean AS truncated,
+ ARRAY(SELECT DISTINCT reference->>'document_id' FROM agent_history_messages history
+  CROSS JOIN LATERAL jsonb_array_elements(history.resource_references) reference
+  WHERE history.message_id=message.id AND history.tenant_id=message.tenant_id
+  ORDER BY reference->>'document_id')::text[] AS document_ids,
+ coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(message.segments) segment
+  JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=message.tenant_id
+  WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
+FROM session_messages
+JOIN messages message ON message.id=session_messages.message_id
+JOIN actors author ON author.id=message.author_actor_id
+WHERE message.room_id=sqlc.arg(room_id)::text AND message.message_kind='conversation'
+ORDER BY message.created_at DESC,message.id DESC LIMIT 20;
 
 -- name: ListVoiceLiveHandoverMessages :many
 SELECT message.id,message.author_actor_id,author.display_name AS author,author.kind AS author_kind,message.created_at,

@@ -414,7 +414,8 @@ func (q *Queries) GetVoiceLiveReply(ctx context.Context, arg GetVoiceLiveReplyPa
 }
 
 const getVoiceLiveReplyAgent = `-- name: GetVoiceLiveReplyAgent :one
-SELECT agent.id,agent.tenant_id,agent.kind,agent.display_name,agent.account_id,agent.handle,agent.created_at
+SELECT agent.id,agent.tenant_id,agent.kind,agent.display_name,agent.account_id,agent.handle,agent.created_at,
+       registration.agent_type
 FROM actors agent
 JOIN agent_registrations registration
   ON registration.actor_id=agent.id AND registration.tenant_id=agent.tenant_id AND registration.status='active'
@@ -436,11 +437,22 @@ type GetVoiceLiveReplyAgentParams struct {
 	HumanActorID string `json:"human_actor_id"`
 }
 
+type GetVoiceLiveReplyAgentRow struct {
+	ID          string             `json:"id"`
+	TenantID    string             `json:"tenant_id"`
+	Kind        string             `json:"kind"`
+	DisplayName string             `json:"display_name"`
+	AccountID   pgtype.Text        `json:"account_id"`
+	Handle      pgtype.Text        `json:"handle"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	AgentType   string             `json:"agent_type"`
+}
+
 // The live reply speaks as the Agent of an Agent direct Room, otherwise as the
 // Human's own AnotherMe when it is an active member of the Room.
-func (q *Queries) GetVoiceLiveReplyAgent(ctx context.Context, arg GetVoiceLiveReplyAgentParams) (Actor, error) {
+func (q *Queries) GetVoiceLiveReplyAgent(ctx context.Context, arg GetVoiceLiveReplyAgentParams) (GetVoiceLiveReplyAgentRow, error) {
 	row := q.db.QueryRow(ctx, getVoiceLiveReplyAgent, arg.RoomID, arg.HumanActorID)
-	var i Actor
+	var i GetVoiceLiveReplyAgentRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
@@ -449,6 +461,7 @@ func (q *Queries) GetVoiceLiveReplyAgent(ctx context.Context, arg GetVoiceLiveRe
 		&i.AccountID,
 		&i.Handle,
 		&i.CreatedAt,
+		&i.AgentType,
 	)
 	return i, err
 }
@@ -1069,6 +1082,82 @@ func (q *Queries) ListVoiceLiveRoomRuns(ctx context.Context, arg ListVoiceLiveRo
 	return items, nil
 }
 
+const listVoiceLiveSessionMessages = `-- name: ListVoiceLiveSessionMessages :many
+WITH session_messages AS (
+  SELECT turn.human_message_id AS message_id
+  FROM voice_live_turns turn
+  WHERE turn.voice_session_id=$2::text
+  UNION
+  SELECT reply.message_id AS message_id
+  FROM voice_live_replies reply
+  WHERE reply.voice_session_id=$2::text
+)
+SELECT message.id,message.author_actor_id,author.display_name AS author,author.kind AS author_kind,message.created_at,
+ left(message.body,1500)::text AS body,(char_length(message.body)>1500)::boolean AS truncated,
+ ARRAY(SELECT DISTINCT reference->>'document_id' FROM agent_history_messages history
+  CROSS JOIN LATERAL jsonb_array_elements(history.resource_references) reference
+  WHERE history.message_id=message.id AND history.tenant_id=message.tenant_id
+  ORDER BY reference->>'document_id')::text[] AS document_ids,
+ coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(message.segments) segment
+  JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=message.tenant_id
+  WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
+FROM session_messages
+JOIN messages message ON message.id=session_messages.message_id
+JOIN actors author ON author.id=message.author_actor_id
+WHERE message.room_id=$1::text AND message.message_kind='conversation'
+ORDER BY message.created_at DESC,message.id DESC LIMIT 20
+`
+
+type ListVoiceLiveSessionMessagesParams struct {
+	RoomID         string `json:"room_id"`
+	VoiceSessionID string `json:"voice_session_id"`
+}
+
+type ListVoiceLiveSessionMessagesRow struct {
+	ID             string             `json:"id"`
+	AuthorActorID  string             `json:"author_actor_id"`
+	Author         string             `json:"author"`
+	AuthorKind     string             `json:"author_kind"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Body           string             `json:"body"`
+	Truncated      bool               `json:"truncated"`
+	DocumentIds    []string           `json:"document_ids"`
+	MeetingSummary []byte             `json:"meeting_summary"`
+}
+
+// Lists conversation messages recorded in this live VoiceSession only, so a
+// new call starts with empty history and a mid-call reconnect restores only
+// turns from this call instead of replaying pre-call Room chat.
+func (q *Queries) ListVoiceLiveSessionMessages(ctx context.Context, arg ListVoiceLiveSessionMessagesParams) ([]ListVoiceLiveSessionMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listVoiceLiveSessionMessages, arg.RoomID, arg.VoiceSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVoiceLiveSessionMessagesRow{}
+	for rows.Next() {
+		var i ListVoiceLiveSessionMessagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuthorActorID,
+			&i.Author,
+			&i.AuthorKind,
+			&i.CreatedAt,
+			&i.Body,
+			&i.Truncated,
+			&i.DocumentIds,
+			&i.MeetingSummary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVoiceLiveTodayMessages = `-- name: ListVoiceLiveTodayMessages :many
 SELECT message.body,message.created_at,author.display_name AS author,room.name AS room_name,
        coalesce(direct_peer.display_name,'')::text AS direct_peer
@@ -1397,7 +1486,14 @@ SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments, m.me
        coalesce(direct_peer.display_name,'')::text AS direct_peer_display_name,
        (r.parent_room_id IS NOT NULL)::boolean AS is_thread,
        coalesce(r.parent_room_id,'')::text AS parent_room_id,
-       coalesce(r.root_message_id,'')::text AS root_message_id
+       coalesce(r.root_message_id,'')::text AS root_message_id,
+       ARRAY(SELECT DISTINCT reference->>'document_id' FROM agent_history_messages history
+        CROSS JOIN LATERAL jsonb_array_elements(history.resource_references) reference
+        WHERE history.message_id=m.id AND history.tenant_id=m.tenant_id
+        ORDER BY reference->>'document_id')::text[] AS document_ids,
+       coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(m.segments) segment
+        JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=m.tenant_id
+        WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
 FROM page
 JOIN messages m ON m.id=page.id
 JOIN rooms r ON r.id=m.room_id
@@ -1440,6 +1536,8 @@ type SearchVoiceLiveMessagesForAccountRow struct {
 	IsThread              bool               `json:"is_thread"`
 	ParentRoomID          string             `json:"parent_room_id"`
 	RootMessageID         string             `json:"root_message_id"`
+	DocumentIds           []string           `json:"document_ids"`
+	MeetingSummary        []byte             `json:"meeting_summary"`
 }
 
 // Keyword search over conversation Messages the caller can read across one
@@ -1490,6 +1588,8 @@ func (q *Queries) SearchVoiceLiveMessagesForAccount(ctx context.Context, arg Sea
 			&i.IsThread,
 			&i.ParentRoomID,
 			&i.RootMessageID,
+			&i.DocumentIds,
+			&i.MeetingSummary,
 		); err != nil {
 			return nil, err
 		}

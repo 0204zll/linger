@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cascadedInstructions,
   historyPairs,
   localTimeRule,
   pageChainRule,
@@ -79,7 +80,8 @@ describe("realtime session rules", () => {
       rules.indexOf("## CRITICAL INSTRUCTIONS"),
     );
     for (const want of [
-      "For a gap about their past or Wiki, use recall_memory",
+      "For earlier chat in this room from before this call, use search_messages",
+      "for a gap about their past or Wiki, use recall_memory",
       "It reaches nothing outside this app",
       "surface web for websites",
       "desktop for apps and files on their computer",
@@ -87,10 +89,12 @@ describe("realtime session rules", () => {
       "cancel_task",
       "list_tasks",
       "never ask whether they are sure",
-      "NEVER summarize, recap, or proactively bring up earlier Room history",
     ])
       expect(rules).toContain(want);
     expect(rules).not.toContain("delegate_to_agent");
+    expect(rules).not.toContain(
+      "NEVER summarize, recap, or proactively bring up earlier Room history",
+    );
   });
 
   it("routes new documents, routines, Agents and Slack sends to their own tools only when offered", () => {
@@ -169,5 +173,52 @@ describe("localTimeRule", () => {
     expect(withBrowser).not.toContain("social and marketplace");
     const without = realtimeInstructions("base", [{ name: "web_search" }]);
     expect(without).not.toContain("computer_browser");
+  });
+});
+
+describe("cascadedInstructions", () => {
+  it("injects holistic recall routing, strict start_task boundaries, and local time for offered tools only", () => {
+    const now = new Date("2026-12-07T02:30:00Z");
+    const rules = cascadedInstructions(
+      "Base cascaded prompt.",
+      [
+        { name: "recall_memory" },
+        { name: "search_messages" },
+        { name: "check_reminders" },
+        { name: "search_meetings" },
+        { name: "search_mail" },
+        { name: "list_calendar" },
+        { name: "start_task" },
+        { name: "end_voice_mode" },
+      ],
+      now,
+    );
+    expect(rules.startsWith("Base cascaded prompt.")).toBe(true);
+    for (const want of [
+      "## Conversation Flow & Tool Routing",
+      "Holistic recall and personal lookups (answer on the spot, NEVER via start_task)",
+      "earlier chat in this room from before this call",
+      "recall_memory",
+      "search_messages (earlier messages in this room from before this call with an empty query",
+      "check_reminders",
+      "search_meetings",
+      "search_mail",
+      "list_calendar",
+      "Multi-source recall",
+      "Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
+      "end_voice_mode",
+      "never narrate intermediate steps",
+      localTimeRule(now),
+    ]) {
+      expect(rules).toContain(want);
+    }
+    expect(rules).not.toContain("computer_browser");
+    expect(rules).not.toContain("page_action");
+    expect(rules).not.toContain("send_slack");
+
+    const bare = cascadedInstructions("Base.", [], now);
+    expect(bare).toContain(localTimeRule(now));
+    expect(bare).not.toContain("recall_memory");
+    expect(bare).not.toContain("start_task");
   });
 });

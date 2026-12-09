@@ -166,7 +166,27 @@ func isRetiredKokoroVoice(voice string) bool {
 }
 
 func isRetiredMossVoice(voice string) bool {
-	return strings.HasPrefix(voice, "Studio-") || strings.EqualFold(voice, "Trump")
+	normalized := strings.ToLower(strings.TrimSpace(voice))
+	if strings.HasPrefix(normalized, "studio-") {
+		return true
+	}
+	switch normalized {
+	case "trump", "junhao", "zhiming", "weiguo", "sakura", "yui", "aoi", "hina":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRetiredVoiceForModel(modelID, voice string) bool {
+	switch modelID {
+	case kokoroInt8ID:
+		return isRetiredKokoroVoice(voice)
+	case mossTtsNanoID:
+		return isRetiredMossVoice(voice)
+	default:
+		return false
+	}
 }
 
 func settingsFromRow(row store.VoiceSetting) Settings {
@@ -432,7 +452,7 @@ func (s *Service) ResolveSpeechState(
 		}
 	}
 	res := evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, now)
-	if res.Dispatch != nil && localSpeech && settings.TtsEngine == TtsEngineLocal && len(computers) > 0 {
+	if res.Dispatch != nil && localSpeech && len(computers) > 0 && settings.TtsEngine == TtsEngineLocal {
 		ttsSnapshots := make(map[string][]byte, len(computers))
 		for _, computer := range computers {
 			if !computerIsOnline(computer.Status, computer.LastSeenAt, now) {
@@ -689,10 +709,22 @@ func evaluateLocalTtsDispatch(
 		TenantID:          tenantID,
 		OwnerActorID:      actorID,
 	}
-	// A voice saved without a model may belong to a model other than the one
-	// dispatch fell back to, which would fail every reply.
-	if settings.TtsVoice != nil && (preferredModelID != "" || modelHasVoice(chosenSnap, chosenModelID, *settings.TtsVoice)) {
-		cfg.Voice = *settings.TtsVoice
+	// Validate the saved voice against the chosen model's advertised voices
+	// when the snapshot lists them; snapshots without voice lists only keep a
+	// voice saved alongside an explicit or matching configured model.
+	if settings.TtsVoice != nil {
+		voice := *settings.TtsVoice
+		voiceAllowed := modelHasVoice(chosenSnap, chosenModelID, voice) ||
+			(preferredModelID != "" && !modelListsVoices(chosenSnap, chosenModelID))
+		if !isRetiredVoiceForModel(chosenModelID, voice) && voiceAllowed {
+			cfg.Voice = voice
+		}
 	}
 	return cfg
+}
+
+// SupportsCascadedLiveTts reports whether a resolved TTS dispatch target can
+// synthesize Cascaded Live replies onto the LiveKit reply audio track.
+func SupportsCascadedLiveTts(tts *voicemedia.TtsDispatchConfig) bool {
+	return tts != nil && tts.Engine == TtsEngineLocal
 }
