@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,8 +113,8 @@ func (m *HLSMaterializer) resolveFFmpeg() (string, error) {
 
 func runAudioStreamCopy(ctx context.Context, ffmpeg string, args ...string) ([]byte, error) {
 	common := []string{"-hide_banner", "-loglevel", "error", "-y"}
-	queued := append(common, "-thread_queue_size", voiceMediaPacketQueueSize)
-	output, err := exec.CommandContext(ctx, ffmpeg, append(queued, args...)...).CombinedOutput()
+	queued := slices.Concat(common, []string{"-thread_queue_size", voiceMediaPacketQueueSize}, args)
+	output, err := exec.CommandContext(ctx, ffmpeg, queued...).CombinedOutput()
 	// FFmpeg 9 rejects input queues during argument parsing, before opening media.
 	if err != nil && ctx.Err() == nil && inputQueueRejected.Match(output) {
 		return exec.CommandContext(ctx, ffmpeg, append(common, args...)...).CombinedOutput()
