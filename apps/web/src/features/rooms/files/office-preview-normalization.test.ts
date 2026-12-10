@@ -126,7 +126,8 @@ describe("Office preview normalization", () => {
     viewer.append(slide2);
     await Promise.resolve();
 
-    const slide2Canvas = slide2.querySelector<HTMLElement>("div > div")!;
+    const slide2Canvas =
+      slide2.querySelector<HTMLElement>(":scope > div > div")!;
     expect(slide2Canvas.style.backgroundColor).toBe("rgb(255, 255, 255)");
     expect(slide2Canvas).toHaveAttribute(
       "data-linger-background-repaired",
@@ -146,11 +147,10 @@ describe("Office preview normalization", () => {
     viewer.append(slide3);
     await Promise.resolve();
 
-    const slide3Canvas = slide3.querySelector<HTMLElement>("div > div")!;
+    const slide3Canvas =
+      slide3.querySelector<HTMLElement>(":scope > div > div")!;
     expect(slide3Canvas.style.backgroundColor).toBe("rgb(0, 0, 0)");
-    expect(slide3Canvas).not.toHaveAttribute(
-      "data-linger-background-repaired",
-    );
+    expect(slide3Canvas).not.toHaveAttribute("data-linger-background-repaired");
   });
 
   it("keeps an intentional dark PPTX slide when its text remains readable", () => {
