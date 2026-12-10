@@ -5,7 +5,14 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useSearchParams } from "react-router";
 
 import {
@@ -77,7 +84,14 @@ function shiftDate(date: string, days: number) {
  * LeetCode-style year. Choosing a day scrolls the list to it; search narrows
  * the list by file name, date, or time.
  */
-export function MeetingsPanel({ tenantId }: { tenantId: string }) {
+export function MeetingsPanel({
+  empty,
+  tenantId,
+}: {
+  /** Shown in place of ranges and the calendar before the first meeting. */
+  empty: ReactNode;
+  tenantId: string;
+}) {
   const { language, t } = useTranslation();
   const meetings = useMeetings(tenantId);
   const byDate = useMemo(
@@ -190,6 +204,11 @@ export function MeetingsPanel({ tenantId }: { tenantId: string }) {
       { replace: true },
     );
   }
+
+  // Until the meetings load it is unknown whether the ranges or the intro
+  // belong here; with no meeting at all, they have nothing to show.
+  if (meetings.isPending) return null;
+  if (meetings.isSuccess && meetings.data.length === 0) return empty;
 
   return (
     <div className="flex flex-col gap-4">

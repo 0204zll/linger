@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { Link } from "react-router";
 
@@ -55,6 +56,8 @@ export function RecentDocumentCards({
   const translation = useTranslation();
   const { t } = translation;
   const recentShowUnlinked = anyLinked(documents);
+  // Nothing opened yet: the row would only say so, so it stays out of the way.
+  if (!pending && !error && documents.length === 0) return null;
   return (
     <section aria-label={t(m.recent)} className="workspace-recent">
       <h3 className="workspace-recent-title">{t(m.recent)}</h3>
@@ -64,8 +67,6 @@ export function RecentDocumentCards({
         <p className="py-6 text-sm text-app-danger" role="alert">
           {error.message || t(m.recentUnavailable)}
         </p>
-      ) : documents.length === 0 ? (
-        <p className="py-6 text-sm text-app-muted">{t(m.noRecent)}</p>
       ) : (
         <div className="workspace-recent-cards">
           {documents.map((document) => {
@@ -146,6 +147,7 @@ export function LibraryDocumentResults({
   activeView,
   documents,
   error,
+  examples,
   folders,
   onCopy,
   onOpenFolder,
@@ -158,6 +160,8 @@ export function LibraryDocumentResults({
   activeView: { empty: string; label: string };
   documents: LibraryRowDocument[];
   error: Error | null;
+  /** Shown in place of the empty message when there is nothing at all. */
+  examples?: ReactNode;
   folders: readonly LibraryFolder[];
   onCopy: (document: LibraryRowDocument) => void;
   onOpenFolder: (folderId: string) => void;
@@ -187,9 +191,11 @@ export function LibraryDocumentResults({
     pendingUploads.length === 0
   ) {
     return (
-      <p className="py-16 text-center text-sm text-app-muted">
-        {activeView.empty}
-      </p>
+      examples ?? (
+        <p className="py-16 text-center text-sm text-app-muted">
+          {activeView.empty}
+        </p>
+      )
     );
   }
   return (

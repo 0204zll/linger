@@ -64,7 +64,7 @@ import {
   providerDisplayName,
 } from "./profile-source-policy";
 
-type SourcePane = "accounts" | "files" | "ai";
+export type SourcePane = "accounts" | "files" | "ai";
 
 const SOURCE_PANES: {
   id: SourcePane;
@@ -130,6 +130,8 @@ function useExternalAISummary(onError: (message: string) => void) {
 interface AccountMoreDialogProps {
   client: TeamHubClient;
   onClose: () => void;
+  /** Pane to open on: Accounts unless an entry point asks for another. */
+  startPane?: SourcePane;
   /** Profile app key to start on open. */
   startWith?: string;
   tenantId: string;
@@ -138,6 +140,7 @@ interface AccountMoreDialogProps {
 export function AccountMoreDialog({
   client,
   onClose,
+  startPane = "accounts",
   startWith,
   tenantId,
 }: AccountMoreDialogProps) {
@@ -154,7 +157,7 @@ export function AccountMoreDialog({
   >([]);
   const [uploadedFiles, setUploadedFiles] = useState<UploadedProfileFile[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [pane, setPane] = useState<SourcePane>("accounts");
+  const [pane, setPane] = useState<SourcePane>(startPane);
   const [error, setError] = useState("");
   const externalAI = useExternalAISummary(setError);
   const fileInputRef = useRef<HTMLInputElement>(null);

@@ -529,6 +529,20 @@ describe("Wiki directory", () => {
     fireEvent.change(search, { target: { value: "gamma" } });
     expect(screen.getByText("No projects match “gamma”.")).toBeVisible();
   });
+  it("explains an empty collection instead of an empty search", async () => {
+    // The seeded pages are all Projects, so Topics has none yet.
+    await setup("/t/tenant-northstar/library/wiki/topics");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Topics fill in as you work",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // The Profile intro links the Wiki's guide; collections do not repeat it.
+    expect(
+      screen.queryByRole("link", { name: /How your Wiki learns/ }),
+    ).toBeNull();
+  });
   it.each(["projects", "topics", "contacts", "clients"])(
     "shows %s with Back and no directory",
     async (collection) => {

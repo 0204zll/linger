@@ -27,7 +27,6 @@ import {
   WikiRefreshFailureNotice,
 } from "@/features/wiki/wiki-refresh-status";
 import { useAnotherMeActorId } from "@/features/wiki/wiki-working-card";
-import { wikiMessages } from "@/features/wiki/wiki.messages";
 import {
   nodeMoments,
   parseEmbeddedWikiGraph,
@@ -132,20 +131,18 @@ export function WikiGraphPage() {
           <WikiRefreshBanner {...refresh} agentActorId={anotherMe} />
         </div>
 
+        {/* A first build is worth saying; an ordinary load draws nothing, since
+            Daily may turn out empty and show its intro instead. */}
         {isLoading ? (
-          <div
-            aria-busy="true"
-            className="flex min-h-[360px] flex-1 items-center justify-center gap-2 text-sm text-app-muted"
-          >
-            <Icon icon={Loading03Icon} className="animate-spin" size={16} />
-            <span
-              className={refresh.initializing ? "town-shimmer-text" : undefined}
+          refresh.initializing ? (
+            <div
+              aria-busy="true"
+              className="flex min-h-[360px] flex-1 items-center justify-center gap-2 text-sm text-app-muted"
             >
-              {refresh.initializing
-                ? t(m.generating)
-                : t(wikiMessages.loadingTimeline)}
-            </span>
-          </div>
+              <Icon icon={Loading03Icon} className="animate-spin" size={16} />
+              <span className="town-shimmer-text">{t(m.generating)}</span>
+            </div>
+          ) : null
         ) : timelineError ? (
           <div
             aria-label={graphErrorText(timelineError, t)}

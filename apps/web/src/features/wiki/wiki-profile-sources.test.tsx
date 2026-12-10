@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("Wiki Profile sources", () => {
-  it("opens the source picker from the empty Profile", async () => {
+  it("opens the source picker on the pane the empty Profile names", async () => {
     const runtime = await testRuntime();
     vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
       connections: [],
@@ -58,14 +58,18 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
 
     fireEvent.click(
-      await screen.findByText("Add source", { selector: "button" }),
+      await screen.findByRole("button", { name: /Upload files/ }),
     );
-    expect(
-      await screen.findByRole("dialog", { name: "Add to your profile" }),
-    ).toBeVisible();
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add to your profile",
+    });
+    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 
-  it("still offers Add source on the empty Profile when the app catalog is empty", async () => {
+  it("still offers files and another AI on the empty Profile when the app catalog is empty", async () => {
     const runtime = await testRuntime();
     const catalog = await runtime.client.listExternalApps();
     vi.spyOn(runtime.client, "listExternalApps").mockResolvedValue({
@@ -81,9 +85,17 @@ describe("Wiki Profile sources", () => {
     });
     renderProfile(runtime);
 
-    fireEvent.click(
-      await screen.findByText("Add source", { selector: "button" }),
-    );
+    expect(
+      await screen.findByRole("button", { name: /Upload files/ }),
+    ).toBeVisible();
+    // No account can be connected, so the intro does not offer one.
+    expect(
+      screen.queryByRole("button", { name: /Connect an account/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Import from another AI/ }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Upload files/ }));
     const dialog = await screen.findByRole("dialog", {
       name: "Add to your profile",
     });

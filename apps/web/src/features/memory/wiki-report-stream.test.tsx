@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -32,23 +33,28 @@ function withBody(entry: TeamHubMemoryEntry): TeamHubMemoryEntry {
   };
 }
 
+/** `daily: null` leaves the daily reports uncached, so they are still loading. */
 function createWrapper(
-  daily: TeamHubMemoryEntry[],
+  daily: TeamHubMemoryEntry[] | null,
   weekly: TeamHubMemoryEntry[] = [],
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  queryClient.setQueryData(
-    ["teamhub", "tenant-northstar", "personal-memory", "daily-entries"],
-    daily,
-  );
+  if (daily) {
+    queryClient.setQueryData(
+      ["teamhub", "tenant-northstar", "personal-memory", "daily-entries"],
+      daily,
+    );
+  }
   queryClient.setQueryData(
     ["teamhub", "tenant-northstar", "personal-memory", "weekly-entries"],
     weekly,
   );
   const runtime = createTestTeamHubRuntime();
-  const byID = new Map([...daily, ...weekly].map((item) => [item.id, item]));
+  const byID = new Map(
+    [...(daily ?? []), ...weekly].map((item) => [item.id, item]),
+  );
   runtime.server.on(
     "GET",
     "/v0/tenants/{tenantId}/memory/{entryId}",
@@ -58,7 +64,7 @@ function createWrapper(
     return (
       <QueryClientProvider client={queryClient}>
         <TeamHubRuntimeProvider runtime={runtime}>
-          {children}
+          <MemoryRouter>{children}</MemoryRouter>
         </TeamHubRuntimeProvider>
       </QueryClientProvider>
     );
@@ -282,7 +288,7 @@ describe("WikiReportStream", () => {
     ).toBeVisible();
   });
 
-  it("hides search and heatmap when zero reports exist", () => {
+  it("explains nightly reports instead of search and heatmap when none exist", () => {
     render(
       <WikiReportStream
         granularity="day"
@@ -295,10 +301,32 @@ describe("WikiReportStream", () => {
       { wrapper: createWrapper([]) },
     );
 
-    expect(screen.getByText("No daily reports yet")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Reports arrive each night" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /Add a Library page/ }),
+    ).toHaveAttribute("href", "/t/tenant-northstar/library");
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect(
       screen.queryByRole("region", { name: "Daily report heatmap" }),
     ).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Report view" })).toBeNull();
+  });
+
+  it("holds back the Day and Week switch while daily reports load", () => {
+    render(
+      <WikiReportStream
+        granularity="day"
+        moments={new Map()}
+        onGranularityChange={vi.fn()}
+        onSelectReport={vi.fn()}
+        pages={[]}
+        tenantId="tenant-northstar"
+      />,
+      { wrapper: createWrapper(null) },
+    );
+
+    expect(screen.queryByRole("tablist", { name: "Report view" })).toBeNull();
   });
 });

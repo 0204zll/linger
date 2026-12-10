@@ -20,6 +20,11 @@ import {
   useCopyToMyDocuments,
 } from "./copy-to-my-documents-dialog";
 import { DocumentDeleteDialog } from "./document-delete-dialog";
+import {
+  LibraryGetStarted,
+  LibraryGuideRecents,
+} from "./guides/library-get-started";
+import { LibraryTabIntro } from "./guides/library-tab-intro";
 import { RecentDocumentCards } from "./library-document-results";
 import { LibraryDocumentsHeader } from "./library-documents-header";
 import { NewFolderDialog } from "./library-folder-browser";
@@ -125,6 +130,24 @@ export function LibraryDocumentsPage() {
   });
   const createBusy =
     Boolean(treeModel.creating) || treeModel.pending || Boolean(tree.error);
+  // Nothing of one's own yet: the guides stand in as example pages, in the
+  // My pages list and, before anything was opened, in Recent.
+  const nothingOwned =
+    tree.isSuccess &&
+    treeItems.length === 0 &&
+    treeModel.pendingUploads.length === 0;
+  const ownedEmpty = tab === "owned" && !folderId && nothingOwned;
+  const guideRecents =
+    nothingOwned && recent.isSuccess && recentDocuments.length === 0;
+  const sharedEmpty =
+    tab === "shared" &&
+    !folderId &&
+    browsedTree.isSuccess &&
+    levelDocuments.length === 0 &&
+    openedFolder.folders.length === 0;
+  // Until the top level loads it is unknown whether the listing or the intro
+  // belongs there; drawing the listing's loading state first would flash.
+  const sharedLoading = tab === "shared" && !folderId && browsedTree.isPending;
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -205,16 +228,25 @@ export function LibraryDocumentsPage() {
                 treeModel.onUploadFolder(files, ownedFolderId)
               }
             />
-            <RecentDocumentCards
-              documentActions={documentActions}
-              documents={recentDocuments}
-              error={recent.error}
-              pending={recent.isPending}
-              tenantId={tenantId}
-            />
+            {guideRecents ? (
+              <LibraryGuideRecents tenantId={tenantId} />
+            ) : (
+              <RecentDocumentCards
+                documentActions={documentActions}
+                documents={recentDocuments}
+                error={recent.error}
+                pending={recent.isPending}
+                tenantId={tenantId}
+              />
+            )}
             <WorkspaceTabs onChange={chooseTab} value={tab} />
             {tab === "meetings" ? (
-              <MeetingsPanel tenantId={tenantId} />
+              <MeetingsPanel
+                empty={<LibraryTabIntro kind="meetings" />}
+                tenantId={tenantId}
+              />
+            ) : sharedLoading ? null : sharedEmpty ? (
+              <LibraryTabIntro kind="shared" />
             ) : (
               <LibraryFolderListing
                 activeView={activeView}
@@ -222,6 +254,11 @@ export function LibraryDocumentsPage() {
                 browsedPending={browsedTree.isPending}
                 documentActions={documentActions}
                 documents={levelDocuments}
+                examples={
+                  ownedEmpty ? (
+                    <LibraryGetStarted tenantId={tenantId} />
+                  ) : undefined
+                }
                 error={treeModel.error}
                 fileType={fileType}
                 folderId={folderId}

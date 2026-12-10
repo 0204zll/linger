@@ -52,7 +52,7 @@ function renderPanel() {
   const router = createMemoryRouter(
     [
       {
-        element: <MeetingsPanel tenantId="tenant-1" />,
+        element: <MeetingsPanel empty={null} tenantId="tenant-1" />,
         path: "/t/:tenantId/library",
       },
     ],

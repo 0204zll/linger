@@ -24,6 +24,7 @@ import {
 } from "./wiki-home-page";
 import { type WikiEntry, wikiPreviewPages } from "./wiki-preview-pages";
 import { usePersonalWikiRefresh } from "./wiki-refresh";
+import { WikiCollectionIntro } from "./wiki-get-started";
 import { wikiMessages as m } from "./wiki.messages";
 
 const GraphPage = lazy(async () => {
@@ -45,13 +46,8 @@ export function WikiCollectionPage() {
     );
   if (collection === "graph")
     return (
-      <Suspense
-        fallback={
-          <p role="status" className="p-4 text-sm text-app-muted">
-            {t(m.loadingTimeline)}
-          </p>
-        }
-      >
+      // Daily may turn out empty and show its intro, so its loading draws nothing.
+      <Suspense fallback={null}>
         <GraphPage />
       </Suspense>
     );
@@ -92,31 +88,33 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
     : all;
   const documentPath = (page: TeamHubDocument) =>
     `/t/${encodeURIComponent(tenantId)}/documents/${encodeURIComponent(page.id)}`;
+  // Nothing written yet: there is nothing to search, only what will come.
+  const empty = !collections.pending && !collections.error && !all.length;
   return (
     <div className="workspace-content mx-auto w-full px-4 py-6 md:px-8">
       <WikiBack />
       <h1 className="mb-6 text-2xl text-foreground">{t(words.label)}</h1>
       {/* Same search field as the Connectors catalog. */}
-      <label className="relative mb-6 block">
-        <Icon
-          icon={Search01Icon}
-          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
-          size={14}
-        />
-        <input
-          aria-label={t(words.search)}
-          className="h-9 w-full rounded-lg border border-border bg-card pr-3 pl-9 text-sm text-foreground transition-colors duration-150 placeholder:text-app-placeholder hover:border-border-hover focus-visible:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={t(words.search)}
-          type="search"
-          value={query}
-        />
-      </label>
-      {collections.pending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(m.loadingDocuments)}
-        </p>
-      ) : collections.error ? (
+      {empty || collections.pending ? null : (
+        <label className="relative mb-6 block">
+          <Icon
+            icon={Search01Icon}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+            size={14}
+          />
+          <input
+            aria-label={t(words.search)}
+            className="h-9 w-full rounded-lg border border-border bg-card pr-3 pl-9 text-sm text-foreground transition-colors duration-150 placeholder:text-app-placeholder hover:border-border-hover focus-visible:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t(words.search)}
+            type="search"
+            value={query}
+          />
+        </label>
+      )}
+      {/* Until the pages load it is unknown whether the list or the intro
+          belongs here, so neither is drawn. */}
+      {collections.pending ? null : collections.error ? (
         <p role="alert" className="text-sm text-muted-foreground">
           {t(m.documentsUnavailable)}
         </p>
@@ -167,11 +165,11 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
             </WikiEntryLink>
           ))}
         </div>
+      ) : empty ? (
+        <WikiCollectionIntro kind={collection} tenantId={tenantId} />
       ) : (
         <p className="text-sm text-muted-foreground">
-          {needle
-            ? t(words.noMatch, { query: query.trim() })
-            : t(words.noneGenerated)}
+          {t(words.noMatch, { query: query.trim() })}
         </p>
       )}
     </div>

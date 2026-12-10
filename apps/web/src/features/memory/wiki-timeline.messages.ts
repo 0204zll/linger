@@ -29,9 +29,6 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   nextMonth: "Next month",
   previousYear: "Previous year",
   nextYear: "Next year",
-  noDailyReports: "No daily reports yet",
-  noDailyReportsDetail:
-    "Reports appear here automatically as Linger summarizes your day.",
   noWeeklyReports: "No weekly reports yet",
   noWeeklyReportsDetail:
     "Weekly summaries appear here automatically at the end of each week.",

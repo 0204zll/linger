@@ -15,6 +15,7 @@ import {
   externalConnectionsQueryOptions,
 } from "@/features/apps/connected-apps-queries";
 import { DisconnectAccountDialog } from "@/features/settings/account-disconnect-dialogs";
+import type { SourcePane } from "@/features/settings/account-more-dialog";
 import { profileSourcePolicy } from "@/features/settings/profile-source-policy";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubExternalConnection } from "@/features/teamhub/teamhub-types";
@@ -40,7 +41,7 @@ interface ProfileSource {
 }
 
 type SourcesView =
-  | { kind: "add"; startWith?: string }
+  | { kind: "add"; pane?: SourcePane; startWith?: string }
   | { kind: "disconnect"; connection: TeamHubExternalConnection };
 
 export function useProfileSources(client: TeamHubClient) {
@@ -204,6 +205,7 @@ export function WikiProfileSourcesRow({
           <AccountMoreDialog
             client={client}
             onClose={() => setView(null)}
+            startPane={view.pane}
             startWith={view.startWith}
             tenantId={tenantId}
           />

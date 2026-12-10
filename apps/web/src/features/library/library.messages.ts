@@ -23,7 +23,6 @@ export const libraryMessages = defineMessages("library", {
   recent: "Recent",
   loadingDocuments: "Loading documents…",
   recentUnavailable: "Recent documents are unavailable.",
-  noRecent: "No recently updated documents",
   listUnavailable: "Document list is unavailable.",
   viewDocuments: "{view} documents",
   actionsFor: "Actions for {name}",

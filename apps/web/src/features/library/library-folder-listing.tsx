@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { RoomDocumentMenuActions } from "@/features/rooms/documents/room-document-actions-menu";
 import { Select, SelectItem } from "@/components/ui/select";
 import type { TeamHubDocumentTreeSummary } from "@/features/teamhub/teamhub-types";
@@ -32,6 +33,7 @@ export function LibraryFolderListing({
   documentActions,
   documents,
   error,
+  examples,
   fileType,
   folderId,
   folders,
@@ -54,6 +56,8 @@ export function LibraryFolderListing({
   ) => RoomDocumentMenuActions;
   documents: LibraryRowDocument[];
   error: string | null;
+  /** Shown in place of the empty message when the level holds nothing. */
+  examples?: ReactNode;
   fileType: string;
   folderId: string | undefined;
   folders: LibraryFolder[];
@@ -137,6 +141,7 @@ export function LibraryFolderListing({
           )}
         documentActions={documentActions}
         error={browsedError}
+        examples={examples}
         folders={folders.sort((a, b) =>
           sortBy === "name"
             ? a.name.localeCompare(b.name)

@@ -5,6 +5,17 @@
   card row, and My pages / Shared with me / Meetings tabs (`?tab=`). The
   Meetings list is a tab, not a route; `/library/meetings?entry=<meeting id>`
   opens one read-only meeting, and without `entry` it redirects to the tab.
+  An empty Recent row is hidden. While nothing is owned, the built-in guides
+  (`guides/`, bundled in Web, never Documents or Wiki sources) stand in as
+  example pages: as rows in the My pages list, above a bar that points to
+  New and drops, and with their covers in Recent until something was opened. Each
+  guide reads at `/library/guides/:guideId`.
+  An empty Shared with me root, and Meetings before the first meeting, show
+  the same kind of bar saying where their items come from. The bars carry no
+  buttons: New in the header is the one way to create.
+  My pages keeps its usual loading skeletons, since its empty state has the
+  same layout. Shared with me and Meetings draw nothing until their data
+  loads, so they do not flash a listing that then turns into an intro.
 - My pages and Shared with me list their tree one Folder level at a time
   (`?folder=` opens a level); a Document inside a Folder never shows at the
   root. The smart view only supplies each row's Visible in sources.
