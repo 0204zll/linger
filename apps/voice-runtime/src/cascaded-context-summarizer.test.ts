@@ -1,0 +1,448 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildCompactionSummaryInput,
+  compactToolResultForHistory,
+  CONVERSATION_SUMMARY_PREFIX,
+  countUnsummarizedMessages,
+  estimateTextTokens,
+  formatConversationSummaryMessage,
+  selectCompactionSplitIndex,
+  trimHistoryToHardTokenCeiling,
+  type CompactionMessage,
+} from "./cascaded-context-summarizer.js";
+import {
+  CascadedLlmController,
+  type ConversationMessage,
+} from "./cascaded-live-llm.js";
+import type {
+  CascadedLlmStreamEvent,
+  CascadedLlmTurnInput,
+} from "./cascaded-llm.js";
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function flushMicrotasks(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("cascaded-context-summarizer helpers", () => {
+  it("estimates non-ASCII scripts more densely than ASCII text", () => {
+    const ascii = "hello world test ".repeat(10); // 170 chars
+    const cjk = "\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5".repeat(20); // 120 chars
+    expect(estimateTextTokens(ascii)).toBeGreaterThanOrEqual(40);
+    expect(estimateTextTokens(ascii)).toBeLessThanOrEqual(50);
+    expect(estimateTextTokens(cjk)).toBeGreaterThan(estimateTextTokens(ascii));
+  });
+
+  it("bounds oversized tool results while leaving normal results untouched", () => {
+    const small = '[tool_result call_id=c1]\n{"ok":true}';
+    expect(compactToolResultForHistory(small, 2_400)).toBe(small);
+
+    const huge = `[tool_result call_id=c2]\n${"x".repeat(5_000)}`;
+    const compacted = compactToolResultForHistory(huge, 400);
+    expect(compacted.length).toBeLessThanOrEqual(400);
+    expect(compacted.startsWith("[tool_result call_id=c2]")).toBe(true);
+    expect(compacted).toContain("[tool output truncated for history]");
+  });
+
+  it("protects trailing tool-result exchanges when selecting a split boundary", () => {
+    const history: CompactionMessage[] = [
+      { role: "user", text: "turn 1" },
+      { role: "assistant", text: "reply 1" },
+      { role: "user", text: "turn 2" },
+      { role: "assistant", text: "reply 2" },
+      { role: "user", text: "check mail" },
+      { role: "system", text: '[tool_result call_id=c1]\n{"emails":[]}' },
+      { role: "assistant", text: "No new mail." },
+      { role: "user", text: "thanks" },
+    ];
+    // Keeping 3 trailing messages would land on [tool_result] (index 5);
+    // splitter walks back to keep the tool-call user turn together.
+    expect(selectCompactionSplitIndex(history, 3)).toBe(4);
+    expect(countUnsummarizedMessages(history)).toBe(8);
+  });
+
+  it("does not re-summarize a lone existing summary message", () => {
+    const history: CompactionMessage[] = [
+      {
+        role: "system",
+        text: `${CONVERSATION_SUMMARY_PREFIX}Prior summary.`,
+      },
+      { role: "user", text: "u1" },
+      { role: "assistant", text: "a1" },
+    ];
+    expect(selectCompactionSplitIndex(history, 2)).toBe(0);
+    expect(countUnsummarizedMessages(history)).toBe(2);
+  });
+
+  it("formats and caps summary text cleanly", () => {
+    const formatted = formatConversationSummaryMessage(
+      `Line one.\n\n\n\n${"a".repeat(500)}`,
+      120,
+    );
+    expect(formatted.startsWith(CONVERSATION_SUMMARY_PREFIX)).toBe(true);
+    expect(formatted.length).toBeLessThanOrEqual(
+      CONVERSATION_SUMMARY_PREFIX.length + 120,
+    );
+    expect(formatted.endsWith("...")).toBe(true);
+  });
+
+  it("trims oldest non-summary entries when hitting hard token ceiling", () => {
+    const history: CompactionMessage[] = [
+      {
+        role: "system",
+        text: `${CONVERSATION_SUMMARY_PREFIX}Key facts kept.`,
+      },
+      { role: "user", text: "x".repeat(4_000) },
+      { role: "assistant", text: "y".repeat(4_000) },
+      { role: "user", text: "recent question" },
+      { role: "assistant", text: "recent answer" },
+    ];
+    const trimmed = trimHistoryToHardTokenCeiling(history, 500, 2);
+    expect(trimmed).toBe(true);
+    expect(history[0]?.text).toContain("Key facts kept.");
+    expect(history.at(-1)?.text).toBe("recent answer");
+    expect(history.length).toBe(3);
+  });
+
+  it("builds bounded compaction input text", () => {
+    const text = buildCompactionSummaryInput([
+      { role: "user", text: "a".repeat(5_000) },
+      { role: "assistant", text: "done" },
+    ]);
+    expect(text).toContain("USER: ");
+    expect(text).toContain("ASSISTANT: done");
+    expect(text.length).toBeLessThan(4_300);
+  });
+});
+
+describe("CascadedLlmController async watermark compaction", () => {
+  it("runs async summarization after watermark, rotates session epoch, and preserves messages added while summarizing", async () => {
+    const calls: CascadedLlmTurnInput[] = [];
+    const summaryGate = createDeferred<void>();
+    let summaryCallCount = 0;
+
+    const controller = new CascadedLlmController({
+      sessionId: "vs_compact_1",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [
+          {
+            name: "search_mail",
+            description: "Search mail.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 6,
+        minRecentMessagesToKeep: 3,
+      },
+      llmStream: async function* (
+        input: CascadedLlmTurnInput,
+      ): AsyncIterable<CascadedLlmStreamEvent> {
+        calls.push(input);
+        if (input.turnKey.includes(":summary:")) {
+          summaryCallCount += 1;
+          expect(input.tools).toEqual([]);
+          expect(input.sessionKey).toBeUndefined();
+          await summaryGate.promise;
+          yield {
+            type: "delta",
+            text: "User asked about Q4 launch and Lisa's budget email.",
+          };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Short reply." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: `inst_${input.sessionKey}`,
+        };
+      },
+    });
+
+    async function runTurn(userText: string, turnId: string) {
+      const entry: ConversationMessage = { role: "user", text: userText };
+      controller.pushHistory(entry);
+      const abort = new AbortController();
+      const prepared = await controller.prepareTurnStream({
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${userText}`] }),
+        turnId,
+        signal: abort.signal,
+        isStillCurrent: () => true,
+        onLlmStarted: () => undefined,
+      });
+      expect(prepared).toBeDefined();
+      await controller.consumeTurnStream({
+        prepared: prepared!,
+        turnId,
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${userText}`] }),
+        allowTools: true,
+        afterTool: false,
+        signal: abort.signal,
+        isActive: () => true,
+        canStartCompaction: () => true,
+        onFirstToken: () => undefined,
+        onSpeechDelta: () => undefined,
+        onToolCalls: () => undefined,
+        onProviderError: () => undefined,
+        onLlmCompleted: () => undefined,
+        onFlushSpeech: () => undefined,
+        onFinally: () => undefined,
+      });
+      controller.pushHistory({ role: "assistant", text: "Short reply." });
+    }
+
+    // Turns 1-3 stay append-only on epoch 0.
+    await runTurn("First message about Q4 launch", "turn_1");
+    await runTurn("Second message about Lisa budget", "turn_2");
+    await runTurn("Third message checking progress", "turn_3");
+    expect(summaryCallCount).toBe(0);
+    expect(calls.every((c) => c.sessionKey?.endsWith(":0"))).toBe(true);
+
+    // Turn 4 reaches 7 messages (>= maxUnsummarizedMessages=6), triggering
+    // background summarization while TTS would still be playing.
+    await runTurn("Fourth message asking next steps", "turn_4");
+    await flushMicrotasks();
+    expect(summaryCallCount).toBe(1);
+
+    // Push an extra message (simulating TTS finalizing Turn 4's assistant reply
+    // or a note arriving) BEFORE the background summary resolves.
+    controller.pushHistory({
+      role: "system",
+      text: "Post-summary-start context note.",
+    });
+
+    // Release the background summary: it should atomically compact only the
+    // snapshotted older prefix and rotate session epoch 0 -> 1.
+    summaryGate.resolve();
+    await flushMicrotasks();
+    expect(controller.isSeeded).toBe(false);
+
+    // Turn 5 re-seeds once on epoch 1 with [Conversation summary] + recent
+    // messages + the message pushed while summarization was running.
+    await runTurn("Fifth message after compaction", "turn_5");
+    const turn5Call = calls.at(-1)!;
+    expect(turn5Call.sessionKey).toContain(":1");
+    expect(turn5Call.input).toContain("[Conversation summary]");
+    expect(turn5Call.input).toContain(
+      "User asked about Q4 launch and Lisa's budget email.",
+    );
+    expect(turn5Call.input).toContain("Fourth message asking next steps");
+    expect(turn5Call.input).toContain("Post-summary-start context note.");
+    expect(turn5Call.input).toContain("Fifth message after compaction");
+    expect(turn5Call.input).not.toContain("First message about Q4 launch");
+  });
+
+  it("aborts in-flight background compaction immediately when a new user turn starts", async () => {
+    let summarySignal: AbortSignal | undefined;
+    let summaryCalls = 0;
+
+    const controller = new CascadedLlmController({
+      sessionId: "vs_compact_abort",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "u1" },
+          { role: "assistant", text: "a1" },
+          { role: "user", text: "u2" },
+          { role: "assistant", text: "a2" },
+          { role: "user", text: "u3" },
+          { role: "assistant", text: "a3" },
+        ],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 6,
+        minRecentMessagesToKeep: 3,
+      },
+      llmStream: async function* (
+        input: CascadedLlmTurnInput,
+      ): AsyncIterable<CascadedLlmStreamEvent> {
+        if (input.turnKey.includes(":summary:")) {
+          summaryCalls += 1;
+          summarySignal = input.signal;
+          await new Promise<void>((resolve) => {
+            if (input.signal.aborted) {
+              resolve();
+              return;
+            }
+            input.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+          return;
+        }
+        yield { type: "delta", text: "Ok." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_0",
+        };
+      },
+    });
+
+    // Turn 1 triggers background compaction.
+    controller.pushHistory({ role: "user", text: "u4" });
+    const abort1 = new AbortController();
+    const prep1 = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: u4"] }),
+      turnId: "turn_1",
+      signal: abort1.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: prep1!,
+      turnId: "turn_1",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: u4"] }),
+      allowTools: false,
+      afterTool: false,
+      signal: abort1.signal,
+      isActive: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    await flushMicrotasks();
+    expect(summaryCalls).toBe(1);
+    expect(summarySignal?.aborted).toBe(false);
+
+    // User immediately speaks Turn 2: prepareTurnStream aborts in-flight
+    // compaction synchronously so Turn 2 never queues behind it.
+    controller.pushHistory({ role: "user", text: "u5" });
+    const abort2 = new AbortController();
+    const prep2 = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: u5"] }),
+      turnId: "turn_2",
+      signal: abort2.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    expect(prep2).toBeDefined();
+    expect(summarySignal?.aborted).toBe(true);
+    // Session remained seeded because compaction was preempted before commit.
+    expect(controller.isSeeded).toBe(true);
+  });
+
+  it("backs off for cooldown turns after a failed summary without breaking live turns", async () => {
+    let summaryAttempts = 0;
+
+    const controller = new CascadedLlmController({
+      sessionId: "vs_compact_err",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "u1" },
+          { role: "assistant", text: "a1" },
+          { role: "user", text: "u2" },
+          { role: "assistant", text: "a2" },
+          { role: "user", text: "u3" },
+          { role: "assistant", text: "a3" },
+        ],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 6,
+        minRecentMessagesToKeep: 3,
+      },
+      llmStream: async function* (
+        input: CascadedLlmTurnInput,
+      ): AsyncIterable<CascadedLlmStreamEvent> {
+        if (input.turnKey.includes(":summary:")) {
+          summaryAttempts += 1;
+          yield {
+            type: "error",
+            code: "model_unavailable",
+            message: "temporary failure",
+          };
+          return;
+        }
+        yield { type: "delta", text: "Reply." };
+        yield { type: "done", statefulSession: true, sessionInstanceId: "i1" };
+      },
+    });
+
+    async function completeTurn(label: string) {
+      controller.pushHistory({ role: "user", text: label });
+      const abort = new AbortController();
+      const prep = await controller.prepareTurnStream({
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${label}`] }),
+        turnId: label,
+        signal: abort.signal,
+        isStillCurrent: () => true,
+        onLlmStarted: () => undefined,
+      });
+      await controller.consumeTurnStream({
+        prepared: prep!,
+        turnId: label,
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${label}`] }),
+        allowTools: false,
+        afterTool: false,
+        signal: abort.signal,
+        isActive: () => true,
+        onFirstToken: () => undefined,
+        onSpeechDelta: () => undefined,
+        onToolCalls: () => undefined,
+        onProviderError: () => undefined,
+        onLlmCompleted: () => undefined,
+        onFlushSpeech: () => undefined,
+        onFinally: () => undefined,
+      });
+      await flushMicrotasks();
+    }
+
+    await completeTurn("t1");
+    expect(summaryAttempts).toBe(1);
+    // Next 2 turns stay in failure cooldown.
+    await completeTurn("t2");
+    await completeTurn("t3");
+    expect(summaryAttempts).toBe(1);
+    // 3rd turn after failure retries cleanly.
+    await completeTurn("t4");
+    expect(summaryAttempts).toBe(2);
+  });
+});

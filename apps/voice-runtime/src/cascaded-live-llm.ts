@@ -1,3 +1,19 @@
+import {
+  buildCompactionSummaryInput,
+  compactToolResultForHistory,
+  CONTEXT_SUMMARY_INSTRUCTIONS,
+  countUnsummarizedMessages,
+  estimateHistoryTokens,
+  estimateTextTokens,
+  estimateToolsCatalogTokens,
+  formatConversationSummaryMessage,
+  isSummaryMessage,
+  resolveContextCompactionConfig,
+  selectCompactionSplitIndex,
+  trimHistoryToHardTokenCeiling,
+  type CascadedContextCompactionConfig,
+  type ResolvedContextCompactionConfig,
+} from "./cascaded-context-summarizer.js";
 import type {
   CascadedLlmStreamEvent,
   CascadedLlmStreamFn,
@@ -12,6 +28,9 @@ import type { LiveFunctionCall, LiveSetup } from "./live-session.js";
 const MAX_HISTORY_MESSAGES = 40;
 const MAX_PENDING_NOTES = 32;
 const DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS = 15_000;
+const COMPACTION_FAILURE_COOLDOWN_TURNS = 3;
+
+export type { CascadedContextCompactionConfig } from "./cascaded-context-summarizer.js";
 
 /**
  * Closes every turn that answers tool results. Without it a small local model
@@ -64,9 +83,17 @@ interface LlmWarmupState {
   promise: Promise<void>;
 }
 
+interface ContextCompactionState {
+  readonly seq: number;
+  readonly abort: AbortController;
+  readonly splitBoundaryId: number;
+  promise: Promise<void>;
+}
+
 export interface OpenedLlmTurnStream {
   readonly streamSource: AsyncIterable<CascadedLlmStreamEvent>;
   readonly sentDeltaTurn: boolean;
+  readonly sentInputTokens: number;
   readonly consumedNoteUpToId: number;
   readonly consumedSeededDeltaUpToId: number;
 }
@@ -79,6 +106,7 @@ export interface ConsumeTurnLlmParams {
   readonly afterTool: boolean;
   readonly signal: AbortSignal;
   readonly isActive: () => boolean;
+  readonly canStartCompaction?: () => boolean;
   readonly onFirstToken: (atMs: number) => void;
   readonly onSpeechDelta: (text: string) => void;
   readonly onToolCalls: (
@@ -106,6 +134,7 @@ export interface CascadedLlmControllerOptions {
   readonly instructions: string;
   readonly warmUpLlm: boolean;
   readonly llmWarmupJoinTimeoutMs?: number;
+  readonly contextCompaction?: CascadedContextCompactionConfig;
 }
 
 export function formatToolResultSummary(
@@ -155,8 +184,12 @@ export class CascadedLlmController {
   readonly #instructions: string;
   readonly #warmUpLlm: boolean;
   readonly #llmWarmupJoinTimeoutMs: number;
+  readonly #compactionConfig: ResolvedContextCompactionConfig;
+  readonly #basePromptTokens: number;
 
   readonly #history: ConversationMessage[];
+  readonly #messageIds = new WeakMap<ConversationMessage, number>();
+  #nextMessageId = 0;
   #pendingNoteSeq = 0;
   readonly #pendingNotes: PendingNote[] = [];
   #seededDeltaSeq = 0;
@@ -166,7 +199,12 @@ export class CascadedLlmController {
   #sessionSeeded = false;
   #sessionHistoryDelivered = false;
   #sessionInstanceId: string | undefined;
+  #sessionConversationTokens = 0;
+  #completedTurnCount = 0;
   #warmup: LlmWarmupState | undefined;
+  #compactionSeq = 0;
+  #compaction: ContextCompactionState | undefined;
+  #compactionCooldownUntilTurn = 0;
 
   constructor(options: CascadedLlmControllerOptions) {
     this.#sessionId = options.sessionId;
@@ -177,23 +215,63 @@ export class CascadedLlmController {
     this.#warmUpLlm = options.warmUpLlm;
     this.#llmWarmupJoinTimeoutMs =
       options.llmWarmupJoinTimeoutMs ?? DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS;
+    this.#compactionConfig = resolveContextCompactionConfig(
+      options.contextCompaction,
+    );
+    this.#basePromptTokens =
+      estimateTextTokens(options.instructions) +
+      estimateToolsCatalogTokens(options.setup.tools);
     this.#history = options.setup.history
       .slice(-MAX_HISTORY_MESSAGES)
-      .map((msg) => ({
-        role: msg.role,
-        text: msg.text,
-      }));
+      .map((msg) => {
+        const entry: ConversationMessage = {
+          role: msg.role,
+          text: msg.text,
+        };
+        this.#messageIds.set(entry, ++this.#nextMessageId);
+        return entry;
+      });
   }
 
   get isSeeded(): boolean {
     return this.#sessionSeeded;
   }
 
+  get estimatedContextTokens(): number {
+    return (
+      this.#basePromptTokens +
+      Math.max(
+        this.#sessionConversationTokens,
+        estimateHistoryTokens(this.#history),
+      )
+    );
+  }
+
   pushHistory(message: ConversationMessage): void {
+    this.#messageIds.set(message, ++this.#nextMessageId);
     this.#history.push(message);
-    if (this.#history.length > MAX_HISTORY_MESSAGES) {
-      this.#history.splice(0, this.#history.length - MAX_HISTORY_MESSAGES);
+    while (this.#history.length > MAX_HISTORY_MESSAGES) {
+      const dropIdx =
+        this.#history.length > 1 && isSummaryMessage(this.#history[0]!) ? 1 : 0;
+      this.#history.splice(dropIdx, 1);
     }
+    if (!this.#compactionConfig.disabled) {
+      trimHistoryToHardTokenCeiling(
+        this.#history,
+        this.#compactionConfig.hardMaxHistoryTokens,
+        this.#compactionConfig.minRecentMessagesToKeep,
+      );
+    }
+  }
+
+  pushToolResultHistory(summary: string): void {
+    const stored = this.#compactionConfig.disabled
+      ? summary
+      : compactToolResultForHistory(
+          summary,
+          this.#compactionConfig.maxHistoryToolResultChars,
+        );
+    this.pushHistory({ role: "system", text: stored });
   }
 
   removeUserHistoryEntry(
@@ -386,13 +464,183 @@ export class CascadedLlmController {
     this.#warmup = undefined;
   }
 
+  abortCompaction(): void {
+    this.#compaction?.abort.abort();
+    this.#compaction = undefined;
+  }
+
   resetSession(): void {
     this.abortWarmup();
     this.#sessionEpoch += 1;
     this.#sessionSeeded = false;
     this.#sessionHistoryDelivered = false;
     this.#sessionInstanceId = undefined;
+    this.#sessionConversationTokens = 0;
     this.#pendingSeededDeltas = [];
+  }
+
+  #maybeStartAsyncCompaction(canContinue?: () => boolean): void {
+    if (
+      this.#compactionConfig.disabled ||
+      this.#compaction ||
+      this.#completedTurnCount < this.#compactionCooldownUntilTurn ||
+      (canContinue && !canContinue())
+    ) {
+      return;
+    }
+
+    const historyTokens = estimateHistoryTokens(this.#history);
+    const estimatedTokensBefore =
+      this.#basePromptTokens +
+      Math.max(this.#sessionConversationTokens, historyTokens);
+    const effectiveMaxTokens = Math.max(
+      this.#compactionConfig.maxContextTokens,
+      this.#basePromptTokens +
+        this.#compactionConfig.minConversationTokensBeforeCompaction,
+    );
+    const unsummarizedMessages = countUnsummarizedMessages(this.#history);
+    const overTokenWatermark = estimatedTokensBefore >= effectiveMaxTokens;
+    const overMessageWatermark =
+      unsummarizedMessages >= this.#compactionConfig.maxUnsummarizedMessages;
+    if (!overTokenWatermark && !overMessageWatermark) {
+      return;
+    }
+
+    // The current turn's assistant message is pushed to #history after TTS
+    // completes, so preserve (minRecentMessagesToKeep - 1) existing entries
+    // now to keep the latest minRecentMessagesToKeep messages verbatim once
+    // finalized.
+    const keepExisting = Math.max(
+      1,
+      this.#compactionConfig.minRecentMessagesToKeep - 1,
+    );
+    const splitIndex = selectCompactionSplitIndex(this.#history, keepExisting);
+    if (splitIndex <= 0) {
+      return;
+    }
+    const boundaryMessage = this.#history[splitIndex - 1]!;
+    const splitBoundaryId = this.#messageIds.get(boundaryMessage);
+    if (splitBoundaryId === undefined) {
+      return;
+    }
+
+    const prefixSnapshot = this.#history.slice(0, splitIndex).map((msg) => ({
+      role: msg.role,
+      text: msg.text,
+    }));
+    const summaryInput = buildCompactionSummaryInput(prefixSnapshot);
+    const seq = ++this.#compactionSeq;
+    const startedAtMs = performance.now();
+    const abort = new AbortController();
+    const compaction: ContextCompactionState = {
+      seq,
+      abort,
+      splitBoundaryId,
+      promise: Promise.resolve(),
+    };
+
+    const promise = (async () => {
+      const parts: string[] = [];
+      let failed = false;
+      try {
+        for await (const ev of this.#llmStream({
+          tenantId: this.#setup.tenantId ?? "default",
+          ownerActorId: this.#setup.ownerActorId,
+          agentActorId: this.#setup.agentActorId,
+          turnKey: `${this.#sessionId}:${this.#connectionId}:summary:${seq}`,
+          instructions: CONTEXT_SUMMARY_INSTRUCTIONS,
+          input: summaryInput,
+          tools: [],
+          timeoutMs: this.#compactionConfig.summaryTimeoutMs,
+          signal: abort.signal,
+        })) {
+          if (abort.signal.aborted || (canContinue && !canContinue())) {
+            return;
+          }
+          if (ev.type === "delta" && ev.text) {
+            parts.push(ev.text);
+          } else if (ev.type === "error") {
+            failed = true;
+            break;
+          }
+        }
+        if (
+          abort.signal.aborted ||
+          (canContinue && !canContinue()) ||
+          this.#compaction !== compaction
+        ) {
+          return;
+        }
+        const formatted = failed
+          ? ""
+          : formatConversationSummaryMessage(
+              parts.join(""),
+              this.#compactionConfig.maxSummaryChars,
+            );
+        if (!formatted) {
+          this.#compactionCooldownUntilTurn =
+            this.#completedTurnCount + COMPACTION_FAILURE_COOLDOWN_TURNS;
+          safeLogInfo(
+            {
+              voiceSessionId: this.#sessionId,
+              compactionSeq: seq,
+              estimatedTokensBefore,
+              durationMs: Math.round(performance.now() - startedAtMs),
+            },
+            "Voice cascaded live async context compaction skipped after empty or failed summary",
+          );
+          return;
+        }
+
+        let applyEndIndex = this.#history.length;
+        for (let i = 0; i < this.#history.length; i += 1) {
+          const id = this.#messageIds.get(this.#history[i]!);
+          if (id === undefined || id > splitBoundaryId) {
+            applyEndIndex = i;
+            break;
+          }
+        }
+        if (applyEndIndex === 0) {
+          return;
+        }
+
+        const summaryEntry: ConversationMessage = {
+          role: "system",
+          text: formatted,
+        };
+        this.#messageIds.set(summaryEntry, splitBoundaryId);
+        this.#history.splice(0, applyEndIndex, summaryEntry);
+        this.resetSession();
+
+        const estimatedTokensAfter =
+          this.#basePromptTokens + estimateHistoryTokens(this.#history);
+        safeLogInfo(
+          {
+            voiceSessionId: this.#sessionId,
+            compactionSeq: seq,
+            compactedMessages: applyEndIndex,
+            keptMessages: this.#history.length - 1,
+            estimatedTokensBefore,
+            estimatedTokensAfter,
+            summaryChars: formatted.length,
+            durationMs: Math.round(performance.now() - startedAtMs),
+          },
+          "Voice cascaded live async context compaction applied",
+        );
+      } catch {
+        if (!abort.signal.aborted && this.#compaction === compaction) {
+          this.#compactionCooldownUntilTurn =
+            this.#completedTurnCount + COMPACTION_FAILURE_COOLDOWN_TURNS;
+        }
+      } finally {
+        if (this.#compaction === compaction) {
+          this.#compaction = undefined;
+        }
+      }
+    })();
+
+    compaction.promise = promise;
+    this.#compaction = compaction;
   }
 
   #recordTurnCompletion(params: {
@@ -455,6 +703,7 @@ export class CascadedLlmController {
     return {
       streamSource,
       sentDeltaTurn,
+      sentInputTokens: estimateTextTokens(built.input),
       consumedNoteUpToId: built.maxConsumedNoteId,
       consumedSeededDeltaUpToId: built.maxConsumedSeededDeltaId,
     };
@@ -467,6 +716,9 @@ export class CascadedLlmController {
     readonly isStillCurrent: () => boolean;
     readonly onLlmStarted: () => void;
   }): Promise<OpenedLlmTurnStream | undefined> {
+    // Preempt any in-flight background summarization immediately so live user
+    // turns never queue behind compaction on single-slot local model endpoints.
+    this.abortCompaction();
     await this.#awaitWarmup(params.signal);
     if (params.signal.aborted || !params.isStillCurrent()) {
       return undefined;
@@ -487,6 +739,7 @@ export class CascadedLlmController {
       params.afterTool && params.allowTools,
     );
     let sentDeltaTurn = params.prepared.sentDeltaTurn;
+    let sentInputTokens = params.prepared.sentInputTokens;
     let consumedNoteUpToId = params.prepared.consumedNoteUpToId;
     let consumedSeededDeltaUpToId = params.prepared.consumedSeededDeltaUpToId;
     let firstTokenSeen = false;
@@ -498,6 +751,7 @@ export class CascadedLlmController {
     let emittedToolCalls = false;
     let llmErrored = false;
     let suppressedAfterToolChars = 0;
+    let emittedOutputTokens = 0;
     const deferredAfterToolDeltas: string[] = [];
     const plannedSpeechParts: string[] = [];
 
@@ -518,6 +772,7 @@ export class CascadedLlmController {
             };
           }
           if (ev.type === "delta" && ev.text) {
+            emittedOutputTokens += estimateTextTokens(ev.text);
             if (!firstTokenSeen) {
               firstTokenSeen = true;
               params.onFirstToken(performance.now());
@@ -536,6 +791,12 @@ export class CascadedLlmController {
             }
           } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
             if (!params.allowTools) continue;
+            for (const call of ev.calls) {
+              emittedOutputTokens +=
+                estimateTextTokens(call.name) +
+                estimateTextTokens(call.arguments) +
+                8;
+            }
             if (
               deferSpeechUntilToolCheck &&
               deferredAfterToolDeltas.length > 0
@@ -590,6 +851,7 @@ export class CascadedLlmController {
           deferredAfterToolDeltas.length = 0;
           plannedSpeechParts.length = 0;
           suppressedAfterToolChars = 0;
+          emittedOutputTokens = 0;
           const reopened = this.#openTurnStream({
             buildInput: params.buildInput,
             turnId: params.turnId,
@@ -597,6 +859,7 @@ export class CascadedLlmController {
             signal: params.signal,
           });
           sentDeltaTurn = reopened.sentDeltaTurn;
+          sentInputTokens = reopened.sentInputTokens;
           consumedNoteUpToId = reopened.consumedNoteUpToId;
           consumedSeededDeltaUpToId = reopened.consumedSeededDeltaUpToId;
           currentSource = reopened.streamSource;
@@ -606,6 +869,14 @@ export class CascadedLlmController {
       }
       if (!params.signal.aborted && params.isActive()) {
         if (!llmErrored) {
+          this.#completedTurnCount += 1;
+          if (sentDeltaTurn) {
+            this.#sessionConversationTokens +=
+              sentInputTokens + emittedOutputTokens;
+          } else {
+            this.#sessionConversationTokens =
+              sentInputTokens + emittedOutputTokens;
+          }
           params.onLlmCompleted();
           this.#consumePendingUpTo(
             consumedNoteUpToId,
@@ -630,6 +901,9 @@ export class CascadedLlmController {
           llmErrored,
         });
         params.onFlushSpeech();
+        if (!llmErrored && !emittedToolCalls) {
+          this.#maybeStartAsyncCompaction(params.canStartCompaction);
+        }
       }
     } catch (error) {
       llmErrored = true;
