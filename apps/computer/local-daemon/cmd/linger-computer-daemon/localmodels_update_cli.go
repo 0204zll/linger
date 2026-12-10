@@ -99,6 +99,9 @@ func runLocalModelsUpdateCLIWithHooks(
 	}
 
 	feedURL = strings.TrimSpace(feedURL)
+	if feedURL == "" {
+		feedURL = strings.TrimSpace(environment["LINGER_LOCALMODELS_KIT_FEED_URL"])
+	}
 	if feedURL != "" {
 		parsed, parseErr := url.Parse(feedURL)
 		if parseErr != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {

@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   BUNDLED_LOCALMODELS_KIT_FILENAME,
+  BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
   stageBundledLocalmodelsKit,
 } from "../../scripts/stage-bundled-localmodels-kit.mjs";
 
@@ -261,5 +262,72 @@ describe("stageBundledLocalmodelsKit", () => {
         installerDir,
       }),
     ).rejects.toThrow(/distribution\.json/i);
+  });
+
+  it("stages both kit and shared Python runtime archives for npm-package-v2 and cleans stale runtime copies", async () => {
+    const { kitDir, installerDir } = await workspace();
+    const kitPayload = Buffer.from("thin-kit-v2-bytes");
+    const kitSha = createHash("sha256").update(kitPayload).digest("hex");
+    const rtPayload = Buffer.from("shared-python-runtime-bytes");
+    const rtSha = createHash("sha256").update(rtPayload).digest("hex");
+    await writeFile(path.join(kitDir, "linux-x64.tgz"), kitPayload);
+    await mkdir(path.join(kitDir, "runtimes"), { recursive: true });
+    await writeFile(path.join(kitDir, "runtimes", "linux-x64.tgz"), rtPayload);
+
+    const staged = await stageBundledLocalmodelsKit({
+      kitDir,
+      distribution: {
+        platform: "linux",
+        arch: "x64",
+        localmodelsTool: {
+          sha256: kitSha,
+          bytes: kitPayload.length,
+          pythonRuntime: { sha256: rtSha, bytes: rtPayload.length },
+        },
+      },
+      installerDir,
+    });
+    const rtDest = path.join(
+      installerDir,
+      BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
+    );
+    expect(staged?.pythonRuntime).toEqual({
+      source: path.join(kitDir, "runtimes", "linux-x64.tgz"),
+      destination: rtDest,
+      target: "linux-x64",
+      bytes: rtPayload.length,
+      sha256: rtSha,
+    });
+    expect(await readFile(rtDest)).toEqual(rtPayload);
+
+    // Switching back to a v1 distribution removes the stale runtime archive.
+    await stageBundledLocalmodelsKit({
+      kitDir,
+      distribution: {
+        platform: "linux",
+        arch: "x64",
+        localmodelsTool: { sha256: kitSha, bytes: kitPayload.length },
+      },
+      installerDir,
+    });
+    expect(existsSync(rtDest)).toBe(false);
+
+    // Missing runtime archive fails closed for v2.
+    await rm(path.join(kitDir, "runtimes", "linux-x64.tgz"));
+    await expect(
+      stageBundledLocalmodelsKit({
+        kitDir,
+        distribution: {
+          platform: "linux",
+          arch: "x64",
+          localmodelsTool: {
+            sha256: kitSha,
+            bytes: kitPayload.length,
+            pythonRuntime: { sha256: rtSha, bytes: rtPayload.length },
+          },
+        },
+        installerDir,
+      }),
+    ).rejects.toThrow(/does not exist/i);
   });
 });

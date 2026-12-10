@@ -42,6 +42,8 @@ const (
 	MaxRejectedKitEntries = 64
 	// DefaultMinRetainedKitDirs keeps at least two newest kit directories during GC.
 	DefaultMinRetainedKitDirs = 2
+	// kitRuntimesDirName stores content-addressed shared Python runtimes under <toolsRoot>/python/<sha256>.
+	kitRuntimesDirName = "python"
 
 	maxLauncherScanBytes = 512 * 1024
 )
@@ -161,13 +163,36 @@ type PruneKitDirsResult struct {
 	Removed []string
 }
 
+type kitToolPythonRuntime struct {
+	Package        string `json:"package"`
+	Version        string `json:"version"`
+	SHA256         string `json:"sha256"`
+	Bytes          int64  `json:"bytes"`
+	ManifestSHA256 string `json:"manifestSha256"`
+	Python         string `json:"python"`
+}
+
 type kitToolManifest struct {
+	SchemaVersion int                   `json:"schemaVersion"`
+	ArchiveLayout string                `json:"archiveLayout,omitempty"`
+	Platform      string                `json:"platform"`
+	Arch          string                `json:"arch"`
+	SourceCommit  string                `json:"sourceCommit"`
+	Python        string                `json:"python"`
+	PythonRuntime *kitToolPythonRuntime `json:"pythonRuntime,omitempty"`
+	ModuleDir     string                `json:"moduleDir"`
+	Assets        map[string]string     `json:"assets"`
+}
+
+type kitRuntimeManifest struct {
 	SchemaVersion int               `json:"schemaVersion"`
+	Kind          string            `json:"kind"`
 	Platform      string            `json:"platform"`
 	Arch          string            `json:"arch"`
-	SourceCommit  string            `json:"sourceCommit"`
+	PythonVersion string            `json:"pythonVersion"`
+	PythonRelease string            `json:"pythonRelease"`
+	SourceSHA256  string            `json:"sourceSha256"`
 	Python        string            `json:"python"`
-	ModuleDir     string            `json:"moduleDir"`
 	Assets        map[string]string `json:"assets"`
 }
 
@@ -220,13 +245,28 @@ func KitDirFromTool(tool *Tool) (toolsRoot, kitDir string, ok bool) {
 		}
 		candidate = parent
 		if kitHex64Pattern.MatchString(filepath.Base(candidate)) {
-			if isPathWithin(candidate, cleanPython) {
-				return filepath.Dir(candidate), candidate, true
+			toolsRoot := filepath.Dir(candidate)
+			if isPathWithin(candidate, cleanPython) || isSharedRuntimePythonPath(toolsRoot, cleanPython) {
+				return toolsRoot, candidate, true
 			}
 			return "", "", false
 		}
 	}
 	return "", "", false
+}
+
+func isSharedRuntimePythonPath(toolsRoot, cleanPython string) bool {
+	pythonRoot := filepath.Join(toolsRoot, kitRuntimesDirName)
+	rel, err := filepath.Rel(pythonRoot, cleanPython)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 2 && kitHex64Pattern.MatchString(parts[0])
+}
+
+func kitRuntimeDirPath(toolsRoot, runtimeSHA string) string {
+	return filepath.Join(filepath.Clean(strings.TrimSpace(toolsRoot)), kitRuntimesDirName, runtimeSHA)
 }
 
 // KitToolsRoot returns the <toolsRoot> directory containing content-addressed
@@ -436,24 +476,132 @@ func verifyKitDirectory(cleanRoot, rawKitDir, target string, expected *KitManife
 	if err := json.Unmarshal(manifestBytes, &doc); err != nil {
 		return "", "", "", fmt.Errorf("parse %s kit tool.json: %w", kind, err)
 	}
-	if doc.SchemaVersion != 1 ||
-		doc.Platform+"-"+doc.Arch != target ||
+	if doc.Platform+"-"+doc.Arch != target ||
 		(expected != nil && doc.SourceCommit != expected.SourceCommit) ||
 		!safeRelativeKitPath(doc.Python) ||
 		!safeRelativeKitPath(doc.ModuleDir) ||
-		doc.Assets == nil ||
-		doc.Assets[doc.Python] == "" {
+		len(doc.Assets) == 0 {
 		return "", "", "", fmt.Errorf("%s kit tool.json metadata invalid", kind)
 	}
-	pythonPath, err = verifyRelativeKitEntry(expectedDir, doc.Python, false)
-	if err != nil {
-		return "", "", "", fmt.Errorf("%s kit python: %w", kind, err)
+	switch doc.SchemaVersion {
+	case 1:
+		if doc.PythonRuntime != nil ||
+			(doc.ArchiveLayout != "" && doc.ArchiveLayout != SupportedKitArchiveLayout) ||
+			(expected != nil && expected.PythonRuntime != nil) ||
+			doc.Assets[doc.Python] == "" {
+			return "", "", "", fmt.Errorf("%s kit tool.json metadata invalid", kind)
+		}
+		pythonPath, err = verifyRelativeKitEntry(expectedDir, doc.Python, false)
+		if err != nil {
+			return "", "", "", fmt.Errorf("%s kit python: %w", kind, err)
+		}
+	case 2:
+		if doc.ArchiveLayout != SupportedKitArchiveLayoutV2 || doc.PythonRuntime == nil {
+			return "", "", "", fmt.Errorf("%s kit tool.json v2 metadata invalid", kind)
+		}
+		if err := verifyToolPythonRuntimeMatch(target, doc.Python, *doc.PythonRuntime, expected); err != nil {
+			return "", "", "", fmt.Errorf("%s kit %w", kind, err)
+		}
+		pythonPath, _, err = verifyRuntimeDirectory(cleanRoot, target, *doc.PythonRuntime)
+		if err != nil {
+			return "", "", "", fmt.Errorf("%s kit shared python runtime: %w", kind, err)
+		}
+	default:
+		return "", "", "", fmt.Errorf("%s kit tool.json schemaVersion %d unsupported", kind, doc.SchemaVersion)
 	}
 	moduleDir, err = verifyRelativeKitEntry(expectedDir, doc.ModuleDir, true)
 	if err != nil {
 		return "", "", "", fmt.Errorf("%s kit modules: %w", kind, err)
 	}
 	return pythonPath, moduleDir, expectedDir, nil
+}
+
+func verifyToolPythonRuntimeMatch(target, docPython string, rt kitToolPythonRuntime, expected *KitManifestTarget) error {
+	expectedPkg := "@simplexai/localmodels-python-" + target
+	if rt.Package != expectedPkg ||
+		!IsValidSemver(rt.Version) ||
+		!kitHex64Pattern.MatchString(rt.SHA256) ||
+		!kitHex64Pattern.MatchString(rt.ManifestSHA256) ||
+		rt.Bytes <= 0 || rt.Bytes > MaxKitArchiveBytes ||
+		!safeRelativeKitPath(rt.Python) ||
+		rt.Python != docPython {
+		return errors.New("tool.json pythonRuntime metadata invalid")
+	}
+	if expected != nil {
+		if expected.PythonRuntime == nil {
+			return errors.New("manifest missing pythonRuntime for v2 kit")
+		}
+		exp := expected.PythonRuntime
+		if rt.Package != exp.Package ||
+			rt.Version != exp.Version ||
+			rt.SHA256 != exp.SHA256 ||
+			rt.Bytes != exp.Bytes ||
+			rt.ManifestSHA256 != exp.ManifestSHA256 ||
+			rt.Python != exp.Python {
+			return errors.New("tool.json pythonRuntime does not match manifest")
+		}
+	}
+	return nil
+}
+
+func manifestRuntimeToToolRuntime(rt KitManifestPythonRuntime) kitToolPythonRuntime {
+	return kitToolPythonRuntime{
+		Package:        rt.Package,
+		Version:        rt.Version,
+		SHA256:         rt.SHA256,
+		Bytes:          rt.Bytes,
+		ManifestSHA256: rt.ManifestSHA256,
+		Python:         rt.Python,
+	}
+}
+
+func verifyRuntimeDirectory(cleanRoot, target string, rt kitToolPythonRuntime) (pythonPath, runtimeDir string, err error) {
+	if !kitHex64Pattern.MatchString(rt.SHA256) || !kitHex64Pattern.MatchString(rt.ManifestSHA256) || !safeRelativeKitPath(rt.Python) {
+		return "", "", errors.New("invalid pythonRuntime reference")
+	}
+	pythonRoot := filepath.Join(cleanRoot, kitRuntimesDirName)
+	expectedDir := filepath.Join(pythonRoot, rt.SHA256)
+	if err := privatefs.CheckPath(expectedDir, "directory", false); err != nil {
+		return "", "", fmt.Errorf("verify runtime directory: %w", err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve tools root: %w", err)
+	}
+	resolvedRuntime, err := filepath.EvalSymlinks(expectedDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve runtime directory: %w", err)
+	}
+	if !samePathString(resolvedRuntime, filepath.Join(resolvedRoot, kitRuntimesDirName, rt.SHA256)) {
+		return "", "", errors.New("resolved runtime directory escapes tools root")
+	}
+
+	runtimeManifestPath := filepath.Join(expectedDir, "runtime.json")
+	manifestBytes, err := privatefs.ReadFile(runtimeManifestPath, maxToolManifestBytes)
+	if err != nil {
+		return "", "", fmt.Errorf("read runtime.json: %w", err)
+	}
+	sum := sha256.Sum256(manifestBytes)
+	if hex.EncodeToString(sum[:]) != rt.ManifestSHA256 {
+		return "", "", errors.New("runtime.json checksum mismatch")
+	}
+	var doc kitRuntimeManifest
+	if err := json.Unmarshal(manifestBytes, &doc); err != nil {
+		return "", "", fmt.Errorf("parse runtime.json: %w", err)
+	}
+	if doc.SchemaVersion != 1 ||
+		doc.Kind != "python-runtime" ||
+		doc.Platform+"-"+doc.Arch != target ||
+		doc.Python != rt.Python ||
+		len(doc.Assets) == 0 ||
+		doc.Assets[doc.Python] == "" {
+		return "", "", errors.New("runtime.json metadata invalid")
+	}
+	pythonPath, err = verifyRelativeKitEntry(expectedDir, doc.Python, false)
+	if err != nil {
+		return "", "", fmt.Errorf("runtime python executable: %w", err)
+	}
+	return pythonPath, expectedDir, nil
 }
 
 func safeRelativeKitPath(raw string) bool {
@@ -990,9 +1138,87 @@ func PruneUnusedKitDirs(toolsRoot string, opts PruneKitDirsOptions) (PruneKitDir
 		_ = os.Remove(cand.dir + ".verified.json")
 		result.Removed = append(result.Removed, cand.dir)
 	}
+	pruneUnusedRuntimeDirs(cleanRoot, opts, result.Kept, &result)
 	slices.Sort(result.Kept)
 	slices.Sort(result.Removed)
 	return result, nil
+}
+
+func pruneUnusedRuntimeDirs(cleanRoot string, opts PruneKitDirsOptions, keptKitDirs []string, result *PruneKitDirsResult) {
+	pythonRoot := filepath.Join(cleanRoot, kitRuntimesDirName)
+	entries, err := os.ReadDir(pythonRoot)
+	if err != nil {
+		return
+	}
+	type runtimeEntry struct {
+		sha string
+		dir string
+	}
+	var candidates []runtimeEntry
+	knownSHAs := make(map[string]struct{})
+	for _, entry := range entries {
+		name := entry.Name()
+		if !kitHex64Pattern.MatchString(name) {
+			continue
+		}
+		fullPath := filepath.Join(pythonRoot, name)
+		info, statErr := os.Lstat(fullPath)
+		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		candidates = append(candidates, runtimeEntry{sha: name, dir: fullPath})
+		knownSHAs[name] = struct{}{}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	protected := make(map[string]struct{})
+	protectPath := func(p string) {
+		for _, sha := range extractSHA256FromPath(p) {
+			protected[sha] = struct{}{}
+		}
+	}
+	for _, dir := range opts.KeepDirs {
+		protectPath(dir)
+	}
+	for _, sha := range opts.KeepSHA256s {
+		normalized := strings.ToLower(strings.TrimSpace(sha))
+		if kitHex64Pattern.MatchString(normalized) {
+			protected[normalized] = struct{}{}
+		}
+	}
+	// Protect every runtime referenced by any kept v2 kit's tool.json on disk.
+	for _, kitDir := range keptKitDirs {
+		raw, readErr := readBounded(filepath.Join(kitDir, "tool.json"), maxToolManifestBytes)
+		if readErr != nil {
+			continue
+		}
+		var doc struct {
+			PythonRuntime *struct {
+				SHA256 string `json:"sha256"`
+			} `json:"pythonRuntime"`
+		}
+		if json.Unmarshal(raw, &doc) == nil && doc.PythonRuntime != nil && kitHex64Pattern.MatchString(doc.PythonRuntime.SHA256) {
+			protected[doc.PythonRuntime.SHA256] = struct{}{}
+		}
+	}
+	collectActiveRecordRefs(cleanRoot, protectPath)
+	collectBundledRecordRefs(cleanRoot, protectPath)
+	collectLiveLauncherRefs(cleanRoot, opts, knownSHAs, protected)
+
+	for _, cand := range candidates {
+		if _, keep := protected[cand.sha]; keep {
+			result.Kept = append(result.Kept, cand.dir)
+			continue
+		}
+		if err := removeSealedKitDir(cand.dir); err != nil {
+			result.Kept = append(result.Kept, cand.dir)
+			continue
+		}
+		_ = os.Remove(cand.dir + ".verified.json")
+		result.Removed = append(result.Removed, cand.dir)
+	}
 }
 
 func collectActiveRecordRefs(cleanRoot string, protectDir func(string)) {
@@ -1030,6 +1256,7 @@ func collectBundledRecordRefs(cleanRoot string, protectDir func(string)) {
 		return
 	}
 	protectDir(record.KitDir)
+	protectDir(record.Python)
 }
 
 func protectManifestKitRefs(manifestRaw string, protectDir func(string)) {
@@ -1038,7 +1265,10 @@ func protectManifestKitRefs(manifestRaw string, protectDir func(string)) {
 	}
 	var partial struct {
 		Kits map[string]struct {
-			SHA256 string `json:"sha256"`
+			SHA256        string `json:"sha256"`
+			PythonRuntime *struct {
+				SHA256 string `json:"sha256"`
+			} `json:"pythonRuntime"`
 		} `json:"kits"`
 	}
 	if json.Unmarshal([]byte(manifestRaw), &partial) != nil {
@@ -1047,6 +1277,9 @@ func protectManifestKitRefs(manifestRaw string, protectDir func(string)) {
 	for _, kit := range partial.Kits {
 		if kitHex64Pattern.MatchString(kit.SHA256) {
 			protectDir(kit.SHA256)
+		}
+		if kit.PythonRuntime != nil && kitHex64Pattern.MatchString(kit.PythonRuntime.SHA256) {
+			protectDir(kit.PythonRuntime.SHA256)
 		}
 	}
 }

@@ -59,8 +59,11 @@ func setSourceFileMtimeNoFollow(path string, info os.FileInfo, mtime time.Time) 
 // finalizeStagedKitPermissions enforces owner-writable POSIX permissions
 // (0700 for directories and executables, 0600 for regular files) and restores
 // .py source mtimes to match .pyc PEP 552 headers.
-func finalizeStagedKitPermissions(kitDir, pythonRel string) error {
-	cleanPythonPath := filepath.Clean(filepath.Join(kitDir, filepath.FromSlash(pythonRel)))
+func finalizeStagedKitPermissions(kitDir, pythonRel, _ string) error {
+	cleanPythonPath := ""
+	if strings.TrimSpace(pythonRel) != "" {
+		cleanPythonPath = filepath.Clean(filepath.Join(kitDir, filepath.FromSlash(pythonRel)))
+	}
 	var pycFiles []string
 	err := filepath.WalkDir(kitDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -84,7 +87,7 @@ func finalizeStagedKitPermissions(kitDir, pythonRel string) error {
 			return errors.New("staged kit contains non-regular or hard-linked file")
 		}
 		mode := os.FileMode(0o600)
-		if info.Mode().Perm()&0o111 != 0 || filepath.Clean(path) == cleanPythonPath {
+		if info.Mode().Perm()&0o111 != 0 || (cleanPythonPath != "" && filepath.Clean(path) == cleanPythonPath) {
 			mode = 0o700
 		}
 		if err := os.Chmod(path, mode); err != nil {

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID, type KeyObject } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, type Stats } from "node:fs";
 import { lstat, readdir, readFile, rm, chmod } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -43,22 +43,53 @@ import {
   windowsProcesses,
   type WindowsProcess,
 } from "./native-process-identity.js";
-import { resolveEffectiveToolSource } from "./localmodels-active.js";
+import {
+  resolveEffectiveToolSource,
+  verifySharedRuntimeContainer,
+} from "./localmodels-active.js";
 const TOOL_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const RUNTIME_PACKAGE_PATTERN =
+  /^@simplexai\/localmodels-python-[a-z0-9]+-[a-z0-9]+$/;
+
+export type LocalmodelsPythonRuntimeSource = PublishedServiceSource & {
+  package: string;
+  version: string;
+  manifestSha256: string;
+  python: string;
+};
 
 export type LocalmodelsToolSource = PublishedServiceSource & {
   version?: string;
   sourceCommit: string;
   manifestSha256: string;
+  pythonRuntime?: LocalmodelsPythonRuntimeSource;
   runtimeBaselines?: Partial<Record<"codex" | "claude" | "pi", string>>;
 };
+interface ToolManifestPythonRuntime {
+  package: string;
+  version: string;
+  sha256: string;
+  bytes: number;
+  manifestSha256: string;
+  python: string;
+}
 interface ToolManifest {
   schemaVersion: number;
+  archiveLayout?: string;
   platform: string;
   arch: string;
   sourceCommit: string;
   python: string;
+  pythonRuntime?: ToolManifestPythonRuntime;
   moduleDir: string;
+  assets: Record<string, string>;
+}
+interface RuntimeManifest {
+  schemaVersion: number;
+  kind: string;
+  platform: string;
+  arch: string;
+  python: string;
   assets: Record<string, string>;
 }
 type Options = ProcessOptions & {
@@ -71,6 +102,46 @@ type Options = ProcessOptions & {
   // kit locates its per-home Bifrost directory.
   legacyBifrostDir?: string;
 };
+export function validatePythonRuntimeSource(
+  value: unknown,
+): LocalmodelsPythonRuntimeSource {
+  const source = validatePublishedServiceSource(value);
+  const extra = value as Partial<LocalmodelsPythonRuntimeSource>;
+  if (
+    typeof extra.package !== "string" ||
+    !RUNTIME_PACKAGE_PATTERN.test(extra.package)
+  ) {
+    throw new Error(
+      "Upstream tool Python runtime distribution package is invalid.",
+    );
+  }
+  if (
+    typeof extra.version !== "string" ||
+    !TOOL_VERSION_PATTERN.test(extra.version)
+  ) {
+    throw new Error(
+      "Upstream tool Python runtime distribution version is invalid.",
+    );
+  }
+  if (!/^[a-f0-9]{64}$/.test(extra.manifestSha256 ?? "")) {
+    throw new Error(
+      "Upstream tool Python runtime distribution requires a pinned manifest checksum.",
+    );
+  }
+  if (typeof extra.python !== "string" || !safeRelative(extra.python)) {
+    throw new Error(
+      "Upstream tool Python runtime distribution python path is invalid.",
+    );
+  }
+  return {
+    ...source,
+    package: extra.package,
+    version: extra.version,
+    manifestSha256: extra.manifestSha256!,
+    python: extra.python,
+  };
+}
+
 export function validateToolSource(value: unknown): LocalmodelsToolSource {
   const source = validatePublishedServiceSource(value);
   const extra = value as LocalmodelsToolSource;
@@ -91,6 +162,10 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
     throw new Error(
       "Upstream tool distribution metadata requires a pinned commit and manifest checksum.",
     );
+  const pythonRuntime =
+    extra.pythonRuntime !== undefined
+      ? validatePythonRuntimeSource(extra.pythonRuntime)
+      : undefined;
   const rawBaselines = extra.runtimeBaselines;
   let runtimeBaselines:
     | Partial<Record<"codex" | "claude" | "pi", string>>
@@ -114,6 +189,7 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
     ...(version ? { version } : {}),
     sourceCommit: extra.sourceCommit,
     manifestSha256: extra.manifestSha256,
+    ...(pythonRuntime ? { pythonRuntime } : {}),
     ...(runtimeBaselines ? { runtimeBaselines } : {}),
   };
 }
@@ -184,14 +260,14 @@ type Stamps = Record<string, [size: number, mtimeMs: number]>;
 const stampsFile = (directory: string) => `${directory}.verified.json`;
 async function readStamps(
   directory: string,
-  source: LocalmodelsToolSource,
+  manifestSha256: string,
 ): Promise<Stamps | undefined> {
   try {
     const value = JSON.parse(await readFile(stampsFile(directory), "utf8")) as {
       manifestSha256?: unknown;
       stamps?: Stamps;
     };
-    return value.manifestSha256 === source.manifestSha256 &&
+    return value.manifestSha256 === manifestSha256 &&
       value.stamps &&
       typeof value.stamps === "object"
       ? value.stamps
@@ -202,12 +278,12 @@ async function readStamps(
 }
 async function writeStamps(
   directory: string,
-  source: LocalmodelsToolSource,
+  manifestSha256: string,
   stamps: Stamps,
 ) {
   await atomicPrivate(
     stampsFile(directory),
-    JSON.stringify({ manifestSha256: source.manifestSha256, stamps }),
+    JSON.stringify({ manifestSha256, stamps }),
   ).catch(() => undefined);
 }
 /** Marks a stop that could not verify the pinned localmodels kit. */
@@ -220,38 +296,15 @@ interface StreamedToolFileHash {
   readonly bytes: number;
 }
 
-async function verify(
+async function verifyAssets(
   directory: string,
-  source: LocalmodelsToolSource,
-  known: Stamps = {},
-  precomputedHashes?: ReadonlyMap<string, StreamedToolFileHash>,
-) {
-  const checkedDirs = new Map<string, Promise<void>>();
-  const { file: manifestFile, info: manifestInfo } = await regular(
-    directory,
-    "tool.json",
-    checkedDirs,
-  );
-  const body = await readFile(manifestFile);
-  if (createHash("sha256").update(body).digest("hex") !== source.manifestSha256)
-    throw new Error("Upstream tool manifest checksum mismatch.");
-  const m = JSON.parse(body.toString()) as ToolManifest;
-  if (
-    m.schemaVersion !== 1 ||
-    m.platform !== process.platform ||
-    m.arch !== process.arch ||
-    m.sourceCommit !== source.sourceCommit ||
-    !m.assets ||
-    !m.assets[m.python] ||
-    !safeRelative(m.moduleDir)
-  )
-    throw new Error(
-      "Upstream tool distribution target or source does not match.",
-    );
-  const assets = Object.entries(m.assets);
-  const writable: string[] = [];
-  if (process.platform === "win32" && manifestInfo.mode & 0o200)
-    writable.push(manifestFile);
+  assetsMap: Record<string, string>,
+  checkedDirs: Map<string, Promise<void>>,
+  known: Stamps,
+  precomputedHashes: ReadonlyMap<string, StreamedToolFileHash> | undefined,
+  writable: string[],
+): Promise<{ stamps: Stamps; hashed: number }> {
+  const assets = Object.entries(assetsMap);
   const stamps: Stamps = {};
   let hashed = 0;
   // Recovery may move or remove this kit, so wait for all active reads even
@@ -276,9 +329,149 @@ async function verify(
     }
     stamps[name] = stamp;
   });
+  return { stamps, hashed };
+}
+
+async function verifyRuntime(
+  directory: string,
+  runtime: LocalmodelsPythonRuntimeSource,
+  known: Stamps = {},
+  precomputedHashes?: ReadonlyMap<string, StreamedToolFileHash>,
+) {
+  const checkedDirs = new Map<string, Promise<void>>();
+  const { file: manifestFile, info: manifestInfo } = await regular(
+    directory,
+    "runtime.json",
+    checkedDirs,
+  );
+  const body = await readFile(manifestFile);
+  if (
+    createHash("sha256").update(body).digest("hex") !== runtime.manifestSha256
+  )
+    throw new Error("Upstream tool runtime manifest checksum mismatch.");
+  const m = JSON.parse(body.toString()) as RuntimeManifest;
+  if (
+    m.schemaVersion !== 1 ||
+    m.kind !== "python-runtime" ||
+    m.platform !== process.platform ||
+    m.arch !== process.arch ||
+    !m.assets ||
+    typeof m.assets !== "object" ||
+    Array.isArray(m.assets) ||
+    typeof m.python !== "string" ||
+    m.python !== runtime.python ||
+    !m.assets[m.python]
+  )
+    throw new Error(
+      "Upstream tool runtime distribution target or identity does not match.",
+    );
+  const writable: string[] = [];
+  if (process.platform === "win32" && manifestInfo.mode & 0o200)
+    writable.push(manifestFile);
+  const { stamps, hashed } = await verifyAssets(
+    directory,
+    m.assets,
+    checkedDirs,
+    known,
+    precomputedHashes,
+    writable,
+  );
   return {
     python: path.join(directory, ...m.python.split("/")),
     pythonRel: m.python,
+    stamps,
+    hashed,
+    writable,
+  };
+}
+
+async function verify(
+  directory: string,
+  source: LocalmodelsToolSource,
+  known: Stamps = {},
+  precomputedHashes?: ReadonlyMap<string, StreamedToolFileHash>,
+  resolvedRuntimePython?: string,
+) {
+  const checkedDirs = new Map<string, Promise<void>>();
+  const { file: manifestFile, info: manifestInfo } = await regular(
+    directory,
+    "tool.json",
+    checkedDirs,
+  );
+  const body = await readFile(manifestFile);
+  if (createHash("sha256").update(body).digest("hex") !== source.manifestSha256)
+    throw new Error("Upstream tool manifest checksum mismatch.");
+  const m = JSON.parse(body.toString()) as ToolManifest;
+  let python: string;
+  let pythonRel: string | undefined;
+  if (source.pythonRuntime) {
+    const expected = source.pythonRuntime;
+    const declared = m.pythonRuntime;
+    if (
+      m.schemaVersion !== 2 ||
+      m.archiveLayout !== "npm-package-v2" ||
+      m.platform !== process.platform ||
+      m.arch !== process.arch ||
+      m.sourceCommit !== source.sourceCommit ||
+      !m.assets ||
+      typeof m.assets !== "object" ||
+      Array.isArray(m.assets) ||
+      typeof m.python !== "string" ||
+      m.python !== expected.python ||
+      !safeRelative(m.moduleDir) ||
+      !declared ||
+      declared.package !== expected.package ||
+      declared.version !== expected.version ||
+      declared.sha256 !== expected.sha256 ||
+      declared.bytes !== expected.bytes ||
+      declared.manifestSha256 !== expected.manifestSha256 ||
+      declared.python !== expected.python
+    )
+      throw new Error(
+        "Upstream tool distribution target or source does not match.",
+      );
+    if (!resolvedRuntimePython) {
+      throw new Error(
+        "Upstream tool shared Python runtime must be verified before verifying a v2 kit.",
+      );
+    }
+    python = resolvedRuntimePython;
+    pythonRel = undefined;
+  } else {
+    if (
+      m.schemaVersion !== 1 ||
+      (m.archiveLayout !== undefined && m.archiveLayout !== "npm-package-v1") ||
+      m.pythonRuntime !== undefined ||
+      m.platform !== process.platform ||
+      m.arch !== process.arch ||
+      m.sourceCommit !== source.sourceCommit ||
+      !m.assets ||
+      typeof m.assets !== "object" ||
+      Array.isArray(m.assets) ||
+      typeof m.python !== "string" ||
+      !m.assets[m.python] ||
+      !safeRelative(m.moduleDir)
+    )
+      throw new Error(
+        "Upstream tool distribution target or source does not match.",
+      );
+    python = path.join(directory, ...m.python.split("/"));
+    pythonRel = m.python;
+  }
+  const writable: string[] = [];
+  if (process.platform === "win32" && manifestInfo.mode & 0o200)
+    writable.push(manifestFile);
+  const { stamps, hashed } = await verifyAssets(
+    directory,
+    m.assets,
+    checkedDirs,
+    known,
+    precomputedHashes,
+    writable,
+  );
+  return {
+    python,
+    pythonRel,
     moduleDir: path.join(directory, m.moduleDir),
     moduleDirRel: m.moduleDir,
     sourceCommit: m.sourceCommit,
@@ -445,18 +638,19 @@ async function sealWindowsFiles(writable: string[]) {
         .map((file) => chmod(file, 0o400)),
     );
 }
-async function installedKit(
+async function verifyInstalledDirectory<
+  TVerified extends { writable: string[]; hashed: number; stamps: Stamps },
+  TResult,
+>(
   directory: string,
-  source: LocalmodelsToolSource,
-  access: "ready" | "repair" | "inspect" = "ready",
-) {
-  let info;
-  try {
-    info = await lstat(directory);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+  manifestSha256: string,
+  access: "ready" | "repair" | "inspect",
+  statDirectory: () => Promise<Stats | undefined>,
+  verifyDir: (stamps: Stamps | undefined) => Promise<TVerified>,
+  toResult: (verified: TVerified) => TResult,
+): Promise<TResult | undefined> {
+  const info = await statDirectory();
+  if (!info) return undefined;
   if (
     !info.isDirectory() ||
     info.isSymbolicLink() ||
@@ -469,26 +663,78 @@ async function installedKit(
     (info.mode & 0o7777) !== publishedDirectoryMode;
   if (process.platform === "linux" && needsMode && access === "ready")
     return undefined;
-  const tool = await verify(
-    directory,
-    source,
-    await readStamps(directory, source),
-  );
+  const verified = await verifyDir(await readStamps(directory, manifestSha256));
   if (process.platform === "linux" && access === "inspect")
-    return location(tool);
+    return toResult(verified);
   if (needsMode) {
     // Restoring Python source mtimes invalidates both saved and just-verified stamps.
     if (process.platform === "linux")
       await rm(stampsFile(directory), { force: true });
     await setKitMode(directory, "publish");
-    if (process.platform === "linux") return location(tool);
+    if (process.platform === "linux") return toResult(verified);
   }
-  await sealWindowsFiles(tool.writable);
-  if (tool.hashed > 0) await writeStamps(directory, source, tool.stamps);
-  return location(tool);
+  await sealWindowsFiles(verified.writable);
+  if (verified.hashed > 0)
+    await writeStamps(directory, manifestSha256, verified.stamps);
+  return toResult(verified);
+}
+
+async function installedRuntime(
+  directory: string,
+  runtime: LocalmodelsPythonRuntimeSource,
+  access: "ready" | "repair" | "inspect" = "ready",
+): Promise<{ python: string; pythonRel: string } | undefined> {
+  return verifyInstalledDirectory(
+    directory,
+    runtime.manifestSha256,
+    access,
+    async () => {
+      try {
+        return await verifySharedRuntimeContainer(
+          path.dirname(path.dirname(directory)),
+          directory,
+          runtime.sha256,
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+    },
+    (stamps) => verifyRuntime(directory, runtime, stamps),
+    (rt) => ({ python: rt.python, pythonRel: rt.pythonRel }),
+  );
+}
+
+async function installedKit(
+  directory: string,
+  source: LocalmodelsToolSource,
+  access: "ready" | "repair" | "inspect" = "ready",
+  resolvedRuntimePython?: string,
+) {
+  return verifyInstalledDirectory(
+    directory,
+    source.manifestSha256,
+    access,
+    async () => {
+      try {
+        return await lstat(directory);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+    },
+    (stamps) =>
+      verify(directory, source, stamps, undefined, resolvedRuntimePython),
+    (tool) => location(tool),
+  );
 }
 /** Filename of an optional pre-bundled kit archive staged beside distribution.json. */
 export const BUNDLED_LOCALMODELS_KIT_FILENAME = "bundled-localmodels-kit.tgz";
+/** Filename of an optional pre-bundled shared Python runtime archive staged beside distribution.json. */
+export const BUNDLED_LOCALMODELS_RUNTIME_FILENAME =
+  "bundled-localmodels-runtime.tgz";
 
 /**
  * Resolves the optional pre-bundled localmodels kit archive path beside the
@@ -507,9 +753,33 @@ export function bundledToolArchivePath(
   return configured ? path.resolve(configured) : undefined;
 }
 
-async function verifyBundledToolArchive(
+/**
+ * Resolves the optional pre-bundled shared Python runtime archive path beside
+ * the given distribution.json or kit archive, or beside LINGER_LOCALMODELS_TOOL_ARCHIVE
+ * when omitted.
+ */
+export function bundledRuntimeArchivePath(
+  distributionFileOrKitArchive?: string,
+): string | undefined {
+  if (distributionFileOrKitArchive !== undefined) {
+    return path.join(
+      path.dirname(path.resolve(distributionFileOrKitArchive)),
+      BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
+    );
+  }
+  const configured = process.env.LINGER_LOCALMODELS_TOOL_ARCHIVE?.trim();
+  return configured
+    ? path.join(
+        path.dirname(path.resolve(configured)),
+        BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
+      )
+    : undefined;
+}
+
+async function verifyBundledArchive(
   archivePath: string,
-  source: LocalmodelsToolSource,
+  expected: { bytes: number; sha256: string },
+  label: string,
 ): Promise<boolean> {
   let info;
   try {
@@ -520,19 +790,17 @@ async function verifyBundledToolArchive(
     throw error;
   }
   if (info.isSymbolicLink() || !info.isFile()) {
-    throw new Error(
-      "Bundled localmodels kit archive must be a regular non-symlink file.",
-    );
+    throw new Error(`${label} must be a regular non-symlink file.`);
   }
-  if (info.size !== source.bytes) {
+  if (info.size !== expected.bytes) {
     throw new Error(
-      `Bundled localmodels kit archive size mismatch: expected ${source.bytes} bytes, got ${info.size}.`,
+      `${label} size mismatch: expected ${expected.bytes} bytes, got ${info.size}.`,
     );
   }
   const actualSha256 = await sha256File(archivePath);
-  if (actualSha256 !== source.sha256) {
+  if (actualSha256 !== expected.sha256) {
     throw new Error(
-      `Bundled localmodels kit archive checksum mismatch: expected ${source.sha256}, got ${actualSha256}.`,
+      `${label} checksum mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
     );
   }
   return true;
@@ -542,6 +810,7 @@ export interface ToolPrepareDependencies {
   source?: LocalmodelsToolSource;
   origin?: "active" | "bundled";
   bundledArchivePath?: string | null;
+  bundledRuntimeArchivePath?: string | null;
   fetcher?: typeof fetch;
   lockPollMs?: number;
   lockWaitMs?: number;
@@ -576,25 +845,95 @@ async function resolveToolForPrepare(
   };
 }
 
-async function prepareLocalmodelsTool(
+function resolveBundledKitArchivePath(
+  effectiveOrigin: "active" | "bundled",
+  dependencies: ToolPrepareDependencies,
+): string | undefined {
+  if (effectiveOrigin !== "bundled") return undefined;
+  if (dependencies.bundledArchivePath !== undefined) {
+    return dependencies.bundledArchivePath ?? undefined;
+  }
+  return dependencies.source === undefined
+    ? bundledToolArchivePath()
+    : undefined;
+}
+
+function resolveBundledRuntimeArchivePath(
+  effectiveOrigin: "active" | "bundled",
+  dependencies: ToolPrepareDependencies,
+): string | undefined {
+  if (effectiveOrigin !== "bundled") return undefined;
+  if (dependencies.bundledRuntimeArchivePath !== undefined) {
+    return dependencies.bundledRuntimeArchivePath ?? undefined;
+  }
+  if (dependencies.bundledArchivePath !== undefined) {
+    return dependencies.bundledArchivePath
+      ? bundledRuntimeArchivePath(dependencies.bundledArchivePath)
+      : undefined;
+  }
+  return dependencies.source === undefined
+    ? bundledRuntimeArchivePath()
+    : undefined;
+}
+
+interface ArchivePublishSpec<
+  TVerified extends {
+    python: string;
+    pythonRel?: string;
+    writable: string[];
+    stamps: Stamps;
+  },
+  TResult,
+> {
+  directory: string;
+  source: PublishedServiceSource & { manifestSha256: string };
+  manifestFilename: "tool.json" | "runtime.json";
+  bundledArchive: string | undefined;
+  bundledLabel: string;
+  bundledStageMessage?: string;
+  bundledLogMessage: string;
+  preparingMessage: string;
+  repairingMessage: string;
+  downloadingMessage: string;
+  waitingStageMessage: string;
+  waitingLogMessage: string;
+  preparedBundledPrefix: string;
+  preparedDownloadPrefix: string;
+  checkInstalled: (
+    access: "ready" | "repair" | "inspect",
+  ) => Promise<TResult | undefined>;
+  verifyStaged: (
+    stagedDir: string,
+    streamedHashes: Map<string, StreamedToolFileHash>,
+  ) => Promise<TVerified>;
+  finalizePublished: (verified: TVerified) => Promise<TResult>;
+}
+
+async function prepareArchivedPackage<
+  TVerified extends {
+    python: string;
+    pythonRel?: string;
+    writable: string[];
+    stamps: Stamps;
+  },
+  TResult,
+>(
   home: string,
-  options: Options = {},
-  dependencies: ToolPrepareDependencies = {},
-  resolved?: { source: LocalmodelsToolSource; origin: "active" | "bundled" },
-) {
-  const { source, origin: effectiveOrigin } =
-    resolved ?? (await resolveToolForPrepare(home, dependencies));
-  const directory = kitDirectory(home, source);
+  spec: ArchivePublishSpec<TVerified, TResult>,
+  options: Options,
+  dependencies: ToolPrepareDependencies,
+): Promise<TResult> {
+  const { directory, source } = spec;
   const base = path.dirname(directory);
   await privateDirectory(base);
-  const kits = await linuxKitsNeedingRepair(directory);
-  // A healthy installation can be read even while a different kit is being published.
+  const needingRepair = await linuxKitsNeedingRepair(directory);
+  // A healthy installation can be read even while a different package is being published.
   const ready = async () =>
-    kits.length
+    needingRepair.length
       ? undefined
-      : installedKit(directory, source).catch(() => undefined);
-  const tool = await ready();
-  if (tool) return tool;
+      : spec.checkInstalled("ready").catch(() => undefined);
+  const existing = await ready();
+  if (existing) return existing;
   const signal = options.signal ?? new AbortController().signal;
   const lock = path.join(base, "lock");
   await privateDirectory(lock);
@@ -610,23 +949,19 @@ async function prepareLocalmodelsTool(
     try {
       return await withInstanceLock({ root: lock } as Instance, async () => {
         acquired = true;
-        await restoreRetainedKits(kits, directory);
+        await restoreRetainedKits(needingRepair, directory);
         let damaged = false;
         try {
-          const tool = await installedKit(directory, source, "repair");
-          if (tool) return tool;
+          const verified = await spec.checkInstalled("repair");
+          if (verified) return verified;
         } catch (error) {
           if (/owned directory/.test((error as Error).message)) throw error;
           damaged = true;
         }
         signal.throwIfAborted();
         if (damaged) {
-          // Re-fetch the same pinned kit; the altered copy is moved aside first so
-          // the published path only ever holds a verified kit.
+          // Move altered copy aside first so the published path only ever holds a verified package.
           const invalid = path.join(base, `invalid-${randomUUID()}`);
-          // macOS also requires the source directory to be writable when moving
-          // a sealed directory. Ownership was checked above; reopen only its root
-          // before quarantine, then reopen descendants at the quarantined path.
           if (process.platform !== "win32") await chmod(directory, 0o700);
           await renameRetrying(directory, invalid, { signal });
           await setKitMode(invalid, "remove");
@@ -642,39 +977,31 @@ async function prepareLocalmodelsTool(
             kind: "stage",
             stage: "preflight",
             state: "running",
-            message: damaged
-              ? "Repairing the model and Harness installation tool…"
-              : "Preparing the model and Harness installation tool…",
+            message: damaged ? spec.repairingMessage : spec.preparingMessage,
           });
           const downloadStartedAt = Date.now();
-          // The Shell-bundled archive only matches the Shell's bundled baseline,
-          // never an independently upgraded active kit.
-          const bundledArchive =
-            effectiveOrigin === "bundled"
-              ? dependencies.bundledArchivePath !== undefined
-                ? (dependencies.bundledArchivePath ?? undefined)
-                : dependencies.source === undefined
-                  ? bundledToolArchivePath()
-                  : undefined
-              : undefined;
           if (
-            bundledArchive &&
-            (await verifyBundledToolArchive(bundledArchive, source))
+            spec.bundledArchive &&
+            (await verifyBundledArchive(
+              spec.bundledArchive,
+              source,
+              spec.bundledLabel,
+            ))
           ) {
             usedBundledArchive = true;
-            archive = bundledArchive;
-            options.onEvent?.({
-              kind: "stage",
-              stage: "preflight",
-              state: "running",
-              message:
-                "Using verified bundled model and Harness installation tool…",
-            });
+            archive = spec.bundledArchive;
+            if (spec.bundledStageMessage) {
+              options.onEvent?.({
+                kind: "stage",
+                stage: "preflight",
+                state: "running",
+                message: spec.bundledStageMessage,
+              });
+            }
             options.onEvent?.({
               kind: "log",
               stage: "preflight",
-              message:
-                "Using verified bundled localmodels kit archive; skipping network download.\n",
+              message: spec.bundledLogMessage,
             });
           } else {
             await downloadInRegion(
@@ -698,8 +1025,7 @@ async function prepareLocalmodelsTool(
                     kind: "stage",
                     stage: "preflight",
                     state: "running",
-                    message:
-                      "Downloading the model and Harness installation tool…",
+                    message: spec.downloadingMessage,
                     progress: {
                       completed,
                       total,
@@ -714,57 +1040,48 @@ async function prepareLocalmodelsTool(
           signal.throwIfAborted();
           const unpackStartedAt = Date.now();
           const unpackedHashes = await unpack(archive, stage);
-          // The kit is an npm tarball: its files sit under package/.
-          const kit = path.join(stage, "package");
-          const kitHashes = new Map<string, StreamedToolFileHash>();
+          // Published archives are npm tarballs: files sit under package/.
+          const stagedDir = path.join(stage, "package");
+          const pkgHashes = new Map<string, StreamedToolFileHash>();
           for (const [relative, entry] of unpackedHashes) {
             if (relative.startsWith("package/")) {
-              kitHashes.set(relative.slice("package/".length), entry);
+              pkgHashes.set(relative.slice("package/".length), entry);
             }
           }
           const verifyStartedAt = Date.now();
-          if (process.platform === "linux") await setKitMode(kit, "publish");
-          const tool = await verify(kit, source, undefined, kitHashes);
+          if (process.platform === "linux")
+            await setKitMode(stagedDir, "publish");
+          const verified = await spec.verifyStaged(stagedDir, pkgHashes);
           const verifiedAt = Date.now();
-          if (process.platform !== "win32") await chmod(tool.python, 0o700);
-          // The kit manifest is private state; publisher bytes stay unchanged for digest checks.
-          const manifest = path.join(kit, "tool.json");
+          if (process.platform !== "win32" && verified.pythonRel)
+            await chmod(verified.python, 0o700);
+          // Manifest is private state; publisher bytes stay unchanged for digest checks.
+          const manifest = path.join(stagedDir, spec.manifestFilename);
           const body = await readFile(manifest, "utf8");
-          // A read-only archive manifest cannot be replaced on Windows until
-          // it is writable. Seal the replacement as well as the verified assets.
           if (
             process.platform === "win32" &&
-            !tool.writable.includes(manifest)
+            !verified.writable.includes(manifest)
           ) {
             await chmod(manifest, 0o600);
-            tool.writable.push(manifest);
+            verified.writable.push(manifest);
           }
           await atomicPrivate(manifest, body);
-          await sealWindowsFiles(tool.writable);
+          await sealWindowsFiles(verified.writable);
           signal.throwIfAborted();
-          await renameRetrying(kit, directory, { signal });
-          // Every file and stamp was just verified inside the locked private stage
-          // before this atomic rename, so only confirm the published entry path.
-          const { file: publishedPython } = await regular(
-            directory,
-            tool.pythonRel,
-          );
+          await renameRetrying(stagedDir, directory, { signal });
+          const result = await spec.finalizePublished(verified);
           if (process.platform !== "linux")
             await setKitMode(directory, "publish");
-          await writeStamps(directory, source, tool.stamps);
+          await writeStamps(directory, source.manifestSha256, verified.stamps);
           const seconds = (ms: number) => (ms / 1000).toFixed(1);
           options.onEvent?.({
             kind: "log",
             stage: "preflight",
             message: usedBundledArchive
-              ? `localmodels kit prepared from bundled archive (s): verify-archive ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`
-              : `localmodels kit prepared (s): download ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`,
+              ? `${spec.preparedBundledPrefix} (s): verify-archive ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`
+              : `${spec.preparedDownloadPrefix} (s): download ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`,
           });
-          return {
-            python: publishedPython,
-            moduleDir: path.join(directory, tool.moduleDirRel),
-            sourceCommit: tool.sourceCommit,
-          };
+          return result;
         } finally {
           await rm(stage, { recursive: true, force: true });
           if (!usedBundledArchive) {
@@ -785,14 +1102,12 @@ async function prepareLocalmodelsTool(
           kind: "stage",
           stage: "preflight",
           state: "running",
-          message:
-            "Waiting for the model and Harness installation tool download already in progress…",
+          message: spec.waitingStageMessage,
         });
         options.onEvent?.({
           kind: "log",
           stage: "preflight",
-          message:
-            "Waiting for another process preparing the localmodels kit…\n",
+          message: spec.waitingLogMessage,
         });
       }
       await delay(
@@ -802,6 +1117,126 @@ async function prepareLocalmodelsTool(
       );
     }
   }
+}
+
+async function prepareSharedPythonRuntime(
+  home: string,
+  runtime: LocalmodelsPythonRuntimeSource,
+  effectiveOrigin: "active" | "bundled",
+  options: Options,
+  dependencies: ToolPrepareDependencies,
+): Promise<{ python: string }> {
+  const directory = runtimeDirectory(home, runtime);
+  return prepareArchivedPackage(
+    home,
+    {
+      directory,
+      source: runtime,
+      manifestFilename: "runtime.json",
+      bundledArchive: resolveBundledRuntimeArchivePath(
+        effectiveOrigin,
+        dependencies,
+      ),
+      bundledLabel: "Bundled localmodels Python runtime archive",
+      bundledLogMessage:
+        "Using verified bundled localmodels Python runtime archive; skipping network download.\n",
+      preparingMessage: "Preparing the Python runtime for local models…",
+      repairingMessage: "Repairing the Python runtime for local models…",
+      downloadingMessage: "Downloading the Python runtime for local models…",
+      waitingStageMessage:
+        "Waiting for the Python runtime download already in progress…",
+      waitingLogMessage:
+        "Waiting for another process preparing the localmodels Python runtime…\n",
+      preparedBundledPrefix:
+        "localmodels Python runtime prepared from bundled archive",
+      preparedDownloadPrefix: "localmodels Python runtime prepared",
+      checkInstalled: async (access) => {
+        const installed = await installedRuntime(directory, runtime, access);
+        return installed ? { python: installed.python } : undefined;
+      },
+      verifyStaged: (stagedDir, hashes) =>
+        verifyRuntime(stagedDir, runtime, undefined, hashes),
+      finalizePublished: async (rt) => {
+        const { file: publishedPython } = await regular(
+          directory,
+          rt.pythonRel,
+        );
+        return { python: publishedPython };
+      },
+    },
+    options,
+    dependencies,
+  );
+}
+
+async function prepareLocalmodelsTool(
+  home: string,
+  options: Options = {},
+  dependencies: ToolPrepareDependencies = {},
+  resolved?: { source: LocalmodelsToolSource; origin: "active" | "bundled" },
+) {
+  const { source, origin: effectiveOrigin } =
+    resolved ?? (await resolveToolForPrepare(home, dependencies));
+  const sharedRuntime = source.pythonRuntime
+    ? await prepareSharedPythonRuntime(
+        home,
+        source.pythonRuntime,
+        effectiveOrigin,
+        options,
+        dependencies,
+      )
+    : undefined;
+  const directory = kitDirectory(home, source);
+  return prepareArchivedPackage(
+    home,
+    {
+      directory,
+      source,
+      manifestFilename: "tool.json",
+      // The Shell-bundled archive only matches the Shell's bundled baseline,
+      // never an independently upgraded active kit.
+      bundledArchive: resolveBundledKitArchivePath(
+        effectiveOrigin,
+        dependencies,
+      ),
+      bundledLabel: "Bundled localmodels kit archive",
+      bundledStageMessage:
+        "Using verified bundled model and Harness installation tool…",
+      bundledLogMessage:
+        "Using verified bundled localmodels kit archive; skipping network download.\n",
+      preparingMessage: "Preparing the model and Harness installation tool…",
+      repairingMessage: "Repairing the model and Harness installation tool…",
+      downloadingMessage:
+        "Downloading the model and Harness installation tool…",
+      waitingStageMessage:
+        "Waiting for the model and Harness installation tool download already in progress…",
+      waitingLogMessage:
+        "Waiting for another process preparing the localmodels kit…\n",
+      preparedBundledPrefix: "localmodels kit prepared from bundled archive",
+      preparedDownloadPrefix: "localmodels kit prepared",
+      checkInstalled: (access) =>
+        installedKit(directory, source, access, sharedRuntime?.python),
+      verifyStaged: (stagedDir, hashes) =>
+        verify(stagedDir, source, undefined, hashes, sharedRuntime?.python),
+      finalizePublished: async (tool) => {
+        let publishedPython: string;
+        if (tool.pythonRel) {
+          const { file } = await regular(directory, tool.pythonRel);
+          publishedPython = file;
+        } else {
+          await regular(directory, "tool.json");
+          publishedPython = sharedRuntime!.python;
+        }
+        return {
+          python: publishedPython,
+          moduleDir: path.join(directory, tool.moduleDirRel),
+          sourceCommit: tool.sourceCommit,
+        };
+      },
+    },
+    options,
+    dependencies,
+  );
 }
 export interface LocalmodelsToolLocation {
   python: string;
@@ -2140,6 +2575,30 @@ function stopFailure(result: { code: number; stdout: string }): string {
 async function hasPinnedTool(home: string): Promise<boolean> {
   return (await installedPinnedTool(home)) !== undefined;
 }
+async function verifyInstalledWithRepairLock<T>(
+  directory: string,
+  checkInstalled: (
+    access: "ready" | "repair" | "inspect",
+  ) => Promise<T | undefined>,
+): Promise<T | undefined> {
+  const needingRepair = await linuxKitsNeedingRepair(directory);
+  if (needingRepair.length) {
+    const lock = path.join(path.dirname(directory), "lock");
+    await privateDirectory(lock);
+    try {
+      return await withInstanceLock({ root: lock } as Instance, async () => {
+        await restoreRetainedKits(needingRepair, directory);
+        return checkInstalled("repair");
+      });
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== INSTANCE_BUSY) throw error;
+      // Setup owns the repair. Quit can still verify and use the pinned package.
+      return checkInstalled("inspect");
+    }
+  }
+  return checkInstalled("ready");
+}
+
 /**
  * Verifies and returns the already-installed pinned localmodels kit (or dev
  * override) without downloading anything, returning undefined when no kit is
@@ -2174,22 +2633,18 @@ export async function installedPinnedTool(
   if (!source) return;
   const directory = kitDirectory(home, source);
   try {
-    const kits = await linuxKitsNeedingRepair(directory);
-    if (kits.length) {
-      const lock = path.join(path.dirname(directory), "lock");
-      await privateDirectory(lock);
-      try {
-        return await withInstanceLock({ root: lock } as Instance, async () => {
-          await restoreRetainedKits(kits, directory);
-          return installedKit(directory, source, "repair");
-        });
-      } catch (error) {
-        if ((error as { code?: unknown })?.code !== INSTANCE_BUSY) throw error;
-        // Setup owns the repair. Quit can still verify and use the pinned kit.
-        return await installedKit(directory, source, "inspect");
-      }
+    let resolvedRuntimePython: string | undefined;
+    if (source.pythonRuntime) {
+      const rtDir = runtimeDirectory(home, source.pythonRuntime);
+      const rt = await verifyInstalledWithRepairLock(rtDir, (access) =>
+        installedRuntime(rtDir, source.pythonRuntime!, access),
+      );
+      if (!rt) return undefined;
+      resolvedRuntimePython = rt.python;
     }
-    return await installedKit(directory, source);
+    return await verifyInstalledWithRepairLock(directory, (access) =>
+      installedKit(directory, source, access, resolvedRuntimePython),
+    );
   } catch (cause) {
     throw new Error(
       "Cannot stop local models: the installed tool kit could not be verified. Start Linger to repair the kit, then try again.",
@@ -2217,6 +2672,18 @@ export function pinnedToolSource(): LocalmodelsToolSource | undefined {
 }
 function kitDirectory(home: string, source: LocalmodelsToolSource): string {
   return path.join(path.resolve(home), "tools", "localmodels", source.sha256);
+}
+function runtimeDirectory(
+  home: string,
+  runtime: LocalmodelsPythonRuntimeSource,
+): string {
+  return path.join(
+    path.resolve(home),
+    "tools",
+    "localmodels",
+    "python",
+    runtime.sha256,
+  );
 }
 /** Where the foundations controller of a home keeps its state. */
 export function modelServicesRoot(home: string): string {

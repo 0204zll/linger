@@ -1302,6 +1302,10 @@ async function daemonEnv(
   if (appVersion && isValidSemver(appVersion)) {
     env.LINGER_APP_VERSION = appVersion;
   }
+  const kitFeedUrl = process.env.LINGER_LOCALMODELS_KIT_FEED_URL?.trim();
+  if (kitFeedUrl) {
+    env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
+  }
   if (toolsNodePath) env.LINGER_TOOLS_NODE_PATH = toolsNodePath;
   const toolsDir = computerToolsDirectory();
   if (existsSync(toolsDir)) env.LINGER_COMPUTER_TOOLS_DIR = toolsDir;

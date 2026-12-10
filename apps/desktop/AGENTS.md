@@ -1445,13 +1445,15 @@ building a package.
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
-  holding `<target>.tgz` matching `distribution/<target>.json`'s
+  holding `<target>.tgz` (and `runtimes/<target>.tgz` when `localmodelsTool`
+  pins `pythonRuntime` for `npm-package-v2`) matching `distribution/<target>.json`'s
   `localmodelsTool` byte size and SHA-256; when set, `build.mjs` and
   `scripts/ci/desktop-release.sh` fail closed on missing, linked, or mismatched
-  archives and stage it as `dist/installer/bundled-localmodels-kit.tgz` beside
-  `distribution.json`. Before checking, `desktop-release.sh build` runs
-  `fetch-kit <target>`, which downloads a missing or mismatched archive from
-  `localmodelsTool.url` (then its mirrors) and verifies it the same way. The
+  archives and stage them as `dist/installer/bundled-localmodels-kit.tgz` (and
+  `bundled-localmodels-runtime.tgz`) beside `distribution.json`. Before checking,
+  `desktop-release.sh build` runs `fetch-kit <target>`, which downloads any
+  missing or mismatched kit/runtime archive from `localmodelsTool.url` (and
+  `pythonRuntime.url`, then their mirrors) and verifies it the same way. The
   Desktop Release workflow sets the directory for every build (cached by
   `.github/actions/desktop-build`), so released packages carry the kit and
   setup never downloads it; when unset, any stale copy is removed.

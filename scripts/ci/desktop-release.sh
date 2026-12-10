@@ -246,6 +246,41 @@ verify_bundled_localmodels_kit_pin_match() {
   fi
 }
 
+bundled_localmodels_runtime_pin() {
+  local target="$1"
+  local dist_file="$desktop/distribution/$target.json"
+  [[ -f "$dist_file" ]] || die "missing distribution metadata: $dist_file"
+  node -e '
+    const fs = require("fs");
+    const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const rt = d && d.localmodelsTool && d.localmodelsTool.pythonRuntime;
+    if (rt === undefined) process.exit(0);
+    if (!rt || typeof rt !== "object" || typeof rt.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(rt.sha256) || !Number.isSafeInteger(rt.bytes) || rt.bytes <= 0) {
+      process.stderr.write("invalid localmodelsTool.pythonRuntime pin in " + process.argv[1] + "\n");
+      process.exit(1);
+    }
+    console.log(rt.sha256, rt.bytes);
+  ' "$dist_file"
+}
+
+verify_bundled_localmodels_runtime_pin_match() {
+  local target="$1" file="$2" pin expected_sha expected_bytes actual_bytes actual_sha
+  pin="$(bundled_localmodels_runtime_pin "$target")"
+  [[ -n "$pin" ]] || return 0
+  read -r expected_sha expected_bytes <<<"$pin"
+  if [[ -L "$file" || ! -f "$file" ]]; then
+    die "bundled localmodels Python runtime must be a regular non-symlink file: $file"
+  fi
+  actual_bytes="$(wc -c <"$file" | tr -d ' ')"
+  if [[ "$actual_bytes" != "$expected_bytes" ]]; then
+    die "bundled localmodels Python runtime $file size mismatch for $target: expected $expected_bytes bytes, got $actual_bytes"
+  fi
+  actual_sha="$(sha256_of "$file")"
+  if [[ "$actual_sha" != "$expected_sha" ]]; then
+    die "bundled localmodels Python runtime $file sha256 mismatch for $target: expected $expected_sha, got $actual_sha"
+  fi
+}
+
 verify_bundled_localmodels_kit_contents() {
   local file="$1"
   node "$repo_root/scripts/ci/check-localmodels-kit-downloads.mjs" "$file"
@@ -258,54 +293,88 @@ verify_bundled_localmodels_kit_file() {
 }
 
 verify_bundled_localmodels_kit() {
-  local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit
+  local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit rt_pin rt_file
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
   kit="${kit_dir%/}/$target.tgz"
   verify_bundled_localmodels_kit_file "$target" "$kit"
+  rt_pin="$(bundled_localmodels_runtime_pin "$target")"
+  if [[ -n "$rt_pin" ]]; then
+    rt_file="${kit_dir%/}/runtimes/$target.tgz"
+    verify_bundled_localmodels_runtime_pin_match "$target" "$rt_file"
+  fi
 }
 
-# Downloads the pinned kit into LINGER_BUNDLED_LOCALMODELS_KIT_DIR when it is
-# set and the archive is not already there, trying the url and then each
-# mirror; a kit must match the pin and use public HTTPS artifact download hosts.
+# Downloads the pinned kit (and optional shared Python runtime for npm-package-v2)
+# into LINGER_BUNDLED_LOCALMODELS_KIT_DIR when it is set and the archive is not
+# already there, trying the url and then each mirror; a kit must match the pin
+# and use public HTTPS artifact download hosts.
 cmd_fetch_kit() {
-  local target="${1:-}" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit part url urls
+  local target="${1:-}" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit part url urls rt_pin rt_file rt_urls
   check_target "$target"
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
   kit="${kit_dir%/}/$target.tgz"
   if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_pin_match "$target" "$kit") 2>/dev/null; then
     verify_bundled_localmodels_kit_contents "$kit" || return 1
     echo "desktop-release: localmodels kit for $target is cached"
+  else
+    urls="$(node -e '
+      const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).localmodelsTool ?? {};
+      for (const u of [t.url, ...(t.mirrors ?? [])]) if (typeof u === "string" && u.startsWith("https://")) console.log(u);
+    ' "$desktop/distribution/$target.json")"
+    [[ -n "$urls" ]] || die "distribution/$target.json pins no https url for localmodelsTool"
+    mkdir -p "${kit_dir%/}"
+    rm -f "$kit"
+    part="$kit.part.$$"
+    local fetched=false
+    while read -r url; do
+      [[ -n "$url" ]] || continue
+      echo "desktop-release: downloading localmodels kit for $target from $url"
+      if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_pin_match "$target" "$part"); then
+        if ! verify_bundled_localmodels_kit_contents "$part"; then
+          rm -f "$part"
+          return 1
+        fi
+        mv "$part" "$kit"
+        fetched=true
+        break
+      fi
+      rm -f "$part"
+    done <<<"$urls"
+    [[ "$fetched" == "true" ]] || die "cannot download a localmodels kit matching distribution/$target.json"
+  fi
+  rt_pin="$(bundled_localmodels_runtime_pin "$target")"
+  [[ -n "$rt_pin" ]] || return 0
+  rt_file="${kit_dir%/}/runtimes/$target.tgz"
+  if [[ -f "$rt_file" && ! -L "$rt_file" ]] && (verify_bundled_localmodels_runtime_pin_match "$target" "$rt_file") 2>/dev/null; then
+    echo "desktop-release: localmodels Python runtime for $target is cached"
     return 0
   fi
-  urls="$(node -e '
-    const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).localmodelsTool ?? {};
-    for (const u of [t.url, ...(t.mirrors ?? [])]) if (typeof u === "string" && u.startsWith("https://")) console.log(u);
+  rt_urls="$(node -e '
+    const rt = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).localmodelsTool?.pythonRuntime ?? {};
+    for (const u of [rt.url, ...(rt.mirrors ?? [])]) if (typeof u === "string" && u.startsWith("https://")) console.log(u);
   ' "$desktop/distribution/$target.json")"
-  [[ -n "$urls" ]] || die "distribution/$target.json pins no https url for localmodelsTool"
-  mkdir -p "${kit_dir%/}"
-  rm -f "$kit"
-  part="$kit.part.$$"
+  [[ -n "$rt_urls" ]] || die "distribution/$target.json pins no https url for localmodelsTool.pythonRuntime"
+  mkdir -p "${kit_dir%/}/runtimes"
+  rm -f "$rt_file"
+  part="$rt_file.part.$$"
   while read -r url; do
     [[ -n "$url" ]] || continue
-    echo "desktop-release: downloading localmodels kit for $target from $url"
-    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_pin_match "$target" "$part"); then
-      if ! verify_bundled_localmodels_kit_contents "$part"; then
-        rm -f "$part"
-        return 1
-      fi
-      mv "$part" "$kit"
+    echo "desktop-release: downloading localmodels Python runtime for $target from $url"
+    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_runtime_pin_match "$target" "$part"); then
+      mv "$part" "$rt_file"
       return 0
     fi
     rm -f "$part"
-  done <<<"$urls"
-  die "cannot download a localmodels kit matching distribution/$target.json"
+  done <<<"$rt_urls"
+  die "cannot download a localmodels Python runtime matching distribution/$target.json"
 }
 
 stage_bundled_localmodels_kit() {
-  local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit staged
+  local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit staged rt_pin rt_file rt_staged
   staged="$desktop/dist/installer/bundled-localmodels-kit.tgz"
+  rt_staged="$desktop/dist/installer/bundled-localmodels-runtime.tgz"
   if [[ -z "${kit_dir//[[:space:]]/}" ]]; then
-    rm -f "$staged"
+    rm -f "$staged" "$rt_staged"
     return 0
   fi
   kit="${kit_dir%/}/$target.tgz"
@@ -316,6 +385,19 @@ stage_bundled_localmodels_kit() {
     cp "$kit" "$staged"
   fi
   verify_bundled_localmodels_kit_file "$target" "$staged"
+  rt_pin="$(bundled_localmodels_runtime_pin "$target")"
+  if [[ -z "$rt_pin" ]]; then
+    rm -f "$rt_staged"
+    return 0
+  fi
+  rt_file="${kit_dir%/}/runtimes/$target.tgz"
+  verify_bundled_localmodels_runtime_pin_match "$target" "$rt_file"
+  if [[ ! -f "$rt_staged" || -L "$rt_staged" ]]; then
+    rm -f "$rt_staged"
+    mkdir -p "$desktop/dist/installer"
+    cp "$rt_file" "$rt_staged"
+  fi
+  verify_bundled_localmodels_runtime_pin_match "$target" "$rt_staged"
 }
 
 cmd_compile() {

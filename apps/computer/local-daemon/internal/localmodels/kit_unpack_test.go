@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -151,7 +152,7 @@ func TestUnpackAndVerifyKitArchivePermissionsAndBytecodeMtime(t *testing.T) {
 		ManifestSHA256: manifestSHA,
 	}
 
-	res, err := unpackAndVerifyKitArchive(archivePath, toolsRoot, target, kit)
+	res, err := unpackAndVerifyKitArchive(context.Background(), archivePath, toolsRoot, target, kit, "")
 	if err != nil {
 		t.Fatalf("unpackAndVerifyKitArchive: %v", err)
 	}
@@ -191,7 +192,7 @@ func TestUnpackAndVerifyKitArchivePermissionsAndBytecodeMtime(t *testing.T) {
 	}
 
 	// Verify existing unpacked kit passes full reuse verification.
-	reused, err := verifyExistingKitDir(toolsRoot, target, kit)
+	reused, err := verifyExistingKitDir(context.Background(), toolsRoot, target, kit)
 	if err != nil {
 		t.Fatalf("verifyExistingKitDir: %v", err)
 	}
@@ -330,7 +331,7 @@ func TestUnpackKitArchiveRejectsUnsafeEntriesAndTampering(t *testing.T) {
 				SourceCommit:   commit,
 				ManifestSHA256: tc.manifestSHA,
 			}
-			if _, err := unpackAndVerifyKitArchive(archivePath, toolsRoot, target, kit); err == nil {
+			if _, err := unpackAndVerifyKitArchive(context.Background(), archivePath, toolsRoot, target, kit, ""); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 			if _, err := os.Stat(filepath.Join(toolsRoot, archiveSHA)); !os.IsNotExist(err) {

@@ -754,13 +754,18 @@ already-installed verified kit via `installedPinnedTool` without downloading
 non-blocking probe first and only downloads synchronously when the active mode
 is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
 leaving BYOK and subscription Desktop installs to warm-stage the kit in the
-background after Ready. `prepareLocalmodelsTool` checks
-for an optional sibling `bundled-localmodels-kit.tgz` beside `distribution.json`
-(via `bundledToolArchivePath` / `LINGER_LOCALMODELS_TOOL_ARCHIVE`) only when
+background after Ready. `prepareLocalmodelsTool` supports both self-contained `npm-package-v1` kits
+(`tool.json` schemaVersion 1) and dual-layer `npm-package-v2` thin kits
+(`tool.json` schemaVersion 2 + content-addressed shared Python runtime under
+`<home>/tools/localmodels/python/<sha256>` verified via `runtime.json`), checks
+for an optional sibling `bundled-localmodels-kit.tgz` (and
+`bundled-localmodels-runtime.tgz` for v2) beside `distribution.json`
+(via `bundledToolArchivePath` / `bundledRuntimeArchivePath` /
+`LINGER_LOCALMODELS_TOOL_ARCHIVE`) only when
 preparing `origin === "bundled"` (never for independently upgraded `active`
 kits); if present, it fails closed on symlinks, non-regular files, byte size
 mismatch, or SHA-256 mismatch and unpacks and verifies it through the same
-`tool.json` manifest path without deleting the bundled archive. It waits for
+`tool.json` / `runtime.json` manifest path without deleting the bundled archive. It waits for
 and reuses an in-progress cross-process kit
 download when the publication lock reports `INSTANCE_BUSY` (bounded by
 `lockWaitMs` and cancellable via `signal`), logs region/mirror events and kit
