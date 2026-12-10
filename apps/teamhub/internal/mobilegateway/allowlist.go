@@ -15,6 +15,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/session"},
 	{"GET", "/v0/events"},
 	{"GET", "/v0/tenants/:/rooms"},
+	{"POST", "/v0/tenants/:/rooms"},
 	{"GET", "/v0/tenants/:/another-me"},
 	{"GET", "/v0/tenants/:/agent-availability"},
 	{"GET", "/v0/tenants/:/agents"},
@@ -22,6 +23,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/rooms/:"},
 	{"GET", "/v0/rooms/:/events"},
 	{"GET", "/v0/rooms/:/members"},
+	{"PUT", "/v0/rooms/:/members/:"},
 	{"GET", "/v0/rooms/:/messages"},
 	{"GET", "/v0/rooms/:/messages/:"},
 	{"POST", "/v0/rooms/:/messages"},
@@ -69,6 +71,7 @@ var mobileRoutes = []struct {
 	{"PUT", "/v0/external-connections/:/agent-grants/:"},
 	{"GET", "/v0/tenants/:/local-computers"},
 	{"POST", "/v0/tenants/:/agents"},
+	{"PATCH", "/v0/tenants/:/agents/:"},
 	{"POST", "/v0/tenants/:/direct-rooms"},
 	{"PATCH", "/v0/routines/:"},
 	// Decision cards answered on the phone: a connection_auth or AnotherMe

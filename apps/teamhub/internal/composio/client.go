@@ -431,6 +431,9 @@ func (c *Client) CreateConnectionLink(ctx context.Context, authConfigID, account
 	if desktop, ok := ctx.Value(desktopCallbackKey{}).(string); ok {
 		callback = desktop
 	}
+	if omit, _ := ctx.Value(omitLoopbackCallbackKey{}).(bool); omit && isLoopbackCallbackURL(callback) {
+		callback = ""
+	}
 	if callback != "" {
 		body["callback_url"] = callback
 	}

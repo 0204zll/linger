@@ -13,3 +13,21 @@ func TestAllowedVoiceMediaPolicyReadOnly(t *testing.T) {
 		t.Fatal("PUT /v0/tenants/:tenantId/voice-settings must not be allowed on mobile")
 	}
 }
+
+func TestAllowedRoomCreationAndAgentUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{"POST", "/v0/tenants/tenant_1/rooms", true},
+		{"PUT", "/v0/rooms/room_1/members/actor_1", true},
+		{"PATCH", "/v0/tenants/tenant_1/agents/agent_1", true},
+		{"DELETE", "/v0/rooms/room_1/members/actor_1", false},
+		{"DELETE", "/v0/tenants/tenant_1/agents/agent_1", false},
+	} {
+		if got := allowed(tc.method, tc.path); got != tc.want {
+			t.Errorf("allowed(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}

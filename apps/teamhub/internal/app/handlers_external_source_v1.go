@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/externalsource"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/feishu"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
@@ -89,7 +91,7 @@ func (a *App) createExternalConnection(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "External application connection request is invalid")
 		return
 	}
-	ctx, err := composio.WithDesktopOAuthCallback(c.Request.Context(), request.DesktopCallbackUrl)
+	ctx, err := externalConnectionAuthContext(c.Request.Context(), request.DesktopCallbackUrl)
 	if err != nil {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Desktop authorization callback is invalid")
 		return
@@ -237,7 +239,7 @@ func (a *App) createExternalConnectionReauthorization(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Reauthorization request is invalid")
 		return
 	}
-	ctx, err := composio.WithDesktopOAuthCallback(c.Request.Context(), request.DesktopCallbackUrl)
+	ctx, err := externalConnectionAuthContext(c.Request.Context(), request.DesktopCallbackUrl)
 	if err != nil {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Desktop authorization callback is invalid")
 		return
@@ -283,6 +285,17 @@ func (a *App) writeFeishuConnectError(c *gin.Context, err error) bool {
 		return false
 	}
 	return true
+}
+
+func externalConnectionAuthContext(ctx context.Context, desktopCallbackURL *string) (context.Context, error) {
+	ctx, err := composio.WithDesktopOAuthCallback(ctx, desktopCallbackURL)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := mobilegateway.PhoneSession(ctx); ok {
+		ctx = composio.WithoutLoopbackOAuthCallback(ctx)
+	}
+	return ctx, nil
 }
 
 func (a *App) disconnectExternalConnection(c *gin.Context) {

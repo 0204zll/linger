@@ -65,6 +65,78 @@ func TestOAuthCallbackURLUsesPublicWebBase(t *testing.T) {
 	}
 }
 
+func TestClientCreateLinkOmitsLoopbackCallbackWhenRequested(t *testing.T) {
+	got := make(chan map[string]any, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3.1/connected_accounts/link", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		got <- body
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"connected_account_id":"ca_1","redirect_url":"https://connect.example/link","expires_at":"2026-08-05T12:00:00Z"}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name        string
+		callbackURL string
+		ctx         context.Context
+		want        string
+	}{
+		{
+			name:        "local web keeps localhost callback",
+			callbackURL: "http://localhost:3100/oauth/composio-complete",
+			ctx:         context.Background(),
+			want:        "http://localhost:3100/oauth/composio-complete",
+		},
+		{
+			name:        "phone omits localhost callback",
+			callbackURL: "http://localhost:3100/oauth/composio-complete",
+			ctx:         WithoutLoopbackOAuthCallback(context.Background()),
+			want:        "",
+		},
+		{
+			name:        "phone omits 127.0.0.1 callback",
+			callbackURL: "http://127.0.0.1:3100/oauth/composio-complete",
+			ctx:         WithoutLoopbackOAuthCallback(context.Background()),
+			want:        "",
+		},
+		{
+			name:        "phone keeps public https callback",
+			callbackURL: "https://workspace.example.com/oauth/composio-complete",
+			ctx:         WithoutLoopbackOAuthCallback(context.Background()),
+			want:        "https://workspace.example.com/oauth/composio-complete",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := newTestClient(Config{
+				BaseURL: server.URL, APIKey: "restricted-key",
+				CallbackURL: tc.callbackURL, HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.CreateConnectionLink(tc.ctx, "gmail-auth", "account_1"); err != nil {
+				t.Fatal(err)
+			}
+			body := <-got
+			callback, present := body["callback_url"]
+			if tc.want == "" {
+				if present {
+					t.Fatalf("callback_url = %q, want omitted", callback)
+				}
+				return
+			}
+			if callback != tc.want {
+				t.Fatalf("callback_url = %q, want %q", callback, tc.want)
+			}
+		})
+	}
+}
+
 func TestClientCreatesManagedAuthLinkAndMapsStatus(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v3.1/connected_accounts/link", func(w http.ResponseWriter, r *http.Request) {
