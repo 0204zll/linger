@@ -60,7 +60,7 @@ describe("DesktopIMessageCard", () => {
     fireEvent.click(toggle);
     expect(api.set).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "Use a separate Apple ID" }),
+      screen.getByRole("dialog", { name: "A second Apple ID is required" }),
     ).toHaveTextContent(
       "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone.",
     );
@@ -133,6 +133,11 @@ describe("DesktopIMessageCard", () => {
     );
     expect(
       screen.getByRole("img", { name: "QR code to message Another Me" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Make sure your iPhone isn't signed in with anotherme@icloud.com.",
+      ),
     ).toBeVisible();
 
     // An expired code turns the QR into a refresh button.

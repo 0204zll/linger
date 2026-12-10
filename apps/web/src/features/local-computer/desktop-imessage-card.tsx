@@ -309,9 +309,8 @@ function PairingPanel({
   }, [imessage, pairing]);
 
   // Messages lists every address of the account; any one reaches it.
-  const address = formatSmsRecipient(
-    splitAccountAddresses(account)[0] ?? account,
-  );
+  const recipient = splitAccountAddresses(account)[0] ?? account;
+  const address = formatSmsRecipient(recipient);
   const link = pairing
     ? `sms:${address}&body=${encodeURIComponent(
         t(m.pairingText, { code: pairing.code }),
@@ -348,6 +347,9 @@ function PairingPanel({
       <div className="min-w-0 flex-1">
         <p className="text-[15px] font-medium text-foreground">
           {t(m.pairingTitle)}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t(m.pairingAccount, { account: recipient })}
         </p>
         <Button
           className="mt-2 -ml-2.5"
