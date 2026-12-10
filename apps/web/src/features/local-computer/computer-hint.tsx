@@ -99,7 +99,7 @@ export function Hint({
       {children}
       <span
         className={cn(
-          "pointer-events-none invisible z-30 w-max max-w-60 rounded-md bg-primary px-2.5 py-1.5 text-left text-[11px] leading-snug font-normal text-primary-foreground shadow-sm opacity-0 transition-opacity delay-200 duration-150 motion-reduce:transition-none group-hover/hint:visible group-hover/hint:opacity-100 group-focus-visible/hint:visible group-focus-visible/hint:opacity-100 group-has-[:focus-visible]/hint:visible group-has-[:focus-visible]/hint:opacity-100",
+          "pointer-events-none invisible z-30 w-max max-w-60 rounded-md bg-popover px-2.5 py-1.5 text-left text-[11px] leading-snug font-normal text-foreground shadow-md opacity-0 transition-opacity delay-200 duration-150 motion-reduce:transition-none group-hover/hint:visible group-hover/hint:opacity-100 group-focus-visible/hint:visible group-focus-visible/hint:opacity-100 group-has-[:focus-visible]/hint:visible group-has-[:focus-visible]/hint:opacity-100",
           floating
             ? "fixed"
             : cn(
