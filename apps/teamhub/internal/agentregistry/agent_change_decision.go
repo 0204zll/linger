@@ -66,8 +66,6 @@ func (s *Service) applyAgentChangeDecision(ctx context.Context, decision typedca
 	if targetActorID == "" {
 		actorID, err := s.CreateSponsorAgent(ctx, accountID, decision.TenantID, decision.RequestedByActorID, request.Change(), "agent-change:"+decision.ID)
 		switch {
-		case errors.Is(err, ErrAgentLimitReached):
-			return "", "the Sponsor already has 50 Agents.", nil
 		case errors.Is(err, collaboration.ErrAgentSponsorRequired), errors.Is(err, pgx.ErrNoRows):
 			return "", "the requesting Agent is no longer active.", nil
 		case err != nil:

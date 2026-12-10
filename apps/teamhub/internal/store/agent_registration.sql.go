@@ -163,27 +163,6 @@ func (q *Queries) CountLocalAgentRegistrationsByComputer(ctx context.Context, ar
 	return count, err
 }
 
-const countSponsorGeneralAgents = `-- name: CountSponsorGeneralAgents :one
-SELECT count(*)::bigint
-FROM agent_registrations
-WHERE tenant_id=$1::text
-  AND created_by_actor_id=$2::text
-  AND agent_type='general'
-  AND status='active'
-`
-
-type CountSponsorGeneralAgentsParams struct {
-	TenantID       string `json:"tenant_id"`
-	SponsorActorID string `json:"sponsor_actor_id"`
-}
-
-func (q *Queries) CountSponsorGeneralAgents(ctx context.Context, arg CountSponsorGeneralAgentsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSponsorGeneralAgents, arg.TenantID, arg.SponsorActorID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const createAgentActor = `-- name: CreateAgentActor :execrows
 
 INSERT INTO actors(id,tenant_id,kind,display_name,handle)

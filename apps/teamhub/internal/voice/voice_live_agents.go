@@ -55,8 +55,6 @@ func (s *Service) createVoiceLiveAgent(ctx context.Context, session voicelive.Se
 	key, _ := voiceLiveTurnKey(session, request, encoded)
 	actorID, err := s.agents.CreateSponsorAgent(ctx, session.AccountID, session.TenantID, session.Agent.ID, change, key)
 	switch {
-	case errors.Is(err, agentregistry.ErrAgentLimitReached):
-		return voicelive.ErrorOutput("agent_limit"), nil
 	case errors.Is(err, agentregistry.ErrAgentPlacementTargetUnavailable), errors.Is(err, collaboration.ErrAgentSponsorRequired):
 		return voicelive.ErrorOutput("agent_unavailable"), nil
 	case errors.Is(err, idempotency.ErrConflict):

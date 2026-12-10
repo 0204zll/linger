@@ -52,7 +52,6 @@ it("uses the target Computer platform for the required update", () => {
   };
   const props = {
     agents: [],
-    onOpenAgent: vi.fn(),
     tenantId: "tenant-1",
     onRemove: vi.fn(),
   };
@@ -95,7 +94,6 @@ it("keeps the last reported presentation stable throughout reconnect churn", () 
   };
   const props = {
     agents: [],
-    onOpenAgent: vi.fn(),
     tenantId: "tenant-1",
     onRemove: vi.fn(),
   };
@@ -167,7 +165,6 @@ it("shows the desktop Prevent sleep switch only for this computer", async () => 
   };
   const props = {
     agents: [],
-    onOpenAgent: vi.fn(),
     tenantId: "tenant-1",
   };
 
@@ -217,7 +214,6 @@ it("shows agy update instead of the install script when updating an outdated Ant
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -252,7 +248,6 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -321,7 +316,6 @@ it("prioritizes active and installed harnesses above available ones and lists th
       activeRuntime="codex"
       agents={[agent]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -342,8 +336,8 @@ it("prioritizes active and installed harnesses above available ones and lists th
   );
   expect(harnessRegion).not.toHaveTextContent(/In use|Ready/);
 
-  // Agents show only their avatar and name.
-  expect(screen.getByRole("button", { name: /Code Reviewer/ })).toBeVisible();
+  // Agents are managed from their chats, not listed on the Computer.
+  expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 });
 
 it("offers Pi setup only without a model source and reports its other failures", () => {
@@ -359,7 +353,6 @@ it("offers Pi setup only without a model source and reports its other failures",
   const props = {
     agents: [],
     localModelsHref: "/t/tenant-1/settings/models",
-    onOpenAgent: vi.fn(),
     onRemove: vi.fn(),
     tenantId: "tenant-1",
   };
@@ -396,7 +389,6 @@ it("shows an outdated Computer that cannot connect as offline", () => {
         workspace_grants: [],
         runtimes: [],
       }}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -438,7 +430,6 @@ it("offers an optional Update button on a ready harness only when available_vers
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -487,7 +478,6 @@ it("offers Update before Sign in when a signed-out harness has an available upda
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -531,7 +521,6 @@ it("never treats unconfigured Pi as a signed-out subscription harness", () => {
       agents={[]}
       computer={computer}
       localModelsHref="/t/tenant-1/settings/models"
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,

@@ -273,14 +273,6 @@ SELECT EXISTS (
       AND notice->>'type'='agent_created' AND notice->'agent'->>'id'=sqlc.arg(agent_actor_id)::text
 );
 
--- name: CountSponsorGeneralAgents :one
-SELECT count(*)::bigint
-FROM agent_registrations
-WHERE tenant_id=sqlc.arg(tenant_id)::text
-  AND created_by_actor_id=sqlc.arg(sponsor_actor_id)::text
-  AND agent_type='general'
-  AND status='active';
-
 -- name: ListSponsorRuntimeFollowerActorIDs :many
 -- Active General Agents on the same Computer and workspace grant that follow
 -- their Sponsor's Another Me runtime configuration, ordered by actor_id so

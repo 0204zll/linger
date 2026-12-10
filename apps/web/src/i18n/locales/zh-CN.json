@@ -1033,7 +1033,6 @@
     "noComputersTitle": "在你的电脑上运行 Agent",
     "noComputersBody": "设置大约需要 2 分钟。",
     "detailsLabel": "{computer} 详情",
-    "agents": "Agent",
     "aiApps": "Harness",
     "aiAppsHint": "有一个就绪的 Harness 就够了。",
     "systemSection": "系统",
@@ -1107,17 +1106,6 @@
     "statusDownloadingModel": "正在下载模型",
     "statusLoadingModel": "正在加载模型",
     "statusModelNeeded": "需要模型",
-    "noAgents": "这台电脑上还没有 Agent，可以在“消息”中创建。",
-    "selectAgents": "选择",
-    "agentsSelected": "已选择 {count} 个",
-    "agentActions": "{name} 的操作",
-    "removeAgentShort": "移除",
-    "removeAgentsTitle": {
-      "other": "移除 {count} 个 Agent？"
-    },
-    "removeAgentsFailed": {
-      "other": "有 {count} 个 Agent 没能移除，请重试。"
-    },
     "computerOffline": "{computer} 已离线",
     "appReady": "{app} 已就绪",
     "checkingApp": "正在检查 {app}…",

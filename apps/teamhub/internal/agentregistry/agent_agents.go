@@ -19,13 +19,9 @@ import (
 const (
 	// AgentRequestMaxBytes bounds an Agent command body.
 	AgentRequestMaxBytes = 256 << 10
-	// MaxSponsorGeneralAgents caps the General Agents of one Sponsor.
-	MaxSponsorGeneralAgents = 50
 )
 
 var (
-	// ErrAgentLimitReached reports a Sponsor that already has MaxSponsorGeneralAgents Agents.
-	ErrAgentLimitReached = errors.New("Sponsor already has the maximum number of Agents")
 	// ErrSponsorNotRoomMember reports a caller's Room its Sponsor is not in,
 	// so nobody can admit a member on the Sponsor's behalf.
 	ErrSponsorNotRoomMember = errors.New("Sponsor is not a member of the Room")

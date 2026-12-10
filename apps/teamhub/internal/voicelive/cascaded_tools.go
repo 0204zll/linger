@@ -72,7 +72,7 @@ var cascadedToolDescriptions = map[string]string{
 		"Returns attachments, revision_id. Errors: file_not_supported (PDF/Office/image/text/ZIP), file_too_large (>15 MB).",
 
 	ToolCreateAgent: "Create a teammate Agent (name, optional 1-line description, full prompt in user's language; runs immediately, never invent facts). " +
-		"Joins group rooms automatically; from DM add via add_room_members using returned actor_id. Errors: agent_limit (50 max), agent_unavailable.",
+		"Joins group rooms automatically; from DM add via add_room_members using returned actor_id. Errors: agent_unavailable.",
 
 	ToolCreateDocument: "Create and open a Markdown doc in this room (open_email_canvas for email; start_task for research/long reports/decks). " +
 		"1-line title, Markdown content from conversation only (embed local images as ![alt](./playground/<folder>/<file>) from ls). " +

@@ -35,7 +35,6 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { ComputerAgentGrid } from "./computer-agent-grid";
 import { AppBrandIcon } from "./computer-app-brand-icon";
 import { AppSetupDialog, CommandLine } from "./computer-app-setup-dialog";
 import { useComputerConnectionStatus } from "./computer-connection-status";
@@ -80,7 +79,6 @@ export function ComputerDetail({
   computer: latestComputer,
   localModelsHref,
   onConnect,
-  onOpenAgent,
   onRemove,
   tenantId,
 }: {
@@ -97,7 +95,6 @@ export function ComputerDetail({
   /** Where this Computer's Local models page is; the page owns the route. */
   localModelsHref?: string;
   onConnect?: () => void;
-  onOpenAgent: (actorId: string) => void;
   onRemove?: () => void;
   tenantId: string;
 }) {
@@ -165,12 +162,6 @@ export function ComputerDetail({
         onUpdate={cliInstallAvailable ? () => setUpdateOpen(true) : undefined}
         online={online}
         readiness={readiness}
-      />
-
-      <ComputerAgentGrid
-        agents={agents}
-        onOpenAgent={onOpenAgent}
-        tenantId={tenantId}
       />
 
       <SettingsSection title={t(computersMessages.aiApps)}>

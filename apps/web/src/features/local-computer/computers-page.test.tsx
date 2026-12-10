@@ -1,12 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  within,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { Suspense } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -163,7 +156,7 @@ describe("ComputersPage", () => {
     expect(await screen.findByText("Computer connected")).toBeVisible();
   });
 
-  it("shows a ready Computer with its Agents, AI apps and folders, and opens an Agent's chat", async () => {
+  it("shows a ready Computer with its AI apps and folders but not its Agents", async () => {
     const runtime = await authenticatedFixture();
     await teamHubData(
       runtime.client.api.POST("/v0/tenants/{tenantId}/agents", {
@@ -201,17 +194,7 @@ describe("ComputersPage", () => {
       within(detail).getByRole("region", { name: "Access" }),
     ).toHaveTextContent("Linger Workspace");
     expect(detail).toHaveTextContent("Agents can edit here");
-
-    fireEvent.click(
-      within(detail).getByRole("button", { name: /Local Reviewer/ }),
-    );
-    await waitFor(() =>
-      expect(
-        runtime.server
-          .requestsTo("POST", "/v0/tenants/{tenantId}/direct-rooms")
-          .map((request) => new URL(request.url).pathname),
-      ).toEqual(["/v0/tenants/tenant-northstar/direct-rooms"]),
-    );
+    expect(within(detail).queryByText("Local Reviewer")).toBeNull();
   });
 
   it("keeps setup instructions out of the empty Computers surface until requested", async () => {
@@ -294,7 +277,7 @@ describe("ComputersPage", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeEnabled();
   });
 
-  it("retains an offline Computer and shows its Agents as TeamHub reports them", async () => {
+  it("retains an offline Computer as TeamHub last reported it", async () => {
     const fixture = await authenticatedFixture();
     const inventory = replacementComputerInventory();
     inventory.items[0] = {
@@ -320,9 +303,7 @@ describe("ComputersPage", () => {
       name: "New Build Mac details",
     });
     expect(within(detail).getByRole("status")).toHaveTextContent("Offline");
-    expect(
-      within(detail).getByRole("region", { name: "Agents" }),
-    ).toHaveTextContent("Local Reviewer");
+    expect(within(detail).queryByRole("region", { name: "Agents" })).toBeNull();
     expect(
       screen.getByText("linger-computer-local-3000 daemon start"),
     ).toBeInTheDocument();

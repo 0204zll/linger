@@ -37,7 +37,6 @@ export const computersMessages = defineMessages("computers", {
 
   // One Computer's detail.
   detailsLabel: "{computer} details",
-  agents: "Agents",
   aiApps: "Harness",
   aiAppsHint: "One ready harness is enough.",
   systemSection: "System",
@@ -119,19 +118,6 @@ export const computersMessages = defineMessages("computers", {
   statusModelNeeded: "Model needed",
 
   // The Agents on a Computer.
-  noAgents: "No Agents on this computer yet. Create one from Chats.",
-  selectAgents: "Select",
-  agentsSelected: "{count} selected",
-  agentActions: "{name} actions",
-  removeAgentShort: "Remove",
-  removeAgentsTitle: {
-    one: "Remove {count} Agent?",
-    other: "Remove {count} Agents?",
-  },
-  removeAgentsFailed: {
-    one: "{count} Agent could not be removed. Try again.",
-    other: "{count} Agents could not be removed. Try again.",
-  },
 
   // Setting up one AI app.
   computerOffline: "{computer} is offline",

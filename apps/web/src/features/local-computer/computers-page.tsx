@@ -5,19 +5,16 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
 
 import { Add01Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { modelSourceQueryOptions } from "@/features/local-models/model-source-queries";
-import {
-  tenantAgentsQueryOptions,
-  tenantRoomsQueryOptions,
-} from "@/features/rooms/room-queries";
+import { tenantAgentsQueryOptions } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { SettingsPage } from "@/features/settings/settings-ui";
-import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
+import { teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -45,26 +42,6 @@ export function ComputersPage() {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
-  const navigate = useNavigate();
-  const openAgent = useMutation({
-    mutationFn: async (peerActorId: string) =>
-      (
-        await teamHubData(
-          client.api.POST("/v0/tenants/{tenantId}/direct-rooms", {
-            params: { path: { tenantId } },
-            body: { peer_actor_id: peerActorId },
-          }),
-        )
-      ).id,
-    onSuccess: async (roomId) => {
-      await queryClient.invalidateQueries({
-        queryKey: tenantRoomsQueryOptions(client, tenantId).queryKey,
-      });
-      await navigate(`/t/${tenantId}/rooms/${roomId}/chat`, {
-        state: { focusComposer: true },
-      });
-    },
-  });
 
   const [searchParams, setSearchParams] = useSearchParams();
   const cliInstallAvailable = useCliInstallAvailable();
@@ -227,14 +204,6 @@ export function ComputersPage() {
         title={t(computersMessages.pageTitle)}
       >
         <div className="min-w-0">
-          {openAgent.error ? (
-            <p
-              role="alert"
-              className="mb-4 rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-4 py-3 text-sm text-app-danger"
-            >
-              {openAgent.error.message}
-            </p>
-          ) : null}
           {inventory.items.length === 0 ? (
             <NoComputers
               onConnect={cliInstallAvailable ? openSetup : undefined}
@@ -262,9 +231,6 @@ export function ComputersPage() {
               key={selectedComputer.computer_id}
               localModelsHref={`/t/${tenantId}/settings/models?computer=${encodeURIComponent(selectedComputer.computer_id)}`}
               onConnect={cliInstallAvailable ? openSetup : undefined}
-              onOpenAgent={(actorId) => {
-                if (!openAgent.isPending) openAgent.mutate(actorId);
-              }}
               onRemove={() => {
                 removeMutation.reset();
                 setRemoveComputerId(selectedComputer.computer_id);

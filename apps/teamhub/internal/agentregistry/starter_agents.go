@@ -133,7 +133,7 @@ func (s *Service) createStarterAgentTx(ctx context.Context, tx pgx.Tx, human sto
 	switch {
 	case errors.Is(err, ErrAgentPlacementTargetUnavailable),
 		errors.Is(err, ErrAgentRegistrationManifestNotFound), errors.Is(err, ErrSkillManifestNotCurrent),
-		errors.Is(err, ErrInvalidAgentSkillRegistration), errors.Is(err, ErrAgentLimitReached):
+		errors.Is(err, ErrInvalidAgentSkillRegistration):
 		if s.logger != nil {
 			s.logger.Error("another_me.starter_agent_skipped", "tenant_id", human.TenantID,
 				"human_actor_id", human.ID, "starter_agent", agent.Name, "error", err)

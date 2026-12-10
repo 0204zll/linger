@@ -38,8 +38,6 @@ func (a *App) writeAgentChangeError(c *gin.Context, action string, err error) bo
 		a.writeAgentAPIError(c, http.StatusNotFound, api.AgentApiErrorCodeNotFound, "Agent was not found")
 	case errors.Is(err, collaboration.ErrAgentSponsorRequired):
 		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Only an active General Agent of your Sponsor can be read or changed")
-	case errors.Is(err, agentregistry.ErrAgentLimitReached):
-		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeAgentLimitReached, "Your Sponsor already has 50 Agents; the Sponsor must delete one first")
 	case errors.Is(err, agentregistry.ErrAgentConfigurationConflict):
 		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeVersionConflict, "The Agent changed meanwhile; read it again and retry")
 	case errors.Is(err, idempotency.ErrConflict):
