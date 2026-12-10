@@ -13,6 +13,7 @@ describe("imessage-document-render", () => {
     ["unclosed labels", "[a".repeat(100_000)],
     ["unclosed URLs", "[a](".repeat(50_000)],
     ["unclosed emphasis", "**a ".repeat(50_000)],
+    ["whitespace-heavy heading", "# a" + " ".repeat(200_000) + "a"],
   ])(
     "renders an adversarial %s in linear time on the main thread",
     (_label, line) => {

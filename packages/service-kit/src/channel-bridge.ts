@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 const FENCE_OPEN = /^\s{0,3}(?:(`{3,})[^`\n]*|(~{3,}).*)$/;
 const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+\s*)?$/;
+const ATX_HEADING_OPEN = /^\s{0,3}(#{1,6})\s+/;
 const BULLET = /^(\s*)[*+-]\s+/;
 const QUOTE = /^\s{0,3}>\s?/;
 // Sentence ends, including fullwidth punctuation.
@@ -62,6 +62,26 @@ export function replaceMarkdownEmphasis(
     );
 }
 
+/**
+ * Parses an ATX heading (`## Title ##`). The opening is an anchored prefix
+ * match and the optional closing `#` run is trimmed by a single backward scan,
+ * so long whitespace runs cannot trigger regex backtracking.
+ */
+export function parseAtxHeading(
+  line: string,
+): { readonly level: number; readonly text: string } | undefined {
+  const open = ATX_HEADING_OPEN.exec(line);
+  if (!open) return undefined;
+  let text = line.slice(open[0].length).trimEnd();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  // A closing run counts only when it is the whole text or follows whitespace.
+  if (end < text.length && (end === 0 || /\s/.test(text[end - 1]!))) {
+    text = text.slice(0, end).trimEnd();
+  }
+  return { level: open[1]!.length, text };
+}
+
 /** Strips the angle brackets from a `<url>` link destination. */
 export function unwrapMarkdownLinkUrl(url: string): string {
   return url.startsWith("<") && url.endsWith(">") ? url.slice(1, -1) : url;
@@ -112,8 +132,8 @@ export function channelPlainText(
       fence = opener;
       continue;
     }
-    const heading = HEADING.exec(line);
-    let text = heading ? heading[1]! : line.replace(QUOTE, "");
+    const heading = parseAtxHeading(line);
+    let text = heading ? heading.text : line.replace(QUOTE, "");
     text = text.replace(BULLET, "$1- ");
     out.push(formatInline(text, includeLinkUrls));
   }

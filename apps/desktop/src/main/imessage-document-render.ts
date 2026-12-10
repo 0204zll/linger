@@ -5,6 +5,7 @@ import {
   MARKDOWN_INLINE_CODE_SPLIT,
   MARKDOWN_LINK_LABEL,
   MARKDOWN_LINK_URL,
+  parseAtxHeading,
   replaceMarkdownEmphasis,
   unwrapMarkdownLinkUrl,
 } from "@linger/service-kit/channel-bridge";
@@ -199,11 +200,11 @@ function markdownBodyToHtml(markdown: string, depth = 0): string {
       continue;
     }
 
-    const headingMatch = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/.exec(line);
-    if (headingMatch) {
-      const level = headingMatch[1]!.length;
+    const heading = parseAtxHeading(line);
+    if (heading) {
+      const level = String(heading.level);
       blocks.push(
-        `<h${String(level)}>${renderInlineMarkdown(headingMatch[2]!)}</h${String(level)}>`,
+        `<h${level}>${renderInlineMarkdown(heading.text)}</h${level}>`,
       );
       i += 1;
       continue;

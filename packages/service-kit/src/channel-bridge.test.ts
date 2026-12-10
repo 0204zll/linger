@@ -13,6 +13,7 @@ import {
   isCardPlaceholderMessage,
   isReachableExternalUrl,
   matchQuotedRoomMessage,
+  parseAtxHeading,
   parseNumberedAnswer,
   readBoundedBytes,
 } from "./channel-bridge.js";
@@ -70,6 +71,7 @@ const ADVERSARIAL_LINES = [
   "[a](".repeat(50_000),
   "[a](<".repeat(40_000),
   "**a ".repeat(50_000),
+  "# a" + " ".repeat(200_000) + "a",
 ];
 
 describe("inline Markdown stays linear on adversarial lines", () => {
@@ -81,6 +83,22 @@ describe("inline Markdown stays linear on adversarial lines", () => {
       expect(performance.now() - start).toBeLessThan(1_000);
     },
   );
+
+  it("parses ATX headings and only trims a whitespace-separated closing run", () => {
+    expect(parseAtxHeading("## Title ##")).toEqual({ level: 2, text: "Title" });
+    expect(parseAtxHeading("### C# notes")).toEqual({
+      level: 3,
+      text: "C# notes",
+    });
+    expect(parseAtxHeading("# Issue #42")).toEqual({
+      level: 1,
+      text: "Issue #42",
+    });
+    expect(parseAtxHeading("# Issue #")).toEqual({ level: 1, text: "Issue" });
+    expect(parseAtxHeading("#hashtag")).toBeUndefined();
+    expect(parseAtxHeading("####### seven")).toBeUndefined();
+    expect(channelPlainText("  ## Plan ##  ")).toBe("Plan");
+  });
 
   it("keeps links with balanced parentheses, angle-bracket URLs, and multi-backtick code", () => {
     expect(
