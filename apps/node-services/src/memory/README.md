@@ -890,8 +890,10 @@ depending on the previous one:
   written to `updates/wiki-sync/<date>/<subject>/result.json`, while the calendar still writes
   `updates/wiki-sync/<date>/result.json`, so concurrent rebuilds of the same date never overwrite each other.
 - Calling `start` again while rebuild steps exist returns the existing steps and adds no dates. To start over, add
-  `--restart`: it forgets the Subject's rebuild steps, rediscovers the dates, archives and clears the owner's `wiki`
-  and `period_summary` index; with steps still pending it returns 409. It leaves the published Wiki, the indexed
+  `--restart`: it rediscovers the dates, archives the local state and clears the owner's `wiki` and `period_summary`
+  index before replacing the previous rebuild steps. If preparation fails, the last rebuild's status and failed
+  steps remain available. A failure retry during preparation skips that Subject's old rebuild steps and can revive
+  other work. With steps still pending, restart returns 409. It leaves the published Wiki, the indexed
   Sessions and User Memory as they are.
 - `status` returns `phase` (`init`, `index-initial`, `sessions`, `index-final`, `completed`, `failed`),
   `sessions.completed / sessions.total`, `current_task`, `current_date` (the date in the Session phase),

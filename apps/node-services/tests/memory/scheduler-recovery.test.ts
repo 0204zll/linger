@@ -712,6 +712,79 @@ describe("operator history rebuild", () => {
     }
   }
 
+  it.each(["completed", "failed"] as const)(
+    "keeps a %s rebuild recoverable when restart preparation fails",
+    async (phase) => {
+      const file = await checkpoint();
+      const run = rebuildOnly(async (task) => {
+        if (
+          task.task === "index-initial" &&
+          (phase === "failed" || task.memorySubjectKey === "agent_b")
+        )
+          throw new Error("index offline");
+      });
+      const scheduler = new MemoryScheduler(config, run, undefined, file);
+      scheduler.runDueTasks(now);
+      await scheduler.idle();
+      const input = { memorySubjectKey: "agent_a", sessionDates: [] };
+      await scheduler.enqueueRebuild(input, undefined, now);
+      await scheduler.enqueueRebuild(
+        { ...input, memorySubjectKey: "agent_b" },
+        undefined,
+        now,
+      );
+      await drain(scheduler);
+      const before = scheduler.rebuildStatus("agent_a");
+      expect(before.phase).toBe(phase);
+      expect(scheduler.rebuildStatus("agent_b").phase).toBe("failed");
+
+      let signalStarted!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => (signalStarted = resolve));
+      const hold = new Promise<void>((resolve) => (release = resolve));
+      const restart = scheduler.enqueueRebuild(
+        { ...input, restart: true },
+        async () => {
+          signalStarted();
+          await hold;
+          throw new Error("archive temporarily unavailable");
+        },
+        now,
+      );
+      await started;
+      try {
+        // Reviving B writes the shared calendar while A's archive is still in flight.
+        const revived = await scheduler.retryFailed();
+        expect
+          .soft(revived)
+          .toEqual([
+            "index-initial:rebuild:agent_b",
+            "index-final:rebuild:agent_b",
+          ]);
+        expect.soft(scheduler.rebuildStatus("agent_a")).toEqual(before);
+        const restored = new MemoryScheduler(config, run, undefined, file);
+        expect.soft(restored.rebuildStatus("agent_a")).toEqual(before);
+      } finally {
+        release();
+        await expect(restart).rejects.toThrow(
+          "archive temporarily unavailable",
+        );
+      }
+      expect(scheduler.rebuildStatus("agent_a")).toEqual(before);
+      if (phase === "failed")
+        expect(
+          await scheduler.retryFailed(["index-initial:rebuild:agent_a"]),
+        ).toEqual([
+          "index-initial:rebuild:agent_a",
+          "index-final:rebuild:agent_a",
+        ]);
+      else
+        expect(
+          await scheduler.enqueueRebuild(input, undefined, now),
+        ).toMatchObject({ queued: [] });
+    },
+  );
+
   it("orders init, one index, only Session dates with closed Weeklies, then a final index, idempotently and durably", async () => {
     const file = await checkpoint();
     const calls: string[] = [];

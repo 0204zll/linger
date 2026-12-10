@@ -146,6 +146,8 @@ export class MemoryScheduler {
   readonly #config: MemoryScheduleConfig;
   readonly #pending = new Map<string, DueTask>();
   readonly #failed = new Map<string, DueTask>();
+  /** Old rebuild receipts stay visible while restart preparation holds the subject's lane. */
+  readonly #preparingRebuilds = new Set<string>();
   #now = Date.now();
   readonly #runTask: (
     input: MemoryScheduledTask,
@@ -320,7 +322,13 @@ export class MemoryScheduler {
       const parent = blockedDepth(due.dependsOn);
       return parent === undefined ? undefined : parent + 1;
     };
-    for (const key of this.#failed.keys()) {
+    for (const [key, due] of this.#failed) {
+      if (
+        due.reason === "rebuild" &&
+        due.input.memorySubjectKey &&
+        this.#preparingRebuilds.has(due.input.memorySubjectKey)
+      )
+        continue;
       const value = blockedDepth(key);
       if (value !== undefined) depth.set(key, value);
     }
@@ -389,11 +397,16 @@ export class MemoryScheduler {
         throw new MemoryRebuildUnavailableError(
           "A rebuild is still pending for this subject",
         );
+      this.#preparingRebuilds.add(subject);
+      try {
+        await prepare?.();
+      } finally {
+        this.#preparingRebuilds.delete(subject);
+      }
       for (const key of existing) {
         this.#completed.delete(key);
         this.#failed.delete(key);
       }
-      await prepare?.();
       for (const due of chain) this.#pending.set(taskKey(due), due);
       await this.#persistCalendar();
       this.wake();
