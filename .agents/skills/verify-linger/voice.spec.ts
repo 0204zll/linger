@@ -460,10 +460,10 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       page.getByText("No phones yet.", { exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Direct connection", exact: true }),
+      page.getByRole("heading", { name: "Same Wi-Fi", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Relay", exact: true }),
+      page.getByRole("heading", { name: "Away from Wi-Fi", exact: true }),
     ).toBeVisible();
     const pairPhoneButton = page.getByRole("button", {
       name: "Pair a phone",
@@ -590,7 +590,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           "Settings > Voice unified Cloud / Local layout (Voice mode switch, inline xAI and Soniox expandable rows, ?provider=soniox deep link, Listening & Speaking local panels, Language & Input)",
           "Settings > Services API keys (Composio only, with voice providers scoped to Settings > Voice)",
           "Room composer Start Voice Mode, sidebar Meetings, and Pocket Note Dictate -> VoiceKeyDialog",
-          "Settings > Phones unlocked pairing, Direct connection, and Relay UI (mobile_enabled: true)",
+          "Settings > Phones unlocked pairing, Same Wi-Fi, and Away from Wi-Fi (Relay and Tailscale) UI (mobile_enabled: true)",
         ],
         verifiedUnreachable: [
           "Local speech model download/load/GPU fallback (requires online enrolled Computer >= 0.68.0 with localmodels >= 0.1.0.dev61)",

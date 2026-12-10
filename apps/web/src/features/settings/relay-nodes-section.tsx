@@ -87,6 +87,7 @@ export function AwayFromWifiSection() {
               <label
                 className={cn(
                   "flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 motion-reduce:transition-none",
+                  hasTailscaleField ? "rounded-t-2xl" : "rounded-2xl",
                   switchDisabled
                     ? "cursor-default"
                     : "cursor-pointer hover:bg-muted/45",
