@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 
-import { normalizeOfficePreviewOnce } from "./office-preview-normalization";
+import {
+  normalizeOfficePreviewOnce,
+  observeOfficePreviewNormalization,
+} from "./office-preview-normalization";
 
 describe("Office preview normalization", () => {
   it("removes legacy PowerPoint master placeholder text without removing real slide content", () => {
@@ -69,6 +72,84 @@ describe("Office preview normalization", () => {
     expect(pptxCanvas(container)).toHaveAttribute(
       "data-linger-background-repaired",
       "true",
+    );
+  });
+
+  it("keeps an intentional dark PPTX slide with majority white text and some dark spans dark", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <div class="ofv-pptx-viewer">
+        <div>
+          <div>
+            <div style="background-color: rgb(0, 0, 0)">
+              <div><span style="color: rgb(255, 255, 255)">Hero title</span></div>
+              <div><span style="color: rgb(255, 255, 255)">Subtitle</span></div>
+              <div><span style="color: rgb(255, 255, 255)">Footer</span></div>
+              <div><span style="color: rgb(0, 0, 0)">Badge A</span></div>
+              <div><span style="color: rgb(0, 0, 0)">Badge B</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    normalizeOfficePreviewOnce(container, "dark-with-badges.pptx");
+
+    expect(pptxCanvas(container).style.backgroundColor).toBe("rgb(0, 0, 0)");
+    expect(pptxCanvas(container)).not.toHaveAttribute(
+      "data-linger-background-repaired",
+    );
+    expect(pptxCanvas(container)).toHaveAttribute(
+      "data-linger-background-checked",
+      "true",
+    );
+  });
+
+  it("repairs lazy-mounted PPTX slides on mutation and stops after disconnect", async () => {
+    const container = createPptxPreview({
+      background: "rgb(0, 0, 0)",
+      color: "rgb(255, 255, 255)",
+    });
+
+    const stop = observeOfficePreviewNormalization(container, "sample.pptx");
+    const viewer = container.querySelector<HTMLElement>(".ofv-pptx-viewer")!;
+
+    const slide2 = document.createElement("div");
+    slide2.innerHTML = `
+      <div>
+        <div style="background-color: rgb(0, 0, 0)">
+          <div><span style="color: rgb(0, 0, 0)">Lazy slide title</span></div>
+          <div><span style="color: rgb(153, 153, 153)">Caption</span></div>
+        </div>
+      </div>
+    `;
+    viewer.append(slide2);
+    await Promise.resolve();
+
+    const slide2Canvas = slide2.querySelector<HTMLElement>("div > div")!;
+    expect(slide2Canvas.style.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(slide2Canvas).toHaveAttribute(
+      "data-linger-background-repaired",
+      "true",
+    );
+
+    stop();
+
+    const slide3 = document.createElement("div");
+    slide3.innerHTML = `
+      <div>
+        <div style="background-color: rgb(0, 0, 0)">
+          <div><span style="color: rgb(0, 0, 0)">After disconnect</span></div>
+        </div>
+      </div>
+    `;
+    viewer.append(slide3);
+    await Promise.resolve();
+
+    const slide3Canvas = slide3.querySelector<HTMLElement>("div > div")!;
+    expect(slide3Canvas.style.backgroundColor).toBe("rgb(0, 0, 0)");
+    expect(slide3Canvas).not.toHaveAttribute(
+      "data-linger-background-repaired",
     );
   });
 
