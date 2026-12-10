@@ -348,9 +348,17 @@ function PairingPanel({
         <p className="text-[15px] font-medium text-foreground">
           {t(m.pairingTitle)}
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {t(m.pairingAccount, { account: recipient })}
-        </p>
+        {pairing?.sameAppleId ? (
+          <div className="mt-2">
+            <FormFeedback tone="danger">
+              {t(m.pairingSameAppleId, { account: recipient })}
+            </FormFeedback>
+          </div>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t(m.pairingAccount, { account: recipient })}
+          </p>
+        )}
         <Button
           className="mt-2 -ml-2.5"
           onClick={onAddManually}

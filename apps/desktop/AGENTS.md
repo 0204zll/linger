@@ -1086,7 +1086,7 @@ Gateway and runs Agents. The daemon exits with the app.
   from an unknown handle adds that handle and ends the pairing; the pairing
   text itself is not posted, and the bridge sends the shared post-pairing
   confirmation greeting (`formatChannelPairedGreeting` / `imessage.pairedGreeting`)
-  back to that chat before completing pairing. Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
+  back to that chat before completing pairing. The code arriving from this Mac's own Apple ID (a `from_me` or same-account row) cannot pair; it sets `pairing.sameAppleId` so Settings asks for an iPhone on a different Apple ID. Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
   stored reply chat and pending card are forgotten in between) and on
   `server.changed` / `server.moved`, which drops the old connection and reconnects.
   Turning iMessage off deletes `state.json`, so turning it on again starts at the

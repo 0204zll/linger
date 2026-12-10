@@ -105,17 +105,24 @@ export function pairingSender(
   message: IMsgMessage,
   code: string,
 ): string | undefined {
-  if (message.type || message.is_group !== false) return undefined;
-  if (message.is_from_me !== false) return undefined;
+  if (message.is_from_me !== false || !carriesPairingCode(message, code))
+    return undefined;
+  const raw = message.sender?.trim() ? message.sender : message.chat_identifier;
+  return normalizeAccountHandle(raw);
+}
+
+// Whether a one-to-one text carries the pairing code, whoever sent it.
+export function carriesPairingCode(
+  message: IMsgMessage,
+  code: string,
+): boolean {
+  if (message.type || message.is_group !== false) return false;
   const target = code.toLowerCase();
   const words = (message.text ?? "")
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
-  if (words.length > PAIRING_TEXT_MAX_WORDS || !words.includes(target))
-    return undefined;
-  const raw = message.sender?.trim() ? message.sender : message.chat_identifier;
-  return normalizeAccountHandle(raw);
+  return words.length <= PAIRING_TEXT_MAX_WORDS && words.includes(target);
 }
 
 // Ordered, deduplicated documents and attachments attached to an Agent Message.

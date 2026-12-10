@@ -23,6 +23,7 @@ import {
   cardHints,
   cloneAnswers,
   normalizeAccountHandle,
+  carriesPairingCode,
   pairingSender,
   toPendingCardState,
   toStoredPendingCard,
@@ -190,6 +191,7 @@ async function tryHandlePairing(
   );
   const fromThisAccount =
     self.has(pairedHandle) || (chatPeer !== undefined && self.has(chatPeer));
+  if (fromThisAccount) ctx.pairing?.sameAppleId?.();
   if (chat?.service?.toLowerCase() !== "imessage" || fromThisAccount) {
     return undefined;
   }
@@ -360,6 +362,16 @@ export async function processIMessageInbound(
   if (pairingStep) return pairingStep;
 
   if (!admission.accept) {
+    // The person texted the code from an iPhone on this Mac's Apple ID: Messages
+    // records it as this account's own, and pairing needs another Apple ID.
+    const code = ctx.pairing?.code();
+    if (
+      code &&
+      (admission.reason === "from_me" || admission.reason === "self_account") &&
+      carriesPairingCode(message, code)
+    ) {
+      ctx.pairing?.sameAppleId?.();
+    }
     if (admission.reason === "from_me") {
       ctx.matchOutboundEcho(message);
     } else if (

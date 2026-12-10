@@ -101,6 +101,29 @@ describe("IMessageModule pairing", () => {
     expect(bridges[1]!.handles).toEqual(["+14155550100"]);
   });
 
+  it("marks the pairing when its code came from this Mac's own Apple ID", async () => {
+    const bridges: Parameters<IMessageModuleOptions["createBridge"]>[0][] = [];
+    const f = await setup({
+      installed: true,
+      enabled: true,
+      createBridge: (input) => {
+        bridges.push(input);
+        return { start: () => {}, stop: async () => {} };
+      },
+    });
+    await vi.waitFor(() => expect(f.module.status().runtime).toBe("ready"));
+    await f.module.act("start_pairing");
+    await vi.waitFor(() => expect(bridges).toHaveLength(1));
+    expect(f.module.status().pairing?.sameAppleId).toBeUndefined();
+
+    bridges[0]!.pairing.sameAppleId?.();
+    expect(f.module.status().pairing?.sameAppleId).toBe(true);
+
+    // A fresh code starts clean.
+    await f.module.act("start_pairing");
+    expect(f.module.status().pairing?.sameAppleId).toBeUndefined();
+  });
+
   it("locks and invalidates pairing after repeated failed unknown-sender attempts", async () => {
     const bridges: Parameters<IMessageModuleOptions["createBridge"]>[0][] = [];
     const f = await setup({

@@ -30,6 +30,8 @@ export const desktopIMessageMessages = defineMessages("desktopIMessage", {
   signInAgentAccount: "Sign in to Messages with Another Me's Apple ID",
   pairingTitle: "Scan with your iPhone and tap Send",
   pairingAccount: "Make sure your iPhone isn't signed in with {account}.",
+  pairingSameAppleId:
+    "Your iPhone is signed in with {account}. Use a different Apple ID.",
   pairingText: "Hey Linger! Sign code: {code}",
   qrAlt: "QR code to message Another Me",
   refreshCode: "Refresh",

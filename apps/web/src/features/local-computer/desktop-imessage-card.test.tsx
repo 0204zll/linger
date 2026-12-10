@@ -140,6 +140,22 @@ describe("DesktopIMessageCard", () => {
       ),
     ).toBeVisible();
 
+    // The code came back from this Mac's own Apple ID.
+    act(() =>
+      push({
+        ...STATUS,
+        ...ready,
+        pairing: {
+          code: "4821",
+          expiresAt: "2026-12-02T10:00:00Z",
+          sameAppleId: true,
+        },
+      }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your iPhone is signed in with anotherme@icloud.com. Use a different Apple ID.",
+    );
+
     // An expired code turns the QR into a refresh button.
     act(() => push({ ...STATUS, ...ready }));
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));

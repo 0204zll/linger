@@ -263,6 +263,8 @@ export interface IMessageStatus {
 export interface IMessagePairing {
   readonly code: string;
   readonly expiresAt: string;
+  // The code came back from this Mac's own Apple ID, so it could not pair.
+  readonly sameAppleId?: boolean;
 }
 
 export interface IMessagePatch {

@@ -593,11 +593,12 @@ describe("IMessageChannel pairing", () => {
 
   it("does not pair one of this Mac's own aliases named in the chat", async () => {
     const paired = vi.fn();
+    const sameAppleId = vi.fn();
     const SELF_PHONE = "+14155550199";
     const f = setup({
       handles: [],
       selfHandles: ["E:self@icloud.com"],
-      pairing: { code: () => "4821", paired },
+      pairing: { code: () => "4821", paired, sameAppleId },
       chatInfos: new Map([
         [
           7,
@@ -615,6 +616,27 @@ describe("IMessageChannel pairing", () => {
     f.inbound(row(1, { sender: SELF_PHONE, text: "Hey Linger! 4821" }));
     await vi.waitFor(() => expect(f.state().rowid).toBe(1));
     expect(paired).not.toHaveBeenCalled();
+    expect(sameAppleId).toHaveBeenCalledTimes(1);
+    await f.channel.stop();
+  });
+
+  it("reports a pairing code sent from this Mac's own Apple ID", async () => {
+    const paired = vi.fn();
+    const sameAppleId = vi.fn();
+    const f = setup({
+      handles: [],
+      pairing: { code: () => "4821", paired, sameAppleId },
+    });
+    f.channel.start();
+    await f.running();
+    // An ordinary row from this account is not reported.
+    f.inbound(row(1, { is_from_me: true, text: "see you soon" }));
+    f.inbound(
+      row(2, { is_from_me: true, text: "Hey Linger! Sign code: 4821" }),
+    );
+    await vi.waitFor(() => expect(f.state().rowid).toBe(2));
+    expect(paired).not.toHaveBeenCalled();
+    expect(sameAppleId).toHaveBeenCalledTimes(1);
     await f.channel.stop();
   });
 
