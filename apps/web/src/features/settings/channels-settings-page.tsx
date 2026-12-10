@@ -569,7 +569,7 @@ function WeChatChannelCard({
       statusLabel={status.label}
       statusPending={status.pending}
       statusTone={status.tone}
-      subtitle={binding?.remote_user_id || t(channelsMessages.wechatSubtitle)}
+      subtitle={binding?.remote_user_id}
       switchDisabled={
         binding
           ? busy || (!binding.enabled && !available)

@@ -4508,7 +4508,6 @@
     "unavailable": "当前部署未启用服务端渠道。",
     "loadFailed": "无法加载渠道设置，请刷新重试。",
     "wechatName": "微信",
-    "wechatSubtitle": "个人微信",
     "useWeChat": "使用微信",
     "accountId": "账号 ID",
     "copyId": "复制",

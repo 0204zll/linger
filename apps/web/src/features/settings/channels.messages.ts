@@ -7,7 +7,6 @@ export const channelsMessages = defineMessages("channels", {
   unavailable: "Server channels are unavailable in this deployment.",
   loadFailed: "Could not load channels. Refresh to try again.",
   wechatName: "WeChat",
-  wechatSubtitle: "Personal WeChat",
   useWeChat: "Use WeChat",
   accountId: "Account ID",
   copyId: "Copy",
