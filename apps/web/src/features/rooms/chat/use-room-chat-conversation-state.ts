@@ -27,6 +27,7 @@ import {
   type VoiceLiveDraft,
   type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
+import { collectPendingVoiceTurnIds } from "./voice-mode/voice-turn-key";
 import { voiceModeStatusLabel } from "./voice-mode/voice-mode-presentation";
 import { useOptionalVoiceModeSession } from "./voice-mode/voice-mode-session";
 import { createDirectRoomMessagePresenter } from "./direct-room-message";
@@ -396,21 +397,34 @@ export function useRoomChatConversationState({
       text: presentation.text,
     }));
   }
-  const effectiveVoiceLiveDraft = useMemo(
-    () =>
-      voiceLiveDraft && activeLiveResolution?.finalizedUserTurnIds.size
-        ? {
-            ...voiceLiveDraft,
-            settledTurnIds: activeLiveResolution.finalizedUserTurnIds,
-          }
-        : voiceLiveDraft,
-    [activeLiveResolution?.finalizedUserTurnIds, voiceLiveDraft],
-  );
+  const isLiveVoiceActive = Boolean(roomLiveSession?.live);
+  const effectiveVoiceLiveDraft = useMemo(() => {
+    if (!voiceLiveDraft) return null;
+    const settledTurnIds = activeLiveResolution?.finalizedUserTurnIds.size
+      ? activeLiveResolution.finalizedUserTurnIds
+      : undefined;
+    if (!isLiveVoiceActive && !settledTurnIds) return voiceLiveDraft;
+    return {
+      ...voiceLiveDraft,
+      ...(isLiveVoiceActive ? { live: true } : {}),
+      ...(settledTurnIds ? { settledTurnIds } : {}),
+    };
+  }, [
+    activeLiveResolution?.finalizedUserTurnIds,
+    isLiveVoiceActive,
+    voiceLiveDraft,
+  ]);
   const liveRepliesVersion = voiceLiveReplies
     .map((reply) => `${reply.id}:${reply.pending ? 1 : 0}:${reply.text}`)
     .join("|");
+  const pendingVoiceTurnIds = useMemo(
+    () => collectPendingVoiceTurnIds(delivery.outgoing),
+    [delivery.outgoing],
+  );
   const voiceLiveDraftCount = countVoiceLiveDraftEntries(
     effectiveVoiceLiveDraft,
+    voiceLiveReplies,
+    pendingVoiceTurnIds,
   );
   const timeline = useRoomTimelineScroll({
     scope: draftScope,

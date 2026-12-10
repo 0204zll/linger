@@ -68,3 +68,41 @@ it("keeps an Enter that picks an input method candidate from sending the questio
   fireEvent.keyDown(box, { key: "Enter" });
   expect(onAsk).toHaveBeenCalledWith("what happened");
 });
+
+it("renders answered and unanswered replies in the same body text color", () => {
+  const base = {
+    kind: "answer" as const,
+    cutoff_offset_ms: 0,
+    sources: [],
+    created_at: "2026-11-05T00:00:00Z",
+  };
+  render(
+    <RecordingAnswers
+      items={[
+        {
+          ...base,
+          id: "q1",
+          question: "First?",
+          answer: "Answered reply",
+          answered: true,
+        },
+        {
+          ...base,
+          id: "q2",
+          question: "Second?",
+          answer: "Unanswered reply",
+          answered: false,
+        },
+      ]}
+      onRetry={vi.fn()}
+      onRetryTask={vi.fn()}
+      recordingStartMs={0}
+      taskState={() => undefined}
+    />,
+  );
+  expect(screen.getByText("Answered reply")).toHaveClass("text-app-body");
+  expect(screen.getByText("Unanswered reply")).toHaveClass("text-app-body");
+  expect(screen.getByText("Unanswered reply")).not.toHaveClass(
+    "text-app-muted",
+  );
+});

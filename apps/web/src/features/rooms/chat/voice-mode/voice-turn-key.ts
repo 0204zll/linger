@@ -15,3 +15,23 @@ export function voiceTurnEventIdFromKey(key: string | undefined) {
   if (!key || !key.startsWith(VOICE_TURN_KEY_PREFIX)) return undefined;
   return key.slice(VOICE_TURN_KEY_PREFIX.length) || undefined;
 }
+
+/** Collects voice turn IDs represented by outgoing/pending chat messages. */
+export function collectPendingVoiceTurnIds(
+  messages: readonly {
+    readonly clientId?: string;
+    readonly voiceLiveTurn?: { readonly turn_id?: string | null } | null;
+  }[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (message.voiceLiveTurn?.turn_id) {
+      ids.add(message.voiceLiveTurn.turn_id);
+    }
+    const clientTurnId = voiceTurnEventIdFromKey(message.clientId);
+    if (clientTurnId) {
+      ids.add(clientTurnId);
+    }
+  }
+  return ids;
+}

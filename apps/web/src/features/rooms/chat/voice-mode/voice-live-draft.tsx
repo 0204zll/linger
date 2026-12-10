@@ -15,6 +15,7 @@ import { MessageBubble } from "../message-bubble";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 import { FadingText } from "./fading-text";
+import { spokenSeparator } from "./spoken-text";
 import { useOptionalVoiceModeSession } from "./voice-mode-session";
 
 export interface VoiceLiveDraftTurn {
@@ -26,12 +27,16 @@ export interface VoiceLiveDraft {
   actor: TeamHubActorRef;
   error?: string;
   errorCode?: string;
+  /** True when backed by a Live voice session where unanswered turns merge on continuation. */
+  live?: boolean;
   /** Finalized user turns from the live transcript that may already be persisted. */
   settledTurnIds?: ReadonlySet<string>;
   /** Finalized turns waiting to enter the outbox, each kept as its own bubble. */
   turns?: readonly VoiceLiveDraftTurn[];
   /** Currently spoken partial words after any finalized turns. */
   speakingText?: string;
+  /** True while this draft row is actively receiving streaming speech deltas. */
+  streaming?: boolean;
   /** Epoch ms when this draft first appeared, for conversation-time grouping. */
   startedAt?: number;
   statusLabel: string;
@@ -66,21 +71,76 @@ function liveReplyTurnId(replyId: string): string | undefined {
     : undefined;
 }
 
+function joinContinuationText(previousText: string, speakingText: string) {
+  const prev = previousText.trim();
+  const next = speakingText.trim();
+  if (!prev) return next;
+  if (!next) return prev;
+  if (next.startsWith(prev)) return next;
+  return `${prev}${spokenSeparator(prev, next)}${next}`;
+}
+
+function canMergeSpeakingIntoLastTurn({
+  draft,
+  lastTurn,
+  pendingTurnIds,
+  replies,
+  speakingText,
+  turnIds,
+}: {
+  readonly draft: VoiceLiveDraft;
+  readonly lastTurn: VoiceLiveDraftTurn | undefined;
+  readonly pendingTurnIds?: ReadonlySet<string>;
+  readonly replies: readonly VoiceLiveReply[];
+  readonly speakingText: string;
+  readonly turnIds: ReadonlySet<string>;
+}): boolean {
+  if (!draft.live || !lastTurn || !speakingText) return false;
+  // In Live mode, speaking again before the Agent has emitted any reply for
+  // the last unpersisted turn continues and merges into that turn on commit.
+  return !replies.some((reply) => {
+    const turnId = liveReplyTurnId(reply.id);
+    if (turnId === lastTurn.id) return true;
+    if (!reply.pending) return false;
+    return (
+      !turnId ||
+      (!turnIds.has(turnId) &&
+        !pendingTurnIds?.has(turnId) &&
+        !draft.settledTurnIds?.has(turnId))
+    );
+  });
+}
+
 /** Counts how many draft rows `buildVoiceLiveTimelineEntries` will emit. */
 export function countVoiceLiveDraftEntries(
   draft: VoiceLiveDraft | null | undefined,
+  replies: readonly VoiceLiveReply[] = [],
+  pendingTurnIds?: ReadonlySet<string>,
 ): number {
   if (!draft) return 0;
   if (draft.turns === undefined) {
     return draft.text || draft.error ? 1 : 0;
   }
   const turns = draft.turns.filter((turn) => turn.text.trim() !== "");
+  const turnIds = new Set(turns.map((turn) => turn.id));
   const rawSpeaking = (draft.speakingText ?? "").trim();
   const speakingText =
     rawSpeaking ||
     (turns.length === 0 && !draft.error ? draft.text.trim() : "");
+  const mergesIntoLastTurn = canMergeSpeakingIntoLastTurn({
+    draft,
+    lastTurn: turns[turns.length - 1],
+    pendingTurnIds,
+    replies,
+    speakingText,
+    turnIds,
+  });
   return (
-    turns.length + (speakingText || (draft.error && turns.length === 0) ? 1 : 0)
+    turns.length +
+    ((!mergesIntoLastTurn && speakingText) ||
+    (draft.error && turns.length === 0)
+      ? 1
+      : 0)
   );
 }
 
@@ -164,6 +224,14 @@ export function buildVoiceLiveTimelineEntries({
   const speakingText =
     rawSpeaking ||
     (turns.length === 0 && !draft.error ? draft.text.trim() : "");
+  const mergesIntoLastTurn = canMergeSpeakingIntoLastTurn({
+    draft,
+    lastTurn: turns[turns.length - 1],
+    pendingTurnIds,
+    replies,
+    speakingText,
+    turnIds,
+  });
 
   const entries: VoiceLiveTimelineEntry[] = leadingReplies.map((reply) => ({
     key: reply.id,
@@ -174,8 +242,15 @@ export function buildVoiceLiveTimelineEntries({
 
   for (let index = 0; index < turns.length; index += 1) {
     const turn = turns[index]!;
+    const isLastTurn = index === turns.length - 1;
+    const mergedText =
+      isLastTurn && mergesIntoLastTurn
+        ? joinContinuationText(turn.text, speakingText)
+        : turn.text;
     const attachErrorHere =
-      Boolean(draft.error) && !speakingText && index === turns.length - 1;
+      Boolean(draft.error) &&
+      isLastTurn &&
+      (!speakingText || mergesIntoLastTurn);
     entries.push({
       animateEnter: false,
       draft: {
@@ -185,7 +260,8 @@ export function buildVoiceLiveTimelineEntries({
           : {}),
         startedAt: draft.startedAt,
         statusLabel: draft.statusLabel,
-        text: turn.text,
+        streaming: isLastTurn && mergesIntoLastTurn,
+        text: mergedText,
       },
       isFirstDraft: !emittedFirstDraft,
       key: `voice-live-turn:${turn.id}`,
@@ -197,7 +273,10 @@ export function buildVoiceLiveTimelineEntries({
     }
   }
 
-  if (speakingText || (draft.error && turns.length === 0)) {
+  if (
+    (!mergesIntoLastTurn && speakingText) ||
+    (draft.error && turns.length === 0)
+  ) {
     entries.push({
       animateEnter: true,
       draft: {
@@ -206,6 +285,7 @@ export function buildVoiceLiveTimelineEntries({
         errorCode: draft.errorCode,
         startedAt: draft.startedAt,
         statusLabel: draft.statusLabel,
+        streaming: Boolean(speakingText),
         text: speakingText,
       },
       isFirstDraft: !emittedFirstDraft,
@@ -276,7 +356,10 @@ export function resolveRoomLiveReplies({
     const excluded = excludedMessageIdsByLineId?.get(line.id);
     let matched: TeamHubMessage | undefined;
     let matchIndex = -1;
-    if (!line.pending) {
+    // Also settle a pending live line when a post-baseline persisted message
+    // arrives via SSE ahead of LiveKit's reply_done event so the timeline never
+    // flashes two identical reply bubbles before deduplicating.
+    if (!line.pending || excluded !== undefined) {
       for (
         let index = nextPersistedIndex;
         index < persistedReplies.length;
@@ -450,7 +533,7 @@ export function VoiceLiveDraftRow({
                     : "room-message-bubble min-w-0"
                 }
                 contentKey={draft.text}
-                streaming={animateEnter}
+                streaming={draft.streaming ?? animateEnter}
               >
                 <div className="message-row-body text-app-ink">
                   <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">

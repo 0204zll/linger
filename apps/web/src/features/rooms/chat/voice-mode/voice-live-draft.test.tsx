@@ -172,8 +172,8 @@ describe("VoiceLiveDraftRow", () => {
       name: "Switch to Local Speech Model",
     });
     fireEvent.click(cta);
-    expect(await screen.findByRole("radio", { name: "Local" })).toHaveAttribute(
-      "aria-checked",
+    expect(await screen.findByRole("tab", { name: "Local" })).toHaveAttribute(
+      "aria-selected",
       "true",
     );
   });
@@ -555,6 +555,90 @@ describe("buildVoiceLiveTimelineEntries", () => {
     ]);
   });
 
+  it("merges continuation partial speech into the last unanswered live turn without opening a temporary second bubble", () => {
+    const zhDraft = {
+      actor,
+      live: true,
+      speakingText: "\u4eca\u5929\u7684\u65e5\u7a0b",
+      statusLabel: "Listening",
+      text: "\u5e2e\u6211\u770b\u4e00\u4e0b\n\u4eca\u5929\u7684\u65e5\u7a0b",
+      turns: [{ id: "lt_1", text: "\u5e2e\u6211\u770b\u4e00\u4e0b" }],
+    };
+    const zhResult = buildVoiceLiveTimelineEntries({
+      draft: zhDraft,
+      replies: [],
+    });
+    expect(zhResult.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+    ]);
+    expect(
+      zhResult.entries[0]?.kind === "draft"
+        ? zhResult.entries[0].draft.text
+        : "",
+    ).toBe("\u5e2e\u6211\u770b\u4e00\u4e0b\u4eca\u5929\u7684\u65e5\u7a0b");
+    expect(countVoiceLiveDraftEntries(zhDraft, [])).toBe(1);
+
+    const enDraft = {
+      actor,
+      live: true,
+      speakingText: "calendar for tomorrow",
+      statusLabel: "Listening",
+      text: "Check my\ncalendar for tomorrow",
+      turns: [{ id: "lt_1", text: "Check my" }],
+    };
+    const enResult = buildVoiceLiveTimelineEntries({
+      draft: enDraft,
+      replies: [],
+    });
+    expect(enResult.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+    ]);
+    expect(
+      enResult.entries[0]?.kind === "draft"
+        ? enResult.entries[0].draft.text
+        : "",
+    ).toBe("Check my calendar for tomorrow");
+    expect(countVoiceLiveDraftEntries(enDraft, [])).toBe(1);
+
+    // Once a reply exists for lt_1, speaking opens a new bubble below the reply.
+    const withReply = [
+      {
+        actor: agentActor,
+        id: "lt_1:reply",
+        pending: true,
+        text: "Checking now.",
+      },
+    ];
+    const separated = buildVoiceLiveTimelineEntries({
+      draft: enDraft,
+      replies: withReply,
+    });
+    expect(separated.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:lt_1",
+      "lt_1:reply",
+      "voice-live-speaking",
+    ]);
+    expect(countVoiceLiveDraftEntries(enDraft, withReply)).toBe(2);
+
+    // Non-live dictation keeps queued turns and active speaking text separate.
+    const dictationDraft = {
+      actor,
+      speakingText: "Second dictation",
+      statusLabel: "Listening",
+      text: "First dictation\nSecond dictation",
+      turns: [{ id: "dt_1", text: "First dictation" }],
+    };
+    const dictationResult = buildVoiceLiveTimelineEntries({
+      draft: dictationDraft,
+      replies: [],
+    });
+    expect(dictationResult.entries.map((entry) => entry.key)).toEqual([
+      "voice-live-turn:dt_1",
+      "voice-live-speaking",
+    ]);
+    expect(countVoiceLiveDraftEntries(dictationDraft, [])).toBe(2);
+  });
+
   it("matches countVoiceLiveDraftEntries to emitted draft rows across error and fallback cases", () => {
     const cases = [
       {
@@ -734,5 +818,33 @@ describe("resolveRoomLiveReplies", () => {
     });
     expect([...result.settledMessageIds]).toEqual(["msg-1"]);
     expect(result.replies).toEqual([]);
+  });
+
+  it("deduplicates a still-pending live reply when its post-baseline persisted message lands early", () => {
+    const startedAt = "2026-11-30T15:00:00.000Z";
+    const earlier = agentMessage(
+      "msg-earlier",
+      "Done.",
+      "2026-11-30T15:00:02.000Z",
+    );
+    const persisted = agentMessage(
+      "msg-committed",
+      "Done.",
+      "2026-11-30T15:00:06.000Z",
+    );
+    const excludedMessageIdsByLineId = new Map<string, ReadonlySet<string>>([
+      ["lt_2:reply", new Set(["msg-earlier"])],
+    ]);
+    const result = resolveRoomLiveReplies({
+      actor: agentActor,
+      excludedMessageIdsByLineId,
+      messages: [earlier, persisted],
+      startedAt,
+      transcript: [
+        { id: "lt_2:reply", speaker: "live", text: "Done.", pending: true },
+      ],
+    });
+    expect(result.replies).toEqual([]);
+    expect([...result.settledMessageIds]).toEqual(["msg-committed"]);
   });
 });
