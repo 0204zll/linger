@@ -283,11 +283,13 @@ function WikiOverview({
       <div className="landing-notices">
         <WikiRefreshBanner {...refresh} agentActorId={anotherMe} />
       </div>
-      {/* Until the pages and reports load it is unknown whether the intro or
-          the cards belong here; drawing either first would flash. The intro
-          keeps the cards' layout, each led by its section's cover. */}
+      {/* Until the pages, reports and Wiki status load it is unknown whether
+          the intro or the cards belong here; drawing either first would
+          flash. The intro keeps the cards' layout, each led by its section's
+          cover. */}
       {collections.pending !== false ||
-      reports.isPending ? null : nothingYet ? (
+      reports.isPending ||
+      refresh.statusPending ? null : nothingYet ? (
         <WikiOverviewIntro tenantId={tenantId} />
       ) : (
         <div className="wiki-overview">

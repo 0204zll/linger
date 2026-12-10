@@ -313,7 +313,7 @@ export function WikiProfilePage() {
               actorId={anotherMe}
               title={t(m.gettingToKnowYou)}
             />
-          ) : sourcePicker.needsFirstSource ? (
+          ) : sourcePicker.pending ? null : sourcePicker.needsFirstSource ? (
             <WikiProfileIntro
               accounts={sourcePicker.sources.length > 0}
               onPick={(pane) => sourcePicker.setView({ kind: "add", pane })}

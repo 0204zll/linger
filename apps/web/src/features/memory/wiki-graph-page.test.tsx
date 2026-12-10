@@ -395,7 +395,7 @@ describe("WikiGraphPage", () => {
     ).toBeNull();
   });
 
-  it("shows an empty state without requesting the graph when no Wiki generation exists yet", async () => {
+  it("shows the Daily report intro without requesting the graph when no Wiki generation exists yet", async () => {
     const runtime = await loggedInRuntime();
     serveWikiStatus(runtime).mockResolvedValue(
       wikiStatus({
@@ -408,14 +408,50 @@ describe("WikiGraphPage", () => {
       "getPersonalKnowledgeGraphVisualization",
     );
 
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", () => ({
+      items: [],
+    }));
+
     renderPage(runtime);
 
     expect(
-      await screen.findByText(
-        "No timeline yet. Add a source or have a conversation to build your Wiki.",
-      ),
+      await screen.findByRole("heading", { name: "Reports arrive each night" }),
     ).toBeVisible();
+    // The stream draws the page title, so it is not drawn twice.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(getGraph).not.toHaveBeenCalled();
+  });
+
+  it("lists Memory daily reports before the first Wiki generation", async () => {
+    const runtime = await loggedInRuntime();
+    serveWikiStatus(runtime).mockResolvedValue(
+      wikiStatus({ published_generation: 0, state: "idle" }),
+    );
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
+      items:
+        query.get("kind") === "daily"
+          ? [
+              {
+                id: "2026-09-01",
+                kind: "daily",
+                path: "timeline/daily/2026-09-01.md",
+                date: "2026-09-01",
+                title: "Daily 2026-09-01",
+                summary: "",
+                content:
+                  "---\ndate: 2026-09-01\n---\n# Daily 2026-09-01\n\n## Work\n\nReport for 2026-09-01.",
+                updated_at: "2026-09-01T20:00:00Z",
+              },
+            ]
+          : [],
+    }));
+
+    renderPage(runtime);
+
+    const stream = await screen.findByRole("region", { name: "Daily reports" });
+    expect(
+      within(stream).getByRole("button", { name: "Open Daily for 2026-09-01" }),
+    ).toBeVisible();
   });
 
   it("shows a retryable error instead of an infinite loading spinner when personal-wiki status fails", async () => {

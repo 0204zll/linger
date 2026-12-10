@@ -69,7 +69,7 @@ describe("Wiki Profile sources", () => {
     );
   });
 
-  it("still offers files and another AI on the empty Profile when the app catalog is empty", async () => {
+  it("offers files in the empty Profile intro, and another AI in its dialog, when the app catalog is empty", async () => {
     const runtime = await testRuntime();
     const catalog = await runtime.client.listExternalApps();
     vi.spyOn(runtime.client, "listExternalApps").mockResolvedValue({
@@ -115,7 +115,9 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
 
     await screen.findByRole("button", { name: /Gmail .*connected$/i });
-    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Let Linger get to know you" }),
+    ).toBeNull();
   });
 
   it("does not prompt for a first source when the only account needs reconnecting", async () => {
@@ -134,7 +136,9 @@ describe("Wiki Profile sources", () => {
     expect(
       await screen.findByRole("button", { name: "Reconnect Gmail" }),
     ).toBeVisible();
-    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Let Linger get to know you" }),
+    ).toBeNull();
   });
 
   it("shows a single Outlook account as its sign-in name", async () => {

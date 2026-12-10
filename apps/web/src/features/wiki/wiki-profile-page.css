@@ -1,10 +1,9 @@
 /* Encyclopedia-style reading layout for the Personal Wiki Profile only. */
 
-/* No overflow clipping: Sources tooltips may extend past the box. */
 /* A Wikipedia-style infobox: a title row, the picture in its own cell, then
-   one field per row, label over value, each ruled off from the next. */
+   one field per row, label over value, each ruled off from the next. No
+   overflow clipping: Sources tooltips may extend past the box. */
 .wiki-profile-infobox {
-  overflow: hidden;
   border: 1px solid hsl(var(--town-border));
   border-radius: var(--app-card-radius);
   background: var(--app-surface);

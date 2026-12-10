@@ -12,7 +12,6 @@ export const meetingsMessages = defineMessages("meetings", {
   rangeToday: "Today",
   rangeWeek: "Past 7 days",
   rangeAll: "All meetings",
-  loading: "Loading meetings…",
   couldNotLoad: "Meetings could not be loaded.",
   calendar: "Meeting calendar",
   dayCount: {

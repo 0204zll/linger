@@ -119,6 +119,8 @@ export function useProfileSources(client: TeamHubClient) {
     sources,
     view,
     setView,
+    // Until both load, whether a first source is needed is unknown.
+    pending: apps.isPending || connections.isPending,
     // Files and Another AI are always available in the picker even with an empty catalog.
     needsFirstSource:
       apps.isSuccess && connections.isSuccess && !hasExternalAccount,

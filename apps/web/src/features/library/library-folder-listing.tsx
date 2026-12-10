@@ -75,29 +75,33 @@ export function LibraryFolderListing({
   const t = useT();
   return (
     <>
-      <div className="workspace-file-filters">
-        <Select
-          aria-label={t(m.fileType)}
-          onValueChange={onFileTypeChange}
-          value={fileType}
-          variant="pill"
-        >
-          {documentFileTypes.map(({ value, label }) => (
-            <SelectItem key={value} value={value}>
-              {t(label)}
-            </SelectItem>
-          ))}
-        </Select>
-        <Select
-          aria-label={t(m.sortDocuments)}
-          onValueChange={onSortByChange}
-          value={sortBy}
-          variant="pill"
-        >
-          <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
-          <SelectItem value="name">{t(m.sortByName)}</SelectItem>
-        </Select>
-      </div>
+      {/* An empty My pages lists the example guides, which neither filter
+          nor sort applies to. */}
+      {examples ? null : (
+        <div className="workspace-file-filters">
+          <Select
+            aria-label={t(m.fileType)}
+            onValueChange={onFileTypeChange}
+            value={fileType}
+            variant="pill"
+          >
+            {documentFileTypes.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {t(label)}
+              </SelectItem>
+            ))}
+          </Select>
+          <Select
+            aria-label={t(m.sortDocuments)}
+            onValueChange={onSortByChange}
+            value={sortBy}
+            variant="pill"
+          >
+            <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
+            <SelectItem value="name">{t(m.sortByName)}</SelectItem>
+          </Select>
+        </div>
+      )}
       {folderId ? (
         <LibraryFolderBreadcrumb
           onOpen={onOpenFolder}

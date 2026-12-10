@@ -24,7 +24,6 @@ import {
   meetingLevel,
   meetingsByDate,
 } from "./meetings-calendar";
-import { Spinner } from "@/components/ui/spinner";
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
@@ -235,12 +234,7 @@ export function MeetingsPanel({
         ))}
       </div>
       <div>
-        {meetings.isPending ? (
-          <p className="flex items-center gap-2 text-sm text-app-muted">
-            <Spinner size={15} />
-            {t(m.loading)}
-          </p>
-        ) : meetings.isError ? (
+        {meetings.isError ? (
           <p role="alert" className="text-sm text-app-danger">
             {t(m.couldNotLoad)}{" "}
             <button type="button" onClick={() => void meetings.refetch()}>

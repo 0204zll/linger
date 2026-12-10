@@ -651,6 +651,11 @@ describe("Library Documents", () => {
     // New above is the one way to create; the bar only points to it.
     expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
     expect(screen.queryByText("No documents created by you")).toBeNull();
+    // Neither filter nor sort applies to the examples, so neither shows.
+    expect(screen.queryByRole("combobox", { name: "File type" })).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Sort documents" }),
+    ).toBeNull();
   });
 
   it("keeps the guides in Recent on Shared with me while nothing is owned", async () => {

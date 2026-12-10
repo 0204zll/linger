@@ -2807,7 +2807,6 @@
     "rangeToday": "今天",
     "rangeWeek": "过去 7 天",
     "rangeAll": "全部会议",
-    "loading": "正在加载会议…",
     "couldNotLoad": "无法加载会议。",
     "calendar": "会议日历",
     "dayCount": {
@@ -2875,7 +2874,6 @@
     "generating": "正在生成 Wiki…",
     "unavailable": "时间线不可用。",
     "graphUnavailable": "个人知识图谱暂不可用",
-    "emptyTimeline": "还没有时间线。添加来源或进行对话即可生成你的 Wiki。",
     "retryGraph": "重试加载图谱",
     "hiddenPreferences": "这个图谱无法按你隐藏文件的设置显示。请刷新图谱以加载当前视图。",
     "graphFrame": "个人知识图谱",
