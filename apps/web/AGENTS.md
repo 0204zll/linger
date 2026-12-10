@@ -400,8 +400,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `SettingsPage` (width, heading, actions, body spacing; or
   `SettingsPageHeader` where the heading depends on state the page loads),
   `SettingsSection`, `SettingsCard` (or `settingsCardClassName` /
-  `settingsSurfaceClassName` on a non-`div`), `SettingRow`,
-  `SettingsEmptyState` and `SettingsStatusBadge`, and segmented choices use
+  `settingsSurfaceClassName` on a non-`div`), `SettingRow`, and
+  `SettingsStatusBadge`, and segmented choices use
   `SegmentedTabs` or its `segmentedTrackClassName` / `segmentedItemClassName`.
   A page does not restyle its own copy of these; a variation changes the shared
   piece for every page. Settings shows no success color except the dot on the

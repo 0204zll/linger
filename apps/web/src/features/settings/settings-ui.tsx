@@ -224,31 +224,6 @@ export function SettingRow({
   );
 }
 
-/** A card standing in for content that is not there yet. */
-export function SettingsEmptyState({
-  children,
-  icon,
-  title,
-}: {
-  children?: ReactNode;
-  icon?: ReactNode;
-  title: string;
-}) {
-  return (
-    <section className="flex flex-col items-center gap-3 rounded-2xl bg-card px-6 py-12 text-center shadow-outline">
-      {icon ? (
-        <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-          {icon}
-        </span>
-      ) : null}
-      <h2 className="text-sm font-medium text-foreground">{title}</h2>
-      {children ? (
-        <div className="max-w-md text-sm text-muted-foreground">{children}</div>
-      ) : null}
-    </section>
-  );
-}
-
 /**
  * A short state on a Settings surface. There is no success tone: a thing that
  * works says nothing, and only what needs the owner's attention is coloured.
