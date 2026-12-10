@@ -26,14 +26,14 @@ const backendEnv = {
   TEAMHUB_COMPOSIO_ENVIRONMENT_KEY: "browser-proof",
   WEB_PUBLIC_ORIGIN: `http://127.0.0.1:${process.env.PLAYWRIGHT_ROOM_DOCUMENT_WEB_PORT ?? "23008"}`,
 };
-// Isolate TeamHub from ambient voice, encryption, or mobile env vars while
+// Isolate TeamHub from ambient voice, encryption, or mobile relay env vars while
 // leaving LINGER_LOCAL_SPEECH inherited so LINGER_LOCAL_SPEECH=off works.
 const voiceEnv = {
   SONIOX_API_KEY: "",
   XAI_API_KEY: "",
   TEAMHUB_SECRET_ENCRYPTION_KEY: "",
   VOICE_LOCAL_ASR_URL: "",
-  TEAMHUB_MOBILE_ENABLED: "",
+  TEAMHUB_MOBILE_RELAY_URL: "",
   TEAMHUB_VOICE_MEDIA: "on",
 };
 const webServerEnv =

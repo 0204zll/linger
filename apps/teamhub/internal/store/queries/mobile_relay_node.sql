@@ -30,3 +30,12 @@ SELECT kind FROM mobile_relay_nodes WHERE id = $1;
 
 -- name: DeleteCustomMobileRelayNodeByURL :exec
 DELETE FROM mobile_relay_nodes WHERE url = $1 AND kind = 'custom';
+
+-- name: GetMobileRelaysEnabled :one
+SELECT COALESCE((SELECT enabled FROM mobile_relay_settings WHERE singleton), true)::boolean;
+
+-- name: SetMobileRelaysEnabled :one
+INSERT INTO mobile_relay_settings (singleton, enabled, updated_at)
+VALUES (true, $1, now())
+ON CONFLICT (singleton) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
+RETURNING enabled;

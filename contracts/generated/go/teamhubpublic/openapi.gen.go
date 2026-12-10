@@ -10292,7 +10292,9 @@ type MobileRelayNodeKind string
 
 // MobileRelayNodeList defines model for MobileRelayNodeList.
 type MobileRelayNodeList struct {
-	Items []MobileRelayNode `json:"items"`
+	// Enabled Deployment-wide Relay master switch; when false, this computer keeps no outbound Relay link while preserving per-node enabled flags.
+	Enabled *bool             `json:"enabled,omitempty"`
+	Items   []MobileRelayNode `json:"items"`
 
 	// LanAddresses Private LAN IPv4 addresses (RFC 1918) where this computer accepts direct phone connections now.
 	LanAddresses *[]string `json:"lan_addresses,omitempty"`
@@ -11617,7 +11619,7 @@ type Session struct {
 	Id       Id              `json:"id"`
 	Identity CurrentIdentity `json:"identity"`
 
-	// MobileEnabled Whether TEAMHUB_MOBILE_ENABLED is enabled on this deployment. Older servers omit this field; clients treat absence as enabled.
+	// MobileEnabled Compatibility flag for clients that check session capabilities; always true.
 	MobileEnabled *bool `json:"mobile_enabled,omitempty"`
 }
 
@@ -13658,6 +13660,9 @@ type PutPhonePushGrantJSONRequestBody = PhonePushGrantRequest
 
 // PutPhonePushPreferencesJSONRequestBody defines body for PutPhonePushPreferences for application/json ContentType.
 type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferences
+
+// UpdateMobileRelaysJSONRequestBody defines body for UpdateMobileRelays for application/json ContentType.
+type UpdateMobileRelaysJSONRequestBody = UpdateMobileRelayNodeRequest
 
 // CreateMobileRelayNodeJSONRequestBody defines body for CreateMobileRelayNode for application/json ContentType.
 type CreateMobileRelayNodeJSONRequestBody = CreateMobileRelayNodeRequest

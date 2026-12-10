@@ -13,7 +13,6 @@ import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import { teamHubSessionQueryOptions } from "@/features/rooms/room-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -26,13 +25,8 @@ export function SettingsLayout() {
   const { client } = useTeamHubRuntime();
   const t = useT();
 
-  const session = useQuery({
-    ...teamHubSessionQueryOptions(client),
-    retry: false,
-  });
   const phones = useQuery({
     ...pairedPhonesQueryOptions(client),
-    enabled: session.data?.mobile_enabled === true,
     retry: false,
   });
 

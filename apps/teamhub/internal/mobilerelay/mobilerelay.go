@@ -240,6 +240,59 @@ func (s *Service) Create(ctx context.Context, rawURL, label string, publicOnly b
 	return fromRow(created), nil
 }
 
+// Enabled reports whether outbound Relay links are enabled deployment-wide.
+func (s *Service) Enabled(ctx context.Context) (bool, error) {
+	return s.queries.GetMobileRelaysEnabled(ctx)
+}
+
+// SetAllEnabled pauses or resumes outbound Relay links deployment-wide without
+// mutating individual node rows; if every listed node was previously disabled
+// when turning Relay on, official nodes (or all listed nodes if none are
+// official) are re-enabled so turning Relay on leaves an active route.
+func (s *Service) SetAllEnabled(ctx context.Context, enabled bool) (bool, error) {
+	var updated bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, relayNodesLockKey); err != nil {
+			return err
+		}
+		queries := s.queries.WithTx(tx)
+		var err error
+		updated, err = queries.SetMobileRelaysEnabled(ctx, enabled)
+		if err != nil || !enabled {
+			return err
+		}
+		rows, err := queries.ListMobileRelayNodes(ctx)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		for _, row := range rows {
+			if row.Enabled {
+				return nil
+			}
+		}
+		hasOfficial := false
+		for _, row := range rows {
+			if row.Kind == KindOfficial {
+				hasOfficial = true
+				break
+			}
+		}
+		for _, row := range rows {
+			if hasOfficial && row.Kind != KindOfficial {
+				continue
+			}
+			if _, err := queries.SetMobileRelayNodeEnabled(ctx, store.SetMobileRelayNodeEnabledParams{
+				ID:      row.ID,
+				Enabled: true,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return updated, err
+}
+
 // SetEnabled turns a node on or off.
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (Node, error) {
 	row, err := s.queries.SetMobileRelayNodeEnabled(ctx, store.SetMobileRelayNodeEnabledParams{ID: id, Enabled: enabled})

@@ -60,10 +60,6 @@ func (a *App) createVoiceSession(c *gin.Context) {
 		return
 	}
 	if client == voicemedia.ClientMobile {
-		a.requireMobileEnabled(c)
-		if c.IsAborted() {
-			return
-		}
 		if _, ok := mobilegateway.PhoneSession(c.Request.Context()); !ok {
 			a.writeError(c, http.StatusForbidden, "MOBILE_SESSION_REQUIRED", "Mobile voice sessions require a paired phone session")
 			return

@@ -80,6 +80,11 @@ components:
       additionalProperties: false
       required: [items, links_off]
       properties:
+        enabled:
+          type: boolean
+          description: >-
+            Deployment-wide Relay master switch; when false, this computer keeps
+            no outbound Relay link while preserving per-node enabled flags.
         items:
           type: array
           items:

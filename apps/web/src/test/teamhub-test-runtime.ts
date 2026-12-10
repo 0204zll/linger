@@ -682,6 +682,12 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
       identity: seed.identity,
     }))
     .on("GET", "/v0/me", () => seed.identity)
+    .on("GET", "/v0/me/phones", () => ({ items: [] }))
+    .on("GET", "/v0/mobile/relays", () => ({
+      enabled: true,
+      items: [],
+      links_off: false,
+    }))
     .on("GET", "/v0/tenants", () => ({ items: [seed.tenant] }))
     .on("GET", "/v0/tenants/{tenantId}", ({ params }) =>
       params.tenantId === seed.tenant.id

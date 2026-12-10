@@ -61,7 +61,7 @@ export function relayNodesQueryKey() {
   return ["teamhub", "mobile", "relays"] as const;
 }
 
-/** The Relay nodes; refreshed while open so a link coming up shows. */
+/** The Relay endpoints; refreshed while open so a link coming up shows. */
 export function relayNodesQueryOptions(client: TeamHubClient) {
   return queryOptions({
     queryFn: ({ signal }) =>
@@ -73,27 +73,10 @@ export function relayNodesQueryOptions(client: TeamHubClient) {
   });
 }
 
-export function addRelayNode(client: TeamHubClient, url: string) {
-  return teamHubData(client.api.POST("/v0/mobile/relays", { body: { url } }));
-}
-
-export function setRelayNodeEnabled(
-  client: TeamHubClient,
-  relayId: string,
-  enabled: boolean,
-) {
+export function setRelaysEnabled(client: TeamHubClient, enabled: boolean) {
   return teamHubData(
-    client.api.PATCH("/v0/mobile/relays/{relayId}", {
+    client.api.PATCH("/v0/mobile/relays", {
       body: { enabled },
-      params: { path: { relayId } },
-    }),
-  );
-}
-
-export function removeRelayNode(client: TeamHubClient, relayId: string) {
-  return teamHubDone(
-    client.api.DELETE("/v0/mobile/relays/{relayId}", {
-      params: { path: { relayId } },
     }),
   );
 }

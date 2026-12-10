@@ -23,15 +23,36 @@ func (a *App) mobileRelaysReady(c *gin.Context) bool {
 	return true
 }
 
-func (a *App) relayNodeView(node mobilerelay.Node) httpapi.MobileRelayNode {
+func (a *App) relayNodeView(node mobilerelay.Node, masterEnabled bool) httpapi.MobileRelayNode {
 	return httpapi.MobileRelayNode{
 		Id: node.ID, Url: node.URL, Label: node.Label, Kind: httpapi.MobileRelayNodeKind(node.Kind),
-		Enabled: node.Enabled, Connected: node.Enabled && a.mobileGateway.RelayConnected(node.URL),
+		Enabled: node.Enabled, Connected: masterEnabled && node.Enabled && a.mobileGateway.RelayConnected(node.URL),
 	}
+}
+
+func (a *App) writeMobileRelayNodeList(c *gin.Context, masterEnabled bool, nodes []mobilerelay.Node) {
+	items := make([]httpapi.MobileRelayNode, 0, len(nodes))
+	for _, node := range nodes {
+		items = append(items, a.relayNodeView(node, masterEnabled))
+	}
+	lanAddresses, tailscaleAddresses := a.mobileGateway.DirectAddresses()
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, httpapi.MobileRelayNodeList{
+		Enabled:            &masterEnabled,
+		Items:              items,
+		LinksOff:           a.mobileRelayLinksOff,
+		LanAddresses:       &lanAddresses,
+		TailscaleAddresses: &tailscaleAddresses,
+	})
 }
 
 func (a *App) listMobileRelayNodes(c *gin.Context) {
 	if !a.mobileRelaysReady(c) {
+		return
+	}
+	masterEnabled, err := a.mobileRelays.Enabled(c.Request.Context())
+	if err != nil {
+		a.internalError(c, "read relay settings", err)
 		return
 	}
 	nodes, err := a.mobileRelays.List(c.Request.Context())
@@ -39,18 +60,30 @@ func (a *App) listMobileRelayNodes(c *gin.Context) {
 		a.internalError(c, "list relay nodes", err)
 		return
 	}
-	items := make([]httpapi.MobileRelayNode, 0, len(nodes))
-	for _, node := range nodes {
-		items = append(items, a.relayNodeView(node))
+	a.writeMobileRelayNodeList(c, masterEnabled, nodes)
+}
+
+func (a *App) updateMobileRelays(c *gin.Context) {
+	if !a.mobileRelaysReady(c) {
+		return
 	}
-	lanAddresses, tailscaleAddresses := a.mobileGateway.DirectAddresses()
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, httpapi.MobileRelayNodeList{
-		Items:              items,
-		LinksOff:           a.mobileRelayLinksOff,
-		LanAddresses:       &lanAddresses,
-		TailscaleAddresses: &tailscaleAddresses,
-	})
+	var request httpapi.UpdateMobileRelayNodeRequest
+	if decodeJSON(c, &request) != nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Relay update is invalid")
+		return
+	}
+	masterEnabled, err := a.mobileRelays.SetAllEnabled(c.Request.Context(), request.Enabled)
+	if err != nil {
+		a.internalError(c, "update relays", err)
+		return
+	}
+	a.syncMobileRelays(c.Request.Context())
+	nodes, err := a.mobileRelays.List(c.Request.Context())
+	if err != nil {
+		a.internalError(c, "list relay nodes", err)
+		return
+	}
+	a.writeMobileRelayNodeList(c, masterEnabled, nodes)
 }
 
 func (a *App) createMobileRelayNode(c *gin.Context) {
@@ -93,7 +126,12 @@ func (a *App) createMobileRelayNode(c *gin.Context) {
 		return
 	}
 	a.syncMobileRelays(c.Request.Context())
-	c.JSON(http.StatusCreated, a.relayNodeView(node))
+	masterEnabled, err := a.mobileRelays.Enabled(c.Request.Context())
+	if err != nil {
+		a.internalError(c, "read relay settings", err)
+		return
+	}
+	c.JSON(http.StatusCreated, a.relayNodeView(node, masterEnabled))
 }
 
 func (a *App) updateMobileRelayNode(c *gin.Context) {
@@ -115,7 +153,12 @@ func (a *App) updateMobileRelayNode(c *gin.Context) {
 		return
 	}
 	a.syncMobileRelays(c.Request.Context())
-	c.JSON(http.StatusOK, a.relayNodeView(node))
+	masterEnabled, err := a.mobileRelays.Enabled(c.Request.Context())
+	if err != nil {
+		a.internalError(c, "read relay settings", err)
+		return
+	}
+	c.JSON(http.StatusOK, a.relayNodeView(node, masterEnabled))
 }
 
 func (a *App) removeMobileRelayNode(c *gin.Context) {

@@ -244,6 +244,7 @@ function CopyPairingLink({ value }: { value: string }) {
           );
         }}
         size="compact"
+        tone="subtle"
       >
         {copied ? t(m.linkCopied) : t(m.copyLink)}
       </Button>
@@ -254,7 +255,7 @@ function CopyPairingLink({ value }: { value: string }) {
           </p>
           <input
             aria-label={t(m.copyLink)}
-            className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
+            className="w-full rounded-md border border-input bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
             onFocus={(event) => event.currentTarget.select()}
             readOnly
             type="text"

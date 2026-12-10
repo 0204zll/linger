@@ -1,27 +1,26 @@
 import {
   Add01Icon,
+  Delete02Icon,
   SmartPhone01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
+import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusDot } from "@/features/local-computer/computer-row";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
-import { teamHubSessionQueryOptions } from "@/features/rooms/room-queries";
-import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import { StatusDot } from "@/features/local-computer/computer-row";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 
 import { DirectConnectionSection } from "./direct-connection-section";
 import { PhonePairingDialog } from "./phone-pairing-dialog";
-import { RelayNodesSection } from "./relay-nodes-section";
 import {
   approvePairedPhone,
   type PairedPhone,
@@ -30,10 +29,10 @@ import {
   removePairedPhone,
 } from "./phone-queries";
 import { phonesMessages as m } from "./phones-settings.messages";
+import { RelaySection } from "./relay-nodes-section";
 import { settingsMessages } from "./settings.messages";
 import {
   SettingsCard,
-  SettingsEmptyState,
   SettingsPage,
   settingsCardClassName,
 } from "./settings-ui";
@@ -45,12 +44,7 @@ export function PhonesSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const session = useQuery(teamHubSessionQueryOptions(client));
-  const mobileEnabled = session.data?.mobile_enabled === true;
-  const phones = useQuery({
-    ...pairedPhonesQueryOptions(client),
-    enabled: mobileEnabled,
-  });
+  const phones = useQuery(pairedPhonesQueryOptions(client));
   const [pairing, setPairing] = useState(false);
   const [removing, setRemoving] = useState<PairedPhone>();
   const [pairedName, setPairedName] = useState<string>();
@@ -60,44 +54,6 @@ export function PhonesSettingsPage() {
     const timer = window.setTimeout(() => setPairedName(undefined), toastMs);
     return () => window.clearTimeout(timer);
   }, [pairedName]);
-
-  const mobileDisabled =
-    (session.data !== undefined && !mobileEnabled) ||
-    (phones.isError &&
-      phones.error instanceof TeamHubError &&
-      phones.error.code === "MOBILE_NOT_AVAILABLE");
-
-  if (session.isPending) {
-    return (
-      <SettingsPage title={t(settingsMessages.phones)}>
-        <Skeleton className="h-24 w-full" />
-      </SettingsPage>
-    );
-  }
-
-  if (session.isError) {
-    return (
-      <SettingsPage title={t(settingsMessages.phones)}>
-        <div className="flex flex-col items-start gap-3">
-          <FormFeedback tone="danger">{session.error.message}</FormFeedback>
-          <Button onClick={() => void session.refetch()}>
-            {t(commonMessages.retry)}
-          </Button>
-        </div>
-      </SettingsPage>
-    );
-  }
-
-  if (mobileDisabled) {
-    return (
-      <SettingsPage title={t(settingsMessages.phones)}>
-        <SettingsEmptyState
-          icon={<Icon icon={SmartPhone01Icon} size={20} />}
-          title={t(m.comingSoonTitle)}
-        />
-      </SettingsPage>
-    );
-  }
 
   return (
     <SettingsPage
@@ -110,14 +66,14 @@ export function PhonesSettingsPage() {
           }}
           tone="primary"
         >
-          <Icon icon={Add01Icon} size={16} />
+          <Icon icon={Add01Icon} size={14} />
           {t(m.pairPhone)}
         </Button>
       }
       title={t(settingsMessages.phones)}
     >
       {phones.isPending ? (
-        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-18 w-full rounded-2xl" />
       ) : phones.isError ? (
         <div className="flex flex-col items-start gap-3">
           <FormFeedback tone="danger">{phones.error.message}</FormFeedback>
@@ -126,7 +82,10 @@ export function PhonesSettingsPage() {
           </Button>
         </div>
       ) : phones.data.items.length === 0 ? (
-        <SettingsCard className="px-6 py-8 text-center text-sm text-muted-foreground">
+        <SettingsCard
+          className="px-4 py-8 text-center text-sm text-muted-foreground"
+          divided={false}
+        >
           {t(m.empty)}
         </SettingsCard>
       ) : (
@@ -140,14 +99,11 @@ export function PhonesSettingsPage() {
           ))}
         </ul>
       )}
-      {phones.data && phones.data.items.length > 0 ? (
-        <p className="text-sm text-muted-foreground">{t(m.keepOpenHint)}</p>
-      ) : null}
 
       {phones.data ? (
         <>
           <DirectConnectionSection />
-          <RelayNodesSection />
+          <RelaySection />
         </>
       ) : null}
 
@@ -196,20 +152,25 @@ function PhoneRow({
 }) {
   const translation = useTranslation();
   const { t } = translation;
+  const platformLabel = t(phone.platform === "ios" ? m.iphone : m.android);
+  const showPlatform =
+    phone.name.trim().toLowerCase() !== platformLabel.trim().toLowerCase();
   return (
-    <li className="flex items-center gap-3 px-6 py-4">
+    <li className="flex min-h-14 items-center gap-3 px-4 py-3">
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
         <Icon icon={SmartPhone01Icon} size={16} />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-sm text-foreground">
+        <p className="flex items-center gap-2 text-sm font-medium text-foreground">
           <span className="truncate">{phone.name}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {t(phone.platform === "ios" ? m.iphone : m.android)}
-          </span>
+          {showPlatform ? (
+            <span className="shrink-0 text-xs font-normal text-muted-foreground">
+              {platformLabel}
+            </span>
+          ) : null}
         </p>
         {phone.status === "pending" ? (
-          <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <StatusDot tone="neutral" />
             {t(m.waitingApproval)}
             <span aria-hidden>·</span>
@@ -218,7 +179,7 @@ function PhoneRow({
             </span>
           </p>
         ) : (
-          <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <StatusDot tone={phone.connected ? "success" : "neutral"} />
             {phone.connected
               ? t(m.connectedNow)
@@ -226,22 +187,24 @@ function PhoneRow({
                   time: relativeTime(phone.last_seen_at, translation),
                 })}
             <span aria-hidden>·</span>
-            <span className="text-xs">
-              {t(phone.push_enabled ? m.pushOn : m.pushOff)}
-            </span>
+            <span>{t(phone.push_enabled ? m.pushOn : m.pushOff)}</span>
           </p>
         )}
       </div>
       {phone.status === "pending" ? <ApprovePhoneButton phone={phone} /> : null}
-      <Button
-        aria-label={t(m.removePhone, { name: phone.name })}
-        data-voice-risk="never"
-        onClick={onRemove}
-        size="compact"
-        tone="danger"
-      >
-        {t(commonMessages.remove)}
-      </Button>
+      <ActionMenu
+        items={[
+          {
+            danger: true,
+            icon: <Icon icon={Delete02Icon} size={14} />,
+            label: t(commonMessages.remove),
+            onSelect: onRemove,
+            voiceRisk: "never",
+          },
+        ]}
+        label={t(m.phoneActions, { name: phone.name })}
+        placement="bottom-end"
+      />
     </li>
   );
 }

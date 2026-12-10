@@ -442,27 +442,76 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       fullPage: true,
     });
 
-    // Verify Phones gated state (TEAMHUB_MOBILE_ENABLED=false by default).
+    // Verify unlocked Phones page and pairing dialog (mobile_enabled: true by default).
     const sessionRes = await page.request.get("/v0/session");
     expect(sessionRes.ok()).toBe(true);
-    expect(await sessionRes.json()).toMatchObject({ mobile_enabled: false });
+    expect(await sessionRes.json()).toMatchObject({ mobile_enabled: true });
     const phonesRes = await page.request.get("/v0/me/phones");
-    expect(phonesRes.status()).toBe(503);
-    expect(await phonesRes.json()).toMatchObject({
-      error: { code: "MOBILE_NOT_AVAILABLE" },
-    });
+    expect(phonesRes.status()).toBe(200);
+    expect(await phonesRes.json()).toEqual({ items: [] });
     await page.goto(`/t/${tenantId}/settings/phones`);
     await expect(
-      page.getByRole("heading", {
-        level: 2,
-        name: "Mobile app coming soon",
-        exact: true,
-      }),
+      page.getByRole("heading", { level: 1, name: "Phones", exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Mobile app coming soon" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByText("No phones yet.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Direct connection", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Relay", exact: true }),
+    ).toBeVisible();
+    const pairPhoneButton = page.getByRole("button", {
+      name: "Pair a phone",
+      exact: true,
+    });
+    await expect(pairPhoneButton).toBeEnabled();
     await page.screenshot({
       path: info.outputPath("settings-phones.png"),
       fullPage: true,
     });
+
+    const pairingCodeResPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/v0/me/phone-pairings") &&
+        res.request().method() === "POST",
+    );
+    await pairPhoneButton.click();
+    const pairingCodeRes = await pairingCodeResPromise;
+    expect(pairingCodeRes.status()).toBe(201);
+    const pairingCodeBody = (await pairingCodeRes.json()) as {
+      lan_urls?: string[];
+      pairing_uri?: string;
+      relay_url?: string;
+    };
+    expect(pairingCodeBody.pairing_uri).toMatch(/^linger:\/\/pair\?d=/);
+    const pairDialog = page.getByRole("dialog", { name: "Pair a phone" });
+    await expect(pairDialog).toBeVisible();
+    if (
+      pairingCodeBody.relay_url ||
+      (pairingCodeBody.lan_urls?.length ?? 0) > 0
+    ) {
+      await expect(
+        pairDialog.getByRole("img", { name: "Pairing code", exact: true }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        pairDialog.getByText("This computer cannot accept phones right now.", {
+          exact: true,
+        }),
+      ).toBeVisible();
+    }
+    await page.screenshot({
+      path: info.outputPath("settings-phones-pair-dialog.png"),
+    });
+    await pairDialog
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
+    await expect(pairDialog).toHaveCount(0);
 
     // Verify Settings Models and Language redirect aliases load cleanly.
     await page.goto(`/t/${tenantId}/settings/local-models`);
@@ -541,7 +590,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           "Settings > Voice unified Cloud / Local layout (Voice mode switch, inline xAI and Soniox expandable rows, ?provider=soniox deep link, Listening & Speaking local panels, Language & Input)",
           "Settings > Services API keys (Composio only, with voice providers scoped to Settings > Voice)",
           "Room composer Start Voice Mode, sidebar Meetings, and Pocket Note Dictate -> VoiceKeyDialog",
-          "Settings > Phones gated placeholder (mobile_enabled: false)",
+          "Settings > Phones unlocked pairing, Direct connection, and Relay UI (mobile_enabled: true)",
         ],
         verifiedUnreachable: [
           "Local speech model download/load/GPU fallback (requires online enrolled Computer >= 0.68.0 with localmodels >= 0.1.0.dev61)",

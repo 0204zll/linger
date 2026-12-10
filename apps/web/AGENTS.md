@@ -378,6 +378,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
      Agent replies via `voice-dictation-reply-watcher.ts` and
      `linger.voice.dictation.tts`, and exposes the reply `soundOff` mute toggle
      in both `VoiceModeControls` and `VoiceModeMiniWindow`.
+- `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
+  including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
+  one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
+  Tailscale direct connection status, and Relay status and toggle.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

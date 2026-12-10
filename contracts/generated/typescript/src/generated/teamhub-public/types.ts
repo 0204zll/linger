@@ -133,7 +133,7 @@ export interface paths {
     put?: never;
     /**
      * Create a one-time code a Mobile App scans to pair with this computer.
-     * @description The invite inside the code works once and for ten minutes. Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503 MOBILE_UNAVAILABLE when enabled without a secret seed.
+     * @description The invite inside the code works once and for ten minutes. Answers 503 MOBILE_UNAVAILABLE when the deployment has no secret seed.
      */
     post: operations["createPhonePairingCode"];
     delete?: never;
@@ -149,10 +149,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List the phones paired with this computer.
-     * @description Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
-     */
+    /** List the phones paired with this computer. */
     get: operations["listPairedPhones"];
     put?: never;
     post?: never;
@@ -176,7 +173,7 @@ export interface paths {
     post?: never;
     /**
      * Remove a paired phone.
-     * @description Revokes the phone's device Session and closes its live sessions at once. The phone must pair again with a new code. Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
+     * @description Revokes the phone's device Session and closes its live sessions at once. The phone must pair again with a new code.
      */
     delete: operations["removePairedPhone"];
     options?: never;
@@ -197,7 +194,7 @@ export interface paths {
     put?: never;
     /**
      * Approve a pending phone after comparing its confirmation code.
-     * @description Creates the phone's device Session and lets its live sessions work. Answers 404 when the phone is not pending, for example because it waited longer than ten minutes, and 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
+     * @description Creates the phone's device Session and lets its live sessions work. Answers 404 when the phone is not pending, for example because it waited longer than ten minutes.
      */
     post: operations["approvePairedPhone"];
     delete?: never;
@@ -216,14 +213,11 @@ export interface paths {
     get?: never;
     /**
      * Register the calling phone's push grant for this computer.
-     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. The grant comes from the Push Service and never contains the phone's push token in readable form. Pushes carry an event kind and IDs, never content. A service_url other than the Push Service this computer trusts (TEAMHUB_MOBILE_PUSH_SERVICE_URL) gets 400 PUSH_SERVICE_NOT_ALLOWED. Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
+     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. The grant comes from the Push Service and never contains the phone's push token in readable form. Pushes carry an event kind and IDs, never content. A service_url other than the Push Service this computer trusts (TEAMHUB_MOBILE_PUSH_SERVICE_URL) gets 400 PUSH_SERVICE_NOT_ALLOWED.
      */
     put: operations["putPhonePushGrant"];
     post?: never;
-    /**
-     * Stop pushes to the calling phone.
-     * @description Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
-     */
+    /** Stop pushes to the calling phone. */
     delete: operations["deletePhonePushGrant"];
     options?: never;
     head?: never;
@@ -240,7 +234,7 @@ export interface paths {
     get?: never;
     /**
      * Set what the calling phone is alerted about.
-     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's direct chat, or a group message that mentions them, has waited 30 seconds unread; decisions alert at once. Neither alerts while the Human looks at the Room on any device unless when_active is true. Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
+     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's direct chat, or a group message that mentions them, has waited 30 seconds unread; decisions alert at once. Neither alerts while the Human looks at the Room on any device unless when_active is true.
      */
     put: operations["putPhonePushPreferences"];
     post?: never;
@@ -259,19 +253,23 @@ export interface paths {
     };
     /**
      * List the Relay nodes this computer keeps links to.
-     * @description Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503 MOBILE_UNAVAILABLE when enabled without a secret seed.
+     * @description Answers 503 MOBILE_UNAVAILABLE when the deployment has no secret seed.
      */
     get: operations["listMobileRelayNodes"];
     put?: never;
     /**
      * Add a custom Relay node; the computer links to it at once.
-     * @description Answers 400 INVALID_RELAY_URL for anything but a ws or wss origin without path, query or credentials, 409 RELAY_EXISTS when the list already has the URL, 409 TOO_MANY_RELAYS when it already has eight custom nodes, 403 RELAY_PRIVATE_FROM_PHONE when a Paired Phone names a host on a loopback, private or link-local address, 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, and 503 MOBILE_UNAVAILABLE without a secret seed.
+     * @description Answers 400 INVALID_RELAY_URL for anything but a ws or wss origin without path, query or credentials, 409 RELAY_EXISTS when the list already has the URL, 409 TOO_MANY_RELAYS when it already has eight custom nodes, 403 RELAY_PRIVATE_FROM_PHONE when a Paired Phone names a host on a loopback, private or link-local address, and 503 MOBILE_UNAVAILABLE without a secret seed.
      */
     post: operations["createMobileRelayNode"];
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Turn all outbound Relay links on or off without mutating per-node flags.
+     * @description Pauses or resumes this computer's outbound Relay links atomically while preserving per-node enabled choices; if every listed node was previously disabled when turning Relay on, re-enables official nodes. Answers 503 MOBILE_UNAVAILABLE without a secret seed.
+     */
+    patch: operations["updateMobileRelays"];
     trace?: never;
   };
   "/v0/mobile/relays/{relayId}": {
@@ -288,14 +286,14 @@ export interface paths {
     post?: never;
     /**
      * Remove a custom Relay node.
-     * @description Answers 409 RELAY_OFFICIAL for an official node, which can only be turned off, 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503 MOBILE_UNAVAILABLE without a secret seed.
+     * @description Answers 409 RELAY_OFFICIAL for an official node, which can only be turned off, or 503 MOBILE_UNAVAILABLE without a secret seed.
      */
     delete: operations["removeMobileRelayNode"];
     options?: never;
     head?: never;
     /**
      * Turn a Relay node on or off.
-     * @description The computer links to an enabled node and drops its link to a disabled one at once; phones stop using a node they can no longer reach. Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503 MOBILE_UNAVAILABLE without a secret seed.
+     * @description The computer links to an enabled node and drops its link to a disabled one at once; phones stop using a node they can no longer reach. Answers 503 MOBILE_UNAVAILABLE without a secret seed.
      */
     patch: operations["updateMobileRelayNode"];
     trace?: never;
@@ -4801,7 +4799,7 @@ export interface components {
       created_at: components["schemas"]["Timestamp"];
       expires_at: components["schemas"]["Timestamp"];
       identity: components["schemas"]["CurrentIdentity"];
-      /** @description Whether TEAMHUB_MOBILE_ENABLED is enabled on this deployment. Older servers omit this field; clients treat absence as enabled. */
+      /** @description Compatibility flag for clients that check session capabilities; always true. */
       mobile_enabled?: boolean;
     };
     ErrorDetail: {
@@ -4925,6 +4923,8 @@ export interface components {
       connected: boolean;
     };
     MobileRelayNodeList: {
+      /** @description Deployment-wide Relay master switch; when false, this computer keeps no outbound Relay link while preserving per-node enabled flags. */
+      enabled?: boolean;
       items: components["schemas"]["MobileRelayNode"][];
       /** @description TEAMHUB_MOBILE_RELAY_URL is set to off/empty on this computer, or it runs on the public development seed, so it keeps no Relay link whatever the list says. */
       links_off: boolean;
@@ -10658,7 +10658,7 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
-      /** @description Mobile support is disabled or the Mobile Gateway is not configured. */
+      /** @description The Mobile Gateway is not configured on this deployment. */
       503: {
         headers: {
           [name: string]: unknown;
@@ -10688,15 +10688,6 @@ export interface operations {
         };
       };
       401: components["responses"]["Unauthenticated"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   removePairedPhone: {
@@ -10720,15 +10711,6 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   approvePairedPhone: {
@@ -10751,15 +10733,6 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   putPhonePushGrant: {
@@ -10785,15 +10758,6 @@ export interface operations {
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   deletePhonePushGrant: {
@@ -10814,15 +10778,6 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   putPhonePushPreferences: {
@@ -10848,15 +10803,6 @@ export interface operations {
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
-      /** @description Mobile support is disabled on this deployment. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   listMobileRelayNodes: {
@@ -10878,7 +10824,7 @@ export interface operations {
         };
       };
       401: components["responses"]["Unauthenticated"];
-      /** @description Mobile support is disabled or the Mobile Gateway is not configured. */
+      /** @description The Mobile Gateway is not configured on this deployment. */
       503: {
         headers: {
           [name: string]: unknown;
@@ -10923,7 +10869,42 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Mobile support is disabled or the Mobile Gateway is not configured. */
+      /** @description The Mobile Gateway is not configured on this deployment. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  updateMobileRelays: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateMobileRelayNodeRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated Relay state and node list. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MobileRelayNodeList"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      /** @description The Mobile Gateway is not configured on this deployment. */
       503: {
         headers: {
           [name: string]: unknown;
@@ -10962,7 +10943,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Mobile support is disabled or the Mobile Gateway is not configured. */
+      /** @description The Mobile Gateway is not configured on this deployment. */
       503: {
         headers: {
           [name: string]: unknown;
@@ -11000,7 +10981,7 @@ export interface operations {
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
-      /** @description Mobile support is disabled or the Mobile Gateway is not configured. */
+      /** @description The Mobile Gateway is not configured on this deployment. */
       503: {
         headers: {
           [name: string]: unknown;

@@ -202,7 +202,7 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	settings := config.ForTest()
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
-	settings.Mobile = config.MobileConfig{Enabled: true, StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
+	settings.Mobile = config.MobileConfig{StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
 	env := newPersistentSessionEnvWithConfig(t, settings)
 	alice := env.login("alice", alicePassword)
 
@@ -319,6 +319,59 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	if customCount != 8 {
 		t.Fatalf("custom relay count after concurrent creates = %d, want 8", customCount)
 	}
+	if status, body, _ := phone.do(http.MethodPost, "/v0/mobile/relays", map[string]any{"url": "ws://198.51.100.99:7787"}); status != http.StatusConflict || !strings.Contains(string(body), "TOO_MANY_RELAYS") {
+		t.Fatalf("9th custom relay from phone = %d %s, want 409 TOO_MANY_RELAYS", status, body)
+	}
+	var officialRelayID, phoneRelayID string
+	if err := env.pool.QueryRow(context.Background(), `select id from mobile_relay_nodes where kind = 'official' limit 1`).Scan(&officialRelayID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `select id from mobile_relay_nodes where url = $1`, phoneRelayURL).Scan(&phoneRelayID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body, _ := phone.do(http.MethodDelete, "/v0/mobile/relays/"+officialRelayID, nil); status != http.StatusConflict || !strings.Contains(string(body), "RELAY_OFFICIAL") {
+		t.Fatalf("delete official relay from phone = %d %s, want 409 RELAY_OFFICIAL", status, body)
+	}
+	if status, body, _ := phone.do(http.MethodDelete, "/v0/mobile/relays/"+phoneRelayID, nil); status != http.StatusNoContent {
+		t.Fatalf("delete custom relay from phone = %d %s, want 204", status, body)
+	}
+	// Pausing and resuming the deployment-wide Relay master switch preserves both
+	// active custom nodes and disabled custom nodes without mutating per-node rows.
+	var computerRelayID, secondCustomID string
+	if err := env.pool.QueryRow(context.Background(), `select id from mobile_relay_nodes where url = $1`, computerRelayURL).Scan(&computerRelayID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `select id from mobile_relay_nodes where kind = 'custom' and id <> $1 limit 1`, computerRelayID).Scan(&secondCustomID); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := env.request(alice, http.MethodPatch, "/v0/mobile/relays/"+secondCustomID, map[string]any{"enabled": false}, ""); status != http.StatusOK {
+		t.Fatalf("disable custom relay = %d %s", status, body)
+	}
+	if status, _, body := env.request(alice, http.MethodPatch, "/v0/mobile/relays", map[string]any{"enabled": false}, ""); status != http.StatusOK {
+		t.Fatalf("pause relay master switch = %d %s", status, body)
+	}
+	var pausedList struct {
+		Enabled *bool `json:"enabled"`
+		Items   []struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"items"`
+	}
+	_, _, listBody := env.request(alice, http.MethodGet, "/v0/mobile/relays", nil, "")
+	decode(t, listBody, &pausedList)
+	if pausedList.Enabled == nil || *pausedList.Enabled {
+		t.Fatalf("paused relay list enabled = %v, want false", pausedList.Enabled)
+	}
+	if status, _, body := env.request(alice, http.MethodPatch, "/v0/mobile/relays", map[string]any{"enabled": true}, ""); status != http.StatusOK {
+		t.Fatalf("resume relay master switch = %d %s", status, body)
+	}
+	var activeEnabled, disabledEnabled bool
+	if err := env.pool.QueryRow(context.Background(), `select enabled from mobile_relay_nodes where id = $1`, computerRelayID).Scan(&activeEnabled); err != nil || !activeEnabled {
+		t.Fatalf("active custom relay enabled after master toggle = %v, err = %v; want true", activeEnabled, err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `select enabled from mobile_relay_nodes where id = $1`, secondCustomID).Scan(&disabledEnabled); err != nil || disabledEnabled {
+		t.Fatalf("disabled custom relay enabled after master toggle = %v, err = %v; want false", disabledEnabled, err)
+	}
 	elsewhere := map[string]any{"grant": "sealed-grant", "service_url": "https://push.attacker.example"}
 	if status, body, _ := phone.do(http.MethodPut, "/v0/me/phone/push-grant", elsewhere); status != http.StatusBadRequest || !strings.Contains(string(body), "PUSH_SERVICE_NOT_ALLOWED") {
 		t.Fatalf("push grant naming another service = %d %s", status, body)
@@ -377,12 +430,10 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	}
 }
 
-func TestMobileDisabledBlocksEndpointsAndReportsSessionFlag(t *testing.T) {
+func TestMobileWithoutSecretSeedReportsGatewayUnavailable(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	settings := config.ForTest()
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret)
-	settings.Mobile = config.MobileConfig{Enabled: false, StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
+	settings.Mobile = config.MobileConfig{LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
 	env := newPersistentSessionEnvWithConfig(t, settings)
 	alice := env.login("alice", alicePassword)
 
@@ -394,22 +445,26 @@ func TestMobileDisabledBlocksEndpointsAndReportsSessionFlag(t *testing.T) {
 		MobileEnabled *bool `json:"mobile_enabled"`
 	}
 	decode(t, body, &session)
-	if session.MobileEnabled == nil || *session.MobileEnabled {
-		t.Fatalf("session.mobile_enabled = %v, want false", session.MobileEnabled)
+	if session.MobileEnabled == nil || !*session.MobileEnabled {
+		t.Fatalf("session.mobile_enabled = %v, want true", session.MobileEnabled)
 	}
 
-	checks := []struct {
+	status, _, body = env.request(alice, http.MethodGet, "/v0/me/phones", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /v0/me/phones status=%d body=%s", status, body)
+	}
+
+	for _, check := range []struct {
 		method string
 		path   string
 	}{
 		{http.MethodPost, "/v0/me/phone-pairings"},
-		{http.MethodGet, "/v0/me/phones"},
 		{http.MethodGet, "/v0/mobile/relays"},
-	}
-	for _, check := range checks {
+		{http.MethodPatch, "/v0/mobile/relays"},
+	} {
 		status, _, body := env.request(alice, check.method, check.path, nil, "")
-		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "MOBILE_NOT_AVAILABLE") {
-			t.Fatalf("%s %s = %d %s, want 503 MOBILE_NOT_AVAILABLE", check.method, check.path, status, body)
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "MOBILE_UNAVAILABLE") {
+			t.Fatalf("%s %s = %d %s, want 503 MOBILE_UNAVAILABLE", check.method, check.path, status, body)
 		}
 	}
 }

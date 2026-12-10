@@ -77,8 +77,8 @@ pings every 20 seconds.
 ## Add it as a node
 
 The computer keeps one link to every Relay node in its list: the official
-nodes plus any you add. Add yours from the phone (Settings, Relay, Add a node)
-or from Settings › Phones on the computer, for example
+nodes plus any you add. Add or remove yours from the phone (Settings, Relay),
+or set `TEAMHUB_MOBILE_RELAY_URL` on the computer, for example
 `ws://203.0.113.7:7787` or `wss://relay.example.com`. The computer dials
 `<node>/v1/host` at once, and phones learn the node on their next session and
 pick the fastest node where they are (docs/adr/0005).

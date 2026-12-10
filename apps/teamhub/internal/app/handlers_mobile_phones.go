@@ -33,15 +33,6 @@ type pairingCodePayload struct {
 // maxPairingRelays keeps the pairing QR code small enough to render and scan.
 const maxPairingRelays = 4
 
-// requireMobileEnabled answers mobile endpoints unavailable while
-// TEAMHUB_MOBILE_ENABLED is off.
-func (a *App) requireMobileEnabled(c *gin.Context) {
-	if !a.mobileEnabled {
-		a.writeError(c, http.StatusServiceUnavailable, "MOBILE_NOT_AVAILABLE", "Mobile app support is not enabled on this deployment")
-		c.Abort()
-	}
-}
-
 func (a *App) createPhonePairingCode(c *gin.Context) {
 	if a.mobileGateway == nil {
 		a.writeError(c, http.StatusServiceUnavailable, "MOBILE_UNAVAILABLE", "Phones cannot pair: this deployment has no secret seed")

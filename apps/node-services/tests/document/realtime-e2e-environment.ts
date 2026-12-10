@@ -101,6 +101,7 @@ export class RealRealtimeE2EEnvironment implements RealtimeE2EControl {
       LINGER_SECRET_SEED: secretSeed,
       TEAMHUB_DOCUMENT_RUNTIME_URL: `http://127.0.0.1:${this.#config.runtimePort}`,
       TEAMHUB_HTTP_ADDRESS: `127.0.0.1:${this.#config.teamHubPort}`,
+      TEAMHUB_MOBILE_RELAY_URL: process.env.TEAMHUB_MOBILE_RELAY_URL ?? "",
     };
     await runTeamHubCommand(
       this.#teamHubDirectory,

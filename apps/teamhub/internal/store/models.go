@@ -1296,6 +1296,12 @@ type MobileRelayNode struct {
 	PublicOnly bool               `json:"public_only"`
 }
 
+type MobileRelaySetting struct {
+	Singleton bool               `json:"singleton"`
+	Enabled   bool               `json:"enabled"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type PairedPhone struct {
 	ID               string             `json:"id"`
 	AccountID        string             `json:"account_id"`

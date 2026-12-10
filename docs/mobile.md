@@ -11,14 +11,6 @@ also runs the Push Service, which holds the push provider credentials.
 Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
 `docs/adr/0005`.
 
-## Feature flag
-
-Mobile support is gated by `TEAMHUB_MOBILE_ENABLED` (default `false`). When off,
-TeamHub starts no Mobile Gateway LAN listener, opens no Relay links, registers
-no mobile push worker, reports `mobile_enabled: false` on `GET /v0/session`, and
-answers `503 MOBILE_NOT_AVAILABLE` on `/v0/me/phone*` and `/v0/mobile/relays*`.
-Web/Desktop Settings › Phones renders a Coming soon placeholder until enabled.
-
 ## Parts
 
 | Part                   | Where                                                                                   | Owns                                                                                                                                            |
@@ -228,9 +220,13 @@ A TeamHub on the public development seed of `pnpm dev` keeps none either:
 every such checkout has the same computer key, so phones reach it on the
 local network only, and a developer testing a Relay sets a private
 `LINGER_SECRET_SEED`.
-`GET`/`POST /v0/mobile/relays` and `PATCH`/`DELETE /v0/mobile/relays/{id}`
-read and change the list; a phone may list and add nodes, and Settings ›
-Phones on the computer also turns nodes on and off and removes custom ones.
+`GET`/`POST /v0/mobile/relays`, `PATCH /v0/mobile/relays` (the deployment-wide
+Relay master switch stored in `mobile_relay_settings`), and
+`PATCH`/`DELETE /v0/mobile/relays/{id}` read and change the list; a paired phone
+may list, add, and remove custom nodes, while Settings › Phones on the computer
+presents a single Relay status and atomic master toggle (`PATCH /v0/mobile/relays`)
+that pauses or resumes outbound Relay links without mutating per-node `enabled`
+flags.
 A change relinks at once without touching unchanged links. The list holds at
 most eight custom nodes (`409 TOO_MANY_RELAYS`). The Gateway checks the
 address it actually dials, after DNS, and refuses link-local, multicast and

@@ -13,19 +13,17 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
 )
 
-// registerMobile builds the Paired Phones store and, when TEAMHUB_MOBILE_ENABLED
-// is on and the deployment has a secret seed, the Mobile Gateway. The Gateway
-// dispatches into a.handler, which New builds after the features, so it
-// resolves it per request. Its Relay nodes come from the stored list once the
-// workers start.
+// registerMobile builds the Paired Phones store and, when the deployment has a
+// secret seed, the Mobile Gateway. The Gateway dispatches into a.handler,
+// which New builds after the features, so it resolves it per request. Its
+// Relay nodes come from the stored list once the workers start.
 func (a *App) registerMobile(cfg config.MobileConfig) {
-	a.mobileEnabled = cfg.Enabled
 	a.pairedPhones = pairedphone.New(a.pool)
 	a.mobileRelays = mobilerelay.New(a.pool)
 	a.mobileRelayEnvironment = cfg.RelayURL
 	a.mobileRelayLinksOff = cfg.RelayLinksOff
 	a.mobilePushServiceURL = cfg.PushServiceURL
-	if !cfg.Enabled || len(cfg.StaticKeySecret) == 0 {
+	if len(cfg.StaticKeySecret) == 0 {
 		return
 	}
 	key, err := mobilegateway.NewStaticKey(cfg.StaticKeySecret)
@@ -66,7 +64,17 @@ func (a *App) syncMobileRelays(ctx context.Context) {
 	defer a.mobileRelaySync.Unlock()
 	// The change is already stored; a caller that stops waiting must not
 	// leave the Gateway on the old list.
-	nodes, err := a.mobileRelays.List(context.WithoutCancel(ctx))
+	noCancel := context.WithoutCancel(ctx)
+	enabled, err := a.mobileRelays.Enabled(noCancel)
+	if err != nil {
+		a.logger.Error("mobile.relays_unavailable", "error", err)
+		return
+	}
+	if !enabled {
+		a.mobileGateway.SetRelays(nil)
+		return
+	}
+	nodes, err := a.mobileRelays.List(noCancel)
 	if err != nil {
 		a.logger.Error("mobile.relays_unavailable", "error", err)
 		return

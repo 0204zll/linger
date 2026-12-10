@@ -103,6 +103,17 @@ func (q *Queries) GetMobileRelayNodeKind(ctx context.Context, id string) (string
 	return kind, err
 }
 
+const getMobileRelaysEnabled = `-- name: GetMobileRelaysEnabled :one
+SELECT COALESCE((SELECT enabled FROM mobile_relay_settings WHERE singleton), true)::boolean
+`
+
+func (q *Queries) GetMobileRelaysEnabled(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, getMobileRelaysEnabled)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listMobileRelayNodes = `-- name: ListMobileRelayNodes :many
 SELECT id, url, label, kind, enabled, position, created_at, public_only
 FROM mobile_relay_nodes
@@ -162,4 +173,17 @@ func (q *Queries) SetMobileRelayNodeEnabled(ctx context.Context, arg SetMobileRe
 		&i.PublicOnly,
 	)
 	return i, err
+}
+
+const setMobileRelaysEnabled = `-- name: SetMobileRelaysEnabled :one
+INSERT INTO mobile_relay_settings (singleton, enabled, updated_at)
+VALUES (true, $1, now())
+ON CONFLICT (singleton) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
+RETURNING enabled
+`
+
+func (q *Queries) SetMobileRelaysEnabled(ctx context.Context, enabled bool) (bool, error) {
+	row := q.db.QueryRow(ctx, setMobileRelaysEnabled, enabled)
+	err := row.Scan(&enabled)
+	return enabled, err
 }
