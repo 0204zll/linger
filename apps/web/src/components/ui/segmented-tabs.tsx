@@ -9,6 +9,20 @@ export interface SegmentedTab<K extends string> {
   wrap?: (tab: ReactElement) => ReactNode;
 }
 
+/** The muted track of a segmented control, shared by tabs and radio switches. */
+export const segmentedTrackClassName =
+  "inline-flex w-fit max-w-full items-center gap-0.5 self-start rounded-lg bg-muted p-0.5";
+
+/** One segment; the selected one is raised and nothing else about it changes, so labels never move. */
+export function segmentedItemClassName(selected: boolean) {
+  return cn(
+    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed motion-reduce:transition-none",
+    selected
+      ? "bg-card text-foreground shadow-sm"
+      : "text-muted-foreground hover:text-foreground",
+  );
+}
+
 /**
  * A few views of one surface as a segmented control: a muted track with the
  * selected tab raised. Left and Right move between tabs, as a tablist does.
@@ -49,10 +63,7 @@ export function SegmentedTabs<K extends string>({
   return (
     <div
       aria-label={label}
-      className={cn(
-        "inline-flex w-fit max-w-full items-center gap-0.5 self-start rounded-lg bg-muted p-0.5",
-        className,
-      )}
+      className={cn(segmentedTrackClassName, className)}
       role="tablist"
     >
       {items.map((item, index) => {
@@ -60,12 +71,7 @@ export function SegmentedTabs<K extends string>({
         const tab = (
           <button
             aria-selected={selected}
-            className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-              selected
-                ? "bg-card text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
+            className={segmentedItemClassName(selected)}
             disabled={disabled}
             onClick={() => {
               if (disabled) return;

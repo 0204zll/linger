@@ -406,7 +406,7 @@ describe("LocalModelsPage", () => {
     fireEvent.click(
       within(details).getByRole("button", { name: "Show API address" }),
     );
-    expect(details).toHaveTextContent("API addresshttp://127.0.0.1:18100/v1");
+    expect(details).toHaveTextContent("http://127.0.0.1:18100/v1");
     expect(details).not.toHaveTextContent("Qwen3 Coder 30B for tests.");
 
     // The chevron opens a row too, and opening one leaves the others open.
@@ -1624,7 +1624,7 @@ describe("LocalModelsPage", () => {
     fireEvent.click(
       within(details).getByRole("button", { name: "Show API address" }),
     );
-    expect(details).toHaveTextContent("API addresshttp://127.0.0.1:18100/v1");
+    expect(details).toHaveTextContent("http://127.0.0.1:18100/v1");
   });
 
   it("says on the info icon when Agents cannot use a loaded model yet", async () => {
@@ -2085,34 +2085,20 @@ describe("Model source", () => {
     expect(
       within(tabs).getByRole("tab", { name: /BYOK/u, selected: true }),
     ).toBeInTheDocument();
-    expect(
-      within(tabs).getByRole("img", { name: "In use" }),
-    ).toBeInTheDocument();
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
     );
-    // Configured BYOK opens on a compact saved connection summary card.
-    const byokRegion = screen.getByRole("region", { name: "BYOK" });
-    expect(
-      within(byokRegion).getByRole("heading", { name: "vendor/model" }),
-    ).toBeInTheDocument();
-    expect(within(byokRegion).getByText("Selected")).toBeInTheDocument();
-    expect(
-      within(byokRegion).getByText("api.example.com · OpenAI Chat Completions"),
-    ).toBeInTheDocument();
-    expect(
-      within(byokRegion).getByText(
-        "https://api.example.com/v1/chat/completions",
-      ),
-    ).toBeInTheDocument();
-    expect(within(byokRegion).getByText("Saved")).toBeInTheDocument();
-    expect(
-      within(byokRegion).queryByRole("button", { name: "Switch" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("API URL")).not.toBeInTheDocument();
-
-    // Clicking Edit opens the 3-field form cleanly with a masked saved key.
-    fireEvent.click(within(byokRegion).getByRole("button", { name: "Edit" }));
+    // Configured BYOK opens on its saved settings, editable in place.
+    const byokForm = screen.getByRole("form", { name: "BYOK" });
+    expect(within(byokForm).getByLabelText("Model")).toHaveValue(
+      "vendor/model",
+    );
+    expect(within(byokForm).getByLabelText("API URL")).toHaveValue(
+      "https://api.example.com/v1/chat/completions",
+    );
+    const apiKey = within(byokForm).getByLabelText("API key");
+    expect(apiKey).toHaveValue("");
+    expect(apiKey).toHaveAttribute("placeholder", "Saved");
     expect(screen.queryByText(/Stored privately/u)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("API format")).not.toBeInTheDocument();
     expect(
@@ -2127,20 +2113,28 @@ describe("Model source", () => {
     expect(
       screen.queryByRole("combobox", { name: "AI runtime" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("API URL")).toHaveValue(
-      "https://api.example.com/v1/chat/completions",
-    );
-    expect(screen.getByRole("button", { name: "Change" })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Test connection" }),
-    ).not.toBeInTheDocument();
+    // In use and unchanged: nothing to switch, save or cancel.
+    for (const name of ["Switch", "Save", "Cancel"])
+      expect(
+        within(byokForm).queryByRole("button", { name }),
+      ).not.toBeInTheDocument();
 
-    // Cancel returns cleanly to the saved connection summary card.
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByLabelText("API URL")).not.toBeInTheDocument();
+    // A change offers Save and Cancel; Cancel restores the saved settings.
+    fireEvent.change(within(byokForm).getByLabelText("Model"), {
+      target: { value: "vendor/other" },
+    });
     expect(
-      screen.getByRole("heading", { name: "vendor/model" }),
+      within(byokForm).getByRole("button", { name: "Save" }),
     ).toBeInTheDocument();
+    fireEvent.click(within(byokForm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(within(byokForm).getByLabelText("Model")).toHaveValue(
+        "vendor/model",
+      ),
+    );
+    expect(
+      within(byokForm).queryByRole("button", { name: "Cancel" }),
+    ).not.toBeInTheDocument();
   });
 
   it("reserves the model source tabs slot and defers mount memory refresh while model-source is pending", async () => {
@@ -2345,10 +2339,8 @@ describe("Model source", () => {
 
     await waitFor(() =>
       expect(
-        within(screen.getByRole("tab", { name: /BYOK/u })).getByRole("img", {
-          name: "In use",
-        }),
-      ).toBeInTheDocument(),
+        screen.queryByRole("button", { name: "Switch" }),
+      ).not.toBeInTheDocument(),
     );
     expect(reads).toBe(2);
   });
@@ -2376,29 +2368,16 @@ describe("Model source", () => {
     await renderPage(fixture);
 
     fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
-    expect(
-      await screen.findByRole("heading", { name: "vendor/model" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Model")).toHaveValue("vendor/model");
     expect(screen.getByRole("button", { name: "Switch" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    const connected = (await screen.findByText("Connected")).closest(
-      '[role="status"]',
-    );
-    expect(connected).toHaveTextContent(
-      "vendor/model · 128K context · OpenAI Chat Completions",
-    );
-    expect(connected).toHaveTextContent(
-      "https://api.example.com/v1/chat/completions",
-    );
+    expect(await screen.findByRole("status")).toHaveTextContent("Connected");
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
     fireEvent.click(screen.getByRole("button", { name: "List models" }));
     fireEvent.click(
       await screen.findByRole("option", { name: "vendor/other" }),
     );
     expect(screen.getByLabelText("Model")).toHaveValue("vendor/other");
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
     fireEvent.change(screen.getByLabelText("API key"), {
       target: { value: "sk-new" },
     });
@@ -2407,15 +2386,13 @@ describe("Model source", () => {
     );
 
     await waitFor(() => expect(switches).toHaveLength(1));
-    expect(
-      await screen.findByRole("heading", { name: "vendor/other" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Selected")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Model")).toHaveValue("vendor/other"),
+    );
+    expect(screen.getByLabelText("API key")).toHaveValue("");
     fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
     fireEvent.click(screen.getByRole("tab", { name: /BYOK/u }));
-    expect(
-      await screen.findByRole("heading", { name: "vendor/other" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Model")).toHaveValue("vendor/other");
     const address = {
       base_url: "https://api.example.com",
       endpoint: "/chat/completions",
@@ -2530,10 +2507,10 @@ describe("Model source", () => {
     });
 
     // Query parameters are rejected cleanly when editing the saved endpoint.
-    expect(
-      await screen.findByRole("heading", { name: "claude-sonnet-4-6" }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("API key")).toHaveValue(""),
+    );
+    expect(screen.getByLabelText("Model")).toHaveValue("claude-sonnet-4-6");
     expect(screen.getByLabelText("API URL")).toHaveValue(
       "https://api.anthropic.com/v1/messages",
     );
@@ -2552,8 +2529,7 @@ describe("Model source", () => {
     const { listings } = withSource(fixture, byokStatus);
     await renderPage(fixture);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    const listButton = screen.getByRole("button", {
+    const listButton = await screen.findByRole("button", {
       name: "List models",
     });
     expect(listings).toEqual([]);
@@ -2589,7 +2565,6 @@ describe("Model source", () => {
       },
     ]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
     fireEvent.change(screen.getByLabelText("API key"), {
       target: { value: "sk-typed" },
     });
@@ -2614,8 +2589,7 @@ describe("Model source", () => {
     );
     await renderPage(fixture);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(await screen.findByRole("button", { name: "List models" }));
     expect(
       await screen.findByText(
         "https://api.example.com/v1/models returned HTTP 404: the address or the model was not found.",
@@ -2624,7 +2598,7 @@ describe("Model source", () => {
     expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
   });
 
-  it("keeps a failed test in view until dismissed and lets a success fade", async () => {
+  it("shows the test result in place until the input changes", async () => {
     const fixture = setup([labView()]);
     const { tests } = withSource(fixture, byokStatus);
     fixture.runtime.server.on("POST", testPath, ({ body }) => {
@@ -2642,52 +2616,23 @@ describe("Model source", () => {
           );
     });
     await renderPage(fixture);
-    // Only the toast's own timers run fake, between requests to the server.
-    function afterFakeTime(act: () => void, ...steps: number[]) {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        act();
-        for (const step of steps)
-          reactAct(() => {
-            vi.advanceTimersByTime(step);
-          });
-      } finally {
-        vi.useRealTimers();
-      }
-    }
-
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    const failed = await screen.findByRole("alert");
-    expect(failed).toHaveTextContent("Couldn't connect");
-    expect(failed).toHaveTextContent(
-      "https://api.example.com/v1/chat/completions returned HTTP 404: the address or the model was not found.",
-    );
-    afterFakeTime(() => undefined, 10_000);
-    expect(failed).toBeInTheDocument();
-    afterFakeTime(
-      () =>
-        fireEvent.click(
-          within(failed).getByRole("button", { name: "Dismiss" }),
-        ),
-      200,
-    );
-    expect(screen.queryByText("Couldn't connect")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "https://api.example.com/v1/chat/completions rejected the API key (HTTP 401).",
+      "Couldn't connect: https://api.example.com/v1/chat/completions returned HTTP 404: the address or the model was not found.",
     );
-    afterFakeTime(() => fireEvent.pointerDown(document.body), 200);
-    expect(screen.queryByText("Couldn't connect")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "https://api.example.com/v1/chat/completions rejected the API key (HTTP 401).",
+      ),
+    );
+
     // Editing the address withdraws the result it no longer describes.
     fireEvent.change(screen.getByLabelText("API URL"), {
       target: { value: "https://api.example.com/v2/chat/completions" },
     });
-    expect(screen.queryByText("Couldn't connect")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't connect/u)).not.toBeInTheDocument();
 
     fixture.runtime.server.on("POST", testPath, () =>
       Response.json({
@@ -2699,16 +2644,7 @@ describe("Model source", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    const connected = (await screen.findByText("Connected")).closest(
-      '[role="status"]',
-    )!;
-    expect(connected).toHaveTextContent("vendor/model · 2K context");
-    // Resting the pointer on a success keeps it; leaving lets it fade.
-    fireEvent.mouseEnter(connected);
-    afterFakeTime(() => undefined, 10_000);
-    expect(connected).toBeInTheDocument();
-    afterFakeTime(() => fireEvent.mouseLeave(connected), 1_500, 200);
-    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent("Connected");
   });
 
   it("offers Switch on installed local models to return from BYOK mode", async () => {
@@ -3064,12 +3000,7 @@ describe("Model source", () => {
     );
     fireEvent.click(retry);
     await waitFor(() =>
-      expect(
-        within(screen.getByRole("tab", { name: /Local model/u })).getByRole(
-          "img",
-          { name: "In use" },
-        ),
-      ).toBeInTheDocument(),
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
     );
   });
 
@@ -3101,13 +3032,13 @@ describe("Model source", () => {
     expect(
       await screen.findByRole("tab", { name: /BYOK/u, selected: true }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(screen.getByLabelText("Model")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Test" })).toBeEnabled();
 
     // Going offline while viewing BYOK shows the offline notice and disables actions.
     publishSnapshot(fixture, offlineLab);
     expect(await screen.findByText(/Reconnect it in/u)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(screen.getByLabelText("Model")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
   });
 
@@ -3129,7 +3060,7 @@ describe("Model source", () => {
     await renderPage(fixture);
 
     // Mount auto-refreshes GPU memory once for an online owned Computer.
-    expect(await screen.findByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(await screen.findByLabelText("Model")).toBeEnabled();
     await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
 
     // A computers invalidation while the Computer is offline (503 LOCAL_COMPUTER_OFFLINE)
@@ -3140,9 +3071,7 @@ describe("Model source", () => {
       type: "resource.invalidated",
     });
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled(),
-    );
+    await waitFor(() => expect(screen.getByLabelText("Model")).toBeDisabled());
     expect(screen.getByText(/Reconnect it in/u)).toBeVisible();
 
     // When the Computer comes back online, a computers invalidation re-enables BYOK
@@ -3154,9 +3083,7 @@ describe("Model source", () => {
       type: "resource.invalidated",
     });
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled(),
-    );
+    await waitFor(() => expect(screen.getByLabelText("Model")).toBeEnabled());
     await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
   });
 
@@ -3176,9 +3103,6 @@ describe("Model source", () => {
 
     const tabs = await screen.findByRole("tablist", { name: "Model source" });
     expect(tabs).toHaveClass("self-start");
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    expect(screen.getByText("Saved")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "List models" }));
     expect(
       await screen.findByRole("option", { name: /^vendor\/model/u }),
@@ -3213,24 +3137,23 @@ describe("Model source", () => {
       },
     });
 
-    // Saving while already on BYOK returns cleanly to the saved connection card.
+    // Saving while already on BYOK returns the form to the saved settings.
     fireEvent.change(urlInput, {
       target: { value: "https://api.example.com/v1/chat/completions" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
     expect(screen.getByLabelText("API key")).toHaveAttribute(
       "placeholder",
-      "Saved. Leave blank to keep it.",
+      "Saved",
     );
     fireEvent.change(screen.getByLabelText("API key"), {
       target: { value: "sk-rotate" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(switches).toHaveLength(1));
-    expect(
-      await screen.findByRole("heading", { name: "vendor/model" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByLabelText("API key")).toHaveValue(""),
+    );
+    expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
     expect(listings).toHaveLength(1);
   });
 
@@ -4057,8 +3980,7 @@ describe("Model source", () => {
       );
     await renderPage(fixture);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(await screen.findByRole("button", { name: "List models" }));
     expect(
       await screen.findByText(
         "The computer didn't answer in time while checking the endpoint. Try again.",
@@ -4106,8 +4028,7 @@ describe("Model source", () => {
       );
     await renderPage(fixture);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    const listButton = screen.getByRole("button", {
+    const listButton = await screen.findByRole("button", {
       name: "List models",
     });
     const urlInput = screen.getByLabelText("API URL");
@@ -4172,10 +4093,11 @@ describe("Model source", () => {
         }),
       );
     });
-    const connected = (await screen.findByText("Connected")).closest(
-      '[role="status"]',
-    );
-    expect(connected).toHaveTextContent("other/model · 64K context");
+    expect(
+      await within(screen.getByRole("form", { name: "BYOK" })).findByRole(
+        "status",
+      ),
+    ).toHaveTextContent("Connected");
 
     await reactAct(async () => {
       heldTests[0]!.release(
@@ -4268,16 +4190,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
     expect(announcement).toHaveAttribute("target", "_blank");
     expect(announcement).toHaveAttribute("rel", "noopener noreferrer");
-
-    const huggingFace = within(spotlight).getByRole("link", {
-      name: "Hugging Face",
-    });
-    expect(huggingFace).toHaveAttribute(
-      "href",
-      "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-    );
-    expect(huggingFace).toHaveAttribute("target", "_blank");
-    expect(huggingFace).toHaveAttribute("rel", "noopener noreferrer");
 
     // Inkling 2 Mini renders once inside the spotlight at the top of the
     // Model Market, without duplicating controls or a second row below.
@@ -4516,12 +4428,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       "href",
       "https://thinkingmachines.ai/news/inkling-2-mini/",
     );
-    expect(
-      within(absentSpotlight).getByRole("link", { name: "Hugging Face" }),
-    ).toHaveAttribute(
-      "href",
-      "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-    );
 
     // 2. Unavailable (memory insufficient) when it is the only model in catalog.
     cleanup();
@@ -4566,7 +4472,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       }),
     ).toBeNull();
     expect(
-      within(unavailableSpotlight).getByRole("link", { name: "Hugging Face" }),
+      within(unavailableSpotlight).getByRole("link", {
+        name: "Read announcement",
+      }),
     ).toBeVisible();
 
     // 3. Offline computer disables spotlight actions while preserving one page status notice.

@@ -4,7 +4,6 @@ import {
   Delete02Icon,
   Link01Icon,
   Logout01Icon,
-  PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import {
   inlineNameButtonClassName,
@@ -315,12 +314,7 @@ function RoomHeader({
             }}
             type="button"
           >
-            <span className="min-w-0 truncate">{room.name}</span>
-            <Icon
-              className="inline-name-pencil shrink-0"
-              icon={PencilEdit02Icon}
-              size={13}
-            />
+            {room.name}
           </button>
         </h2>
       ) : (

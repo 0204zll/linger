@@ -21,6 +21,7 @@ import {
   removeRelayNode,
   setRelayNodeEnabled,
 } from "./phone-queries";
+import { SettingsSection, settingsCardClassName } from "./settings-ui";
 import { phonesMessages as m } from "./phones-settings.messages";
 
 /**
@@ -54,21 +55,10 @@ export function RelayNodesSection() {
           : add.error?.message;
 
   return (
-    <section
-      aria-labelledby="relay-nodes-title"
-      className="flex flex-col gap-3"
+    <SettingsSection
+      description={t(m.relaysDescription)}
+      title={t(m.relaysTitle)}
     >
-      <div className="flex flex-col gap-1">
-        <h2
-          className="text-sm font-medium text-foreground"
-          id="relay-nodes-title"
-        >
-          {t(m.relaysTitle)}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {t(m.relaysDescription)}
-        </p>
-      </div>
       {nodes.isPending ? (
         <Skeleton className="h-24 w-full" />
       ) : nodes.isError ? (
@@ -83,10 +73,7 @@ export function RelayNodesSection() {
           {nodes.data.links_off ? (
             <FormFeedback tone="warning">{t(m.relayLinksOff)}</FormFeedback>
           ) : null}
-          <ul
-            aria-label={t(m.relaysTitle)}
-            className="divide-y divide-border rounded-2xl border border-border bg-background"
-          >
+          <ul aria-label={t(m.relaysTitle)} className={settingsCardClassName}>
             {nodes.data.items.map((node) => (
               <RelayNodeRow
                 key={node.id}
@@ -128,7 +115,7 @@ export function RelayNodesSection() {
           </form>
         </>
       )}
-    </section>
+    </SettingsSection>
   );
 }
 

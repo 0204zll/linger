@@ -351,7 +351,7 @@ describe("Settings › Phones", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(await screen.findByText("Linger mobile coming soon")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
     expect(screen.queryByRole("list", { name: "Relay nodes" })).toBeNull();
     expect(listPhones).not.toHaveBeenCalled();
@@ -380,7 +380,7 @@ describe("Settings › Phones", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(await screen.findByText("Linger mobile coming soon")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
     expect(listPhones).not.toHaveBeenCalled();
     expect(listRelays).not.toHaveBeenCalled();
@@ -453,7 +453,7 @@ describe("Settings › Phones", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(await screen.findByText("Linger mobile coming soon")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
     expect(listRelays).not.toHaveBeenCalled();
   });

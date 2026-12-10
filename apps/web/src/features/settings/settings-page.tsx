@@ -9,11 +9,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, type ReactNode } from "react";
-import { NavLink, Outlet, useLocation, useParams } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { teamHubSessionQueryOptions } from "@/features/rooms/room-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
@@ -24,15 +23,9 @@ import { settingsMessages } from "./settings.messages";
 /** Settings is a page in the Space shell: its own grouped sections beside the rail. */
 export function SettingsLayout() {
   const { pathname } = useLocation();
-  const tenantId = useParams().tenantId;
   const { client } = useTeamHubRuntime();
   const t = useT();
 
-  const computers = useQuery({
-    ...localComputersQueryOptions(client, tenantId ?? ""),
-    enabled: Boolean(tenantId),
-    retry: false,
-  });
   const session = useQuery({
     ...teamHubSessionQueryOptions(client),
     retry: false,
@@ -43,7 +36,6 @@ export function SettingsLayout() {
     retry: false,
   });
 
-  const computerCount = computers.data?.items.length;
   const phoneCount = phones.data?.items.length;
 
   return (
@@ -72,7 +64,6 @@ export function SettingsLayout() {
               {t(settingsMessages.groupDevices)}
             </div>
             <SettingsLink
-              count={computerCount}
               icon={<Icon icon={LaptopIcon} size={14} />}
               label={t(settingsMessages.computers)}
               to="computers"
@@ -112,7 +103,9 @@ export function SettingsLayout() {
           </div>
         </nav>
       </aside>
-      <div className="workspace-content-viewport workspace-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-6 [scrollbar-gutter:stable] md:px-8">
+      {/* Positioned so absolute descendants (screen-reader text) clip here instead of
+          stretching the window and letting the whole app scroll. */}
+      <div className="workspace-content-viewport workspace-scrollbar relative min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-6 [scrollbar-gutter:stable] md:px-8">
         <Suspense
           fallback={
             <SettingsSectionLoading
@@ -168,6 +161,13 @@ function SettingsLink({
             : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
         }`
       }
+      // Like native macOS, a mouse click leaves no focus on the link, so a
+      // later modifier key press cannot paint a focus ring on it; Tab still
+      // focuses. Blurring after the click keeps the previous field's blur
+      // (and its save) intact.
+      onClick={(event) => {
+        if (event.detail > 0) event.currentTarget.blur();
+      }}
       replace
       to={to}
     >

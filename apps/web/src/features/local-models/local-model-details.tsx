@@ -148,9 +148,6 @@ export function ApiAddress({
   }
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs">
-      <span className="shrink-0 text-muted-foreground">
-        {t(m.factEndpoint)}
-      </span>
       <span className="min-w-0 truncate text-foreground" ref={codeRef}>
         {endpoint}
       </span>

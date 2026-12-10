@@ -221,7 +221,7 @@ describe("LocalModelsKitUpdateBanner", () => {
       name: "Local models engine update",
     });
     expect(region.className).toContain(
-      "border-[var(--app-status-warning-border)]",
+      "ring-[var(--app-status-warning-border)]",
     );
     expect(region.className).toContain(
       "bg-[var(--app-status-warning-surface)]",

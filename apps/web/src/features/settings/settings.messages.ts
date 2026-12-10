@@ -12,13 +12,13 @@ export const settingsMessages = defineMessages("settings", {
   models: "Models",
   phones: "Phones",
   voice: "Voice",
-  services: "Services",
+  services: "Third party",
   preferences: "Preferences",
   loadingComputers: "Loading Computers",
   loadingContent: "Loading content",
   interfaceLanguage: "Interface language",
   languageUnavailable:
     "That language could not be loaded. Check your connection and try again.",
-  saveDiagnostics: "Save diagnostics…",
+  saveDiagnostics: "Save diagnostics",
   saveDiagnosticsFailed: "Diagnostics could not be saved. Try again.",
 });

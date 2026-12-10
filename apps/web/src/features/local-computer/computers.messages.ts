@@ -14,6 +14,7 @@ export const computersMessages = defineMessages("computers", {
   onlineCount: "{count} online",
   thisComputer: "This computer",
   reconnecting: "Reconnecting…",
+  online: "Online",
   offline: "Offline",
   offlineSince: "Offline · {time}",
   updateRequired: "Update required",
@@ -39,9 +40,6 @@ export const computersMessages = defineMessages("computers", {
   agents: "Agents",
   aiApps: "Harness",
   aiAppsHint: "One ready harness is enough.",
-  inUse: "In use",
-  scrollLeft: "Scroll left",
-  scrollRight: "Scroll right",
   systemSection: "System",
   manageLocalModels: "Manage local models",
   manageLocalModelsHint: "Download and load models that run on this computer",
@@ -70,15 +68,8 @@ export const computersMessages = defineMessages("computers", {
   updateInstructions:
     "Wait for running tasks to finish, then run this on {computer}. Your Agents stay connected.",
   checkAgain: "Check again",
-  appVersion: "App {version}",
-  lingerTooOld: "This app version is too old to run Agents",
-  lingerRunning: "The Linger app is running",
   connected: "Connected",
-  agentsUseApp: "Agents use {app} here",
-  appSignedOut: "{app} is installed",
   signIn: "Sign in",
-  appTooOld: "{app} is too old to run Agents",
-  needAiApp: "Agents need Claude Code, Codex or Antigravity on this computer",
   turnOn: "Turn it on",
   turnOnHint: "It usually reconnects by itself.",
   startApp: "Start the app",
@@ -87,6 +78,7 @@ export const computersMessages = defineMessages("computers", {
   reconnect: "Reconnect",
   reconnectHint: "For a reset or replaced computer.",
   add: "Add",
+  setUp: "Set up",
   notInstalled: "Not installed",
   needsNewerLinger: "Needs a newer Linger",
   needsNewerLingerHint: "Update Linger on {computer} to add {app}",
@@ -128,18 +120,18 @@ export const computersMessages = defineMessages("computers", {
 
   // The Agents on a Computer.
   noAgents: "No Agents on this computer yet. Create one from Chats.",
-  tasksRunning: {
-    one: "{count} task running",
-    other: "{count} tasks running",
+  selectAgents: "Select",
+  agentsSelected: "{count} selected",
+  agentActions: "{name} actions",
+  removeAgentShort: "Remove",
+  removeAgentsTitle: {
+    one: "Remove {count} Agent?",
+    other: "Remove {count} Agents?",
   },
-  appSignInNeeded: "{app} sign-in needed",
-  statusUnavailable: "Status unavailable",
-  agentsNeedAttention: {
-    one: "{count} needs attention",
-    other: "{count} need attention",
+  removeAgentsFailed: {
+    one: "{count} Agent could not be removed. Try again.",
+    other: "{count} Agents could not be removed. Try again.",
   },
-  agentsOffline: "{count} offline",
-  agentsStatusUnavailable: "{count} status unavailable",
 
   // Setting up one AI app.
   computerOffline: "{computer} is offline",
@@ -245,8 +237,6 @@ export const computersMessages = defineMessages("computers", {
   browserComputerOffline:
     "This Computer is offline. Make sure it's on and running Linger Computer.",
   browserUnavailableOffline: "Unavailable while this computer is offline.",
-  agentsCanUseChrome: "Agents can use your Chrome",
-  chromeOptional: "Optional · let Agents use your Chrome",
   connectChrome: "Connect Chrome",
   manage: "Manage",
   agentsUseSignIns: "Agents use your sign-ins.",

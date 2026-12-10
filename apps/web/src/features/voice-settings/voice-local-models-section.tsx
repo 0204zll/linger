@@ -703,7 +703,7 @@ export function VoiceLocalModelsSection({
 
       <div
         aria-label={t(m.speechModelHeading)}
-        className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
+        className="divide-inset overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
         role="radiogroup"
       >
         {models.map((model) => {

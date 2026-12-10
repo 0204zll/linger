@@ -33,7 +33,7 @@ build:assets` to check the initial JS budget.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
   Its tabs read and switch the Computer's model source (Local model, BYOK);
   Voice models live only in Settings › Voice, and service API keys live on
-  Settings › Services (`settings/services`, `ApiKeysSettings`), with an old
+  Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
   `models?tab=keys` link redirecting there,
   through TeamHub's `model-source` API, which asks the Computer live; the page
   offers no switch to Subscription, and a Computer already on one opens on
@@ -42,8 +42,8 @@ build:assets` to check the initial JS budget.
   manual model ID entry even when endpoints list models, and disabling BYOK
   edits while offline). BYOK addresses requests as base URL + path + endpoint
   and sends the format the address's ending names (else the Runtime's own);
-  it lists models only on request and shows a Test result as a floating
-  message, with the Computer's own message for endpoint refusals; switch
+  it edits the saved endpoint in place, lists models only on request, and
+  shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint
   refusals. A switch
@@ -310,6 +310,16 @@ computer` group. An absent model is downloadable unless the Computer refuses
 
 ## Important Conventions
 
+- Every Settings page is built from `src/features/settings/settings-ui.tsx`:
+  `SettingsPage` (width, heading, actions, body spacing; or
+  `SettingsPageHeader` where the heading depends on state the page loads),
+  `SettingsSection`, `SettingsCard` (or `settingsCardClassName` /
+  `settingsSurfaceClassName` on a non-`div`), `SettingRow`,
+  `SettingsEmptyState` and `SettingsStatusBadge`, and segmented choices use
+  `SegmentedTabs` or its `segmentedTrackClassName` / `segmentedItemClassName`.
+  A page does not restyle its own copy of these; a variation changes the shared
+  piece for every page. Settings shows no success color: a thing that works
+  says nothing, and only what needs the owner's attention is colored.
 - The first-visit Agent introduction uses its display name from TeamHub,
   including the default `Linger` name and any name the Human chooses.
 - The login page keeps Linger's headline and day timeline on the left,

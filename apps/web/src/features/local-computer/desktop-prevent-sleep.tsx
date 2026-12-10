@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { computersMessages } from "./computers.messages";
 import { useDesktopPreventSleep } from "./use-desktop-prevent-sleep";
@@ -14,11 +13,9 @@ import { useDesktopPreventSleep } from "./use-desktop-prevent-sleep";
 export function DesktopPreventSleep({
   hint,
   renderGroup,
-  rowClassName,
 }: {
   hint?: string | null;
   renderGroup?: (content: ReactNode) => ReactNode;
-  rowClassName?: string;
 }) {
   const t = useT();
   const { available, failed, preventSleep, saving, toggle } =
@@ -32,12 +29,7 @@ export function DesktopPreventSleep({
 
   const content = (
     <div>
-      <label
-        className={cn(
-          "flex min-h-14 w-full cursor-pointer items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none",
-          rowClassName,
-        )}
-      >
+      <label className="flex min-h-14 w-full cursor-pointer items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none">
         <span className="min-w-0 flex-1 text-left">
           <span className="block text-sm font-medium text-foreground">
             {title}

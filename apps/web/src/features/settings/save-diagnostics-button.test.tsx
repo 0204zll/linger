@@ -31,7 +31,7 @@ describe("SaveDiagnosticsButton", () => {
     desktop({ diagnostics: { save } });
     render(<SaveDiagnosticsButton />);
 
-    const button = screen.getByRole("button", { name: "Save diagnostics…" });
+    const button = screen.getByRole("button", { name: "Save diagnostics" });
     fireEvent.click(button);
     expect(button).toBeDisabled();
     fireEvent.click(button);
@@ -50,7 +50,7 @@ describe("SaveDiagnosticsButton", () => {
     desktop({ diagnostics: { save } });
     render(<SaveDiagnosticsButton />);
 
-    const button = screen.getByRole("button", { name: "Save diagnostics…" });
+    const button = screen.getByRole("button", { name: "Save diagnostics" });
     fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Diagnostics could not be saved. Try again.",

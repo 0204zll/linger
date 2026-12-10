@@ -7,6 +7,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { relayNodesQueryOptions } from "./phone-queries";
+import { SettingsSection, settingsCardClassName } from "./settings-ui";
 import { phonesMessages as m } from "./phones-settings.messages";
 
 /**
@@ -33,26 +34,11 @@ export function DirectConnectionSection() {
   const tailscaleReady = tailscaleAddresses.length > 0;
 
   return (
-    <section
-      aria-labelledby="direct-connection-title"
-      className="flex flex-col gap-3"
+    <SettingsSection
+      description={t(m.directDescription)}
+      title={t(m.directTitle)}
     >
-      <div className="flex flex-col gap-1">
-        <h2
-          className="text-sm font-medium text-foreground"
-          id="direct-connection-title"
-        >
-          {t(m.directTitle)}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {t(m.directDescription)}
-        </p>
-      </div>
-
-      <ul
-        aria-label={t(m.directTitle)}
-        className="divide-y divide-border rounded-2xl border border-border bg-background"
-      >
+      <ul aria-label={t(m.directTitle)} className={settingsCardClassName}>
         <li className="flex items-center gap-3 px-6 py-4">
           <div className="min-w-0 flex-1">
             <p className="text-sm text-foreground">{t(m.directLanTitle)}</p>
@@ -125,6 +111,6 @@ export function DirectConnectionSection() {
           ) : null}
         </li>
       </ul>
-    </section>
+    </SettingsSection>
   );
 }

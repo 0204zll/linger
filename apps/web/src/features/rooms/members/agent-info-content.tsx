@@ -9,8 +9,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/ui/icon";
 import {
   inlineNameButtonClassName,
   inlineNameInputClassName,
@@ -333,12 +331,7 @@ function AgentInfoIdentity({
             }}
             type="button"
           >
-            <span className="min-w-0 truncate">{actor.display_name}</span>
-            <Icon
-              className="inline-name-pencil shrink-0"
-              icon={PencilEdit02Icon}
-              size={13}
-            />
+            {actor.display_name}
           </button>
         </h2>
       ) : (

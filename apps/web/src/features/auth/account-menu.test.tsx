@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountMenu } from "@/features/auth/account-menu";
 import type { DesktopUpdateState } from "@/features/auth/desktop-update";
 import { DESKTOP_UPDATE_PANEL_OPEN_EVENT } from "@/features/desktop-update/desktop-update-panel-trigger";
-import { DesktopPreventSleep } from "@/features/local-computer/desktop-prevent-sleep";
 import type { TeamHubCurrentIdentity } from "@/features/teamhub/teamhub-types";
 
 const identity = {
@@ -72,10 +71,7 @@ describe("AccountMenu v4 popover", () => {
     const menu = await openMenu();
 
     expect(
-      within(menu).queryByRole("switch", { name: "Prevent sleep" }),
-    ).toBeNull();
-    expect(
-      within(menu).queryByRole("menuitem", { name: "Save diagnostics…" }),
+      within(menu).queryByRole("menuitem", { name: "Save diagnostics" }),
     ).toBeNull();
     expect(
       within(menu).queryByRole("menuitem", { name: /Updates/ }),
@@ -250,65 +246,7 @@ describe("AccountMenu v4 popover", () => {
     expect(reopened).toHaveTextContent("Linger 0.2.0 is ready to install");
   });
 
-  it("syncs Prevent sleep two-way across popover, Settings switch, and tray events", async () => {
-    const listeners = new Set<(next: { preventSleep?: boolean }) => void>();
-    const set = vi.fn(async (patch: { preventSleep: boolean }) => patch);
-    installDesktop(
-      { kind: "idle" },
-      {
-        settings: {
-          get: vi.fn(async () => ({ preventSleep: false })),
-          set,
-          onChange: (cb: (next: { preventSleep?: boolean }) => void) => {
-            listeners.add(cb);
-            return () => listeners.delete(cb);
-          },
-        },
-      },
-    );
-
-    render(
-      <>
-        <AccountMenu
-          identity={identity}
-          tenantId="tenant-1"
-          isPending={false}
-          onLogout={vi.fn()}
-          onNavigate={vi.fn()}
-          onOpenSettings={vi.fn()}
-        />
-        <DesktopPreventSleep />
-      </>,
-    );
-
-    const menu = await openMenu();
-    const popoverSwitch = await within(menu).findByRole("switch", {
-      name: "Prevent sleep",
-    });
-    const pageSwitch = screen
-      .getAllByRole("switch", { name: "Prevent sleep" })
-      .find((node) => node !== popoverSwitch)!;
-
-    expect(popoverSwitch).not.toBeChecked();
-    expect(pageSwitch).not.toBeChecked();
-
-    fireEvent.click(popoverSwitch);
-    await vi.waitFor(() => {
-      expect(popoverSwitch).toBeChecked();
-      expect(pageSwitch).toBeChecked();
-    });
-    expect(set).toHaveBeenCalledWith({ preventSleep: true });
-    // Toggling the switch keeps the popover open.
-    expect(screen.getByRole("menu", { name: "Account menu" })).toBeVisible();
-
-    act(() => {
-      for (const listener of listeners) listener({ preventSleep: false });
-    });
-    expect(popoverSwitch).not.toBeChecked();
-    expect(pageSwitch).not.toBeChecked();
-  });
-
-  it("runs Save diagnostics… from the popover and surfaces failures inline", async () => {
+  it("runs Save diagnostics from the popover and surfaces failures inline", async () => {
     const save = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("disk full"))
@@ -318,7 +256,7 @@ describe("AccountMenu v4 popover", () => {
     renderMenu();
     const menu = await openMenu();
     const diagItem = within(menu).getByRole("menuitem", {
-      name: "Save diagnostics…",
+      name: "Save diagnostics",
     });
 
     fireEvent.click(diagItem);
@@ -327,28 +265,15 @@ describe("AccountMenu v4 popover", () => {
     );
 
     fireEvent.click(
-      within(menu).getByRole("menuitem", { name: /Save diagnostics…/ }),
+      within(menu).getByRole("menuitem", { name: /Save diagnostics/ }),
     );
     await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it("traverses header controls (profile row and Prevent sleep switch) with keyboard arrows", async () => {
-    installDesktop(
-      { kind: "idle" },
-      {
-        settings: {
-          get: vi.fn(async () => ({ preventSleep: false })),
-          set: vi.fn(async (patch: { preventSleep: boolean }) => patch),
-        },
-      },
-    );
-
+  it("traverses the profile row and menu items with keyboard arrows", async () => {
     renderMenu();
     const menu = await openMenu();
-    const sleepSwitch = await within(menu).findByRole("switch", {
-      name: "Prevent sleep",
-    });
     const profileButton = within(menu).getByRole("button", { name: /owner/ });
     const settingsItem = within(menu).getByRole("menuitem", {
       name: "Settings",
@@ -357,9 +282,6 @@ describe("AccountMenu v4 popover", () => {
 
     settingsItem.focus();
     fireEvent.keyDown(settingsItem, { key: "ArrowUp" });
-    expect(sleepSwitch).toHaveFocus();
-
-    fireEvent.keyDown(sleepSwitch, { key: "ArrowUp" });
     expect(profileButton).toHaveFocus();
 
     fireEvent.keyDown(profileButton, { key: "ArrowUp" });

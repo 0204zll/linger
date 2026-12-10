@@ -12,6 +12,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
+import { SettingsCard } from "./settings-ui";
 
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
@@ -32,9 +33,9 @@ export function ApiKeysSettings() {
       aria-label={t(accountSettingsMessages.apiKeys)}
       className="flex flex-col gap-3"
     >
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+      <SettingsCard>
         <ComposioKeyRow onOpen={open} />
-      </div>
+      </SettingsCard>
 
       {keySaved ? (
         <p
@@ -67,21 +68,17 @@ export function ApiKeysSettings() {
   );
 }
 
-/** Where a server key comes from: its environment, a saved key, or nowhere. */
-function KeySourcePill({
-  source,
-}: {
-  source: "environment" | "stored" | "none";
-}) {
+/** Where a server key comes from; a missing key needs no label beside Add key. */
+function KeySourcePill({ source }: { source: "environment" | "stored" }) {
   const t = useT();
-  return source === "environment" ? (
-    <StatusPill>{t(accountSettingsMessages.keySetByServer)}</StatusPill>
-  ) : source === "stored" ? (
-    <StatusPill tone="success">
-      {t(accountSettingsMessages.keyActive)}
+  return (
+    <StatusPill>
+      {t(
+        source === "environment"
+          ? accountSettingsMessages.keySetByServer
+          : accountSettingsMessages.keyActive,
+      )}
     </StatusPill>
-  ) : (
-    <StatusPill>{t(accountSettingsMessages.keyNotSet)}</StatusPill>
   );
 }
 
@@ -103,12 +100,14 @@ function ComposioKeyRow({ onOpen }: { onOpen: () => void }) {
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2 text-sm text-foreground">
           Composio
-          {key ? <KeySourcePill source={key.source} /> : null}
+          {key && key.source !== "none" ? (
+            <KeySourcePill source={key.source} />
+          ) : null}
         </p>
-        <p className="text-sm text-muted-foreground">{detail}</p>
+        <p className="text-xs text-muted-foreground">{detail}</p>
       </div>
       {key?.can_save ? (
-        <Button onClick={onOpen}>
+        <Button onClick={onOpen} size="compact" tone="subtle">
           {key.source === "stored"
             ? t(accountSettingsMessages.replaceKey)
             : t(accountSettingsMessages.addKey)}

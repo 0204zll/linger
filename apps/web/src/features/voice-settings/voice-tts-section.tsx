@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
+import { SettingsCard, SettingsSection } from "@/features/settings/settings-ui";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -23,7 +24,6 @@ import {
   type RequestedVoiceModelSnapshot,
 } from "./use-voice-model-action-state";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
-import { SettingsCard, SettingsSection } from "./voice-settings-layout";
 import {
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,

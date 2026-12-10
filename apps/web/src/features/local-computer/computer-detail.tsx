@@ -1,12 +1,9 @@
 import {
   Activity01Icon,
-  Add01Icon,
   ArrowDown01Icon,
-  ArrowLeft01Icon,
   ArrowRight01Icon,
   Delete02Icon,
   InformationCircleIcon,
-  Key01Icon,
   LaptopIcon,
   Link01Icon,
   PlayIcon,
@@ -15,18 +12,18 @@ import {
   Search01Icon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import { Link } from "react-router";
+import { type ReactNode, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import {
+  SettingsCard,
+  SettingsSection,
+  SettingsStatusBadge,
+  settingsSurfaceClassName,
+} from "@/features/settings/settings-ui";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
@@ -35,21 +32,13 @@ import type {
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
-import { useT, useTranslation } from "@/i18n/use-translation";
+import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import {
-  agentStatusSummary,
-  availabilityOf,
-  type AgentAvailability,
-} from "./agent-availability";
-import { AgentChips, agentNeedsAttention } from "./computer-agent-chips";
-import { AppBrandIcon, ComputerDeviceIcon } from "./computer-app-brand-icon";
+import { ComputerAgentGrid } from "./computer-agent-grid";
+import { AppBrandIcon } from "./computer-app-brand-icon";
 import { AppSetupDialog, CommandLine } from "./computer-app-setup-dialog";
-import {
-  useComputerConnectionStatus,
-  type ComputerDisplayStatus,
-} from "./computer-connection-status";
+import { useComputerConnectionStatus } from "./computer-connection-status";
 import { Hint, HintCard } from "./computer-hint";
 import {
   computerCommand,
@@ -63,12 +52,11 @@ import {
   appStatus,
   appSupported,
   computerReadiness,
+  appOrder,
   preferredComputerRuntime,
-  subscriptionAppOrder,
   type ComputerReadiness,
 } from "./computer-readiness";
-import { relativeTime } from "./computer-relative-time";
-import { ComputerRow, ProgressChip, RowMark, StatusDot } from "./computer-row";
+import { ComputerRow, RowMark, StatusDot } from "./computer-row";
 import { CopyValueButton } from "./computer-setup-instructions";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
@@ -84,7 +72,6 @@ interface AppSetup {
 
 export function ComputerDetail({
   activeRuntime,
-  agentAvailabilities,
   agents,
   appGrants,
   browserConnection,
@@ -94,15 +81,15 @@ export function ComputerDetail({
   onConnect,
   onOpenAgent,
   onRemove,
+  tenantId,
 }: {
   /** Active runtime from the Computer's current model source when known. */
   activeRuntime?: TeamHubLocalRuntimeType;
-  agentAvailabilities: ReadonlyMap<string, AgentAvailability>;
   agents: TeamHubTenantAgent[];
   /** Persistent per-app desktop grants rendered inside Access; the page owns its TeamHub reads. */
   appGrants?: ReactNode;
-  /** The browser status as a progress chip or an Access row; the page owns its TeamHub reads. */
-  browserConnection?: (variant: "chip" | "row") => ReactNode;
+  /** The browser status as an Access row or summary; the page owns its TeamHub reads. */
+  browserConnection?: (variant: "row" | "summary") => ReactNode;
   /** Whether the active server ships the standalone CLI daemon (`linger-computer`). */
   cliInstallAvailable?: boolean;
   computer: LocalComputer;
@@ -111,6 +98,7 @@ export function ComputerDetail({
   onConnect?: () => void;
   onOpenAgent: (actorId: string) => void;
   onRemove?: () => void;
+  tenantId: string;
 }) {
   const t = useT();
   const [reportedComputer, setReportedComputer] = useState(latestComputer);
@@ -153,10 +141,6 @@ export function ComputerDetail({
   const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) =>
     setSetup({ app, choosable });
 
-  const agentSummary = agentStatusSummary(agentAvailabilities, agents, t);
-  const hasAgentAttention = agents.some((agent) =>
-    agentNeedsAttention(availabilityOf(agentAvailabilities, agent, t)),
-  );
   const activeReadyApp = readiness.kind === "ready" ? readiness.app : undefined;
   const folderCount = computer.workspace_grants.length;
   const showUpdatePill =
@@ -173,65 +157,43 @@ export function ComputerDetail({
       role="region"
     >
       <ComputerSummary
-        browserChip={browserConnection?.("chip")}
         cliInstallAvailable={cliInstallAvailable}
         computer={computer}
-        displayStatus={displayStatus}
-        isThisComputer={isThisComputer}
         onConnect={onConnect}
         onSetUp={openSetup}
         onUpdate={cliInstallAvailable ? () => setUpdateOpen(true) : undefined}
+        online={online}
         readiness={readiness}
       />
 
-      <HorizontalRailSection
-        itemCount={agents.length}
-        meta={
-          <span className="text-xs font-normal tabular-nums text-muted-foreground/80">
-            {agents.length}
-          </span>
-        }
-        title={t(computersMessages.agents)}
-        trailing={
-          agentSummary ? (
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 text-xs",
-                hasAgentAttention
-                  ? "font-medium text-app-warning"
-                  : "text-muted-foreground",
-              )}
-            >
-              <StatusDot tone={hasAgentAttention ? "warning" : "neutral"} />
-              {agentSummary}
-            </span>
-          ) : null
-        }
-      >
-        <AgentChips
-          agentAvailabilities={agentAvailabilities}
-          agents={agents}
-          onOpenAgent={onOpenAgent}
-        />
-      </HorizontalRailSection>
+      <ComputerAgentGrid
+        agents={agents}
+        onOpenAgent={onOpenAgent}
+        tenantId={tenantId}
+      />
 
-      <HorizontalRailSection
-        hint={t(computersMessages.aiAppsHint)}
-        itemCount={subscriptionAppOrder.length}
-        title={t(computersMessages.aiApps)}
-      >
-        <HarnessRailItems
-          activeReadyApp={activeReadyApp}
-          cliInstallAvailable={cliInstallAvailable}
-          computer={computer}
-          onSetUp={(app) => openSetup(app)}
-          online={online}
-        />
-      </HorizontalRailSection>
+      <SettingsSection title={t(computersMessages.aiApps)}>
+        {/* The Harness set is fixed, so its tiles always share the row evenly. */}
+        <div
+          className="grid gap-2.5"
+          style={{
+            gridTemplateColumns: `repeat(${appOrder.length}, minmax(0, 1fr))`,
+          }}
+        >
+          <HarnessRailItems
+            activeReadyApp={activeReadyApp}
+            cliInstallAvailable={cliInstallAvailable}
+            computer={computer}
+            modelsHref={localModelsHref}
+            onSetUp={(app) => openSetup(app)}
+            online={online}
+          />
+        </div>
+      </SettingsSection>
 
       {localModelsHref ? (
-        <Section title={t(computersMessages.systemSection)}>
-          <div className="overflow-hidden rounded-2xl bg-card shadow-outline">
+        <SettingsSection title={t(computersMessages.systemSection)}>
+          <SettingsCard className="overflow-hidden">
             <Link
               className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
               to={localModelsHref}
@@ -252,39 +214,40 @@ export function ComputerDetail({
             </Link>
             {isThisComputer ? (
               <DesktopPreventSleep
-                renderGroup={(content) => (
-                  <div className="border-t border-border/60">{content}</div>
-                )}
+                renderGroup={(content) => <div>{content}</div>}
               />
             ) : null}
-          </div>
-        </Section>
+          </SettingsCard>
+        </SettingsSection>
       ) : isThisComputer ? (
         <DesktopPreventSleep
           renderGroup={(content) => (
-            <Section title={t(computersMessages.systemSection)}>
-              <div className="overflow-hidden rounded-2xl bg-card shadow-outline">
-                {content}
-              </div>
-            </Section>
+            <SettingsSection title={t(computersMessages.systemSection)}>
+              <SettingsCard className="overflow-hidden">{content}</SettingsCard>
+            </SettingsSection>
           )}
         />
       ) : null}
 
-      <div className="divide-y divide-border/60 rounded-2xl bg-card shadow-outline">
+      <SettingsCard>
         {displayStatus === "offline" ? null : (
           <DisclosureItem
             meta={
               <span className="text-xs text-muted-foreground">
-                {folderCount > 0
-                  ? t(computersMessages.foldersCount, { count: folderCount })
-                  : t(computersMessages.accessDescription)}
+                {folderCount > 0 ? (
+                  <>
+                    {t(computersMessages.foldersCount, { count: folderCount })}
+                    {browserConnection?.("summary")}
+                  </>
+                ) : (
+                  t(computersMessages.accessDescription)
+                )}
               </span>
             }
             position="first"
             title={t(computersMessages.access)}
           >
-            <div className="divide-y divide-border/60">
+            <div className="divide-inset">
               {browserConnection?.("row")}
               {appGrants}
               <WorkspaceRows computer={computer} />
@@ -295,9 +258,9 @@ export function ComputerDetail({
         <DisclosureItem
           meta={
             showUpdatePill ? (
-              <span className="rounded-full bg-[var(--app-status-warning-surface)] px-2 py-0.5 text-xs font-medium text-app-warning">
+              <SettingsStatusBadge tone="warning">
                 {t(computersMessages.update)}
-              </span>
+              </SettingsStatusBadge>
             ) : null
           }
           position={displayStatus === "offline" ? "only" : "last"}
@@ -312,7 +275,7 @@ export function ComputerDetail({
             }
           />
         </DisclosureItem>
-      </div>
+      </SettingsCard>
 
       {setup ? (
         <AppSetupDialog
@@ -356,163 +319,6 @@ export function ComputerDetail({
         </ModalDialog>
       ) : null}
     </div>
-  );
-}
-
-function Section({
-  children,
-  hint,
-  meta,
-  title,
-  trailing,
-}: {
-  children: ReactNode;
-  hint?: string;
-  meta?: ReactNode;
-  title: string;
-  trailing?: ReactNode;
-}) {
-  return (
-    <section aria-label={title}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-          {meta}
-          {hint ? (
-            <Hint
-              align="start"
-              className="rounded-full"
-              focusable
-              placement="top"
-              text={hint}
-            >
-              <span className="inline-flex text-muted-foreground/55 transition-colors hover:text-muted-foreground">
-                <Icon icon={InformationCircleIcon} size={13} />
-              </span>
-            </Hint>
-          ) : null}
-        </div>
-        {trailing ? <div className="shrink-0">{trailing}</div> : null}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-const railScrollStepPx = 240;
-
-/**
- * A single-row horizontal shelf with smooth trackpad scrolling, soft edge
- * fade only where items overflow, and quiet header scroll buttons for mouse users.
- */
-function HorizontalRailSection({
-  children,
-  hint,
-  itemCount,
-  meta,
-  title,
-  trailing,
-}: {
-  children: ReactNode;
-  hint?: string;
-  itemCount: number;
-  meta?: ReactNode;
-  title: string;
-  trailing?: ReactNode;
-}) {
-  const t = useT();
-  const trackRef = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-
-  useEffect(() => {
-    const track = trackRef.current;
-    if (!track) return;
-    const sync = () => {
-      const left = track.scrollLeft > 2;
-      const right =
-        track.scrollLeft + track.clientWidth < track.scrollWidth - 2;
-      setEdges((current) =>
-        current.left === left && current.right === right
-          ? current
-          : { left, right },
-      );
-    };
-    sync();
-    track.addEventListener("scroll", sync, { passive: true });
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(sync);
-    observer?.observe(track);
-    return () => {
-      track.removeEventListener("scroll", sync);
-      observer?.disconnect();
-    };
-  }, [itemCount]);
-
-  const overflowing = edges.left || edges.right;
-  const maskImage =
-    edges.left && edges.right
-      ? "linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent)"
-      : edges.right
-        ? "linear-gradient(to right, black calc(100% - 28px), transparent)"
-        : edges.left
-          ? "linear-gradient(to right, transparent, black 28px)"
-          : undefined;
-  const maskStyle: CSSProperties | undefined = maskImage
-    ? { WebkitMaskImage: maskImage, maskImage }
-    : undefined;
-
-  function scroll(direction: -1 | 1) {
-    trackRef.current?.scrollBy({
-      behavior: "smooth",
-      left: direction * railScrollStepPx,
-    });
-  }
-
-  return (
-    <Section
-      hint={hint}
-      meta={meta}
-      title={title}
-      trailing={
-        trailing || overflowing ? (
-          <div className="flex items-center gap-2">
-            {trailing}
-            {overflowing ? (
-              <div className="flex items-center gap-0.5">
-                <button
-                  aria-label={t(computersMessages.scrollLeft)}
-                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
-                  disabled={!edges.left}
-                  onClick={() => scroll(-1)}
-                  type="button"
-                >
-                  <Icon icon={ArrowLeft01Icon} size={13} />
-                </button>
-                <button
-                  aria-label={t(computersMessages.scrollRight)}
-                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
-                  disabled={!edges.right}
-                  onClick={() => scroll(1)}
-                  type="button"
-                >
-                  <Icon icon={ArrowRight01Icon} size={13} />
-                </button>
-              </div>
-            ) : null}
-          </div>
-        ) : null
-      }
-    >
-      <div
-        className="-mx-0.5 flex items-stretch gap-2.5 overflow-x-auto scroll-smooth px-0.5 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        ref={trackRef}
-        style={maskStyle}
-      >
-        {children}
-      </div>
-    </Section>
   );
 }
 
@@ -573,42 +379,24 @@ function DisclosureItem({
 }
 
 function ComputerSummary({
-  browserChip,
   cliInstallAvailable,
   computer,
-  displayStatus,
-  isThisComputer,
   onConnect,
   onSetUp,
   onUpdate,
+  online,
   readiness,
 }: {
-  browserChip?: ReactNode;
   cliInstallAvailable: boolean;
   computer: LocalComputer;
-  displayStatus: ComputerDisplayStatus;
-  isThisComputer: boolean;
   onConnect?: () => void;
   onSetUp: (app: TeamHubLocalRuntimeType, choosable?: boolean) => void;
   onUpdate?: () => void;
+  online: boolean;
   readiness: ComputerReadiness;
 }) {
   const t = useT();
-  const metadata = [
-    platformLabel(computer.platform),
-    computer.daemon_version
-      ? t(computersMessages.appVersion, { version: computer.daemon_version })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-  const statusTone =
-    readiness.kind === "ready"
-      ? "success"
-      : readiness.kind === "offline" || readiness.kind === "reconnecting"
-        ? "neutral"
-        : "warning";
+  const metadata = platformLabel(computer.platform);
 
   const action =
     readiness.kind === "update" ? (
@@ -655,38 +443,41 @@ function ComputerSummary({
     ) : null;
 
   return (
-    <section className="rounded-2xl bg-card shadow-sm">
+    <section className={settingsSurfaceClassName}>
       <div className="flex flex-wrap items-center gap-3.5 px-4 py-4">
-        <ComputerDeviceIcon
-          online={readiness.kind !== "offline"}
-          platform={computer.platform}
-          size={44}
-        />
+        <span className="grid size-11 shrink-0 place-items-center text-foreground">
+          <Icon icon={LaptopIcon} size={26} />
+        </span>
 
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="truncate text-[15px] font-medium text-foreground">
-              {computer.display_name}
-            </h2>
-            {isThisComputer ? (
-              <span className="rounded-md bg-muted/75 px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                {t(computersMessages.thisComputer)}
-              </span>
+          <h2 className="truncate text-[15px] font-medium text-foreground">
+            {computer.display_name}
+          </h2>
+          <p className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
+            {metadata ? (
+              <>
+                <span className="truncate">{metadata}</span>
+                <span aria-hidden>·</span>
+              </>
             ) : null}
-          </div>
-          {metadata ? (
-            <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
-              {metadata}
-            </p>
-          ) : null}
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5"
+              role="status"
+            >
+              <StatusDot tone={online ? "success" : "neutral"} />
+              {readiness.kind === "reconnecting" ? (
+                <span className="town-shimmer-text">
+                  {t(computersMessages.reconnecting)}
+                </span>
+              ) : (
+                t(online ? computersMessages.online : computersMessages.offline)
+              )}
+            </span>
+          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <SummaryStatus
-            computer={computer}
-            readiness={readiness}
-            statusTone={statusTone}
-          />
+          <SummaryStatus readiness={readiness} />
           {action}
         </div>
       </div>
@@ -697,168 +488,27 @@ function ComputerSummary({
           computer={computer}
           onConnect={onConnect}
         />
-      ) : (
-        <div
-          className={cn(
-            "flex flex-wrap items-center gap-2 px-4 pt-0 pb-3.5 sm:pl-[74px]",
-            displayStatus === "reconnecting" && "opacity-55",
-          )}
-        >
-          {computer.upgrade_required ? (
-            <ProgressChip
-              attentionIcon={RefreshIcon}
-              hint={t(computersMessages.lingerTooOld)}
-              icon={LaptopIcon}
-              label={t(computersMessages.update)}
-              onClick={onUpdate}
-              state="attention"
-            />
-          ) : (
-            <ProgressChip
-              accent="success"
-              hint={t(computersMessages.lingerRunning)}
-              label={t(computersMessages.connected)}
-              leading={<StatusDot tone="success" />}
-              state="done"
-            />
-          )}
-
-          {readiness.kind === "ready" ? (
-            <ProgressChip
-              hint={t(computersMessages.agentsUseApp, {
-                app: appNames[readiness.app],
-              })}
-              label={appNames[readiness.app]}
-              leading={<AppBrandIcon active app={readiness.app} size={14} />}
-              state="done"
-            />
-          ) : readiness.kind === "signIn" ? (
-            <ProgressChip
-              attentionIcon={Key01Icon}
-              hint={t(computersMessages.appSignedOut, {
-                app: appNames[readiness.app],
-              })}
-              label={t(computersMessages.signIn)}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
-              onClick={() => onSetUp(readiness.app)}
-              state="attention"
-            />
-          ) : readiness.kind === "updateApp" ? (
-            <ProgressChip
-              attentionIcon={RefreshIcon}
-              hint={t(computersMessages.appTooOld, {
-                app: appNames[readiness.app],
-              })}
-              label={t(computersMessages.update)}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
-              onClick={() => onSetUp(readiness.app)}
-              state="attention"
-            />
-          ) : readiness.kind === "check" ? (
-            <ProgressChip
-              attentionIcon={Search01Icon}
-              hint={runtimeMessage(computer, readiness.app, t)}
-              label={appNames[readiness.app]}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
-              onClick={() => onSetUp(readiness.app)}
-              state="attention"
-            />
-          ) : (
-            <ProgressChip
-              attentionIcon={Add01Icon}
-              hint={t(computersMessages.needAiApp)}
-              label={appNames.claude}
-              leading={<AppBrandIcon active={false} app="claude" size={14} />}
-              onClick={() => onSetUp("claude", true)}
-              state="attention"
-            />
-          )}
-
-          {browserChip}
-        </div>
-      )}
+      ) : null}
     </section>
   );
 }
 
-function SummaryStatus({
-  computer,
-  readiness,
-  statusTone,
-}: {
-  computer: LocalComputer;
-  readiness: ComputerReadiness;
-  statusTone: "neutral" | "success" | "warning";
-}) {
-  const translation = useTranslation();
-  const { t } = translation;
-  let content: ReactNode = null;
-  if (readiness.kind === "reconnecting") {
-    content = (
-      <span className="town-shimmer-text">
-        {t(computersMessages.reconnecting)}
-      </span>
-    );
-  } else if (readiness.kind === "offline") {
-    content = (
-      <>
-        <StatusDot tone="neutral" />
-        {computer.last_seen_at
-          ? t(computersMessages.offlineSince, {
-              time: relativeTime(computer.last_seen_at, translation),
-            })
-          : t(computersMessages.offline)}
-      </>
-    );
-  } else if (readiness.kind === "update") {
-    content = (
-      <>
-        <StatusDot tone="warning" />
-        {t(computersMessages.updateRequired)}
-      </>
-    );
-  } else if (readiness.kind === "check") {
-    content = (
-      <>
-        <StatusDot tone="warning" />
-        {t(computersMessages.couldNotCheckApp, {
-          app: appNames[readiness.app],
-        })}
-      </>
-    );
-  } else if (readiness.kind === "ready") {
-    content = (
-      <>
-        <StatusDot tone="success" />
-        {computer.active_operations
-          ? t(computersMessages.readyRunning, {
-              count: computer.active_operations,
-            })
-          : t(computersMessages.ready)}
-      </>
-    );
-  }
-  if (!content) return null;
+function SummaryStatus({ readiness }: { readiness: ComputerReadiness }) {
+  const t = useT();
+  const text =
+    readiness.kind === "update"
+      ? t(computersMessages.updateRequired)
+      : readiness.kind === "check"
+        ? t(computersMessages.couldNotCheckApp, {
+            app: appNames[readiness.app],
+          })
+        : null;
+  if (!text) return null;
   return (
-    <span
-      className={cn(
-        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium",
-        statusTone === "success"
-          ? "bg-[var(--app-status-success-surface)] text-app-success"
-          : statusTone === "warning"
-            ? "bg-[var(--app-status-warning-surface)] text-app-warning"
-            : "bg-muted text-muted-foreground",
-      )}
-      role="status"
-    >
-      {content}
-    </span>
+    <SettingsStatusBadge role="status" tone="warning">
+      <StatusDot tone="warning" />
+      {text}
+    </SettingsStatusBadge>
   );
 }
 
@@ -952,16 +602,18 @@ function HarnessRailItems({
   activeReadyApp,
   cliInstallAvailable,
   computer,
+  modelsHref,
   onSetUp,
   online,
 }: {
   activeReadyApp?: TeamHubLocalRuntimeType;
   cliInstallAvailable: boolean;
   computer: LocalComputer;
+  modelsHref?: string;
   onSetUp: (app: TeamHubLocalRuntimeType) => void;
   online: boolean;
 }) {
-  const ordered = [...subscriptionAppOrder].sort((left, right) => {
+  const ordered = [...appOrder].sort((left, right) => {
     const rank = (app: TeamHubLocalRuntimeType) => {
       if (!appSupported(computer, app)) return 4;
       const status = appStatus(computer, app);
@@ -981,6 +633,7 @@ function HarnessRailItems({
           cliInstallAvailable={cliInstallAvailable}
           computer={computer}
           key={app}
+          modelsHref={modelsHref}
           onSetUp={() => onSetUp(app)}
           online={online}
         />
@@ -994,6 +647,7 @@ function HarnessTile({
   app,
   cliInstallAvailable,
   computer,
+  modelsHref,
   onSetUp,
   online,
 }: {
@@ -1001,14 +655,23 @@ function HarnessTile({
   app: TeamHubLocalRuntimeType;
   cliInstallAvailable: boolean;
   computer: LocalComputer;
+  modelsHref?: string;
   onSetUp: () => void;
   online: boolean;
 }) {
   const t = useT();
+  const navigate = useNavigate();
   const runtime = computer.runtimes.find((item) => item.type === app);
   const supported = appSupported(computer, app);
   const rawStatus = runtime?.status ?? "not_installed";
-  const installed = supported && rawStatus !== "not_installed";
+  // Pi ships with Linger and only needs a model source from Settings › Models,
+  // so without one it reads as not set up rather than signed out; its other
+  // failures show the runtime check like any installed app.
+  const isPi = app === "pi";
+  const installed =
+    supported &&
+    rawStatus !== "not_installed" &&
+    !(isPi && rawStatus === "authentication_required");
   const isReady = installed && rawStatus === "ready";
   const needsAction = installed && online && !isReady;
   const name = appNames[app];
@@ -1020,28 +683,27 @@ function HarnessTile({
       })
     : [name, runtime?.version].filter(Boolean).join(" ") + ` · ${description}`;
 
-  const topRight = !supported ? null : !installed ? (
+  const topRight = !supported ? null : !installed && isPi ? (
+    online && modelsHref ? (
+      <Button
+        onClick={() => void navigate(modelsHref)}
+        size="compact"
+        tone="subtle"
+      >
+        {t(computersMessages.setUp)}
+      </Button>
+    ) : null
+  ) : !installed ? (
     online ? (
       <Button onClick={onSetUp} size="compact" tone="subtle">
         {t(computersMessages.add)}
       </Button>
     ) : null
-  ) : !online ? null : isReady ? (
-    active ? (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 py-0.5 text-[11px] font-medium text-app-success">
-        <StatusDot tone="success" />
-        {t(computersMessages.inUse)}
-      </span>
-    ) : (
-      <span className="text-[11px] font-medium text-app-success/85">
-        {t(onlineAppStates.ready)}
-      </span>
-    )
-  ) : rawStatus === "authentication_required" ? (
+  ) : !online || isReady ? null : rawStatus === "authentication_required" ? (
     <Button onClick={onSetUp} size="compact" tone="primary">
       {t(computersMessages.signIn)}
     </Button>
-  ) : rawStatus === "incompatible" ? (
+  ) : rawStatus === "incompatible" && !isPi ? (
     <Button onClick={onSetUp} size="compact" tone="primary">
       {t(computersMessages.update)}
     </Button>
@@ -1075,16 +737,10 @@ function HarnessTile({
   ) : null;
 
   return (
-    <Hint
-      align="start"
-      className="shrink-0"
-      floating
-      placement="top"
-      text={hint}
-    >
+    <Hint align="start" floating fullWidth placement="top" text={hint}>
       <div
         className={cn(
-          "flex w-[158px] flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+          "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
           !supported
             ? "bg-muted/30 opacity-65"
             : !installed
@@ -1282,7 +938,7 @@ function AdvancedRows({
   const row = "flex min-h-11 flex-wrap items-center gap-3 px-4 py-2";
   const label = "w-28 shrink-0 text-xs text-muted-foreground";
   return (
-    <div className="divide-y divide-border/70">
+    <div className="divide-inset">
       <div className={row}>
         <span className={label}>{t(computersMessages.app)}</span>
         <span className="flex flex-wrap items-center gap-2">

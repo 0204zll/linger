@@ -31,7 +31,12 @@ import {
   writeStorage,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { voiceKeyMessages } from "@/features/rooms/voice-control/voice-key.messages";
-import { SettingsPageHeading } from "@/features/settings/settings-page-heading";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsPage,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -67,13 +72,7 @@ import {
 } from "./voice-settings-queries";
 import { configureLocalComputerTts } from "./voice-tts-queries";
 import { speechLanguageOptions } from "./voice-speech-copy";
-import {
-  SettingRow,
-  SettingsCard,
-  SettingsSection,
-  type VoiceSource,
-  VoiceSourceSwitch,
-} from "./voice-settings-layout";
+import { type VoiceSource, VoiceSourceSwitch } from "./voice-settings-layout";
 
 const SYSTEM_DEFAULT_DEVICE_VALUE = "__system_default__";
 
@@ -269,9 +268,7 @@ export function VoiceSettingsPage() {
   );
 
   return (
-    <main className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
-      <SettingsPageHeading title={t(m.title)} />
-
+    <SettingsPage title={t(m.title)}>
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
       ) : null}
@@ -402,7 +399,7 @@ export function VoiceSettingsPage() {
           )}
         </>
       )}
-    </main>
+    </SettingsPage>
   );
 }
 

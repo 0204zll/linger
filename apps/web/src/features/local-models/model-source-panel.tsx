@@ -248,13 +248,14 @@ function TerminateTasksDialog({
 /** Tab union for Settings → Models. */
 export type ModelsPageTab = ModelSourceMode;
 
-/** The offered model sources as a segmented control; a dot marks the one in use. */
+/** The offered model sources as a segmented control. */
 export function ModelSourceTabs({
   active,
   onChange,
   value,
 }: {
-  active: ModelSourceMode;
+  /** The source Agents on this Computer use now, marked on its tab. */
+  active?: ModelSourceMode;
   onChange: (mode: ModelsPageTab) => void;
   value: ModelsPageTab;
 }) {
@@ -263,15 +264,14 @@ export function ModelSourceTabs({
   return (
     <SegmentedTabs
       items={modes.map((mode) => {
-        const hasActiveDot = mode === active;
         return {
           id: mode,
           label: (
             <>
-              {hasActiveDot ? (
+              {mode === active ? (
                 <span
                   aria-label={t(m.inUse)}
-                  className="size-1.5 rounded-full bg-app-success"
+                  className="size-1.5 rounded-full bg-muted-foreground"
                   role="img"
                 />
               ) : null}

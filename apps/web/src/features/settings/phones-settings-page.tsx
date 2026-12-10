@@ -30,8 +30,13 @@ import {
   removePairedPhone,
 } from "./phone-queries";
 import { phonesMessages as m } from "./phones-settings.messages";
-import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
+import {
+  SettingsCard,
+  SettingsEmptyState,
+  SettingsPage,
+  settingsCardClassName,
+} from "./settings-ui";
 
 const toastMs = 4_000;
 
@@ -64,50 +69,39 @@ export function PhonesSettingsPage() {
 
   if (session.isPending) {
     return (
-      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-        <SettingsPageHeading title={t(settingsMessages.phones)} />
+      <SettingsPage title={t(settingsMessages.phones)}>
         <Skeleton className="h-24 w-full" />
-      </div>
+      </SettingsPage>
     );
   }
 
   if (session.isError) {
     return (
-      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-        <SettingsPageHeading title={t(settingsMessages.phones)} />
+      <SettingsPage title={t(settingsMessages.phones)}>
         <div className="flex flex-col items-start gap-3">
           <FormFeedback tone="danger">{session.error.message}</FormFeedback>
           <Button onClick={() => void session.refetch()}>
             {t(commonMessages.retry)}
           </Button>
         </div>
-      </div>
+      </SettingsPage>
     );
   }
 
   if (mobileDisabled) {
     return (
-      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-        <SettingsPageHeading title={t(settingsMessages.phones)} />
-        <section className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-background px-6 py-12 text-center">
-          <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-            <Icon icon={SmartPhone01Icon} size={20} />
-          </span>
-          <h2 className="text-sm font-medium text-foreground">
-            {t(m.comingSoonTitle)}
-          </h2>
-          <p className="max-w-md text-sm text-muted-foreground">
-            {t(m.comingSoonDescription)}
-          </p>
-        </section>
-      </div>
+      <SettingsPage title={t(settingsMessages.phones)}>
+        <SettingsEmptyState
+          icon={<Icon icon={SmartPhone01Icon} size={20} />}
+          title={t(m.comingSoonTitle)}
+        />
+      </SettingsPage>
     );
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <SettingsPageHeading title={t(settingsMessages.phones)} />
+    <SettingsPage
+      actions={
         <Button
           disabled={!phones.data}
           onClick={() => {
@@ -119,8 +113,9 @@ export function PhonesSettingsPage() {
           <Icon icon={Add01Icon} size={16} />
           {t(m.pairPhone)}
         </Button>
-      </div>
-
+      }
+      title={t(settingsMessages.phones)}
+    >
       {phones.isPending ? (
         <Skeleton className="h-24 w-full" />
       ) : phones.isError ? (
@@ -131,14 +126,11 @@ export function PhonesSettingsPage() {
           </Button>
         </div>
       ) : phones.data.items.length === 0 ? (
-        <section className="rounded-2xl border border-border bg-background px-6 py-8 text-center text-sm text-muted-foreground">
+        <SettingsCard className="px-6 py-8 text-center text-sm text-muted-foreground">
           {t(m.empty)}
-        </section>
+        </SettingsCard>
       ) : (
-        <ul
-          aria-label={t(m.listLabel)}
-          className="divide-y divide-border rounded-2xl border border-border bg-background"
-        >
+        <ul aria-label={t(m.listLabel)} className={settingsCardClassName}>
           {phones.data.items.map((phone) => (
             <PhoneRow
               key={phone.id}
@@ -191,7 +183,7 @@ export function PhonesSettingsPage() {
           </p>
         </div>
       ) : null}
-    </div>
+    </SettingsPage>
   );
 }
 

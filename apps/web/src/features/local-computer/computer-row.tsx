@@ -1,7 +1,7 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/cn";
 
 import { Hint } from "./computer-hint";
@@ -25,76 +25,6 @@ export function StatusDot({
             : "bg-muted-foreground/50",
       )}
     />
-  );
-}
-
-/** One soft tinted status pill in the Computer summary footer. */
-export function ProgressChip({
-  accent = "neutral",
-  align = "start",
-  attentionIcon,
-  hint,
-  icon,
-  label,
-  leading,
-  onClick,
-  state,
-}: {
-  /** Subtle tint for positive live connection pills. */
-  accent?: "neutral" | "success";
-  align?: "center" | "end" | "start";
-  /** The icon an attention item carries, naming what the step asks for. */
-  attentionIcon?: IconSvgElement;
-  hint: string;
-  icon?: IconSvgElement;
-  label: string;
-  leading?: ReactNode;
-  onClick?: () => void;
-  state: "attention" | "done" | "optional";
-}) {
-  const interactive = Boolean(onClick);
-  const className = cn(
-    "group inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none",
-    state === "attention"
-      ? "bg-[var(--app-status-warning-surface)] text-app-warning"
-      : state === "optional"
-        ? "bg-muted/55 text-muted-foreground"
-        : accent === "success"
-          ? "bg-[var(--app-status-success-surface)] text-app-success"
-          : "bg-muted/65 text-foreground/90",
-    interactive &&
-      "hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-  );
-  const content = (
-    <>
-      {leading ? (
-        <span className="flex shrink-0 items-center">{leading}</span>
-      ) : icon ? (
-        <Icon icon={icon} size={14} />
-      ) : null}
-      <span className="truncate">{label}</span>
-      {state === "attention" && attentionIcon ? (
-        <Icon className="text-app-warning" icon={attentionIcon} size={12} />
-      ) : null}
-      {interactive ? (
-        <Icon
-          className="text-muted-foreground/55 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transition-none"
-          icon={ArrowRight01Icon}
-          size={12}
-        />
-      ) : null}
-    </>
-  );
-  return (
-    <Hint align={align} focusable={!interactive} placement="top" text={hint}>
-      {onClick ? (
-        <button className={className} onClick={onClick} type="button">
-          {content}
-        </button>
-      ) : (
-        <span className={className}>{content}</span>
-      )}
-    </Hint>
   );
 }
 

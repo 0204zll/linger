@@ -440,13 +440,17 @@ a[href][aria-disabled="true"],
 
   /* A select reads as its value and chevron, with no box: it fills like a
      ghost button on hover and while open, and keeps the red edge when it is
-     invalid. Typed comboboxes are inputs and keep their border. */
-  button.ui-field-control[role="combobox"]:not([aria-invalid="true"]) {
+     invalid. Typed comboboxes are inputs and keep their border, except a
+     quiet field inside a Settings card, which reads the same as a select. */
+  button.ui-field-control[role="combobox"]:not([aria-invalid="true"]),
+  .ui-field-control.ui-field-quiet:not([aria-invalid="true"]) {
     border-color: transparent;
   }
 
   button.ui-field-control[role="combobox"]:hover:not(:disabled),
-  button.ui-field-control[role="combobox"][aria-expanded="true"] {
+  button.ui-field-control[role="combobox"][aria-expanded="true"],
+  .ui-field-control.ui-field-quiet:hover:not(:disabled),
+  .ui-field-control.ui-field-quiet:focus-within {
     background: hsl(var(--town-accent));
   }
 
@@ -1541,8 +1545,7 @@ a[href][aria-disabled="true"],
   caret-color: hsl(var(--town-foreground));
 }
 
-.room-nav-rename-input::selection,
-.inline-name-input::selection {
+.room-nav-rename-input::selection {
   background: rgb(253 169 70 / 28%);
 }
 
@@ -1579,36 +1582,13 @@ a[href][aria-disabled="true"],
   opacity: 0.45;
 }
 
-.inline-name-pencil {
-  color: hsl(var(--town-muted-foreground));
-  opacity: 0.42;
-  transition:
-    opacity 140ms ease,
-    color 140ms ease;
-}
-
-.inline-name-trigger:hover .inline-name-pencil,
-.inline-name-trigger:focus-visible .inline-name-pencil {
-  opacity: 1;
-  color: hsl(var(--town-foreground));
-}
-
-.inline-name-input {
-  background: #ffffff;
-  box-shadow:
-    inset 0 0.5px 0 #ffffff,
-    0 0 0 0.5px rgb(26 25 23 / 14%),
-    0 3px 10px -2px rgb(26 25 23 / 7%);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .room-nav-action-menu {
     animation: none;
   }
 
   .room-nav-action-item,
-  .room-nav-rename-btn,
-  .inline-name-pencil {
+  .room-nav-rename-btn {
     transition: none;
   }
 }
@@ -7230,5 +7210,17 @@ button.question-choice:focus-visible {
   .folder-deck-card:hover .folder-deck-card-arrow,
   .folder-deck-card.is-selected .folder-deck-card-arrow {
     transform: none;
+  }
+}
+
+/* Row hairlines that stop short of both card edges, like macOS grouped lists. */
+@utility divide-inset {
+  & > :not(:last-child) {
+    background-image: linear-gradient(
+      color-mix(in oklab, var(--color-border) 60%, transparent) 0 0
+    );
+    background-position: bottom center;
+    background-repeat: no-repeat;
+    background-size: calc(100% - 2rem) 1px;
   }
 }
