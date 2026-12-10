@@ -23,8 +23,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
 - Connector authorization defaults to the public Web callback. For a desktop
-  request, pass only a validated one-time loopback address to Composio.
-  TeamHub verifies connection status independently under the signed-in Account.
+  request, pass only a validated one-time loopback address to Composio. For a
+  paired phone session, omit loopback callbacks so Composio renders its own
+  completion page instead of redirecting the phone to `localhost`. TeamHub
+  verifies connection status independently under the signed-in Account.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
   date of an all-day occurrence.

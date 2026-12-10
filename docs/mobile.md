@@ -157,9 +157,11 @@ A phone answers every decision card kind. Two can only be declined there,
 because what they ask happens on the computer itself: `browser_connection`
 (connecting that computer's Chrome) and `computer_permission` (granting a
 macOS permission on that Mac). A `connection_auth` card, and the Connect step
-of an AnotherMe apps card, open the app's OAuth page in the phone's browser;
-the page it returns to is the computer's own address, which the phone cannot
-load, so TeamHub's own checks of the pending Connection finish the card.
+of an AnotherMe apps card, open the app's OAuth page in the phone's browser.
+When `WEB_PUBLIC_ORIGIN` is a loopback address, TeamHub omits `callback_url`
+for phone sessions so Composio renders its own completion page instead of
+redirecting the phone to an unreachable `localhost` URL; TeamHub's own checks
+of the pending Connection finish the card once the phone closes the browser.
 
 One operation narrows further for a phone. `POST /v0/mobile/relays` refuses a host that is, or resolves to, a
 loopback, private or link-local address with 403
