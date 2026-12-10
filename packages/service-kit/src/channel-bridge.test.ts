@@ -62,6 +62,41 @@ describe("channelPlainText", () => {
   });
 });
 
+// A quadratic regex needs seconds on a 200 KB line; linear matching needs
+// milliseconds, so the generous budget only fails on super-linear backtracking.
+const ADVERSARIAL_LINES = [
+  "x" + "`".repeat(200_000) + "a",
+  "[a".repeat(100_000),
+  "[a](".repeat(50_000),
+  "[a](<".repeat(40_000),
+  "**a ".repeat(50_000),
+];
+
+describe("inline Markdown stays linear on adversarial lines", () => {
+  it.each(ADVERSARIAL_LINES.map((line) => [line.slice(0, 6), line]))(
+    "channelPlainText(%j...)",
+    (_label, line) => {
+      const start = performance.now();
+      channelPlainText(line);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    },
+  );
+
+  it("keeps links with balanced parentheses, angle-bracket URLs, and multi-backtick code", () => {
+    expect(
+      channelPlainText(
+        "See [Kyoto](https://en.wikipedia.org/wiki/Kyoto_(city)) now",
+      ),
+    ).toBe("See Kyoto (https://en.wikipedia.org/wiki/Kyoto_(city)) now");
+    expect(channelPlainText("Open [docs](<https://example.com/a b>)")).toBe(
+      "Open docs (https://example.com/a b)",
+    );
+    expect(channelPlainText("Run ``npm test`` and **ship** it")).toBe(
+      "Run npm test and ship it",
+    );
+  });
+});
+
 describe("channelChunks", () => {
   it("splits on paragraph and sentence boundaries without cutting emoji graphemes", () => {
     const emoji = "\u{1F468}\u200D\u{1F4BB}";

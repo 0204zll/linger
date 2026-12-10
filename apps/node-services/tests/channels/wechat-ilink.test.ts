@@ -78,6 +78,17 @@ describe("assertSafeWeChatUrl", () => {
 });
 
 describe("filterWeChatMarkdown", () => {
+  it.each([
+    ["backtick run", "x" + "`".repeat(200_000) + "a"],
+    ["unclosed labels", "[a".repeat(100_000)],
+    ["unclosed URLs", "[a](<".repeat(40_000)],
+  ])("stays linear on an adversarial %s", (_label, line) => {
+    const start = performance.now();
+    filterWeChatMarkdown(line);
+    // Quadratic backtracking needs seconds here; linear matching needs ms.
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it("preserves supported syntax including parenthesized URLs and nested fences while stripping unsupported syntax", () => {
     const input = [
       "## Weekly Update",

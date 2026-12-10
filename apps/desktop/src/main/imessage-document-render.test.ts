@@ -8,6 +8,37 @@ import {
 } from "./imessage-document-render.js";
 
 describe("imessage-document-render", () => {
+  it.each([
+    ["backtick run", "x" + "`".repeat(200_000) + "a"],
+    ["unclosed labels", "[a".repeat(100_000)],
+    ["unclosed URLs", "[a](".repeat(50_000)],
+    ["unclosed emphasis", "**a ".repeat(50_000)],
+  ])(
+    "renders an adversarial %s in linear time on the main thread",
+    (_label, line) => {
+      const start = performance.now();
+      markdownToPrintHtml(line, "Report");
+      // Quadratic backtracking needs seconds here; linear matching needs ms.
+      expect(performance.now() - start).toBeLessThan(1_000);
+    },
+  );
+
+  it("renders links, code, and emphasis without rewriting hrefs", () => {
+    const html = markdownToPrintHtml(
+      "See [Kyoto](https://en.wikipedia.org/wiki/Kyoto_(city)) and [spec](https://example.com/my_file_v2), ``a`b`` and **bold** _em_ ~~old~~ <b>x</b>",
+      "Report",
+    );
+    expect(html).toContain(
+      '<a href="https://en.wikipedia.org/wiki/Kyoto_(city)">Kyoto</a>',
+    );
+    expect(html).toContain('<a href="https://example.com/my_file_v2">spec</a>');
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).toContain("<em>em</em>");
+    expect(html).toContain("<del>old</del>");
+    expect(html).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(html).not.toContain("<b>x</b>");
+  });
+
   it("detects Markdown documents by media type or file extension", () => {
     expect(isMarkdownDocument("latest.md", "text/markdown")).toBe(true);
     expect(isMarkdownDocument("notes.MARKDOWN")).toBe(true);

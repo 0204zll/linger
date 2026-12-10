@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
 import {
+  MARKDOWN_INLINE_CODE_SPLIT,
+  MARKDOWN_LINK_LABEL,
+  MARKDOWN_LINK_URL,
+} from "@linger/service-kit/channel-bridge";
+
+import {
   ITEM_TYPE_FILE,
   ITEM_TYPE_TEXT,
   ITEM_TYPE_VOICE,
@@ -21,14 +27,14 @@ const WECHAT_MD_FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
 const WECHAT_MD_HR =
   /^\s{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const WECHAT_MD_H5_H6 = /^(\s{0,3})#{5,6}\s+/;
-// Linear-time URL matcher supporting one level of balanced parentheses.
-const WECHAT_MD_URL = String.raw`(?:<[^>\n]+>|(?:\([^\s()<>]*\)|[^\s()<>])+)`;
+// Non-capturing forms of the shared linear-time link patterns.
+const WECHAT_MD_LABEL = MARKDOWN_LINK_LABEL.replace("([", "(?:[");
 const WECHAT_MD_IMAGE = new RegExp(
-  String.raw`!\[[^\]]*\]\(\s*${WECHAT_MD_URL}(?:\s+"[^"]*")?\s*\)`,
+  String.raw`!${WECHAT_MD_LABEL}\(\s*${MARKDOWN_LINK_URL}(?:\s+"[^"]*")?\s*\)`,
   "g",
 );
 const WECHAT_MD_LINK = new RegExp(
-  String.raw`(\[[^\]]*\]\(\s*${WECHAT_MD_URL}(?:\s+"[^"]*")?\s*\))`,
+  String.raw`(${WECHAT_MD_LABEL}\(\s*${MARKDOWN_LINK_URL}(?:\s+"[^"]*")?\s*\))`,
   "g",
 );
 const WECHAT_MD_CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
@@ -56,7 +62,7 @@ function stripWeChatUnsupportedEmphasis(text: string): string {
 }
 
 function filterWeChatInline(line: string): string {
-  const parts = line.split(/(`+)([^`]+?)\1/);
+  const parts = line.split(MARKDOWN_INLINE_CODE_SPLIT);
   const out: string[] = [];
   for (let i = 0; i < parts.length; i += 1) {
     if (i % 3 === 1) {

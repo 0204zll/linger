@@ -1,6 +1,21 @@
 import path from "node:path";
 
-import { channelPlainText } from "@linger/service-kit/channel-bridge";
+import {
+  channelPlainText,
+  MARKDOWN_INLINE_CODE_SPLIT,
+  MARKDOWN_LINK_LABEL,
+  MARKDOWN_LINK_URL,
+  replaceMarkdownEmphasis,
+  unwrapMarkdownLinkUrl,
+} from "@linger/service-kit/channel-bridge";
+
+// Matched on raw Markdown before HTML escaping; see the shared patterns for
+// why this stays linear.
+const MARKDOWN_LINK = new RegExp(
+  String.raw`!?${MARKDOWN_LINK_LABEL}\(\s*(${MARKDOWN_LINK_URL})(?:\s+"[^"]*")?\s*\)`,
+  "g",
+);
+const EMPHASIS_TAG = { strong: "strong", del: "del", em: "em" } as const;
 
 const GENERIC_PROJECTION_BASENAMES = new Set([
   "latest",
@@ -83,7 +98,7 @@ function safeHref(raw: string): string | undefined {
 }
 
 function renderInlineMarkdown(text: string): string {
-  const parts = text.split(/(`+)([^`]+?)\1/);
+  const parts = text.split(MARKDOWN_INLINE_CODE_SPLIT);
   let out = "";
   for (let i = 0; i < parts.length; i += 1) {
     if (i % 3 === 1) continue;
@@ -91,27 +106,28 @@ function renderInlineMarkdown(text: string): string {
       out += `<code>${escapeHtml(parts[i]!)}</code>`;
       continue;
     }
-    let segment = escapeHtml(parts[i]!);
     const linkPlaceholders: string[] = [];
-    // Extract rendered anchors before emphasis regexes so underscores or stars
+    // Extract anchors before escaping and emphasis so underscores or stars
     // inside href URLs are never rewritten into <em>/<strong> tags.
-    segment = segment.replace(
-      /!?\[([^\]]*)\]\(\s*(?:&lt;)?([^)\s]+?)(?:&gt;)?(?:\s+&quot;[^&]*&quot;)?\s*\)/g,
+    const withPlaceholders = parts[i]!.replace(
+      MARKDOWN_LINK,
       (_match, labelText: string, rawUrl: string) => {
-        const href = safeHref(rawUrl);
-        const visible = labelText || rawUrl;
-        const rendered = href ? `<a href="${href}">${visible}</a>` : visible;
+        const url = unwrapMarkdownLinkUrl(rawUrl);
+        const href = safeHref(url);
+        const visible = escapeHtml(labelText || url);
+        const rendered = href
+          ? `<a href="${escapeHtml(href)}">${visible}</a>`
+          : visible;
         const token = `\uE000L${String(linkPlaceholders.length)}\uE001`;
         linkPlaceholders.push(rendered);
         return token;
       },
     );
-    segment = segment
-      .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>")
-      .replace(/__(?=\S)(.+?)(?<=\S)__/g, "<strong>$1</strong>")
-      .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "<del>$1</del>")
-      .replace(/(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g, "<em>$1</em>")
-      .replace(/(?<![\w_])_(?=\S)(.+?)(?<=\S)_(?![\w_])/g, "<em>$1</em>");
+    let segment = replaceMarkdownEmphasis(
+      escapeHtml(withPlaceholders),
+      (kind, inner) =>
+        `<${EMPHASIS_TAG[kind]}>${inner}</${EMPHASIS_TAG[kind]}>`,
+    );
     if (linkPlaceholders.length > 0) {
       segment = segment.replace(
         /\uE000L(\d+)\uE001/g,

@@ -11,7 +11,18 @@ const BULLET = /^(\s*)[*+-]\s+/;
 const QUOTE = /^\s{0,3}>\s?/;
 // Sentence ends, including fullwidth punctuation.
 const SENTENCE_END = /[.!?\u3002\uff01\uff1f]\s/g;
-const LINK = /!?\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+// Inline Markdown building blocks shared by every channel renderer. Each uses
+// disjoint character classes so matching stays linear on adversarial lines.
+/** Inline code span delimiters; only a full backtick run can open or close one. */
+export const MARKDOWN_INLINE_CODE_SPLIT = /(?<!`)(`+)([^`]+?)\1(?!`)/;
+/** A link label, which never spans another `[` or a line break. */
+export const MARKDOWN_LINK_LABEL = String.raw`\[([^[\]\n]*)\]`;
+/** A link destination: `<url>` or a bare URL with one level of balanced parentheses. */
+export const MARKDOWN_LINK_URL = String.raw`(?:<[^<>\n]+>|(?:\([^\s()<>]*\)|[^\s()<>])+)`;
+const LINK = new RegExp(
+  String.raw`!?${MARKDOWN_LINK_LABEL}\(\s*(${MARKDOWN_LINK_URL})(?:\s+"[^"]*")?\s*\)`,
+  "g",
+);
 const KEY_UNSAFE = /[^A-Za-z0-9._:-]+/g;
 const KEY_SAFE_EXACT = /^[A-Za-z0-9._:-]+$/;
 
@@ -20,23 +31,55 @@ export interface ChannelPlainTextOptions {
   readonly includeLinkUrls?: boolean;
 }
 
-function stripEmphasis(text: string): string {
+/** Which inline emphasis a Markdown marker pair expresses. */
+export type MarkdownEmphasis = "strong" | "del" | "em";
+
+/** Rewrites `**`, `__`, `~~`, `*`, and `_` spans in linear time. */
+export function replaceMarkdownEmphasis(
+  text: string,
+  render: (kind: MarkdownEmphasis, inner: string) => string,
+): string {
   return text
-    .replace(/\*\*(?=\S)([^*\n]+(?:\*(?!\*)[^*\n]+)*)(?<=\S)\*\*/g, "$1")
-    .replace(/__(?=\S)([^_\n]+(?:_(?!_)[^_\n]+)*)(?<=\S)__/g, "$1")
-    .replace(/~~(?=\S)([^~\n]+(?:~(?!~)[^~\n]+)*)(?<=\S)~~/g, "$1")
-    .replace(/(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])/g, "$1")
-    .replace(/(?<![\w_])_(?=\S)([^_\n]+)(?<=\S)_(?![\w_])/g, "$1");
+    .replace(
+      /\*\*(?=\S)([^*\n]+(?:\*(?!\*)[^*\n]+)*)(?<=\S)\*\*/g,
+      (_m, inner: string) => render("strong", inner),
+    )
+    .replace(
+      /__(?=\S)([^_\n]+(?:_(?!_)[^_\n]+)*)(?<=\S)__/g,
+      (_m, inner: string) => render("strong", inner),
+    )
+    .replace(
+      /~~(?=\S)([^~\n]+(?:~(?!~)[^~\n]+)*)(?<=\S)~~/g,
+      (_m, inner: string) => render("del", inner),
+    )
+    .replace(
+      /(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])/g,
+      (_m, inner: string) => render("em", inner),
+    )
+    .replace(
+      /(?<![\w_])_(?=\S)([^_\n]+)(?<=\S)_(?![\w_])/g,
+      (_m, inner: string) => render("em", inner),
+    );
+}
+
+/** Strips the angle brackets from a `<url>` link destination. */
+export function unwrapMarkdownLinkUrl(url: string): string {
+  return url.startsWith("<") && url.endsWith(">") ? url.slice(1, -1) : url;
+}
+
+function stripEmphasis(text: string): string {
+  return replaceMarkdownEmphasis(text, (_kind, inner) => inner);
 }
 
 function formatInline(line: string, includeLinkUrls: boolean): string {
   return line
-    .split(/(`+)([^`]+?)\1/)
+    .split(MARKDOWN_INLINE_CODE_SPLIT)
     .map((part, index) => {
       if (index % 3 === 1) return "";
       if (index % 3 === 2) return part;
       return stripEmphasis(
-        part.replace(LINK, (_match, label: string, url: string) => {
+        part.replace(LINK, (_match, label: string, rawUrl: string) => {
+          const url = unwrapMarkdownLinkUrl(rawUrl);
           if (!label || label === url) return url;
           return includeLinkUrls ? `${label} (${url})` : label;
         }),
