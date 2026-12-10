@@ -4448,7 +4448,7 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
-  it("scopes Qwen3-ASR live tuning options only to qwen3-asr models and leaves SenseVoice untouched", () => {
+  it("scopes autoregressive live tuning options to qwen3-asr and cohere-transcribe models and leaves SenseVoice untouched", () => {
     const qwen = buildCascadedLocalAsrOptions({
       modelId: "qwen3-asr-0.6b",
       language: "auto",
@@ -4465,6 +4465,24 @@ describe("CascadedLiveSession", () => {
     expect(qwen.softCutPauseMs).toBe(140);
     expect(qwen.maxSegmentMs).toBe(5_500);
     expect(qwen.reusePartialMaxNewSpeechMs).toBe(64);
+
+    const cohere = buildCascadedLocalAsrOptions({
+      modelId: "cohere-transcribe-2.0-nano",
+      language: "auto",
+    });
+    expect(cohere.externalVad).toBe(true);
+    expect(cohere.shortSegmentCloseMs).toBe(650);
+    expect(cohere.shortSegmentMaxSpeechMs).toBe(1_200);
+    expect(cohere.durationAwarePacing).toBe(true);
+    expect(cohere.firstPartialMs).toBe(450);
+    expect(cohere.firstPartialCapMs).toBe(650);
+    expect(cohere.partialIntervalMs).toBe(700);
+    expect(cohere.partialIntervalCapMs).toBe(950);
+    expect(cohere.postPartialCooldownCapMs).toBe(250);
+    expect(cohere.softCutMinMs).toBe(4_000);
+    expect(cohere.softCutPauseMs).toBe(160);
+    expect(cohere.maxSegmentMs).toBe(8_000);
+    expect(cohere.reusePartialMaxNewSpeechMs).toBe(64);
 
     const senseVoice = buildCascadedLocalAsrOptions({
       modelId: "sensevoice-small",

@@ -2,7 +2,7 @@
 // one to several seconds mid-utterance, and can run on for seconds of silence
 // after a very short input. A reply keeps at most this much of any quiet
 // stretch the model generated; pauses inserted between chunks are separate.
-const MAX_QUIET_MS = 400;
+const MAX_QUIET_MS = 500;
 const WINDOW_MS = 10;
 // A window whose peak stays at or under this level (about -35 dBFS) is quiet.
 const QUIET_PEAK = 600;
@@ -10,6 +10,7 @@ const QUIET_PEAK = 600;
 // silence so a spliced voice onset never clicks.
 const VOICED_RECOVERY_FADE_MS = 5;
 const SILENT_PREVOICE_PEAK = 60;
+const MIN_LEADING_REPLY_SILENCE_MS = 100;
 
 function writeFadeOut(
   out: Int16Array,
@@ -38,7 +39,7 @@ function writeFadeIn(
 }
 
 /**
- * Drops the part of every quiet stretch beyond 400 ms from mono PCM16 as it
+ * Drops the part of every quiet stretch beyond 500 ms from mono PCM16 as it
  * streams, so a model-generated gap never outlasts a natural pause. When a
  * quiet stretch is trimmed, the cut-entry window fades out to zero and the
  * final dropped quiet window immediately preceding resumed speech fades back
@@ -53,8 +54,8 @@ export class LongSilenceCapper {
   readonly #pending: Int16Array;
   #pendingLength = 0;
   // Buffers up to the final two 10 ms windows before MAX_QUIET_MS so stretches
-  // <= 400 ms pass through untouched, while stretches > 400 ms fade out at
-  // 390 ms and reserve 10 ms for the pre-voice recovery window.
+  // <= 500 ms pass through untouched, while stretches > 500 ms fade out at
+  // 490 ms and reserve 10 ms for the pre-voice recovery window.
   readonly #held: Int16Array;
   #heldLength = 0;
   readonly #lastDropped: Int16Array;
@@ -253,6 +254,43 @@ export class LongSilenceCapper {
     this.#lastDroppedLength = afterDirect.length;
     return written;
   }
+}
+
+/**
+ * Ensures a cold-start autoregressive reply begins with at least
+ * `minLeadingMs` of quiet audio so WebRTC DTX wake-up, browser jitter buffers,
+ * and speaker/headphone output gates do not swallow the opening syllable when
+ * speech starts right at sample 0.
+ */
+export function ensureLeadingReplySilence(
+  pcm: Int16Array,
+  sampleRate: number,
+  minLeadingMs = MIN_LEADING_REPLY_SILENCE_MS,
+): Int16Array {
+  if (pcm.length === 0 || sampleRate <= 0 || minLeadingMs <= 0) {
+    return pcm;
+  }
+  const minLeadingSamples = Math.round((sampleRate * minLeadingMs) / 1_000);
+  const scanLimit = Math.min(pcm.length, minLeadingSamples);
+  let existingQuiet = 0;
+  while (
+    existingQuiet < scanLimit &&
+    Math.abs(pcm[existingQuiet]!) <= QUIET_PEAK
+  ) {
+    existingQuiet += 1;
+  }
+  const padSamples = minLeadingSamples - existingQuiet;
+  if (padSamples <= 0) return pcm;
+  const out = new Int16Array(padSamples + pcm.length);
+  out.set(pcm, padSamples);
+  if (Math.abs(pcm[0]!) > SILENT_PREVOICE_PEAK) {
+    const fadeSamples = Math.min(
+      pcm.length,
+      Math.max(1, Math.round((sampleRate * VOICED_RECOVERY_FADE_MS) / 1_000)),
+    );
+    writeFadeIn(out, padSamples, pcm.subarray(0, fadeSamples));
+  }
+  return out;
 }
 
 /**

@@ -135,12 +135,16 @@ const preRollSamples = liveInputRate * 0.44;
  */
 const pauseSpeechSamples = 16_000 * 0.256;
 /**
- * Natural stop-consonant closures between syllables (e.g. two-syllable
- * interruptions) create 32-64 ms unvoiced dips; preserve accumulated barge-in
- * speech across up to two silent windows (64 ms) without counting the gap
- * itself as speech, while still resetting on rejected low-level noise/echo.
+ * Natural stop-consonant closures and brief speakerphone AEC double-talk dips
+ * between syllables create 32-64 ms non-qualifying windows; preserve
+ * accumulated barge-in speech and pre-roll across up to two non-qualifying
+ * windows (64 ms) without counting the gap itself as speech, and drop buffered
+ * frames if the onset fails to resume within the gap limit.
  */
 const interruptionMaxGapWindows = 2;
+/** Emit bounded diagnostics when sustained speech is rejected during playback. */
+const playbackRejectedLogWindows = 16;
+const playbackRejectedLogIntervalMs = 3_000;
 /**
  * After pausing playout, audio already in flight through LiveKit, browser
  * jitter buffers, speakers and the microphone returns for ~250 ms; ignore
@@ -346,6 +350,17 @@ interface Reply {
   nearVoiceOnset?: boolean;
   /** Clamped foreground levels measured during this reply's active onset/barge-in. */
   bargeInLevels?: number[];
+  /** Highest interruption speech run reached during this reply (16 kHz samples). */
+  maxInterruptionSamples?: number;
+  /** Rejected playback speech telemetry for bounded diagnostics. */
+  rejectedTelemetry?: {
+    windows: number;
+    vadWindows: number;
+    levelWindows: number;
+    maxLevelDb: number;
+    maxProbability?: number;
+    lastLoggedAt: number;
+  };
 }
 
 interface Queued {
@@ -1032,6 +1047,8 @@ export class LiveVoiceWorker {
       playback.nearVoicePeak = false;
       playback.bargeInLevels = undefined;
       playback.vadSpeech = false;
+      playback.maxInterruptionSamples = 0;
+      playback.rejectedTelemetry = undefined;
     }
   }
 
@@ -3198,22 +3215,7 @@ export class LiveVoiceWorker {
         playback,
       );
       gatedActivities.push({ ...window, speech });
-      this.rejectedSpeech = window.speech && !speech;
-      if (this.rejectedSpeech) {
-        if (playback && !playback.inputAdmitted) {
-          // Before barge-in is admitted during playback, keep the gate closed
-          // and drop rejected background/echo voice from preRoll.
-          this.gated = true;
-          this.preRoll = [];
-          this.preRollHeld = 0;
-        } else if (this.gated) {
-          // Once barge-in is admitted (or outside playback), drop sub-floor
-          // speech from preRoll while gated without slamming an already-open
-          // gate shut mid-utterance.
-          this.preRoll = [];
-          this.preRollHeld = 0;
-        }
-      }
+      const rawRejected = window.speech && !speech;
       if (playback?.quietWindowsToRearm !== undefined) {
         if (speech) playback.quietWindowsToRearm = rearmQuietWindows;
         else if (--playback.quietWindowsToRearm === 0)
@@ -3245,12 +3247,24 @@ export class LiveVoiceWorker {
             playback.interruptionGapWindows = 0;
             playback.interruptionSamples =
               (playback.interruptionSamples ?? 0) + detectorWindowSamples;
+            playback.maxInterruptionSamples = Math.max(
+              playback.maxInterruptionSamples ?? 0,
+              playback.interruptionSamples,
+            );
           } else if (
-            this.rejectedSpeech ||
             (playback.interruptionSamples ?? 0) === 0 ||
             (playback.interruptionGapWindows ?? 0) + 1 >
               interruptionMaxGapWindows
           ) {
+            if (
+              !playback.inputAdmitted &&
+              (playback.interruptionSamples ?? 0) > 0
+            ) {
+              // Discard buffered frames from an aborted onset that failed to
+              // resume within the gap limit so weak echo never leaks forward.
+              this.preRoll = [];
+              this.preRollHeld = 0;
+            }
             playback.interruptionSamples = 0;
             playback.interruptionGapWindows = 0;
             if (!playback.inputAdmitted) {
@@ -3267,7 +3281,6 @@ export class LiveVoiceWorker {
             playback.baseSpeechSamples =
               (playback.baseSpeechSamples ?? 0) + detectorWindowSamples;
           } else if (
-            this.rejectedSpeech ||
             (playback.baseSpeechSamples ?? 0) === 0 ||
             (playback.baseSpeechGapWindows ?? 0) + 1 > interruptionMaxGapWindows
           ) {
@@ -3278,6 +3291,37 @@ export class LiveVoiceWorker {
               (playback.baseSpeechGapWindows ?? 0) + 1;
           }
         }
+      }
+      // Keep an active unadmitted playback onset (and its pre-roll) intact
+      // across brief 1-2 window AEC double-talk or syllable dips; drop
+      // rejected speech only when no onset is being bridged.
+      const bridgingPlaybackOnset =
+        playback !== undefined &&
+        !playback.inputAdmitted &&
+        (playback.interruptionSamples ?? 0) > 0;
+      this.rejectedSpeech = rawRejected && !bridgingPlaybackOnset;
+      if (this.rejectedSpeech) {
+        if (playback && !playback.inputAdmitted) {
+          // Before barge-in is admitted during playback, keep the gate closed
+          // and drop rejected background/echo voice from preRoll.
+          this.gated = true;
+          this.preRoll = [];
+          this.preRollHeld = 0;
+        } else if (this.gated) {
+          // Once barge-in is admitted (or outside playback), drop sub-floor
+          // speech from preRoll while gated without slamming an already-open
+          // gate shut mid-utterance.
+          this.preRoll = [];
+          this.preRollHeld = 0;
+        }
+      }
+      if (playback && !playback.inputAdmitted && rawRejected) {
+        this.notePlaybackRejectedSpeech(
+          playback,
+          window,
+          vadSpeech,
+          receivedAt,
+        );
       }
       if (
         playback &&
@@ -3356,7 +3400,6 @@ export class LiveVoiceWorker {
           if (this.paused.speechSamples >= confirmPausedSpeechSamples)
             this.interrupt(false, "local");
         } else if (
-          this.rejectedSpeech ||
           this.paused.speechSamples === 0 ||
           this.paused.speechGapWindows + 1 > interruptionMaxGapWindows
         ) {
@@ -3376,6 +3419,70 @@ export class LiveVoiceWorker {
       }
     }
     return gatedActivities;
+  }
+
+  private notePlaybackRejectedSpeech(
+    playback: Reply,
+    window: SpeechActivity,
+    vadSpeech: boolean,
+    now: number,
+  ) {
+    const stats = (playback.rejectedTelemetry ??= {
+      windows: 0,
+      vadWindows: 0,
+      levelWindows: 0,
+      maxLevelDb: -Infinity,
+      lastLoggedAt: 0,
+    });
+    stats.windows += 1;
+    if (!vadSpeech) stats.vadWindows += 1;
+    if (
+      this.lastSpeechThresholdDb !== undefined &&
+      window.levelDb < this.lastSpeechThresholdDb
+    ) {
+      stats.levelWindows += 1;
+    }
+    stats.maxLevelDb = Math.max(stats.maxLevelDb, window.levelDb);
+    if (window.probability !== undefined) {
+      stats.maxProbability = Math.max(
+        stats.maxProbability ?? -Infinity,
+        window.probability,
+      );
+    }
+    if (
+      stats.windows >= playbackRejectedLogWindows &&
+      now - stats.lastLoggedAt >= playbackRejectedLogIntervalMs
+    ) {
+      log().info(
+        {
+          voice_session_id: this.voiceSessionId,
+          rejected_windows: stats.windows,
+          rejected_vad_windows: stats.vadWindows,
+          rejected_level_windows: stats.levelWindows,
+          max_input_level_db: Number(stats.maxLevelDb.toFixed(2)),
+          ...(stats.maxProbability !== undefined
+            ? { max_probability: Number(stats.maxProbability.toFixed(3)) }
+            : {}),
+          speech_threshold_db:
+            this.lastSpeechThresholdDb === undefined
+              ? undefined
+              : Number(this.lastSpeechThresholdDb.toFixed(2)),
+          reference_level_db:
+            this.userLevelDb === undefined
+              ? undefined
+              : Number(this.userLevelDb.toFixed(2)),
+          track_calibrated: this.trackCalibrated,
+          max_interruption_ms: (playback.maxInterruptionSamples ?? 0) / 16,
+        },
+        "voice.live.barge_in_rejected",
+      );
+      stats.windows = 0;
+      stats.vadWindows = 0;
+      stats.levelWindows = 0;
+      stats.maxLevelDb = -Infinity;
+      stats.maxProbability = undefined;
+      stats.lastLoggedAt = now;
+    }
   }
 
   /**

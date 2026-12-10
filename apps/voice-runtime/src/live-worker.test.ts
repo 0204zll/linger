@@ -1727,6 +1727,134 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("bridges brief AEC double-talk probability and level dips across playback onset, pre-roll, and pause confirmation", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = foreground (-20 dB, p=0.9), 2 = Silero dip (p=0.42, window.speech=true),
+          // 3 = AEC level dip (-35 dB, p=0.8), 42 = opening onset marker (-20 dB, p=0.9), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          const levelDb = marker === 0 ? -70 : marker === 3 ? -35 : -20;
+          const probability =
+            marker === 0
+              ? 0.05
+              : marker === 2
+                ? 0.42
+                : marker === 3
+                  ? 0.8
+                  : 0.9;
+          return [
+            {
+              throughSample: through,
+              speech: marker !== 0,
+              levelDb,
+              probability,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    // Calibrate foreground reference at -20 dBFS, then gate with quiet.
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeBargeIn = test.session().audio.length;
+    // Opening 4 qualifying windows (starting with marker 42), interrupted by a
+    // 64 ms AEC double-talk dip (1 Silero dip + 1 level dip, both rawRejected),
+    // followed by 4 more qualifying windows: must pause on window 8 and keep 42.
+    test.track.frame(42);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    test.track.frame(2);
+    test.track.frame(3);
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    expect(
+      test
+        .session()
+        .audio.slice(beforeBargeIn)
+        .some((frame) => frame[0] === 42),
+    ).toBe(true);
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    // Clear the 8-window post-pause echo-RTT guard, then confirm local barge-in
+    // across a 32 ms AEC level dip (2 + dip + 1 = 96 ms).
+    for (let index = 0; index < 8; index++) test.track.frame(1);
+    test.track.frame(1);
+    test.track.frame(1);
+    test.track.frame(3);
+    test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("drops buffered pre-roll when a dipped onset fails to resume and logs bounded barge-in rejection diagnostics", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = foreground (-20 dB, p=0.9), 2 = weak echo (-40 dB, p=0.42, window.speech=true), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          return [
+            {
+              throughSample: through,
+              speech: marker !== 0,
+              levelDb: marker === 0 ? -70 : marker === 2 ? -40 : -20,
+              probability: marker === 0 ? 0.05 : marker === 2 ? 0.42 : 0.9,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeEcho = test.session().audio.length;
+    // 2 foreground windows followed by 16 weak echo windows: onset aborts after
+    // 2 gap windows, pre-roll clears, playback never pauses, and one bounded
+    // diagnostic event records both VAD and level rejections.
+    test.track.frame(1);
+    test.track.frame(1);
+    for (let index = 0; index < 16; index++) test.track.frame(2);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(beforeEcho + 18),
+    );
+    expect(test.source().clears).toBe(0);
+    expect(
+      test
+        .session()
+        .audio.slice(beforeEcho)
+        .every((frame) => frame[0] === 0),
+    ).toBe(true);
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voice_session_id: sessionId,
+        rejected_windows: 16,
+        rejected_vad_windows: 16,
+        rejected_level_windows: 16,
+        max_input_level_db: -40,
+        max_probability: 0.42,
+        reference_level_db: -20,
+        track_calibrated: true,
+        max_interruption_ms: 64,
+      }),
+      "voice.live.barge_in_rejected",
+    );
+    await test.shutdown();
+  });
+
   it("keeps a short paused interruption alive past 400 ms so delayed provider confirmation cancels playback", async () => {
     const test = await harness();
     await answeredTurn(test);
