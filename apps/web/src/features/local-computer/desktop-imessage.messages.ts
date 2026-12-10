@@ -13,7 +13,7 @@ export const desktopIMessageMessages = defineMessages("desktopIMessage", {
   unreachable: "Cannot reach Linger. Retrying…",
   introTitle: "A second Apple ID is required",
   introBody:
-    "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone.",
+    "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone. If Messages here uses your own, switch it in <link>Messages</link> › Settings › iMessage.",
   continue: "Continue",
   setup: "Setup",
   component: "Install the iMessage component",
@@ -31,7 +31,7 @@ export const desktopIMessageMessages = defineMessages("desktopIMessage", {
   pairingTitle: "Scan with your iPhone and tap Send",
   pairingAccount: "Make sure your iPhone isn't signed in with {account}.",
   pairingSameAppleId:
-    "Your iPhone is signed in with {account}. Use a different Apple ID.",
+    "You are sending messages to yourself! Sign in with a separate Apple ID for Linger in <link>Messages</link> › Settings › iMessage.",
   pairingText: "Hey Linger! Sign code: {code}",
   qrAlt: "QR code to message Another Me",
   refreshCode: "Refresh",

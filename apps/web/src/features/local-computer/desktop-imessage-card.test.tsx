@@ -64,6 +64,8 @@ describe("DesktopIMessageCard", () => {
     ).toHaveTextContent(
       "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone.",
     );
+    fireEvent.click(screen.getByRole("button", { name: "Messages" }));
+    expect(api.act).toHaveBeenCalledWith("open_messages");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api.set).not.toHaveBeenCalled();
@@ -152,9 +154,11 @@ describe("DesktopIMessageCard", () => {
         },
       }),
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Your iPhone is signed in with anotherme@icloud.com. Use a different Apple ID.",
-    );
+    expect(
+      screen.getByText(/You are sending messages to yourself!/),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Messages" }));
+    expect(api.act).toHaveBeenCalledWith("open_messages");
 
     // An expired code turns the QR into a refresh button.
     act(() => push({ ...STATUS, ...ready }));

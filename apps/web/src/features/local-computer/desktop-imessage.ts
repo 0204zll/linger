@@ -56,6 +56,7 @@ export type DesktopIMessageAction =
   | "request_automation"
   | "open_full_disk_settings"
   | "open_automation_settings"
+  | "open_messages"
   | "retry_install"
   | "start_pairing";
 

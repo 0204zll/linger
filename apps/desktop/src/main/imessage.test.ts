@@ -320,9 +320,11 @@ describe("IMessageModule", () => {
     expect(f.permissions.requestAutomation).toHaveBeenCalledOnce();
     await f.module.act("open_full_disk_settings");
     await f.module.act("open_automation_settings");
+    await f.module.act("open_messages");
     expect(f.openExternal.mock.calls.map(([url]) => url)).toEqual([
       expect.stringContaining("Privacy_AllFiles"),
       expect.stringContaining("Privacy_Automation"),
+      "messages://",
     ]);
   });
 });

@@ -61,6 +61,9 @@ export interface IMessagePairingHooks {
 export const IMESSAGE_PAIRING_TTL_MS = 5 * 60_000;
 export const IMESSAGE_PAIRING_MAX_FAILURES = 5;
 
+// Opens the Messages app; its iMessage settings have no deep link.
+const MESSAGES_URL = "messages://";
+
 const UNCHECKED: IMessageChecks = {
   fullDisk: "unknown",
   messagesAutomation: "unknown",
@@ -338,6 +341,9 @@ export class IMessageModule implements Module {
         return this.status();
       case "open_automation_settings":
         await this.#options.openExternal(SETTINGS_URL.automation);
+        return this.status();
+      case "open_messages":
+        await this.#options.openExternal(MESSAGES_URL);
         return this.status();
       case "retry_install":
         this.#install();
