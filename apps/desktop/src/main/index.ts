@@ -99,7 +99,10 @@ import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
-import { SystemPermissions } from "./system-permissions.js";
+import {
+  screenCaptureRegistrationOptions,
+  SystemPermissions,
+} from "./system-permissions.js";
 import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
@@ -499,10 +502,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             isTrustedAccessibilityClient: (prompt) =>
               systemPreferences.isTrustedAccessibilityClient(prompt),
             captureScreens: () =>
-              desktopCapturer.getSources({
-                types: ["screen"],
-                thumbnailSize: { width: 0, height: 0 },
-              }),
+              desktopCapturer.getSources(screenCaptureRegistrationOptions()),
             openExternal: (url) => shell.openExternal(url),
           }),
           openExternal: (url: string) => shell.openExternal(url),
