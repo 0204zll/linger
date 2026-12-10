@@ -453,6 +453,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Notes, and the Meeting Wiki picks it up as any finalized recording. The
   Meetings browser still lists only recordings with audio. Without speech,
   integrity or coverage within the transcript wait, the Capture fails.
+  Live final observations and recovered transcript windows containing only
+  punctuation or whitespace contribute no speech. Accepted speech keeps
+  its existing normalized key when a provider retries an observation.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
   over LiveKit; `off`, a missing `LINGER_SECRET_SEED`, or missing ffmpeg keep
   voice off (the last two log `voice.media_unavailable`) without stopping

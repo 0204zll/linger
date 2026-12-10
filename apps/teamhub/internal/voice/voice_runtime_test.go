@@ -59,6 +59,30 @@ func TestVoiceFinalFormattingOnlyDetection(t *testing.T) {
 	}
 }
 
+func TestCaptureTranscriptFormattingAndReplayKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, normalized string
+	}{
+		{"ellipsis and em dash", "\u2026\u2014", ""},
+		{"quote pair and narrow spacing", "\u201c\u202f\u201d", ""},
+		{"ideographic space", "\u3000", ""},
+		{"semicolon", ";", ""},
+		{"byte order mark", "\ufeff", ""},
+		{"symbol is content", "+", "+"},
+		{"preserve existing replay key", "re-entry, 3.5%!", "re-entry35%"},
+		{"speech with emphasis", "Really\u2014yes?", "Really\u2014yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeCaptureTranscript(tc.text); got != tc.normalized {
+				t.Errorf("NormalizeCaptureTranscript(%q) = %q, want %q", tc.text, got, tc.normalized)
+			}
+			if got := VoiceFinalIsFormattingOnly(tc.text); got != (tc.normalized == "") {
+				t.Errorf("VoiceFinalIsFormattingOnly(%q) = %t, expected normalized text %q", tc.text, got, tc.normalized)
+			}
+		})
+	}
+}
+
 func TestVoicePublisherAbsenceGapUsesCaptureTimeline(t *testing.T) {
 	recording := store.CaptureSession{Status: "recording", TranscriptStartOffsetMs: pgtype.Int8{Int64: 10_000, Valid: true}}
 	start, end, ok := voicePublisherAbsenceGap(true, recording, 612_000, 629_000)
