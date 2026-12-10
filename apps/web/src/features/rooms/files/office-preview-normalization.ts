@@ -52,7 +52,7 @@ function repairUnreadablePptxBackgrounds(container: HTMLElement) {
     const unreadableTextCount = textColors.filter(
       (color) => contrastRatio(background, color) < 2.5,
     ).length;
-    if (unreadableTextCount / textColors.length < 0.6) {
+    if (unreadableTextCount / textColors.length < 0.4) {
       continue;
     }
 

@@ -44,6 +44,34 @@ describe("Office preview normalization", () => {
     );
   });
 
+  it("repairs a PPTX slide when dark text is mixed with gray placeholder text on a black background", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <div class="ofv-pptx-viewer">
+        <div>
+          <div>
+            <div style="background-color: rgb(0, 0, 0)">
+              <div><span style="color: rgb(0, 0, 0)">+17 points</span></div>
+              <div><span style="color: rgb(0, 0, 0)">1.8x latency</span></div>
+              <div><span style="color: rgb(153, 153, 153)">Chart not found</span></div>
+              <div><span style="color: rgb(153, 153, 153)">Footnote</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    normalizeOfficePreviewOnce(container, "sample.pptx");
+
+    expect(pptxCanvas(container).style.backgroundColor).toBe(
+      "rgb(255, 255, 255)",
+    );
+    expect(pptxCanvas(container)).toHaveAttribute(
+      "data-linger-background-repaired",
+      "true",
+    );
+  });
+
   it("keeps an intentional dark PPTX slide when its text remains readable", () => {
     const container = createPptxPreview({
       background: "rgb(0, 0, 0)",

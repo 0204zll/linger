@@ -25,6 +25,7 @@ style.textContent = `${officeViewerStyles}\n${frameStyles}`;
 document.head.append(style);
 
 let removeScrollListener: (() => void) | undefined;
+let activeObserver: MutationObserver | undefined;
 let activeViewer: ReturnType<typeof createViewer> | undefined;
 
 window.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -51,6 +52,8 @@ function renderOfficeFile(message: OfficePreviewRenderMessage) {
   }
 
   removeScrollListener?.();
+  activeObserver?.disconnect();
+  activeObserver = undefined;
   activeViewer?.destroy();
   activeViewer = createViewer({
     className: "linger-office-preview",
@@ -69,6 +72,10 @@ function renderOfficeFile(message: OfficePreviewRenderMessage) {
     },
     onLoad() {
       normalizeOfficePreviewOnce(container, message.filename);
+      activeObserver = new MutationObserver(() => {
+        normalizeOfficePreviewOnce(container, message.filename);
+      });
+      activeObserver.observe(container, { childList: true, subtree: true });
       const viewport = container.querySelector<HTMLElement>(".ofv-viewport");
       if (viewport) {
         if (isOfficeScrollPosition(message.scrollPosition)) {
