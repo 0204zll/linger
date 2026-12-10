@@ -316,6 +316,9 @@
 
 ## Runtime And Safety
 
+- Antigravity publishes non-terminal tool updates as redacted progress on the
+  open activity. The adapter caps detail at 200 Unicode characters and skips
+  empty and repeated detail. Terminal updates finish the activity once.
 - On Windows an npm-launched Runtime starts on the Node the bundle ships in
   `runtime/bin`, so an engine requirement a Runtime declares is independent of
   the Node installed on the machine; the machine's `PATH` stays the user's.

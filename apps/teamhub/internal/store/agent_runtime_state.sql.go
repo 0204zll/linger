@@ -2936,12 +2936,13 @@ func (q *Queries) ListOwnedLocalComputers(ctx context.Context, arg ListOwnedLoca
 }
 
 const listPublishedAgentRuntimePresentationEvents = `-- name: ListPublishedAgentRuntimePresentationEvents :many
-SELECT local_run_id, event_ordinal, command_id, event_type, payload, invocation_id, outcome, message_id, created_at, activity_id, segment_id
-FROM agent_runtime_status_events
-WHERE local_run_id=$1::text
-  AND event_ordinal>$2::bigint
-  AND event_ordinal<=$3::bigint
-ORDER BY event_ordinal
+SELECT event.local_run_id, event.event_ordinal, event.command_id, event.event_type, event.payload, event.invocation_id, event.outcome, event.message_id, event.created_at, event.activity_id, event.segment_id, coalesce(message.room_id, '')::text AS message_room_id
+FROM agent_runtime_status_events event
+LEFT JOIN messages message ON message.id=event.message_id
+WHERE event.local_run_id=$1::text
+  AND event.event_ordinal>$2::bigint
+  AND event.event_ordinal<=$3::bigint
+ORDER BY event.event_ordinal
 LIMIT $4::integer
 `
 
@@ -2952,7 +2953,22 @@ type ListPublishedAgentRuntimePresentationEventsParams struct {
 	ResultLimit             int32  `json:"result_limit"`
 }
 
-func (q *Queries) ListPublishedAgentRuntimePresentationEvents(ctx context.Context, arg ListPublishedAgentRuntimePresentationEventsParams) ([]AgentRuntimeStatusEvent, error) {
+type ListPublishedAgentRuntimePresentationEventsRow struct {
+	LocalRunID    string             `json:"local_run_id"`
+	EventOrdinal  int64              `json:"event_ordinal"`
+	CommandID     string             `json:"command_id"`
+	EventType     string             `json:"event_type"`
+	Payload       []byte             `json:"payload"`
+	InvocationID  pgtype.Text        `json:"invocation_id"`
+	Outcome       pgtype.Text        `json:"outcome"`
+	MessageID     pgtype.Text        `json:"message_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ActivityID    pgtype.Text        `json:"activity_id"`
+	SegmentID     string             `json:"segment_id"`
+	MessageRoomID string             `json:"message_room_id"`
+}
+
+func (q *Queries) ListPublishedAgentRuntimePresentationEvents(ctx context.Context, arg ListPublishedAgentRuntimePresentationEventsParams) ([]ListPublishedAgentRuntimePresentationEventsRow, error) {
 	rows, err := q.db.Query(ctx, listPublishedAgentRuntimePresentationEvents,
 		arg.LocalRunID,
 		arg.AfterOrdinal,
@@ -2963,9 +2979,9 @@ func (q *Queries) ListPublishedAgentRuntimePresentationEvents(ctx context.Contex
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AgentRuntimeStatusEvent{}
+	items := []ListPublishedAgentRuntimePresentationEventsRow{}
 	for rows.Next() {
-		var i AgentRuntimeStatusEvent
+		var i ListPublishedAgentRuntimePresentationEventsRow
 		if err := rows.Scan(
 			&i.LocalRunID,
 			&i.EventOrdinal,
@@ -2978,6 +2994,7 @@ func (q *Queries) ListPublishedAgentRuntimePresentationEvents(ctx context.Contex
 			&i.CreatedAt,
 			&i.ActivityID,
 			&i.SegmentID,
+			&i.MessageRoomID,
 		); err != nil {
 			return nil, err
 		}

@@ -693,6 +693,9 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   either already points at `baseRevisionID` or lags behind only via earlier
   `activity-sync-v1` revisions (never swallowing pending human edits or Profile
   generations).
+- Runtime presentation event reads include the Room ID of a bound output
+  Message. An Agent can publish into the Run's Room, its parent, or a Thread
+  in the same collaboration Room.
 - Same-Run duplicate visible message guard (`internal/messagecreation/duplicate.go`):
   for an Agent send whose `X-TeamHub-Run-Id` resolves to an active `running`
   Local Run in the target collaboration Room (`POST /api/agent/v1/messages/commit`,

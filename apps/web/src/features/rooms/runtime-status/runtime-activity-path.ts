@@ -89,7 +89,8 @@ export type RuntimeActivityPathItem =
       kind: "reply";
       outputId: string;
       outputKind: RuntimeOutputPresentation["kind"];
-      messageId: string;
+      messageId?: string;
+      messageRoomId?: string;
       text?: string;
     }
   | {
@@ -228,14 +229,19 @@ export function projectRuntimeActivityPath(
     if (event.type === "presentation.output_created") {
       notice = undefined;
       markThinkingInactive();
-      const messageId = record.message_id ?? event.output_id;
-      const text = replies.get(messageId)?.trim();
+      const messageId =
+        record.message_id ??
+        (event.surface === "room_timeline" ? event.output_id : undefined);
+      const text = messageId ? replies.get(messageId)?.trim() : undefined;
       items.push({
         key: `reply:${event.output_id}`,
         kind: "reply",
         outputId: event.output_id,
         outputKind: event.output_kind,
         messageId,
+        ...(record.message_room_id
+          ? { messageRoomId: record.message_room_id }
+          : {}),
         ...(text ? { text } : {}),
       });
       continue;

@@ -69,6 +69,7 @@ export function RuntimeActivityPath({
   embedded = false,
   emptyLiveStatus,
   queueAhead,
+  roomId,
   startedAt,
   updatedAt,
   waitingForDecision = false,
@@ -79,11 +80,12 @@ export function RuntimeActivityPath({
   embedded?: boolean;
   emptyLiveStatus?: string;
   queueAhead?: number;
+  roomId?: string;
   records: readonly TeamHubRuntimePresentationEventRecord[];
   startedAt?: string;
   updatedAt?: string;
   waitingForDecision?: boolean;
-  onSelectMessage?: (messageId: string) => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
 }) {
   const t = useT();
   const messagesById = useMemo(
@@ -253,12 +255,13 @@ export function RuntimeActivityPath({
           block={block}
           key={block.key}
           message={
-            block.kind === "reply"
+            block.kind === "reply" && block.messageId
               ? messagesById.get(block.messageId)
               : undefined
           }
           onSelectMessage={onSelectMessage}
           queueAhead={queueAhead}
+          roomId={roomId}
         />
       ))}
       {waitingForDecision ? (
@@ -373,11 +376,13 @@ function RuntimeActivityDisplayRow({
   message,
   onSelectMessage,
   queueAhead,
+  roomId,
 }: {
   block: RuntimeActivityDisplayBlock;
   message?: TeamHubMessage;
-  onSelectMessage?: (messageId: string) => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   queueAhead?: number;
+  roomId?: string;
 }) {
   const t = useT();
   if (block.kind === "status_notice") {
@@ -423,6 +428,7 @@ function RuntimeActivityDisplayRow({
         item={block}
         message={message}
         onSelectMessage={onSelectMessage}
+        roomId={roomId}
       />
     );
   }
@@ -666,10 +672,12 @@ function ReplyRow({
   item,
   message,
   onSelectMessage,
+  roomId,
 }: {
   item: Extract<RuntimeActivityPathItem, { kind: "reply" }>;
   message?: TeamHubMessage;
-  onSelectMessage?: (messageId: string) => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
+  roomId?: string;
 }) {
   const t = useT();
   const panelId = useId();
@@ -678,7 +686,13 @@ function ReplyRow({
   const label = t(outputKind === "card" ? m.sentCard : m.preparedReply);
   const filenames = !text && message ? replyFilenames(message) : "";
   const selectMessage =
-    onSelectMessage && messageId ? () => onSelectMessage(messageId) : undefined;
+    onSelectMessage && messageId
+      ? () =>
+          onSelectMessage(
+            messageId,
+            item.messageRoomId ?? message?.room_id ?? roomId,
+          )
+      : undefined;
   const rowClass =
     "-ml-0.5 inline-flex max-w-full items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted";
   const interactiveClass =

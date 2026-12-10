@@ -47,10 +47,12 @@ const tabLabels: Record<(typeof tabs)[number], Message<string>> = {
 
 export function TaskActivitiesPanelTab({
   hidden,
+  onSelectMessage,
   taskId,
   tenantId,
 }: {
   hidden: boolean;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   taskId: string;
   tenantId: string;
 }) {
@@ -181,6 +183,7 @@ export function TaskActivitiesPanelTab({
                             visible={!hidden}
                             execution={execution}
                             messages={publicMessages}
+                            onSelectMessage={onSelectMessage}
                           />
                         ))
                       : null}
@@ -290,6 +293,7 @@ function TaskActivityGroup({
   visible,
   execution,
   messages,
+  onSelectMessage,
 }: {
   runStatus: TeamHubRunStatus;
   tenantId: string;
@@ -297,6 +301,7 @@ function TaskActivityGroup({
   visible: boolean;
   execution?: TeamHubTaskExecution | null;
   messages: TeamHubMessage[];
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
 }) {
   const { language, t } = useTranslation();
   const { active, paused, stopped, lifecycle } = taskExecutionLifecycle(
@@ -370,6 +375,8 @@ function TaskActivityGroup({
           <RuntimeActivityPath
             records={events.data.items}
             messages={messages}
+            onSelectMessage={onSelectMessage}
+            roomId={roomId}
             lifecycle={lifecycle}
             startedAt={runStatus.created_at}
             updatedAt={runStatus.updated_at}

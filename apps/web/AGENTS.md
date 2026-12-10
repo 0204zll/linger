@@ -36,7 +36,9 @@ build:assets` to check the initial JS budget.
   cards rotate alongside working Agents and appear as a wait in the pinned
   Activity view.
   Published outputs stay visible with a summary when their Messages are
-  outside the loaded pages. Task activity and conversation views pause their
+  outside the loaded pages. Reply and card links open the Message in its Room
+  chat, including when the Run published it to a different Room or Thread.
+  Task activity and conversation views pause their
   live indicators while the Task waits for approval.
   Expanded Activity cards show commands, file paths, queries, or named fields
   with protocol metadata stripped from display and copy. Failed, canceled, and

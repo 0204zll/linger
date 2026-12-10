@@ -40,6 +40,7 @@ import {
   TaskStatusPill,
 } from "../../runtime-status/task-activity-block";
 import { useTaskActivityEvents } from "../../runtime-status/use-task-activity-events";
+import { useOpenRoomMessage } from "../../use-open-room-message";
 import { PanelLoading } from "../panel-loading";
 import { sidePanelMessages } from "../side-panel.messages";
 import { activityPanelMessages as m } from "./activity-panel.messages";
@@ -52,10 +53,12 @@ import { TaskInputBubble } from "./task-input-bubble";
 /** Lets the task blocks in an activity log open their Task's conversation. */
 export function TaskConversationProvider({
   children,
+  onSelectMessage,
   roomId,
   tenantId,
 }: {
   children: ReactNode;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   /** The Room whose Meta delegated these Tasks. */
   roomId: string;
   tenantId: string;
@@ -71,6 +74,7 @@ export function TaskConversationProvider({
       {task ? (
         <TaskConversationDialog
           onClose={() => setTask(undefined)}
+          onSelectMessage={onSelectMessage}
           originRoomId={roomId}
           taskId={task.id}
           tenantId={tenantId}
@@ -88,12 +92,14 @@ export function TaskConversationProvider({
  */
 export function TaskConversationDialog({
   onClose,
+  onSelectMessage,
   originRoomId,
   taskId,
   tenantId,
   title,
 }: {
   onClose: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   /** The Room whose Meta delegated the Task; its members can cancel it. */
   originRoomId: string;
   taskId: string;
@@ -102,6 +108,7 @@ export function TaskConversationDialog({
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const openMessage = useOpenRoomMessage(tenantId);
   const cancel = useCancelRoomBackgroundTask({
     client,
     roomId: originRoomId,
@@ -151,6 +158,14 @@ export function TaskConversationDialog({
       ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     [conversation.data, data.runStatuses],
   );
+
+  function selectMessage(messageId: string, messageRoomId?: string) {
+    if (!messageRoomId) return;
+    onClose();
+    if (onSelectMessage) onSelectMessage(messageId, messageRoomId);
+    else openMessage(messageId, messageRoomId);
+  }
+
   return (
     <ModalDialog
       closeOnBackdrop
@@ -204,6 +219,7 @@ export function TaskConversationDialog({
                 key={entry.key}
                 messages={publicMessages}
                 execution={execution}
+                onSelectMessage={selectMessage}
                 roomId={data.roomId ?? ""}
                 runStatus={entry.runStatus}
                 tenantId={tenantId}
@@ -228,12 +244,14 @@ export function TaskConversationDialog({
 function TaskConversationRun({
   messages,
   execution,
+  onSelectMessage,
   roomId,
   runStatus,
   tenantId,
 }: {
   messages?: readonly TeamHubMessage[];
   execution?: TeamHubTaskExecution | null;
+  onSelectMessage: (messageId: string, roomId?: string) => void;
   roomId: string;
   runStatus: TeamHubRunStatus;
   tenantId: string;
@@ -314,7 +332,9 @@ function TaskConversationRun({
               embedded
               lifecycle={lifecycle}
               messages={messages}
+              onSelectMessage={onSelectMessage}
               records={events.data.items}
+              roomId={roomId}
               startedAt={runStatus.created_at}
               updatedAt={runStatus.updated_at}
             />

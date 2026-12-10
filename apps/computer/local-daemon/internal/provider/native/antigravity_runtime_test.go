@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -692,20 +693,24 @@ func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T
 	}
 	now := time.Now()
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-cmd","name":"run_command","title":"cat ~/.env && ls","kind":"execute","status":"pending","rawInput":{"CommandLine":"cat ~/.env && ls"}}}`), now)
-	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"in_progress","title":"still running"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"in_progress"}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-dec","name":"run_command","title":"rm -rf build","kind":"execute","status":"pending","rawInput":{"CommandLine":"rm -rf build"}}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-dec","status":"declined"}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-unnamed","title":"export SECRET=1 && curl https://example.com","kind":"execute","status":"pending","rawInput":{"CommandLine":"echo ok"}}}`), now)
 	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-unnamed","status":"canceled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-completed","kind":"execute"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-completed","status":"completed","title":"done"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-failed","kind":"execute"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-failed","status":"failed","content":[{"type":"content","content":{"type":"text","text":"command failed"}}]}}`), now)
 
 	var events []Event
 	for len(turn.events) > 0 {
 		events = append(events, <-turn.events)
 	}
-	if len(events) != 6 {
-		t.Fatalf("events = %+v, want 6 (in_progress and duplicate terminal must not emit)", events)
+	if len(events) != 10 {
+		t.Fatalf("events = %+v, want one start and finish per call", events)
 	}
 	if events[0].Kind != EventToolCall || events[0].ActivityTitle != "" || events[0].Input["command"] != "cat ~/.env && ls" {
 		t.Fatalf("command call = %+v, want empty ActivityTitle and normalized command", events[0])
@@ -722,8 +727,68 @@ func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T
 	if events[5].Kind != EventToolOutput || events[5].Status != "cancelled" {
 		t.Fatalf("canceled spelling update = %+v", events[5])
 	}
+	if events[7].Kind != EventToolOutput || events[7].Status != "completed" {
+		t.Fatalf("completed update = %+v", events[7])
+	}
+	if events[9].Kind != EventToolOutput || events[9].Status != "failed" || events[9].Output != "command failed" {
+		t.Fatalf("failed update = %+v", events[9])
+	}
 	if len(turn.tools) != 0 {
 		t.Fatalf("open tools leaked after terminal updates: %+v", turn.tools)
+	}
+}
+
+func TestAntigravityPublishesRedactedToolProgressForOpenCalls(t *testing.T) {
+	turn := &antigravityTurn{
+		runCtx:    t.Context(),
+		events:    make(chan Event, 16),
+		prompting: true,
+		tools:     map[string]BackgroundTool{},
+		requests:  newModelRequestClock(GranularityDelta),
+	}
+	now := time.Now()
+	start := json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-1","name":"run_command","status":"pending"}}`)
+	progress := func(token string) json.RawMessage {
+		frame, err := json.Marshal(map[string]any{"update": acpUpdate{
+			SessionUpdate: "tool_call_update", ToolCallID: "call-1", Status: "in_progress",
+			Title: "Authorization: Bearer " + token + "\n" + strings.Repeat("é", 210),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+	turn.update(progress("test-token-before-start"), now)
+	turn.update(start, now)
+	turn.update(start, now)
+	turn.update(progress("test-token-first"), now)
+	turn.update(progress("test-token-second"), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","title":"  "}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","content":[{"type":"content","content":{"type":"text","text":"Checking results"}}]}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed"}}`), now)
+	turn.update(start, now)
+	turn.update(progress("test-token-after-finish"), now)
+
+	if got := len(turn.events); got != 4 {
+		t.Fatalf("got %d events, want one start, two progress updates, and one finish", got)
+	}
+	started := <-turn.events
+	if started.Kind != EventToolCall || started.InvocationID == "" {
+		t.Fatalf("start = %+v", started)
+	}
+	first := <-turn.events
+	if first.Kind != EventToolProgress || first.InvocationID != started.InvocationID ||
+		!utf8.ValidString(first.Body) || utf8.RuneCountInString(first.Body) != 200 ||
+		strings.Contains(first.Body, "test-token") || !strings.Contains(first.Body, "[REDACTED]") {
+		t.Fatalf("progress = %+v, want redacted 200-rune detail for the same call", first)
+	}
+	second := <-turn.events
+	if second.Kind != EventToolProgress || second.InvocationID != started.InvocationID || second.Body != "Checking results" {
+		t.Fatalf("status-less progress = %+v", second)
+	}
+	finished := <-turn.events
+	if finished.Kind != EventToolOutput || finished.InvocationID != started.InvocationID || finished.Status != "completed" || len(turn.tools) != 0 {
+		t.Fatalf("finish = %+v, open tools = %+v", finished, turn.tools)
 	}
 }
 

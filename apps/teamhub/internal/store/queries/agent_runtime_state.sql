@@ -1063,12 +1063,13 @@ RETURNING context_key, session, session_provider_kind, session_schema_version,
     session_revision, session_updated_at;
 
 -- name: ListPublishedAgentRuntimePresentationEvents :many
-SELECT *
-FROM agent_runtime_status_events
-WHERE local_run_id=sqlc.arg(local_run_id)::text
-  AND event_ordinal>sqlc.arg(after_ordinal)::bigint
-  AND event_ordinal<=sqlc.arg(published_through_ordinal)::bigint
-ORDER BY event_ordinal
+SELECT event.*, coalesce(message.room_id, '')::text AS message_room_id
+FROM agent_runtime_status_events event
+LEFT JOIN messages message ON message.id=event.message_id
+WHERE event.local_run_id=sqlc.arg(local_run_id)::text
+  AND event.event_ordinal>sqlc.arg(after_ordinal)::bigint
+  AND event.event_ordinal<=sqlc.arg(published_through_ordinal)::bigint
+ORDER BY event.event_ordinal
 LIMIT sqlc.arg(result_limit)::integer;
 
 -- name: ListPublishedRuntimeActivityIDs :many

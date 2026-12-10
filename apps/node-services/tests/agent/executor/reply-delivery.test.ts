@@ -90,7 +90,7 @@ describe("ReplyDelivery", () => {
     });
   });
 
-  it.each([undefined, "canceled", "declined"] as const)(
+  it.each([undefined, "declined"] as const)(
     "classifies an awaiting-human run with an uncompleted or %s message write as replyNotSent",
     (outcome) => {
       const delivery = new ReplyDelivery();
@@ -109,6 +109,29 @@ describe("ReplyDelivery", () => {
       });
     },
   );
+
+  it("leaves an awaiting-human reply unsent when its message write is canceled", () => {
+    const delivery = new ReplyDelivery();
+    delivery.observeInputs([humanMention()]);
+    for (const event of writeEvents("send-1", "canceled")) {
+      delivery.observe(event);
+    }
+
+    expect(delivery.awaitingHuman).toBe(true);
+    expect(delivery.replyNotSent).toBe(true);
+    expect(delivery.replyUndelivered).toBe(false);
+    expect(delivery.counts()).toMatchObject({
+      failedMessageWrites: 0,
+      deliveredMessageWrites: 0,
+    });
+
+    delivery.observe({
+      type: "activity.finished",
+      activityId: "send-1",
+      outcome: "succeeded",
+    });
+    expect(delivery.counts().deliveredMessageWrites).toBe(0);
+  });
 
   it("classifies an awaiting-human run whose message writes all failed as replyUndelivered and not replyNotSent", () => {
     const delivery = new ReplyDelivery();

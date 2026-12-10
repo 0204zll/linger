@@ -19,9 +19,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -385,6 +387,9 @@ type antigravityTurn struct {
 	textID           string
 	output           strings.Builder
 	tools            map[string]BackgroundTool
+	// Last progress per started call. Keep the IDs through the turn so a repeated
+	// start cannot reopen a finished activity.
+	publishedTools map[string]string
 	// lastUpdate is when the prompted session last reported anything.
 	lastUpdate time.Time
 }
@@ -1514,6 +1519,14 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		callID := antigravityInvocationID(update.ToolCallID)
 		// Text after a tool call is a new message.
 		t.mu.Lock()
+		if _, published := t.publishedTools[update.ToolCallID]; published {
+			t.mu.Unlock()
+			return
+		}
+		if t.publishedTools == nil {
+			t.publishedTools = make(map[string]string)
+		}
+		t.publishedTools[update.ToolCallID] = ""
 		t.sawActivity = true
 		t.textID = ""
 		t.tools[update.ToolCallID] = BackgroundTool{CallID: callID, ToolName: toolName, StartedAt: observed}
@@ -1524,7 +1537,11 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		})
 		t.toolResult(update, observed)
 	case "tool_call_update":
-		t.toolResult(update, observed)
+		if _, terminal := antigravityTerminalStatus(update.Status); terminal {
+			t.toolResult(update, observed)
+		} else {
+			t.toolProgress(update, observed)
+		}
 	case "usage_update":
 		if t.compaction && update.Used != nil && *update.Used > 0 {
 			used := *update.Used
@@ -1553,6 +1570,31 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	}
 }
 
+func (t *antigravityTurn) toolProgress(update acpUpdate, observed time.Time) {
+	detail := strings.TrimSpace(update.Title)
+	if detail == "" {
+		detail = strings.TrimSpace(acpToolOutput(update.Content))
+	}
+	if detail == "" {
+		return
+	}
+	detail = redact.Text(detail)
+	const maxDetailRunes = 200
+	if utf8.RuneCountInString(detail) > maxDetailRunes {
+		detail = strings.TrimSpace(string([]rune(detail)[:maxDetailRunes]))
+	}
+
+	t.mu.Lock()
+	tool, open := t.tools[update.ToolCallID]
+	if !open || detail == t.publishedTools[update.ToolCallID] {
+		t.mu.Unlock()
+		return
+	}
+	t.publishedTools[update.ToolCallID] = detail
+	t.mu.Unlock()
+	t.emit(Event{Kind: EventToolProgress, ObservedAt: observed, InvocationID: tool.CallID, Body: detail})
+}
+
 // toolResult emits a tool call's result once, when it reaches a terminal
 // status.
 func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
@@ -1561,7 +1603,10 @@ func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
 	}
 	t.mu.Lock()
 	_, open := t.tools[update.ToolCallID]
-	delete(t.tools, update.ToolCallID)
+	if open {
+		delete(t.tools, update.ToolCallID)
+		t.publishedTools[update.ToolCallID] = ""
+	}
 	t.mu.Unlock()
 	if !open {
 		return

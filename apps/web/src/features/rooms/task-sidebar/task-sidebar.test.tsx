@@ -617,6 +617,57 @@ describe("TaskSidebar", () => {
     },
   );
 
+  it.each([
+    ["agentActivity", "message", "Prepared a reply", undefined],
+    ["agentInfo", "card", "Sent a card", "thread-room"],
+  ] as const)(
+    "selects an unloaded %s output with its message Room",
+    async (kind, outputKind, label, messageRoomId) => {
+      const runtime = createDocumentTestRuntime();
+      const runStatusId = "run-status-checklist-review";
+      runtime.seed.runtimePresentationEventsByRunStatusId.set(runStatusId, [
+        {
+          event_ordinal: "1",
+          segment_id: "runtime-segment-test",
+          event: {
+            type: "presentation.output_created",
+            output_id: "published-output",
+            output_kind: outputKind,
+            surface: "room_timeline",
+          },
+          message_id: "unloaded-message",
+          message_room_id: messageRoomId,
+        },
+      ]);
+      const tab: PanelTab = {
+        id: `${kind}:actor-codex`,
+        actorId: "actor-codex",
+        activityRunStatusId: runStatusId,
+        kind,
+        lastActivatedAt: 1,
+        title: "Codex",
+      };
+      const onSelectMessage = vi.fn();
+      renderSidebar({
+        activeTabId: tab.id,
+        onSelectMessage,
+        roomId: "room-all",
+        runtime,
+        tabs: [tab],
+        tenantId: "tenant-northstar",
+      });
+
+      const activity = await screen.findByTestId("agent-live-activity-panel");
+      fireEvent.click(
+        await within(activity).findByRole("button", { name: label }),
+      );
+      expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+        "unloaded-message",
+        messageRoomId ?? "room-all",
+      );
+    },
+  );
+
   it("lists this Agent's Activity log as Human questions and opens Runtime activity", async () => {
     const runtime = createDocumentTestRuntime();
     acceptRoomMessages(runtime);
@@ -1682,6 +1733,7 @@ function renderSidebar({
   onExitAnimationEnd,
   onOpenDocument,
   onOpenRoomSettings,
+  onSelectMessage,
   onRestoreClosed = vi.fn(),
   open,
   directPeer,
@@ -1714,6 +1766,7 @@ function renderSidebar({
   onExitAnimationEnd?: () => void;
   onOpenDocument?: (document: TeamHubDocument) => void;
   onOpenRoomSettings?: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   onRestoreClosed?: () => void;
   open?: boolean;
   directPeer?: TeamHubActorRef;
@@ -1745,6 +1798,7 @@ function renderSidebar({
       onExitAnimationEnd={onExitAnimationEnd}
       onOpenDocument={onOpenDocument}
       onOpenRoomSettings={onOpenRoomSettings}
+      onSelectMessage={onSelectMessage}
       onRestoreClosed={onRestoreClosed}
       open={open}
       roomId={roomId}

@@ -987,6 +987,66 @@ describe("RoomSurface command availability", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
+  it("opens an unloaded Activity reply in Room chat from a maximized sidebar", async () => {
+    const runtime = surfaceRuntime();
+    const roomId = "room-all";
+    const activityRunStatusId = "run-status-checklist-review";
+    const messageId = "unloaded-activity-reply";
+    const body = "The published reply sits outside recent Room history.";
+    const source = runtime.seed.messagesByRoom
+      .get(roomId)!
+      .find((message) => message.id === "message-2")!;
+    runtime.server.on("GET", "/v0/rooms/{roomId}/messages/{messageId}", () => ({
+      ...source,
+      id: messageId,
+      raw_message: body,
+      segments: [{ type: "text", content: body }],
+    }));
+    runtime.seed.runtimePresentationEventsByRunStatusId.set(
+      activityRunStatusId,
+      [
+        {
+          event_ordinal: "1",
+          segment_id: "runtime-segment-test",
+          message_id: messageId,
+          message_room_id: roomId,
+          event: {
+            type: "presentation.output_created",
+            output_id: messageId,
+            output_kind: "message",
+            surface: "room_timeline",
+          },
+        },
+      ],
+    );
+    openPanelTab(
+      { accountId: "account-jenny", roomId, tenantId: "tenant-northstar" },
+      {
+        kind: "agentActivity",
+        actorId: "actor-codex",
+        activityRunStatusId,
+        title: "Codex",
+      },
+    );
+    const router = await renderRoomSurface(roomId, "", runtime, <RoomChat />);
+    const sidebar = await openPanelLauncher();
+    const reply = await within(sidebar).findByRole("button", {
+      name: "Prepared a reply",
+    });
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: "Maximize sidebar" }),
+    );
+    expect(sidebar).toHaveAttribute("data-maximized", "true");
+    fireEvent.click(reply);
+
+    const linked = await screen.findByRole("region", {
+      name: "Linked source Message",
+    });
+    expect(await within(linked).findByText(body)).toBeVisible();
+    expect(router.state.location.search).toBe(`?message=${messageId}`);
+    expect(sidebar).not.toHaveAttribute("data-maximized");
+  });
+
   it("opens Documents from the launcher even without a focused file", async () => {
     await renderRoomSurface("room-all", "");
 

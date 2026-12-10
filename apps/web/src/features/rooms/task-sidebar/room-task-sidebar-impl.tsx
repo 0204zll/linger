@@ -18,6 +18,7 @@ import {
   teamHubIdentityQueryOptions,
   tenantActorsQueryOptions,
 } from "../room-queries";
+import { useOpenRoomMessage } from "../use-open-room-message";
 import {
   isPanelCreateChoiceEnabled,
   type PanelCreateChoice,
@@ -86,6 +87,7 @@ export function RoomTaskSidebarImpl({
   tenantId,
 }: RoomTaskSidebarImplProps) {
   const { client } = useTeamHubRuntime();
+  const openMessage = useOpenRoomMessage(tenantId);
   const scope: PanelTabScope = useMemo(
     () => ({ accountId, roomId, tenantId }),
     [accountId, roomId, tenantId],
@@ -245,6 +247,10 @@ export function RoomTaskSidebarImpl({
       currentActorId={currentActorId}
       lastActivatedAt={lastActivatedAt}
       mentionOptions={mentionOptions}
+      onSelectMessage={(messageId, messageRoomId) => {
+        onCollapse();
+        openMessage(messageId, messageRoomId ?? roomId);
+      }}
       onAgentInfoActivityChange={(actorId, next) => {
         const actor = actors.items.find(
           (candidate) => candidate.id === actorId,

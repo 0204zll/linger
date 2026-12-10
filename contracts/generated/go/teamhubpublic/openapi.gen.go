@@ -11494,6 +11494,9 @@ type RuntimePresentationEventRecord struct {
 	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	MessageId *Id `json:"message_id,omitempty"`
 
+	// MessageRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageRoomId *Id `json:"message_room_id,omitempty"`
+
 	// SegmentId Stable TeamHub identity of the presentation Segment containing this event.
 	SegmentId string `json:"segment_id"`
 }

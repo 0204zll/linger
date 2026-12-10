@@ -429,6 +429,7 @@ describe("Runtime activity path", () => {
       fireEvent.click(button);
       expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
         outputKind === "message" ? "unloaded-message" : "separate-output-id",
+        undefined,
       );
     },
   );
@@ -497,7 +498,10 @@ describe("Runtime activity path", () => {
     fireEvent.click(screen.getByRole("button", { name: "Prepared a reply" }));
     expect(screen.getByText("The report is ready.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open reply in chat" }));
-    expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith("file-message");
+    expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+      "file-message",
+      "room-1",
+    );
   });
 
   it("positions the viewport at the bottom of the latest activity without vertical guide lines", async () => {

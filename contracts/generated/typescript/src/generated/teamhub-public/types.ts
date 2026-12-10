@@ -8326,6 +8326,8 @@ export interface components {
       event: components["schemas"]["AgentRuntimePersistedPresentationEvent"];
       /** @description Optional placement binding for a formal Message created by this Segment. Segment identity and history do not depend on this field. */
       message_id?: components["schemas"]["Id"];
+      /** @description The Room containing the bound Message, which can differ from the Run's Room. */
+      message_room_id?: components["schemas"]["Id"];
     };
     /** @description published_through_ordinal is the Run's last committed event ordinal when the page was read. */
     RuntimePresentationEventPage: {

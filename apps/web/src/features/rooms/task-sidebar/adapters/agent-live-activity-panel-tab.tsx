@@ -36,6 +36,7 @@ export function AgentLiveActivityPanelTab({
   messages = EMPTY_MESSAGES,
   messagesRoomId,
   onBack,
+  onSelectMessage,
   backLabel,
   roomId,
   tenantId,
@@ -50,6 +51,7 @@ export function AgentLiveActivityPanelTab({
   messages?: readonly TeamHubMessage[];
   messagesRoomId: string;
   onBack?: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   backLabel?: string;
   roomId: string;
   tenantId: string;
@@ -107,7 +109,11 @@ export function AgentLiveActivityPanelTab({
         : "ended";
 
   return (
-    <TaskConversationProvider roomId={roomId} tenantId={tenantId}>
+    <TaskConversationProvider
+      onSelectMessage={onSelectMessage}
+      roomId={roomId}
+      tenantId={tenantId}
+    >
       <div
         className={hidden ? "hidden" : "flex h-full min-h-0 flex-col bg-card"}
         data-testid="agent-live-activity-panel"
@@ -164,7 +170,9 @@ export function AgentLiveActivityPanelTab({
             lifecycle={lifecycle}
             queueAhead={runStatus?.queue_ahead}
             messages={activityMessages}
+            onSelectMessage={onSelectMessage}
             records={events.items}
+            roomId={roomId}
             startedAt={runStatus?.created_at}
             updatedAt={runStatus?.updated_at}
             waitingForDecision={waitingForDecision}

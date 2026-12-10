@@ -94,6 +94,10 @@ func (s *Service) RuntimePresentationEvents(ctx context.Context, run store.GetRo
 			messageID := row.MessageID.String
 			record.MessageId = &messageID
 		}
+		if row.MessageRoomID != "" {
+			messageRoomID := row.MessageRoomID
+			record.MessageRoomId = &messageRoomID
+		}
 		items = append(items, record)
 	}
 	return httpapi.RuntimePresentationEventPage{
