@@ -429,4 +429,49 @@ describe("parseSetupCommand", () => {
       expect(() => parseSetupCommand(command)).toThrow();
     }
   });
+
+  it("validates optional profile name with UTF-8 byte limit on local.start", () => {
+    const fortyThreeByteChars = "\u4e2d".repeat(40); // 120 UTF-8 bytes
+    const fortyOneThreeByteChars = "\u4e2d".repeat(41); // 123 UTF-8 bytes
+
+    expect(
+      parseSetupCommand({
+        op: "local.start",
+        runtime: "local",
+        profile: { name: "  Alex Rivera  " },
+      }),
+    ).toEqual({
+      op: "local.start",
+      runtime: "local",
+      profile: { name: "Alex Rivera" },
+    });
+    expect(
+      parseSetupCommand({
+        op: "local.start",
+        profile: { name: "a".repeat(120) },
+      }),
+    ).toEqual({
+      op: "local.start",
+      profile: { name: "a".repeat(120) },
+    });
+    expect(
+      parseSetupCommand({
+        op: "local.start",
+        profile: { name: fortyThreeByteChars },
+      }),
+    ).toEqual({
+      op: "local.start",
+      profile: { name: fortyThreeByteChars },
+    });
+
+    for (const profile of [
+      { name: "   " },
+      { name: "a".repeat(121) },
+      { name: fortyOneThreeByteChars },
+      { name: "Alex", avatarImage: "data:image/png;base64,iVBORw0KGgo=" },
+      { name: "Alex", extra: true },
+    ]) {
+      expect(() => parseSetupCommand({ op: "local.start", profile })).toThrow();
+    }
+  });
 });

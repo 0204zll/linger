@@ -176,6 +176,7 @@ import type {
   SetupLocationError,
   SetupModelCheck,
   SetupModelOption,
+  SetupProfile,
   SetupReason,
   SetupRuntimeRow,
   SetupTransferSubject,
@@ -284,6 +285,8 @@ export interface LocalServerPlan {
   // The local model picked on the page (`<catalog id>:<quant>`); the local
   // runtime installs exactly it.
   readonly localModel?: string;
+  // Optional profile (name and avatar data URL) to apply once signed in.
+  readonly profile?: SetupProfile;
 }
 
 // What setup's Install asks for: a plan, or "subscription" for the runtimes
@@ -3090,6 +3093,7 @@ export class LocalServerModule implements Module {
       const prune = this.#schedulePruneSources(home, [repo]);
       this.#home = home;
       this.#location = undefined;
+      await this.#applyProfile(job.origin, plan.profile, signal);
       this.#ready(
         job.origin,
         previous?.home === home ? previous.origin : undefined,
@@ -5325,6 +5329,85 @@ export class LocalServerModule implements Module {
       (previous !== undefined && sameOrigin(serverUrl, previous));
     if (stillOurs && this.#ctx?.config.get().localServer !== true)
       this.#ctx?.config.update({ localServer: true });
+  }
+
+  // Applies the optional name and avatar chosen during setup to the local
+  // owner's TeamHub account profile. Best-effort: older backends or transient
+  // errors are logged without blocking installation completion.
+  async #applyProfile(
+    origin: string,
+    profile: SetupProfile | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!profile) return;
+    const name = profile.name?.trim();
+    if (!name) return;
+    try {
+      const cookie = await this.#options.sessionCookie?.(origin);
+      if (!cookie) {
+        this.#ctx?.log.warn("local_server.profile_skipped", {
+          reason: "no_session_cookie",
+        });
+        return;
+      }
+      const request = this.#options.fetch ?? fetch;
+      const meResponse = await request(new URL("/v0/me", origin), {
+        headers: { accept: "application/json", cookie },
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!meResponse.ok) {
+        this.#ctx?.log.warn("local_server.profile_me_failed", {
+          status: meResponse.status,
+        });
+        return;
+      }
+      const tenant = humanTenant(await meResponse.json());
+      if (!tenant) {
+        this.#ctx?.log.warn("local_server.profile_skipped", {
+          reason: "no_human_tenant",
+        });
+        return;
+      }
+      const body: Record<string, string> = { name };
+      const patchResponse = await request(
+        new URL(
+          `/v0/tenants/${encodeURIComponent(tenant)}/account-profile`,
+          origin,
+        ),
+        {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            origin: new URL(origin).origin,
+            cookie,
+          },
+          body: JSON.stringify(body),
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+        },
+      );
+      if (!patchResponse.ok) {
+        const responseBody = await patchResponse
+          .text()
+          .catch(() => "")
+          .then((text) => text.slice(0, 512));
+        this.#ctx?.log.warn("local_server.profile_patch_failed", {
+          status: patchResponse.status,
+          ...(responseBody ? { body: responseBody } : {}),
+        });
+        return;
+      }
+      this.#ctx?.log.info("local_server.profile_applied", {
+        has_name: Boolean(name),
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      this.#ctx?.log.warn("local_server.profile_apply_failed", {
+        error: String(error),
+      });
+    }
   }
 
   // The server sets up the Another Me once this computer offers a signed-in

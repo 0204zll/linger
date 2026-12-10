@@ -401,6 +401,7 @@ export class SetupWindowModule implements Module {
           ...(command.byok ? { byok: command.byok } : {}),
           ...(command.keys ? { keys: command.keys } : {}),
           ...(command.model ? { localModel: command.model } : {}),
+          ...(command.profile ? { profile: command.profile } : {}),
         } as const;
         // Nothing signed in for a subscription: the page keeps Install off
         // until one is, so this only answers a stale page.

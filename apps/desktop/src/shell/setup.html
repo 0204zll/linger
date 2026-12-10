@@ -1614,8 +1614,165 @@
         display: flex;
         justify-content: center;
       }
+      .wz-lead {
+        margin: 4px auto 0;
+        max-width: 400px;
+        font-size: 13px;
+        line-height: 18px;
+        color: var(--muted);
+        text-wrap: pretty;
+      }
       section[data-stage="choose"] .wz-hd .slot {
         display: none;
+      }
+      section[data-stage="settings"] .wz-stage {
+        padding-top: clamp(40px, calc(100vh - 572px), 88px);
+      }
+      section[data-stage="settings"]:has(#subscription-row:not([hidden]))
+        .wz-stage {
+        padding-top: clamp(32px, calc(100vh - 600px), 56px);
+      }
+      section[data-stage="settings"] .wz-hd {
+        margin-bottom: 16px;
+      }
+      section[data-stage="settings"] .wz-hd .slot {
+        margin-bottom: 12px;
+      }
+      section[data-stage="profile"] .wz-stage {
+        min-height: 100vh;
+        justify-content: center;
+        padding: 44px 0;
+      }
+      section[data-stage="profile"] .wz-hd {
+        margin-bottom: 26px;
+      }
+      section[data-stage="profile"] .wz-hd .slot {
+        display: none;
+      }
+      section[data-stage="profile"] .wz-body {
+        min-height: 0;
+      }
+      section[data-stage="profile"] .wz-act {
+        margin-top: 24px;
+      }
+      .profile-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .profile-card {
+        border-radius: 16px;
+        background: #fff;
+        box-shadow:
+          0 0 0 1px rgba(26, 25, 26, 0.08),
+          0 4px 16px rgba(0, 0, 0, 0.04);
+        overflow: hidden;
+      }
+      .profile-top {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 22px;
+        padding: 32px 28px 28px;
+      }
+      .profile-preview {
+        flex: none;
+        width: 72px;
+        height: 72px;
+        border-radius: 22%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        line-height: 1;
+        user-select: none;
+        background: hsl(60 16% 95%);
+        color: hsl(60 8% 9.4%);
+        box-shadow: 0 0 0 1px rgba(26, 25, 26, 0.06);
+        transition:
+          background 0.16s ease,
+          color 0.16s ease;
+      }
+      .profile-preview[data-tint="0"] {
+        background: hsl(60 16% 95%);
+        color: hsl(60 8% 9.4%);
+      }
+      .profile-preview[data-tint="1"] {
+        background: hsl(98 48% 35% / 0.1);
+        color: hsl(98 48% 35%);
+      }
+      .profile-preview[data-tint="2"] {
+        background: hsl(37 100% 39% / 0.1);
+        color: hsl(37 100% 39%);
+      }
+      .profile-preview[data-tint="3"] {
+        background: hsl(14 89% 41% / 0.08);
+        color: hsl(14 89% 41%);
+      }
+      .profile-preview[data-tint="4"] {
+        background: hsl(60 16% 95%);
+        color: hsl(53 7% 23.7%);
+      }
+      .profile-name-field {
+        width: 100%;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        text-align: left;
+      }
+      .profile-label {
+        font-size: 13px;
+        font-weight: 550;
+        color: var(--muted);
+        line-height: 18px;
+      }
+      body[data-look="wizard"] .profile-name-input {
+        width: 100%;
+        height: 44px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 11px;
+        background: var(--field);
+        box-shadow: inset 0 0 0 1px rgba(26, 25, 26, 0.09);
+        color: var(--ink);
+        font: inherit;
+        font-size: 15px;
+        outline: none;
+        transition:
+          background 0.16s ease,
+          box-shadow 0.16s ease;
+      }
+      body[data-look="wizard"] .profile-name-input::placeholder {
+        color: var(--faint);
+      }
+      body[data-look="wizard"] .profile-name-input:focus {
+        background: #fff;
+        box-shadow:
+          inset 0 0 0 1.5px var(--ink),
+          0 0 0 3px rgba(26, 25, 26, 0.08);
+      }
+      body[data-look="wizard"] .profile-name-input[aria-invalid="true"] {
+        box-shadow: inset 0 0 0 1.5px var(--bad);
+      }
+      .profile-name-error {
+        margin: 0;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--bad);
+      }
+      @media (max-width: 600px) {
+        .profile-top {
+          padding: 24px 20px 22px;
+          gap: 18px;
+        }
+        .profile-preview {
+          width: 64px;
+          height: 64px;
+          font-size: 16px;
+        }
       }
       .wz-body {
         display: flex;
@@ -1646,37 +1803,16 @@
         .wz-body {
         min-height: 330px;
       }
-      /* When step 1 shows driver actions or a background download pill under
-         Continue, reclaim vertical breathing room so every action stays inside
-         the fixed window without clipping or scrolling. */
+      /* When step 1 shows expanded CUDA driver actions in the Local model card
+         or a background download pill under Continue, reclaim vertical
+         breathing room so every action stays inside the fixed window without
+         clipping or scrolling. */
       section[data-stage="choose"]:has(#model-behind:not([hidden])) .wz-stage {
         padding-top: clamp(44px, calc(100vh - 568px), 96px);
       }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
+      section[data-stage="choose"]:has(#local-driver-action:not([hidden]))
         .wz-stage {
-        padding-top: clamp(44px, calc(100vh - 596px), 64px);
-      }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .wz-hd {
-        margin-bottom: 14px;
-      }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .wz-body {
-        min-height: 0;
-      }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .src-list {
-        gap: 10px;
-      }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .src-row,
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .glider {
-        height: 84px;
-      }
-      section[data-stage="choose"]:has(#local-plan-actions:not([hidden]))
-        .wz-act {
-        margin-top: 14px;
+        padding-top: clamp(40px, calc(100vh - 616px), 56px);
       }
       .wz-act {
         flex: none;
@@ -1701,28 +1837,8 @@
       .wz-aux p {
         margin: 0;
       }
-      .wz-aux .plan-why,
-      .wz-aux #local-driver-status {
-        max-width: 420px;
-        color: var(--muted);
-        text-wrap: pretty;
-      }
       .wz-aux .error:not(:empty) {
         color: var(--error);
-      }
-      .wz-aux .plan-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: center;
-        gap: 8px 10px;
-        max-width: 100%;
-      }
-      .wz-aux .btn-sec {
-        height: 32px;
-        padding: 0 12px;
-        border-radius: 9px;
-        font-size: 12.5px;
       }
       #plan-line:empty {
         display: none;
@@ -1805,6 +1921,8 @@
       .btn-ghost:focus-visible,
       .btn-sec:focus-visible,
       .src-row:focus-visible,
+      .src-local-item:has(> .src-row:focus-visible),
+      .src-recheck:focus-visible,
       .mrow:focus-visible,
       .m-chip:focus-visible {
         outline: 2px solid rgba(10, 111, 194, 0.5);
@@ -1869,6 +1987,138 @@
       }
       .src-row:disabled b {
         color: var(--faint);
+      }
+      .src-row:disabled:not([aria-checked="true"]) .radio {
+        opacity: 0.55;
+      }
+      .src-local-item {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        min-height: 102px;
+        border-radius: var(--r-lg);
+        background: #fff;
+        box-shadow: var(--sh-card);
+        transition: box-shadow 0.3s var(--ease);
+      }
+      .src-local-item:has(> .src-row:hover:not(:disabled)) {
+        box-shadow:
+          0 0 0 1px rgba(26, 25, 26, 0.07),
+          0 1px 2px rgba(0, 0, 0, 0.05),
+          0 12px 28px -12px rgba(26, 26, 22, 0.16);
+      }
+      .src-local-item > .src-row {
+        grid-column: 1 / -1;
+        width: 100%;
+        min-height: 102px;
+        height: auto;
+        padding-block: 10px;
+        background: transparent;
+        box-shadow: none;
+      }
+      .src-local-item > .src-row:hover:not(:disabled) {
+        box-shadow: none;
+      }
+      .src-local-item > .src-row:focus-visible {
+        outline: none;
+      }
+      .src-local-item[data-actions="recheck"] > .src-row {
+        grid-column: 1;
+        padding-right: 10px;
+      }
+      .src-local-item[data-actions="recheck"] > .src-row > .radio,
+      .src-local-item[data-actions="driver"] > .src-row > .radio {
+        display: none;
+      }
+      .src-local-item[data-actions="recheck"] > .plan-actions {
+        grid-column: 2;
+        display: flex;
+        align-items: center;
+        padding-right: 18px;
+      }
+      .src-local-item[data-actions="driver"] > .src-row {
+        min-height: 0;
+        align-items: flex-start;
+        padding: 16px 22px 0 24px;
+      }
+      .src-driver-status {
+        grid-column: 1 / -1;
+        margin: 6px 22px 0 84px;
+        font-size: 12px;
+        line-height: 16.5px;
+        color: var(--muted);
+        text-wrap: pretty;
+      }
+      .src-local-item .plan-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 10px;
+      }
+      .src-local-item[data-actions="driver"] > .plan-actions {
+        grid-column: 1 / -1;
+        padding: 10px 22px 16px 84px;
+      }
+      .src-local-item .plan-actions .btn-sec {
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 9px;
+        font-size: 12.5px;
+      }
+      .src-recheck {
+        height: 30px;
+        padding: 0 11px;
+        border: 0;
+        border-radius: 9px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 540;
+        color: var(--body);
+        background: var(--field);
+        box-shadow: inset 0 0 0 1px var(--line);
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          transform 0.15s var(--ease),
+          background-color 0.16s ease,
+          box-shadow 0.16s ease,
+          color 0.16s ease;
+      }
+      .src-recheck:hover:not(:disabled) {
+        background: #eeeee8;
+        box-shadow: inset 0 0 0 1px #dfdfd8;
+        color: var(--ink);
+      }
+      .src-recheck:active:not(:disabled) {
+        transform: scale(0.98);
+      }
+      .src-title-row {
+        display: block;
+      }
+      .src-local-item[data-has-why="true"] .source-about {
+        display: none;
+      }
+      .src-why {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        line-height: 16.5px;
+        color: var(--muted);
+        text-wrap: pretty;
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 440px) {
+        .src-driver-status {
+          margin-left: 24px;
+        }
+        .src-local-item[data-actions="driver"] > .plan-actions {
+          padding-left: 24px;
+        }
       }
       .radio {
         width: 20px;
@@ -2563,10 +2813,7 @@
         margin-top: 16px;
       }
       .grp.byok-fields {
-        position: relative;
-        z-index: 5;
         display: block;
-        overflow: visible;
       }
       .fld {
         position: relative;
@@ -2632,30 +2879,10 @@
         padding-block: 10px;
         box-shadow: inset 2px 0 0 var(--error);
       }
-      .fld[data-ok="true"] {
+      .fld[data-has-note="true"] {
         height: auto;
         min-height: 64px;
         padding-block: 10px;
-      }
-      .fld .vw > .cb {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        width: 100%;
-      }
-      .fld .vw > .cb .cb-input::placeholder {
-        font-style: normal;
-      }
-      .fld .vw > .cb .cb-menu {
-        left: -12px;
-        min-width: max(calc(100% + 24px), 240px);
-        max-width: min(360px, 86vw);
-      }
-      .fld .fld-acts {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex: none;
       }
       .fld .eye {
         width: 28px;
@@ -2667,26 +2894,244 @@
         place-items: center;
         background: none;
         color: var(--muted);
-        opacity: 0.7;
+        opacity: 0.72;
         cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s,
+          opacity 0.15s;
       }
       .fld .eye:hover:not(:disabled) {
         opacity: 1;
-        background: rgba(20, 20, 16, 0.05);
         color: var(--ink);
+        background: rgba(20, 20, 16, 0.05);
       }
-      .fld .eye:disabled {
-        opacity: 0.32;
-        cursor: default;
+      .fld .eye:focus-visible {
+        outline: none;
+        opacity: 1;
+        color: var(--ink);
+        box-shadow: 0 0 0 2px rgba(10, 111, 194, 0.35);
       }
-      .fld .test-btn {
-        height: 28px;
-        padding: 0 10px;
-        font-size: 12px;
+      .fld .eye[hidden] {
+        display: none;
       }
       body[data-look="wizard"] .fld .eye svg {
         width: 16px;
         height: 16px;
+      }
+      .fld-model-wrap {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        width: 100%;
+      }
+      .fld-model-wrap input {
+        flex: 1;
+        min-width: 0;
+      }
+      .fld-caret {
+        width: 22px;
+        height: 22px;
+        flex: none;
+        border: 0;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        background: none;
+        color: var(--muted);
+        opacity: 0.72;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s,
+          opacity 0.15s;
+      }
+      .fld-caret[hidden] {
+        display: none;
+      }
+      .fld-caret:hover:not(:disabled) {
+        opacity: 1;
+        color: var(--ink);
+        background: rgba(20, 20, 16, 0.05);
+      }
+      .fld-caret:focus-visible {
+        outline: none;
+        opacity: 1;
+        color: var(--ink);
+        box-shadow: 0 0 0 2px rgba(10, 111, 194, 0.35);
+      }
+      .fld-caret svg {
+        transition: transform 0.15s var(--ease);
+      }
+      .fld-caret[data-open="true"] svg {
+        transform: rotate(180deg);
+      }
+      .fld-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
+      .fld-icon-btn {
+        width: 28px;
+        height: 28px;
+        flex: none;
+        border: 0;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        background: rgba(20, 20, 16, 0.045);
+        color: var(--muted);
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s;
+      }
+      .fld-icon-btn:hover:not(:disabled) {
+        background: rgba(20, 20, 16, 0.09);
+        color: var(--ink);
+      }
+      .fld-icon-btn:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(10, 111, 194, 0.35);
+      }
+      .fld-icon-btn:disabled {
+        opacity: 0.38;
+        cursor: default;
+      }
+      .fld-icon-btn[data-busy="true"] svg {
+        animation: spin 0.9s linear infinite;
+      }
+      .fld-action-btn {
+        height: 28px;
+        padding: 0 11px;
+        flex: none;
+        border: 0;
+        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        background: rgba(20, 20, 16, 0.055);
+        color: var(--ink);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s;
+      }
+      .fld-action-btn:hover:not(:disabled) {
+        background: rgba(20, 20, 16, 0.1);
+      }
+      .fld-action-btn:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(10, 111, 194, 0.35);
+      }
+      .fld-action-btn:disabled {
+        opacity: 0.38;
+        cursor: default;
+      }
+      body[data-look="wizard"] .fld .byok-model-note {
+        margin: 2px 0 0;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--muted);
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      body[data-look="wizard"] .fld .byok-model-note[data-tone="err"] {
+        color: var(--error);
+      }
+      .fld .byok-model-note[hidden] {
+        display: none !important;
+      }
+      .byok-check-ok {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 20px;
+        border-top: 1px solid var(--line);
+        background: rgba(22, 128, 72, 0.045);
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--muted);
+        min-width: 0;
+      }
+      .byok-check-ok[hidden] {
+        display: none;
+      }
+      .byok-check-ok svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        color: #167a44;
+      }
+      .byok-check-ok strong {
+        font-weight: 550;
+        color: #167a44;
+        flex: none;
+      }
+      .byok-check-ok span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .byok-combo-menu {
+        position: fixed;
+        z-index: 120;
+        display: grid;
+        grid-auto-rows: max-content;
+        align-content: start;
+        gap: 2px;
+        max-height: 210px;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding: 4px;
+        border: 1px solid rgba(20, 20, 16, 0.09);
+        border-radius: 11px;
+        background: #fff;
+        box-shadow: 0 16px 36px -14px rgba(20, 20, 16, 0.32);
+        font-size: 13px;
+        line-height: 1.4;
+        cursor: default;
+        animation: menu-in 140ms var(--ease);
+      }
+      .byok-combo-menu[hidden] {
+        display: none;
+      }
+      .byok-combo-menu [role="option"] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 16px;
+        align-items: center;
+        gap: 0 8px;
+        width: 100%;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 7px;
+        background: none;
+        text-align: left;
+        cursor: pointer;
+      }
+      .byok-combo-menu .opt-main {
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 400;
+        line-height: 1.4;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .byok-combo-menu [role="option"]:hover,
+      .byok-combo-menu [role="option"][data-active="true"],
+      .byok-combo-menu [role="option"]:focus-visible {
+        background: #f4f4f0;
+        outline: none;
       }
       body[data-look="wizard"] .fld .byok-status {
         display: flex;
@@ -2699,9 +3144,6 @@
         color: var(--error);
         white-space: normal;
         overflow-wrap: anywhere;
-      }
-      body[data-look="wizard"] .fld .byok-status[data-tone="ok"] {
-        color: var(--ok);
       }
       body[data-look="wizard"] .fld .byok-status svg {
         width: 13px;
@@ -2745,7 +3187,7 @@
         align-items: center;
         flex-wrap: wrap;
         gap: 0 16px;
-        min-height: 96px;
+        min-height: 76px;
         padding: 0 20px;
       }
       .rt + .rt {
@@ -2822,10 +3264,6 @@
       .source-panel > .grp,
       .source-panel > .byok-box {
         flex: none;
-      }
-      .source-panel > .byok-box {
-        position: relative;
-        z-index: 5;
       }
       .loc {
         flex: none;
@@ -2926,11 +3364,6 @@
           0 0 0 1px rgba(26, 25, 26, 0.1),
           0 1px 2px rgba(0, 0, 0, 0.05);
       }
-      body[data-look="wizard"] .runtime-act [data-runtime-signin] {
-        background: var(--ink);
-        color: #fff;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-      }
       .runtime-progress {
         display: flex;
         align-items: center;
@@ -3026,11 +3459,11 @@
           transform 0.5s var(--ease),
           translate 0.7s var(--ease);
       }
-      /* While it works, the mark, bar and line sit a little lower, centred
-         in the window; ready lifts them back for its title and button. */
+      /* Lift the install scene slightly while it works so the mark, title,
+         lead, bar and step line balance cleanly inside the 660px window. */
       body[data-scene="installing"]:not([data-failed])
         :is(.sc-mark, #sc-install, .floaters) {
-        translate: 0 24px;
+        translate: 0 -12px;
       }
       .sc-mark > .mark {
         --s: 120px;
@@ -3178,16 +3611,20 @@
         font-size: 22px;
         line-height: 30px;
       }
-      section[data-step="installing"]:not([data-failed="true"])
-        #installing-title {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
+      .sc-lead {
+        max-width: min(336px, calc(100% - 48px));
+        margin: 4px auto 16px;
+        font-size: 13px;
+        line-height: 18px;
+        color: var(--muted);
+        text-wrap: balance;
       }
-      section[data-failed="true"] :is(.sc-bar, .sc-line, .sc-meanwhile) {
+      section[data-step="installing"]:not([data-failed="true"])
+        #installing-title:not(:has(+ #installing-lead:not([hidden]))) {
+        margin-bottom: 16px;
+      }
+      section[data-failed="true"]
+        :is(.sc-lead, .sc-bar, .sc-line, .sc-meanwhile) {
         display: none;
       }
       section[data-step="installing"] .problem {
@@ -3324,6 +3761,7 @@
               <span class="mark" id="hd-mark"></span>
             </div>
             <h1 id="welcome-title" tabindex="-1" data-t="welcomeTitle"></h1>
+            <p class="wz-lead" id="welcome-lead" hidden></p>
           </div>
           <div class="wz-body setup-card" id="local-setup" hidden>
             <div
@@ -3333,22 +3771,59 @@
               data-t-aria-label="modelSource"
             >
               <span class="glider" id="glider" aria-hidden="true"></span>
-              <button
-                type="button"
-                class="source-card src-row"
-                role="radio"
-                data-value="local"
-                data-in
-              >
-                <span class="mark" aria-hidden="true"></span
-                ><span class="tx"
-                  ><b data-t="localModel"></b
-                  ><small
-                    class="source-about"
-                    id="source-local-about"
-                  ></small></span
-                ><span class="radio" aria-hidden="true"></span>
-              </button>
+              <div class="src-item src-local-item" id="local-card-item" data-in>
+                <button
+                  type="button"
+                  class="source-card src-row"
+                  role="radio"
+                  data-value="local"
+                >
+                  <span class="mark" aria-hidden="true"></span
+                  ><span class="tx"
+                    ><span class="src-title-row"
+                      ><b data-t="localModel"></b
+                      ><small
+                        class="source-about"
+                        id="source-local-about"
+                      ></small></span
+                    ><span class="src-why" id="plan-why" hidden></span></span
+                  ><span class="radio" aria-hidden="true"></span>
+                </button>
+                <p
+                  class="src-driver-status"
+                  id="local-driver-status"
+                  hidden
+                ></p>
+                <div class="plan-actions" id="local-plan-actions" hidden>
+                  <button
+                    class="btn-sec"
+                    id="local-driver-install"
+                    type="button"
+                    hidden
+                    data-t="installDriverUpdate"
+                  ></button>
+                  <button
+                    class="btn-sec"
+                    id="local-driver-action"
+                    type="button"
+                    hidden
+                  ></button>
+                  <button
+                    class="link quiet"
+                    id="local-driver-guide"
+                    type="button"
+                    hidden
+                    data-t="driverUpdateGuide"
+                  ></button>
+                  <button
+                    class="src-recheck"
+                    id="local-recheck"
+                    type="button"
+                    hidden
+                    data-t="checkAgain"
+                  ></button>
+                </div>
+              </div>
               <button
                 type="button"
                 class="source-card src-row"
@@ -3358,7 +3833,7 @@
               >
                 <span class="mark" aria-hidden="true"></span
                 ><span class="tx"
-                  ><b>BYOK</b
+                  ><b data-t="sourceByok"></b
                   ><small
                     class="source-about"
                     id="source-byok-about"
@@ -3501,13 +3976,13 @@
                       type="button"
                       class="change"
                       data-runtime-install
-                      data-t="install"
+                      data-t="rtConnect"
                     ></button>
                     <button
                       type="button"
                       class="change"
                       data-runtime-signin
-                      data-t="signIn"
+                      data-t="rtConnect"
                     ></button>
                     <div
                       class="runtime-progress"
@@ -3591,13 +4066,13 @@
                       type="button"
                       class="change"
                       data-runtime-install
-                      data-t="install"
+                      data-t="rtConnect"
                     ></button>
                     <button
                       type="button"
                       class="change"
                       data-runtime-signin
-                      data-t="signIn"
+                      data-t="rtConnect"
                     ></button>
                     <div
                       class="runtime-progress"
@@ -3674,13 +4149,13 @@
                       type="button"
                       class="change"
                       data-runtime-install
-                      data-t="install"
+                      data-t="rtConnect"
                     ></button>
                     <button
                       type="button"
                       class="change"
                       data-runtime-signin
-                      data-t="signIn"
+                      data-t="rtConnect"
                     ></button>
                     <div
                       class="runtime-progress"
@@ -3773,6 +4248,43 @@
                 <p class="loc-warn" id="location-sub" role="alert" hidden></p>
               </div>
             </div>
+            <div class="profile-panel" id="profile-panel" hidden>
+              <div class="profile-card" data-in>
+                <div class="profile-top">
+                  <div
+                    class="profile-preview"
+                    id="profile-avatar-preview"
+                    role="img"
+                    data-tint="0"
+                    data-t-aria-label="profileAvatarPreview"
+                  >
+                    ?
+                  </div>
+                  <div class="profile-name-field">
+                    <label
+                      class="profile-label"
+                      for="profile-name"
+                      data-t="profileNameLabel"
+                    ></label>
+                    <input
+                      id="profile-name"
+                      class="profile-name-input"
+                      type="text"
+                      maxlength="120"
+                      autocomplete="name"
+                      spellcheck="false"
+                      data-t-placeholder="profileNamePlaceholder"
+                    />
+                    <p
+                      class="profile-name-error"
+                      id="profile-name-error"
+                      role="alert"
+                      hidden
+                    ></p>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="wz-act start" data-in>
             <button
@@ -3785,7 +4297,16 @@
             <button class="btn-primary" id="source-continue" type="button">
               <span data-t="continue"></span><kbd aria-hidden="true">↵</kbd>
             </button>
-            <button class="btn-primary" id="local-install" type="button">
+            <button
+              class="btn-primary"
+              id="settings-continue"
+              type="button"
+              hidden
+            >
+              <span id="settings-continue-label" data-t="continue"></span
+              ><kbd aria-hidden="true">↵</kbd>
+            </button>
+            <button class="btn-primary" id="local-install" type="button" hidden>
               <span id="local-install-label" data-t="install"></span
               ><kbd aria-hidden="true">↵</kbd>
             </button>
@@ -3800,37 +4321,6 @@
           <div class="wz-aux" data-in>
             <p class="plan-line" id="plan-line"></p>
             <p class="error" id="local-error" role="alert"></p>
-            <p class="plan-why" id="plan-why" hidden></p>
-            <p class="plan-why" id="local-driver-status" hidden></p>
-            <div class="plan-actions" id="local-plan-actions" hidden>
-              <button
-                class="btn-sec"
-                id="local-driver-install"
-                type="button"
-                hidden
-                data-t="installDriverUpdate"
-              ></button>
-              <button
-                class="btn-sec"
-                id="local-driver-action"
-                type="button"
-                hidden
-              ></button>
-              <button
-                class="link quiet"
-                id="local-driver-guide"
-                type="button"
-                hidden
-                data-t="driverUpdateGuide"
-              ></button>
-              <button
-                class="link quiet"
-                id="local-recheck"
-                type="button"
-                hidden
-                data-t="checkAgain"
-              ></button>
-            </div>
           </div>
           <div class="wz-behind stage-bar" id="stage-bar">
             <span class="eyebrow behind" id="model-behind" hidden
@@ -3887,6 +4377,7 @@
       <section data-step="installing" aria-labelledby="installing-title">
         <div class="sc-part" id="sc-install">
           <h1 id="installing-title" data-t="installingTitle"></h1>
+          <p class="sc-lead" id="installing-lead" data-t="installingLead"></p>
           <div
             class="sc-bar"
             role="progressbar"
@@ -4866,8 +5357,13 @@
       let handing = false;
       // The install has finished and the bar is folding into the mark.
       let finishing = false;
+      // Runtimes whose installation was started via Connect and should
+      // automatically continue into OAuth sign-in once installed.
+      const pendingAutoConnect = new Set();
       const enterStage = (next) => {
         const section = document.querySelector('[data-step="welcome"]');
+        if (next !== "settings" || source !== "subscription")
+          pendingAutoConnect.clear();
         stage = next;
         section.dataset.stage = next;
       };
@@ -4887,7 +5383,11 @@
         const from = stageMark()?.getBoundingClientRect();
         enterStage(next);
         render();
-        $("welcome-title").focus({ preventScroll: true });
+        if (next === "profile") {
+          $("profile-name").focus({ preventScroll: true });
+        } else {
+          $("welcome-title").focus({ preventScroll: true });
+        }
         $("welcome-live").textContent = $("welcome-title").textContent;
         flyMark(from, stageMark(), 640);
         enter(stageParts(), 40, 75, motion === "back" ? -14 : 14);
@@ -5288,54 +5788,220 @@
         }
       };
 
+      const isImeComposition = (event) =>
+        Boolean(event.isComposing || event.keyCode === 229);
+
       // A combobox: type anything, or pick a suggestion from its list.
       const combos = [];
       const closeCombos = () => {
-        for (const combo of combos) combo.open = false;
+        for (const combo of combos) combo.close();
       };
       const combobox = (root, cfg) => {
-        root.classList.add("cb");
+        const portal = Boolean(cfg.portal);
+        const rootClass = cfg.rootClass ?? "cb";
+        const inputClass = cfg.inputClass ?? "cb-input";
+        const caretClass = cfg.caretClass ?? "cb-caret";
+        const menuClass = cfg.menuClass ?? "cb-menu";
+        const menuId = cfg.menuId ?? `${cfg.id}-menu`;
+        const caretIdAttr = cfg.caretId ? ` id="${cfg.caretId}"` : "";
+        const caretHiddenAttr = cfg.hideCaretWhenEmpty ? " hidden" : "";
+        const ariaAutocomplete = cfg.ariaAutocomplete ?? "none";
+        if (rootClass) root.classList.add(rootClass);
         root.innerHTML = `
-          <input class="cb-input" id="${cfg.id}" role="combobox"
-            aria-autocomplete="none" aria-expanded="false"
-            aria-controls="${cfg.id}-menu" autocomplete="off" spellcheck="false"
-            placeholder="${esc(cfg.placeholder)}" aria-label="${esc(cfg.label)}" />
-          <button type="button" class="cb-caret" tabindex="-1"
-            aria-label="${esc(t("showSuggestions", { field: cfg.label }))}">${ICONS.chevron}</button>
-          <div class="cb-menu" id="${cfg.id}-menu" role="listbox"
-            aria-label="${esc(cfg.label)}" hidden></div>`;
-        const input = root.querySelector(".cb-input");
-        const caret = root.querySelector(".cb-caret");
-        const menu = root.querySelector(".cb-menu");
-        const combo = { root, input, open: false };
+          <input class="${inputClass}" id="${cfg.id}" type="text" role="combobox"
+            aria-autocomplete="${ariaAutocomplete}" aria-expanded="false"
+            aria-controls="${menuId}" autocomplete="off" spellcheck="false"
+            placeholder="${esc(cfg.placeholder)}"${
+              cfg.ariaLabel === false ? "" : ` aria-label="${esc(cfg.label)}"`
+            } />
+          <button type="button" class="${caretClass}"${caretIdAttr} tabindex="-1"
+            aria-label="${esc(t("showSuggestions", { field: cfg.label }))}"${caretHiddenAttr}>${ICONS.chevron}</button>${
+              portal
+                ? ""
+                : `
+          <div class="${menuClass}" id="${menuId}" role="listbox"
+            aria-label="${esc(cfg.label)}" hidden></div>`
+            }`;
+        const input = root.querySelector(`#${cfg.id}`);
+        const caret = root.querySelector(`.${caretClass}`);
+        let menu;
+        if (portal) {
+          menu = document.createElement("div");
+          menu.className = menuClass;
+          menu.id = menuId;
+          menu.setAttribute("role", "listbox");
+          menu.setAttribute("aria-label", cfg.label);
+          menu.hidden = true;
+          document.body.append(menu);
+        } else {
+          menu = root.querySelector(`.${menuClass}`);
+        }
+        let activeIndex = -1;
         let menuHtml = "";
+        let suppressNextFocusOpen = false;
+        const focusInputQuietly = () => {
+          suppressNextFocusOpen = true;
+          input.focus();
+          suppressNextFocusOpen = false;
+        };
+        const close = () => {
+          const wasOpen = combo.open;
+          combo.open = false;
+          activeIndex = -1;
+          if (wasOpen) cfg.onClose?.();
+        };
+        const positionMenu = () => {
+          if (!portal || !combo.open || menu.hidden) return;
+          const anchorEl = cfg.anchorEl?.();
+          const anchorRect = anchorEl?.getBoundingClientRect();
+          const rootRect = root.getBoundingClientRect();
+          const anchor =
+            anchorRect && (anchorRect.width || anchorRect.height)
+              ? anchorRect
+              : rootRect;
+          if (!anchor.width && !anchor.height) return;
+          const vw = window.innerWidth || 760;
+          const vh = window.innerHeight || 660;
+          const margin = 12;
+          const insetX = anchor === anchorRect ? (cfg.anchorInsetX ?? 0) : 0;
+          const width = Math.min(
+            Math.max(anchor.width - insetX * 2, 240),
+            vw - margin * 2,
+          );
+          const left = Math.max(
+            margin,
+            Math.min(anchor.left + insetX, vw - width - margin),
+          );
+          const spaceBelow = vh - anchor.bottom - margin;
+          const spaceAbove = anchor.top - margin;
+          const openBelow = spaceBelow >= 140 || spaceBelow >= spaceAbove;
+          menu.style.left = `${Math.round(left)}px`;
+          menu.style.width = `${Math.round(width)}px`;
+          if (openBelow) {
+            menu.style.top = `${Math.round(anchor.bottom + 4)}px`;
+            menu.style.bottom = "auto";
+            menu.style.maxHeight = `${Math.min(210, Math.max(96, Math.floor(spaceBelow - 4)))}px`;
+          } else {
+            menu.style.top = "auto";
+            menu.style.bottom = `${Math.round(vh - anchor.top + 4)}px`;
+            menu.style.maxHeight = `${Math.min(210, Math.max(96, Math.floor(spaceAbove - 4)))}px`;
+          }
+        };
+        const combo = {
+          root,
+          input,
+          caret,
+          menu,
+          open: false,
+          close,
+          openList: (initialActive = -1) => {
+            if (cfg.canOpen && !cfg.canOpen()) return false;
+            closeCombos();
+            combo.open = true;
+            activeIndex = initialActive;
+            return true;
+          },
+          contains: (target) =>
+            root.contains(target) ||
+            Boolean(cfg.anchorEl?.()?.contains(target)) ||
+            menu.contains(target),
+        };
+        const pickValue = (value) => {
+          if (cfg.onPick) {
+            cfg.onPick(value);
+          } else {
+            cfg.set(value);
+            cfg.commit?.();
+          }
+          closeCombos();
+          render();
+          if (cfg.activedescendant) focusInputQuietly();
+          else input.focus();
+        };
         const openMenu = (focusFirst) => {
+          if (cfg.canOpen && !cfg.canOpen()) return;
           closeCombos();
           combo.open = true;
+          activeIndex = cfg.activedescendant && focusFirst ? 0 : -1;
           render();
-          if (focusFirst)
+          if (focusFirst && !cfg.activedescendant)
             (
               menu.querySelector('[aria-selected="true"]') ||
               menu.querySelector("button")
             )?.focus();
         };
         input.addEventListener("input", () => {
-          cfg.set(input.value);
-          combo.open = false;
+          if (cfg.onInput) {
+            cfg.onInput(input.value, combo);
+          } else {
+            cfg.set(input.value);
+            combo.close();
+          }
+          activeIndex = -1;
           render();
         });
+        input.addEventListener("focus", () => {
+          if (suppressNextFocusOpen) return;
+          if (cfg.onFocus) {
+            cfg.onFocus(combo);
+            render();
+          }
+        });
         input.addEventListener("blur", () => {
-          cfg.commit();
+          cfg.commit?.();
           render();
         });
         input.addEventListener("keydown", (event) => {
+          if (cfg.activedescendant) {
+            const items = cfg.items().filter((item) => item.note === undefined);
+            if (event.key === "ArrowDown") {
+              if (cfg.canOpen && !cfg.canOpen()) return;
+              event.preventDefault();
+              if (!combo.open) {
+                cfg.onOpenByKey?.();
+                openMenu(true);
+              } else if (items.length > 0) {
+                activeIndex = (activeIndex + 1) % items.length;
+                render();
+              }
+            } else if (event.key === "ArrowUp") {
+              if (combo.open && items.length > 0) {
+                event.preventDefault();
+                activeIndex =
+                  activeIndex <= 0 ? items.length - 1 : activeIndex - 1;
+                render();
+              }
+            } else if (event.key === "Enter") {
+              if (isImeComposition(event)) return;
+              if (combo.open) {
+                event.preventDefault();
+                if (activeIndex >= 0 && items[activeIndex]) {
+                  pickValue(items[activeIndex].value);
+                } else {
+                  cfg.commit?.();
+                  closeCombos();
+                  render();
+                }
+              }
+            } else if (event.key === "Escape" && combo.open) {
+              event.preventDefault();
+              event.stopPropagation();
+              closeCombos();
+              render();
+            } else if (event.key === "Tab" && combo.open) {
+              closeCombos();
+              render();
+            }
+            return;
+          }
           if (event.key === "ArrowDown") {
             event.preventDefault();
             openMenu(true);
           } else if (event.key === "Enter") {
+            if (isImeComposition(event)) return;
             // Commits the value; inside a form it does not submit it.
             event.preventDefault();
-            cfg.commit();
+            cfg.commit?.();
             closeCombos();
             render();
           }
@@ -5346,19 +6012,17 @@
             closeCombos();
             render();
           } else {
+            cfg.onOpenByKey?.();
             openMenu(false);
-            input.focus();
           }
+          if (cfg.activedescendant) focusInputQuietly();
+          else input.focus();
         });
         menu.addEventListener("mousedown", (event) => event.preventDefault());
         menu.addEventListener("click", (event) => {
           const option = event.target.closest("[data-value]");
           if (!option) return;
-          cfg.set(option.dataset.value);
-          cfg.commit();
-          closeCombos();
-          render();
-          input.focus();
+          pickValue(option.dataset.value);
         });
         menu.addEventListener("keydown", (event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -5368,20 +6032,54 @@
           const step = event.key === "ArrowDown" ? 1 : -1;
           options[(at + step + options.length) % options.length]?.focus();
         });
-        combo.sync = () => {
+        if (portal) window.addEventListener("resize", positionMenu);
+        combo.sync = (opts = {}) => {
+          const visible = opts.visible ?? true;
+          if (!visible && combo.open) close();
           const value = cfg.get();
           if (input.value !== value) input.value = value;
-          root.dataset.default = String(Boolean(cfg.isDefault?.()));
-          root.dataset.open = String(combo.open);
-          input.setAttribute("aria-expanded", String(combo.open));
-          menu.hidden = !combo.open;
-          if (!combo.open) {
+          if (opts.disabled !== undefined) input.disabled = opts.disabled;
+          if (cfg.isDefault)
+            root.dataset.default = String(Boolean(cfg.isDefault()));
+          const items = cfg.items();
+          const hasOptions = items.some((item) => item.note === undefined);
+          if (cfg.hideCaretWhenEmpty) {
+            const hasToggle =
+              opts.hasToggle !== undefined ? opts.hasToggle : hasOptions;
+            caret.hidden = !hasToggle;
+            caret.disabled = Boolean(opts.disabled) || !hasToggle;
+            caret.dataset.open = String(combo.open);
+          }
+          const showMenu =
+            visible && combo.open && (!cfg.emptyCloses || items.length > 0);
+          root.dataset.open = String(showMenu);
+          input.setAttribute("aria-expanded", String(showMenu));
+          menu.hidden = !showMenu;
+          if (!showMenu) {
+            if (cfg.activedescendant)
+              input.removeAttribute("aria-activedescendant");
             menuHtml = "";
             return;
           }
-          const option = (item) => `
-            <button type="button" role="option" data-value="${esc(item.value)}"
-              aria-selected="${item.value === value}">
+          const optionItems = items.filter((item) => item.note === undefined);
+          if (cfg.activedescendant) {
+            if (activeIndex >= optionItems.length)
+              activeIndex = optionItems.length - 1;
+            const activeId =
+              activeIndex >= 0 ? `${cfg.id}-opt-${activeIndex}` : "";
+            if (activeId) input.setAttribute("aria-activedescendant", activeId);
+            else input.removeAttribute("aria-activedescendant");
+          }
+          let optIdx = 0;
+          const selectedValue = cfg.selectedValue ? cfg.selectedValue() : value;
+          const option = (item) => {
+            const idx = optIdx++;
+            const idAttr = cfg.activedescendant
+              ? ` id="${cfg.id}-opt-${idx}" data-active="${idx === activeIndex}"`
+              : "";
+            return `
+            <button type="button" role="option"${idAttr} data-value="${esc(item.value)}"
+              aria-selected="${item.value === selectedValue}">
               <span class="opt-main">${item.value ? esc(item.value) : "-"}</span>
               ${
                 item.label || item.tag
@@ -5392,11 +6090,11 @@
               }
               ${ICONS.selected}
             </button>`;
+          };
           // Notes are HTML their callers escaped.
           const html =
             (cfg.heading ? `<div class="cb-head">${cfg.heading}</div>` : "") +
-            cfg
-              .items()
+            items
               .map((item) =>
                 item.note === undefined
                   ? option(item)
@@ -5406,6 +6104,13 @@
           if (html !== menuHtml) {
             menu.innerHTML = html;
             menuHtml = html;
+          }
+          if (portal) positionMenu();
+          if (cfg.activedescendant && activeIndex >= 0) {
+            const activeEl = document.getElementById(
+              `${cfg.id}-opt-${activeIndex}`,
+            );
+            activeEl?.scrollIntoView?.({ block: "nearest" });
           }
         };
         combos.push(combo);
@@ -5870,9 +6575,7 @@
       document.addEventListener("pointerdown", (event) => {
         for (const form of byokForms) form.dismiss(event.target);
         if (
-          combos.some(
-            (combo) => combo.open && !combo.root.contains(event.target),
-          )
+          combos.some((combo) => combo.open && !combo.contains(event.target))
         ) {
           closeCombos();
           render();
@@ -5882,6 +6585,7 @@
         if (event.key !== "Escape") return;
         const open = combos.find((combo) => combo.open);
         if (!open) return;
+        event.preventDefault();
         closeCombos();
         render();
         open.input.focus();
@@ -5892,11 +6596,36 @@
       let signInByokOpen = false;
       const EYE =
         '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8s2.4-4.6 6.4-4.6S14.4 8 14.4 8s-2.4 4.6-6.4 4.6S1.6 8 1.6 8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+      const EYE_OFF =
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 2.2 13.8 13.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M6.4 3.7A6.6 6.6 0 0 1 8 3.4c4 0 6.4 4.6 6.4 4.6a11.3 11.3 0 0 1-2.1 2.7M9.7 12.3A6.6 6.6 0 0 1 8 12.6c-4 0-6.4-4.6-6.4-4.6a11.4 11.4 0 0 1 2.6-3.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.7 6.7A2 2 0 0 0 9.3 9.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
+      const isValidByokUrl = (raw) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return false;
+        try {
+          const parsed = new URL(trimmed);
+          return (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            parsed.hostname !== ""
+          );
+        } catch {
+          return false;
+        }
+      };
+      const byokFailureMessage = (answer) =>
+        BYOK_FAILURES[answer?.code]
+          ? t(BYOK_FAILURES[answer.code])
+          : answer?.message || t("noAnswer");
+      const byokFailureField = (answer) =>
+        answer?.code === "BYOK_AUTH_FAILED"
+          ? "key"
+          : answer?.code === "BYOK_NOT_FOUND"
+            ? "model"
+            : "url";
       // The setup form's BYOK: an address, a key and a model, one labelled
-      // row each, with model-list refresh and Test actions on the model row.
-      // The address may be a base URL or a whole request URL; a bare host gets
-      // the usual /v1, and an ending that names a format picks it, as the full
-      // form's defaults do. Install also checks the endpoint before starting.
+      // row each. The address may be a base URL or a whole request URL; a
+      // bare host gets the usual /v1, and an ending that names a format
+      // picks it, as the full form's defaults do. Supports automatic and
+      // manual model discovery plus inline connection testing.
       const simpleByok = (root, prefix, runtime) => {
         const row = (field, label, input, extra = "") => `
           <div class="fld" data-field="${field}">
@@ -5917,39 +6646,60 @@
             `<input id="${prefix}-key" type="password" autocomplete="off"
               spellcheck="false"
               placeholder="${esc(t("apiKeyPlaceholder"))}" />`,
-            `<button type="button" class="eye" aria-pressed="false"
-              aria-label="${esc(t("showKey"))}">${EYE}</button>`,
+            `<button type="button" class="eye" data-icon="off"
+              aria-pressed="false" aria-label="${esc(t("showKey"))}"
+              title="${esc(t("showKey"))}" hidden>${EYE_OFF}</button>`,
           ) +
           row(
             "model",
             t("byokModelId"),
-            `<div class="model-combo"></div>`,
-            `<div class="fld-acts">
-              <button type="button" class="eye list-btn" id="${prefix}-list"
+            `<div class="fld-model-wrap"></div>
+            <p class="byok-model-note" id="${prefix}-model-note" hidden></p>`,
+            `<div class="fld-actions">
+              <button type="button" class="fld-icon-btn list-btn" id="${prefix}-list"
                 aria-label="${esc(t("listModels"))}"
-                title="${esc(t("listModels"))}">${ICONS.refresh}</button>
-              <button type="button" class="change test-btn" id="${prefix}-test">${esc(t("test"))}</button>
+                title="${esc(t("listModels"))}" disabled>${ICONS.refresh}</button>
+              <button type="button" class="fld-action-btn test-btn" id="${prefix}-test"
+                disabled>${esc(t("test"))}</button>
             </div>`,
           ) +
+          `<div class="byok-check-ok" id="${prefix}-check-ok" role="status"
+            aria-live="polite" hidden></div>` +
           `<p class="byok-status" id="${prefix}-status" data-tone="err"
             role="alert" hidden></p>`;
         const url = root.querySelector(`#${prefix}-url`);
         const key = root.querySelector(`#${prefix}-key`);
-        const status = root.querySelector(".byok-status");
-        const eye = root.querySelector(".eye:not(.list-btn)");
+        const modelWrap = root.querySelector(".fld-model-wrap");
+        const modelField = modelWrap.closest(".fld");
+        const modelNote = root.querySelector(`#${prefix}-model-note`);
         const listBtn = root.querySelector(`#${prefix}-list`);
         const testBtn = root.querySelector(`#${prefix}-test`);
+        const checkOk = root.querySelector(`#${prefix}-check-ok`);
+        const status = root.querySelector(".byok-status");
+        const eye = root.querySelector(".eye");
+
         let f = { url: "", apiKey: "", modelId: "" };
-        // Why the last test or list failed, or a passing manual Test result,
-        // until the fields change.
+        // Why the last test failed, and which row it is about, until fields change.
         let failure = "";
         let failed = "url";
-        let okMessage = "";
-        let models = null;
-        let modelSeq = 0;
-        let checkSeq = 0;
-        let manualTesting = false;
         let keyVisible = false;
+        let models = null;
+        let modelListError = "";
+        let modelSeq = 0;
+        let check = null;
+        let checkSeq = 0;
+        let passedKey = "";
+        let filtering = false;
+        let autoTimer = 0;
+        let lastAutoFetchKey = "";
+
+        const cancelAutoFetch = () => {
+          if (autoTimer) {
+            clearTimeout(autoTimer);
+            autoTimer = 0;
+          }
+        };
+
         const address = () => {
           const typed = f.url.trim().replace(/\/+$/, "");
           for (const [protocol, { suffix }] of Object.entries(BYOK_FORMATS))
@@ -5972,8 +6722,6 @@
             protocol,
           };
         };
-        const addressed = () => f.url.trim() !== "";
-        const complete = () => addressed() && f.modelId.trim() !== "";
         const endpoint = () => {
           const apiKey = f.apiKey.trim();
           return {
@@ -5981,198 +6729,395 @@
             ...(apiKey ? { apiKey } : {}),
           };
         };
-        const modelsUrl = () => {
-          const addr = address();
-          return addr.baseUrl + addr.path + "/models";
+        const endpointKey = () => JSON.stringify(endpoint());
+        const addressed = () => isValidByokUrl(f.url);
+        const complete = () => f.url.trim() !== "" && f.modelId.trim() !== "";
+        const config = () => ({
+          ...endpoint(),
+          modelId: f.modelId.trim(),
+          runtime,
+        });
+        const configKey = () => JSON.stringify(config());
+
+        const visibleModels = () => {
+          const list = models?.state === "ready" ? models.models : [];
+          if (!filtering) return list;
+          const query = f.modelId.trim().toLowerCase();
+          if (!query) return list;
+          return list.filter(
+            (item) =>
+              item.id.toLowerCase().includes(query) ||
+              Boolean(item.name && item.name.toLowerCase().includes(query)),
+          );
         };
-        const formatFailure = (answer) =>
-          BYOK_FAILURES[answer.code]
-            ? t(BYOK_FAILURES[answer.code])
-            : answer.message;
-        const failureField = (code) =>
-          code === "BYOK_AUTH_FAILED"
-            ? "key"
-            : code === "BYOK_NOT_FOUND"
-              ? "model"
-              : "url";
-        const edit = (next, dropModels) => {
-          f = { ...f, ...next };
-          failure = "";
-          okMessage = "";
+
+        const resetCheck = () => {
           checkSeq += 1;
-          manualTesting = false;
-          if (dropModels) {
-            models = null;
-            modelSeq += 1;
-          }
-          render();
+          check = null;
+          passedKey = "";
+          failure = "";
         };
-        const modelCombo = combobox(root.querySelector(".model-combo"), {
+
+        const modelCombo = combobox(modelWrap, {
           id: `${prefix}-model`,
           label: t("byokModelId"),
+          ariaLabel: false,
           placeholder: t("byokModelPlaceholder"),
+          ariaAutocomplete: "list",
+          rootClass: "",
+          inputClass: "",
+          caretClass: "fld-caret",
+          caretId: `${prefix}-model-toggle`,
+          menuClass: "byok-combo-menu",
+          menuId: `${prefix}-model-menu`,
+          portal: true,
+          anchorEl: () => modelField,
+          anchorInsetX: 8,
+          activedescendant: true,
+          hideCaretWhenEmpty: true,
+          emptyCloses: true,
           get: () => f.modelId,
-          set: (value) => edit({ modelId: value }, false),
+          selectedValue: () => f.modelId.trim(),
+          set: (value) => {
+            f = { ...f, modelId: value };
+          },
           commit: () => {
-            f = { ...f, modelId: f.modelId.trim() };
+            const trimmed = f.modelId.trim();
+            if (trimmed !== f.modelId) f = { ...f, modelId: trimmed };
           },
-          items: () => {
-            if (!models) return [{ note: esc(t("modelsHint")) }];
-            if (models.state === "loading")
-              return [{ note: tHtml("listingFrom", { url: modelsUrl() }) }];
-            if (models.state === "failed")
-              return [{ note: esc(models.message), tone: "err" }];
-            const count = models.models.length;
-            return [
-              { note: tHtml("modelsFrom", { count, url: models.url }) },
-              ...models.models.map((item) => ({
-                value: item.id,
-                label: [
-                  item.name !== item.id && item.name,
-                  item.contextWindow &&
-                    t("contextSize", {
-                      size: contextLabel(item.contextWindow),
-                    }),
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-              })),
-            ];
+          canOpen: () => models?.state === "ready" && models.models.length > 0,
+          onOpenByKey: () => {
+            filtering = false;
           },
+          onClose: () => {
+            filtering = false;
+          },
+          onInput: (nextValue, combo) => {
+            f = { ...f, modelId: nextValue };
+            resetCheck();
+            cancelAutoFetch();
+            if (models?.state === "ready" && models.models.length > 0) {
+              filtering = Boolean(nextValue.trim());
+              if (visibleModels().length > 0) combo.open = true;
+              else combo.close();
+            } else {
+              combo.close();
+            }
+          },
+          onFocus: (combo) => {
+            if (
+              models?.state === "ready" &&
+              models.models.length > 0 &&
+              !combo.open
+            ) {
+              filtering = false;
+              combo.openList(-1);
+            }
+          },
+          onPick: (value) => {
+            f = { ...f, modelId: value };
+            resetCheck();
+            cancelAutoFetch();
+          },
+          items: () => visibleModels().map((item) => ({ value: item.id })),
         });
         const model = modelCombo.input;
-        url.addEventListener("input", () => edit({ url: url.value }, true));
-        key.addEventListener("input", () => edit({ apiKey: key.value }, true));
-        eye.addEventListener("click", () => {
-          keyVisible = !keyVisible;
-          render();
-        });
-        const showFailure = (message, field = "url") => {
-          okMessage = "";
-          failure = message;
-          failed = field;
-          if (!message) return;
-          const bad = root.querySelector(`[data-field="${field}"]`);
-          if (bad && !REDUCE)
-            anim(
-              bad,
-              [
-                { transform: "none" },
-                { transform: "translateX(-3px)" },
-                { transform: "translateX(3px)" },
-                { transform: "translateX(-2px)" },
-                { transform: "none" },
-              ],
-              { duration: 260, easing: "ease-out" },
-            );
+        const closeMenu = () => modelCombo.close();
+
+        const resetModels = () => {
+          modelSeq += 1;
+          models = null;
+          modelListError = "";
+          closeMenu();
         };
-        listBtn.addEventListener("click", async () => {
-          if (!addressed() || models?.state === "loading") return;
+
+        const fetchModels = async ({ auto = false } = {}) => {
+          if (!addressed()) return;
+          cancelAutoFetch();
+          const epKey = endpointKey();
+          if (auto && epKey === lastAutoFetchKey) return;
+          lastAutoFetchKey = epKey;
+          const hasApiKey = f.apiKey.trim() !== "";
           const seq = ++modelSeq;
           models = { state: "loading" };
-          failure = "";
-          okMessage = "";
-          closeCombos();
+          modelListError = "";
+          if (!auto) closeMenu();
           render();
           const answer = await byokAsk(
             { op: "local.byok.models", byok: endpoint() },
             "byokModels",
           );
           if (seq !== modelSeq) return;
-          models = answer;
-          closeCombos();
           if (answer.state === "ready") {
-            modelCombo.open = true;
+            models = answer;
+            modelListError = "";
+            if (
+              answer.models.length > 0 &&
+              (!auto || document.activeElement === model)
+            ) {
+              filtering = false;
+              modelCombo.openList(-1);
+            } else {
+              closeMenu();
+            }
           } else {
-            showFailure(formatFailure(answer), failureField(answer.code));
+            closeMenu();
+            if (auto && !hasApiKey) {
+              models = null;
+              modelListError = "";
+            } else {
+              models = answer;
+              modelListError = byokFailureMessage(answer);
+            }
           }
           render();
-        });
-        testBtn.addEventListener("click", async () => {
-          if (!complete() || manualTesting) return;
-          const seq = ++checkSeq;
-          manualTesting = true;
+        };
+
+        const scheduleAutoFetch = (endpointChanged) => {
+          cancelAutoFetch();
+          if (!addressed()) return;
+          if (f.modelId.trim() && !endpointChanged) return;
+          if (endpointKey() === lastAutoFetchKey) return;
+          autoTimer = setTimeout(() => {
+            autoTimer = 0;
+            void fetchModels({ auto: true });
+          }, 650);
+        };
+
+        const edit = (next, endpointChanged = false) => {
+          f = { ...f, ...next };
+          resetCheck();
+          if (endpointChanged) {
+            resetModels();
+            scheduleAutoFetch(true);
+          } else {
+            cancelAutoFetch();
+          }
+          render();
+        };
+
+        const markVerified = (answer, snapshot = configKey()) => {
+          if (snapshot !== configKey()) return false;
+          check = answer;
+          passedKey = snapshot;
           failure = "";
-          okMessage = "";
-          closeCombos();
+          return true;
+        };
+
+        const verify = async ({ silent = false } = {}) => {
+          cancelAutoFetch();
+          closeMenu();
+          const cfg = config();
+          const snapshot = JSON.stringify(cfg);
+          if (passedKey && passedKey === snapshot) {
+            return { ok: true, stale: false, answer: check };
+          }
+          resetCheck();
+          const seq = checkSeq;
+          if (!silent) check = { state: "checking" };
           render();
           const answer = await byokAsk(
-            { op: "local.byok.check", byok: form.config() },
+            { op: "local.byok.check", byok: cfg },
             "byokCheck",
           );
-          if (seq !== checkSeq) return;
-          manualTesting = false;
+          if (seq !== checkSeq || configKey() !== snapshot) {
+            return { ok: false, stale: true };
+          }
           if (answer.state === "ready") {
-            const parts = [t("connected")];
-            if (answer.contextWindow)
-              parts.push(
-                t("contextSize", { size: contextLabel(answer.contextWindow) }),
-              );
-            okMessage = parts.join(" · ");
-          } else {
-            showFailure(formatFailure(answer), failureField(answer.code));
+            markVerified(answer, snapshot);
+            return { ok: true, stale: false, answer };
+          }
+          check = null;
+          passedKey = "";
+          return { ok: false, stale: false, answer };
+        };
+
+        const runTest = async () => {
+          if (!complete() || check?.state === "checking" || byokTesting) return;
+          const result = await verify({ silent: false });
+          if (result.stale) return;
+          if (!result.ok && result.answer) {
+            form.fail(
+              byokFailureMessage(result.answer),
+              byokFailureField(result.answer),
+            );
           }
           render();
+        };
+
+        url.addEventListener("input", () => edit({ url: url.value }, true));
+        key.addEventListener("input", () => edit({ apiKey: key.value }, true));
+        const maybeFetchOnBlur = (event) => {
+          const next = event.relatedTarget;
+          if (
+            next === listBtn ||
+            next === testBtn ||
+            next === $("settings-continue") ||
+            next === $("local-install")
+          )
+            return;
+          if (!addressed()) return;
+          if (f.modelId.trim() && models?.state === "ready") return;
+          if (endpointKey() === lastAutoFetchKey) return;
+          void fetchModels({ auto: true });
+        };
+        url.addEventListener("blur", maybeFetchOnBlur);
+        key.addEventListener("blur", maybeFetchOnBlur);
+
+        eye.addEventListener("click", () => {
+          keyVisible = !keyVisible;
+          render();
         });
+        listBtn.addEventListener("click", () => {
+          void fetchModels({ auto: false });
+        });
+        testBtn.addEventListener("click", () => {
+          void runTest();
+        });
+
         const form = {
           root,
           complete,
-          testing: () => manualTesting,
           modelId: () => f.modelId.trim(),
-          config: () => ({
-            ...endpoint(),
-            modelId: f.modelId.trim(),
-            runtime,
-          }),
-          fail: showFailure,
+          config,
+          isVerified: () => Boolean(passedKey && passedKey === configKey()),
+          isChecking: () => check?.state === "checking",
+          verify,
+          markVerified,
+          cancelAutoFetch,
+          closeMenu,
+          fail: (message, field = "url") => {
+            failure = message;
+            failed = field;
+            if (message) {
+              check = null;
+              passedKey = "";
+            }
+            const bad = root.querySelector(`[data-field="${field}"]`);
+            if (message && bad && !REDUCE)
+              anim(
+                bad,
+                [
+                  { transform: "none" },
+                  { transform: "translateX(-3px)" },
+                  { transform: "translateX(3px)" },
+                  { transform: "translateX(-2px)" },
+                  { transform: "none" },
+                ],
+                { duration: 260, easing: "ease-out" },
+              );
+          },
           clearKey: () => {
+            cancelAutoFetch();
             f = { ...f, apiKey: "" };
             key.value = "";
-            models = null;
-            modelSeq += 1;
-            checkSeq += 1;
-            manualTesting = false;
-            okMessage = "";
+            keyVisible = false;
+            lastAutoFetchKey = "";
+            resetCheck();
+            resetModels();
           },
           reset: () => {
+            cancelAutoFetch();
             f = { url: "", apiKey: "", modelId: "" };
-            failure = "";
-            okMessage = "";
-            models = null;
-            modelSeq += 1;
-            checkSeq += 1;
-            manualTesting = false;
+            keyVisible = false;
+            lastAutoFetchKey = "";
+            resetCheck();
+            resetModels();
           },
           sync: (busy) => {
-            const locked = busy || manualTesting;
+            const visible =
+              step === "welcome" && stage === "settings" && source === "byok";
+            if (!visible) cancelAutoFetch();
             if (url.value !== f.url) url.value = f.url;
             if (key.value !== f.apiKey) key.value = f.apiKey;
-            modelCombo.sync();
-            for (const input of [url, key, model]) input.disabled = locked;
-            modelCombo.root.querySelector(".cb-caret").disabled = locked;
+            const checking = check?.state === "checking";
+            const listing = models?.state === "loading";
+            url.disabled = busy || checking;
+            key.disabled = busy || checking;
+            const hasKey = f.apiKey.length > 0;
+            if (!hasKey) keyVisible = false;
+            eye.hidden = !hasKey;
             key.type = keyVisible ? "text" : "password";
             eye.setAttribute("aria-pressed", String(keyVisible));
-            eye.setAttribute(
-              "aria-label",
-              t(keyVisible ? "hideKey" : "showKey"),
-            );
-            eye.disabled = locked;
-            const listing = models?.state === "loading";
+            const eyeLabel = t(keyVisible ? "hideKey" : "showKey");
+            eye.setAttribute("aria-label", eyeLabel);
+            eye.setAttribute("title", eyeLabel);
+            eye.disabled = busy || checking || !hasKey;
+            const eyeIconKey = keyVisible ? "open" : "off";
+            if (eye.dataset.icon !== eyeIconKey) {
+              eye.dataset.icon = eyeIconKey;
+              eye.innerHTML = keyVisible ? EYE : EYE_OFF;
+            }
+
+            listBtn.disabled = busy || checking || listing || !addressed();
             listBtn.dataset.busy = String(listing);
-            listBtn.disabled = locked || listing || !addressed();
-            testBtn.disabled = locked || !complete();
-            testBtn.textContent = t(manualTesting ? "testing" : "test");
-            const showOk = !failure && !!okMessage;
+            if (listing) listBtn.setAttribute("aria-busy", "true");
+            else listBtn.removeAttribute("aria-busy");
+            const listLabel = t(listing ? "listingModels" : "listModels");
+            listBtn.setAttribute("aria-label", listLabel);
+            listBtn.setAttribute("title", listLabel);
+
+            testBtn.disabled = busy || checking || !complete();
+            if (checking) testBtn.setAttribute("aria-busy", "true");
+            else testBtn.removeAttribute("aria-busy");
+            testBtn.textContent = t(checking ? "testing" : "test");
+
+            const hasModels =
+              models?.state === "ready" && models.models.length > 0;
+            modelCombo.sync({
+              visible,
+              disabled: busy || checking,
+              hasToggle: hasModels,
+            });
+
+            const showModelNote = Boolean(
+              modelListError && !(failure && failed === "model"),
+            );
+            modelNote.hidden = !showModelNote;
+            if (showModelNote) {
+              modelNote.dataset.tone = "err";
+              if (modelNote.textContent !== modelListError)
+                modelNote.textContent = modelListError;
+            } else {
+              delete modelNote.dataset.tone;
+              if (modelNote.textContent) modelNote.textContent = "";
+            }
+            modelField.dataset.hasNote = String(showModelNote);
+
+            const okShown = Boolean(check?.state === "ready" && !failure);
+            checkOk.hidden = !okShown;
+            if (okShown) {
+              const meta = [
+                check.modelId,
+                check.contextWindow
+                  ? t("contextSize", {
+                      size: contextLabel(check.contextWindow),
+                    })
+                  : "",
+                BYOK_FORMATS[check.protocol]?.label || "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const okHtml = `${ICONS.ok}<strong>${esc(t("connected"))}</strong>${
+                meta ? `<span>${esc(meta)}</span>` : ""
+              }`;
+              if (checkOk.dataset.html !== okHtml) {
+                checkOk.dataset.html = okHtml;
+                checkOk.innerHTML = okHtml;
+              }
+            } else if (checkOk.dataset.html) {
+              delete checkOk.dataset.html;
+              checkOk.innerHTML = "";
+            }
+
             for (const [field, input] of [
               ["url", url],
               ["key", key],
               ["model", model],
             ]) {
               const bad = !!failure && field === failed;
-              const ok = showOk && field === "model";
               const fld = input.closest(".fld");
               fld.dataset.bad = String(bad);
-              fld.dataset.ok = String(ok);
               if (bad) {
                 input.setAttribute("aria-invalid", "true");
                 input.setAttribute("aria-describedby", status.id);
@@ -6180,22 +7125,16 @@
                   fld.querySelector(".vw").append(status);
               } else {
                 input.removeAttribute("aria-invalid");
-                input.removeAttribute("aria-describedby");
-                if (ok && status.parentElement !== fld.querySelector(".vw"))
-                  fld.querySelector(".vw").append(status);
+                if (field === "model" && showModelNote)
+                  input.setAttribute("aria-describedby", modelNote.id);
+                else input.removeAttribute("aria-describedby");
               }
             }
-            const shown = failure || (showOk ? okMessage : "");
-            const tone = failure ? "err" : "ok";
-            status.hidden = !shown;
-            status.dataset.tone = tone;
-            status.setAttribute("role", failure ? "alert" : "status");
-            const statusKey = `${tone}:${shown}`;
-            if (status.dataset.text !== statusKey) {
-              status.dataset.text = statusKey;
-              status.innerHTML = shown
-                ? (failure ? ICONS.err : ICONS.ok) +
-                  `<span>${esc(shown)}</span>`
+            status.hidden = !failure;
+            if (status.dataset.text !== failure) {
+              status.dataset.text = failure;
+              status.innerHTML = failure
+                ? ICONS.err + `<span>${esc(failure)}</span>`
                 : "";
             }
           },
@@ -6285,10 +7224,12 @@
         setLine(t("lineAlmost"));
         setTimeout(() => {
           const parts = [
+            $("installing-title"),
+            $("installing-lead"),
             $("installing-bar"),
             $("installing-line"),
             $("local-model-leave"),
-          ];
+          ].filter((el) => !el.hidden);
           const out = parts.map((el) =>
             anim(
               el,
@@ -6373,7 +7314,10 @@
       const show = (next) => {
         // Leaving the sign-in step stops waiting for it.
         if (pending === "signin.open") pending = null;
-        if (next !== "welcome") closeSheet(false);
+        if (next !== "welcome") {
+          closeSheet(false);
+          pendingAutoConnect.clear();
+        }
         step = next;
         for (const el of document.querySelectorAll("section"))
           el.classList.toggle("active", el.dataset.step === step);
@@ -6615,8 +7559,17 @@
                 : t("reasonGpuUnsupported");
           // Blocked now, it names another inference app holding a Mac's
           // memory.
-          case "plan-unavailable":
+          case "plan-unavailable": {
+            const memoryCounts =
+              counts(reason.freeBytes, reason.requiredBytes) ||
+              counts(
+                freeMemory?.ramAvailableBytes,
+                freeMemory?.ramRequiredBytes,
+              );
+            if (memoryCounts)
+              return t("reasonFreeMemory", { counts: memoryCounts });
             return t(held ? "reasonPlanHeld" : "reasonPlanUnavailable");
+          }
           default:
             return held
               ? freeMemory
@@ -7235,10 +8188,62 @@
             .catch(() => {});
       };
 
-      // The welcome view: the intro, the three sources, then the chosen
-      // source's settings with Install. Nothing here waits for the check of
-      // this computer: until it answers, only the local model shows that it
-      // is still being checked.
+      // Matches apps/web/src/features/rooms/members/actor-avatar.tsx:
+      // one initial per name word (at most two), tinted deterministically across 5 palette tones.
+      const actorInitials = (name) => {
+        const words = name.trim().match(/[\p{L}\p{N}]+/gu) ?? [];
+        if (words.length === 0) return "?";
+        return words
+          .slice(0, 2)
+          .map((word) => [...word][0])
+          .join("")
+          .toUpperCase();
+      };
+
+      const humanAvatarTintIndex = (seed) => {
+        let hash = 0;
+        for (const char of seed) {
+          hash = (hash * 31 + (char.codePointAt(0) ?? 0)) >>> 0;
+        }
+        return hash % 5;
+      };
+
+      const MAX_PROFILE_NAME_BYTES = 120;
+      const utf8Encoder = new TextEncoder();
+      const utf8ByteLength = (value) => utf8Encoder.encode(value).length;
+
+      let profileName = "";
+
+      const renderProfile = (busy) => {
+        const nameInput = $("profile-name");
+        if (nameInput.value !== profileName) nameInput.value = profileName;
+        nameInput.disabled = busy;
+
+        const trimmed = profileName.trim();
+        const tooLong = utf8ByteLength(trimmed) > MAX_PROFILE_NAME_BYTES;
+        const nameError = $("profile-name-error");
+        nameError.hidden = !tooLong;
+        if (tooLong) {
+          nameInput.setAttribute("aria-invalid", "true");
+          nameInput.setAttribute("aria-describedby", nameError.id);
+          nameError.textContent = t("profileNameTooLong");
+        } else {
+          nameInput.removeAttribute("aria-invalid");
+          nameInput.removeAttribute("aria-describedby");
+          nameError.textContent = "";
+        }
+
+        const preview = $("profile-avatar-preview");
+        const initials = actorInitials(trimmed);
+        const tint = String(humanAvatarTintIndex(trimmed || "Unknown Actor"));
+        if (preview.textContent !== initials) preview.textContent = initials;
+        if (preview.dataset.tint !== tint) preview.dataset.tint = tint;
+      };
+
+      // The welcome view: the intro, the three sources, the chosen source's
+      // settings, then profile setup (display name) before Install. Nothing
+      // here waits for the check of this computer: until it answers, only the
+      // local model shows that it is still being checked.
       const renderWelcome = (local, busy) => {
         const section = document.querySelector('[data-step="welcome"]');
         const available = local.available;
@@ -7285,6 +8290,7 @@
         const working = Object.values(rows).find(
           (row) => row.state === "installing" || row.state === "signing_in",
         );
+        const profile = available && stage === "profile";
         const settings = available && stage === "settings";
         const choosing = available && stage === "choose";
         const checkingStage = available && stage === "intro";
@@ -7293,7 +8299,8 @@
         // person left its wait.
         $("wz-stage").hidden = checkingStage;
         $("stage-bar").hidden = !available || checkingStage || !behind;
-        $("source-back").hidden = !settings;
+        $("source-back").hidden = !settings && !profile;
+        $("source-back").disabled = busy || byokTesting;
         $("model-behind").hidden = !behind;
         if (behind) {
           const percent = modelPercent(local.backgroundModel);
@@ -7306,17 +8313,29 @@
 
         const NAMES = {
           local: t("localModel"),
-          byok: "BYOK",
+          byok: t("sourceByok"),
           subscription: t("subscription"),
+        };
+        const SETTINGS_LEADS = {
+          local: t("settingsLeadLocal"),
+          byok: t("settingsLeadByok"),
+          subscription: t("settingsLeadSub"),
         };
         setText(
           $("welcome-title"),
-          settings
-            ? NAMES[source]
-            : available
-              ? t("chooseTitle")
-              : t("welcomeTitle"),
+          profile
+            ? t("profileTitle")
+            : settings
+              ? NAMES[source]
+              : available
+                ? t("chooseTitle")
+                : t("welcomeTitle"),
         );
+        setText(
+          $("welcome-lead"),
+          profile ? t("profileLead") : settings ? SETTINGS_LEADS[source] : "",
+        );
+        $("welcome-lead").hidden = !settings && !profile;
         // The welcome: the mark and the title.
         const checking = $("welcome-checking");
         checking.hidden = !checkingStage && !handing;
@@ -7325,9 +8344,10 @@
         else delete checking.dataset.intro;
         if (!introStarted) introWords();
 
-        $("local-setup").hidden = !choosing && !settings;
+        $("local-setup").hidden = !choosing && !settings && !profile;
         $("source-grid").hidden = !choosing;
         $("source-panel").hidden = !settings;
+        $("profile-panel").hidden = !profile;
 
         // One line under each name: what the source is, or why the local
         // model cannot be picked.
@@ -7378,7 +8398,7 @@
         if (localCard.disabled && source === "local" && !busy)
           localCard.tabIndex = 0;
 
-        // Why the local model cannot be picked, under the cards.
+        // Why the local model cannot be picked, inside the Local model card.
         const unavailableText = known
           ? models.state === "checked"
             ? reasonsText(models, false)
@@ -7389,9 +8409,10 @@
           : behind || model
             ? ""
             : held
-              ? t("heldWhy", { reasons: reasonsText(models, true) })
+              ? reasonsText(models, true)
               : unavailableText;
         $("plan-why").hidden = !$("plan-why").textContent;
+        $("local-card-item").dataset.hasWhy = String(!$("plan-why").hidden);
         renderDriver(local, models, busy, choosing && !behind);
 
         // Position the glider after driver actions update card heights.
@@ -7400,9 +8421,14 @@
         );
         $("glider").hidden = !selected;
         if (selected) {
-          const y = `translateY(${selected.offsetTop}px)`;
+          const item = selected.closest(".src-local-item") ?? selected;
+          const y = `translateY(${item.offsetTop}px)`;
           if ($("glider").style.transform !== y)
             $("glider").style.transform = y;
+          if (item.offsetHeight) {
+            const h = `${item.offsetHeight}px`;
+            if ($("glider").style.height !== h) $("glider").style.height = h;
+          }
         }
 
         // Step 2: the chosen source.
@@ -7482,12 +8508,15 @@
         $("location-change").disabled = busy;
         $("location-reset").disabled = busy;
 
-        // The button and what it does. Continue opens the settings; Install
-        // waits for what the source needs.
+        // The button and what it does. Continue opens the settings; settings
+        // Continue checks BYOK if needed and opens profile; Install starts the
+        // workspace setup.
+        renderProfile(busy || byokTesting);
         $("source-continue").hidden = !choosing;
         $("source-continue").disabled =
           busy || (source === "local" && !localOpen);
-        $("local-install").hidden = !settings;
+        $("settings-continue").hidden = !settings;
+        $("local-install").hidden = !profile;
         $("get-started").hidden = available;
         const ready =
           source === "local"
@@ -7495,13 +8524,25 @@
             : source === "byok"
               ? mainByok.complete()
               : signedIn.length > 0;
+        const canProceed =
+          !busy &&
+          ready &&
+          !byokTesting &&
+          !mainByok.isChecking() &&
+          !(source === "subscription" && working) &&
+          !locationWarning;
+        $("settings-continue").disabled = !canProceed;
+        const settingsLabel = byokTesting
+          ? '<span class="spinner"></span>' + esc(t("checkingByok"))
+          : esc(t("continue"));
+        if ($("settings-continue-label").innerHTML !== settingsLabel)
+          $("settings-continue-label").innerHTML = settingsLabel;
+        const trimmedProfileName = profileName.trim();
+        const hasValidProfileName =
+          trimmedProfileName.length > 0 &&
+          utf8ByteLength(trimmedProfileName) <= MAX_PROFILE_NAME_BYTES;
         $("local-install").disabled =
-          busy ||
-          !ready ||
-          byokTesting ||
-          mainByok.testing() ||
-          Boolean(working) ||
-          Boolean(locationWarning);
+          !canProceed || (profile && !hasValidProfileName);
         const label = byokTesting
           ? '<span class="spinner"></span>' + esc(t("checkingByok"))
           : esc(t(behind ? "continueSetup" : "install"));
@@ -7611,11 +8652,23 @@
         $("local-recheck").disabled = busy || driverInstalling;
         $("local-plan-actions").hidden =
           $("local-recheck").hidden && !showDriverActions;
+        $("local-card-item").dataset.actions = showDriverActions
+          ? "driver"
+          : !$("local-recheck").hidden
+            ? "recheck"
+            : "none";
       };
 
       // Each runtime row: what it is on this computer, and the one thing
       // left to do on the right.
       const renderRuntimes = (rows, busy) => {
+        const onSubSettings =
+          step === "welcome" &&
+          stage === "settings" &&
+          source === "subscription";
+        if (!onSubSettings && pendingAutoConnect.size > 0) {
+          pendingAutoConnect.clear();
+        }
         for (const el of document.querySelectorAll(".choice.runtime")) {
           const runtime = el.dataset.runtime;
           const row = rows[runtime] ?? {
@@ -7628,6 +8681,22 @@
           const installing = row.state === "installing";
           const signing = row.state === "signing_in";
           const done = row.signedIn;
+          if (pendingAutoConnect.has(runtime)) {
+            if (!onSubSettings || row.failed || done || signing) {
+              pendingAutoConnect.delete(runtime);
+            } else if (idle && row.installed && pending === null) {
+              pendingAutoConnect.delete(runtime);
+              queueMicrotask(() => {
+                if (
+                  step !== "welcome" ||
+                  stage !== "settings" ||
+                  source !== "subscription"
+                )
+                  return;
+                void runtimeRun({ op: "local.runtime.signin", runtime });
+              });
+            }
+          }
           const sub = el.querySelector("[data-runtime-sub]");
           sub.dataset.warn = String(Boolean(row.failed) && idle);
           sub.textContent =
@@ -7638,28 +8707,26 @@
                 : signing
                   ? t("rtSigningIn")
                   : row.failed === "install"
-                    ? row.message || t("rtInstallFailed")
+                    ? row.message || t("rtConnectFailed")
                     : row.failed === "signin"
                       ? SIGN_IN_REASONS[row.reason]
                         ? t(SIGN_IN_REASONS[row.reason])
                         : row.message || t("signInFailed")
                       : done
-                        ? t("signedIn")
-                        : row.installed
-                          ? t("rtInstalledNotSignedIn")
-                          : t("rtNotInstalled");
+                        ? t("rtConnected")
+                        : t("rtInstalledNotSignedIn");
           sub.title = sub.textContent;
           const install = el.querySelector("[data-runtime-install]");
           install.hidden = !idle || row.installed;
           install.textContent = t(
-            row.failed === "install" ? "tryAgain" : "install",
+            row.failed === "install" ? "tryAgain" : "rtConnect",
           );
           install.disabled = busy;
           const signin = el.querySelector("[data-runtime-signin]");
           if (signin) {
             signin.hidden = !idle || !row.installed || row.signedIn;
             signin.textContent = t(
-              row.failed === "signin" ? "tryAgain" : "signIn",
+              row.failed === "signin" ? "tryAgain" : "rtConnect",
             );
             signin.disabled = busy;
           }
@@ -7797,6 +8864,7 @@
               ? "startingLinger"
               : "installingTitle",
         );
+        $("installing-lead").hidden = failed || starting;
         // The local model's wait offers another source meanwhile; the model
         // keeps downloading.
         // It stays for the whole local install, not only while bytes move.
@@ -7912,16 +8980,21 @@
         else delete body.chrome;
         body.ready = "true";
         const at = ORDER.indexOf(step);
-        // Setting up this computer takes two steps: a source, then its
-        // settings. The wizard shows no step marks; the step is only read
-        // out to screen readers.
+        // Setting up this computer takes three steps: a source, its settings,
+        // and profile setup. The wizard shows no step marks; the step is only
+        // read out to screen readers.
         $("step-label").textContent =
           at >= 0
             ? t("stepOf", { step: at + 1, total: ORDER.length })
             : step === "welcome" &&
                 state.localServer.available &&
-                (stage === "choose" || stage === "settings")
-              ? t("stepOf", { step: stage === "choose" ? 1 : 2, total: 2 })
+                (stage === "choose" ||
+                  stage === "settings" ||
+                  stage === "profile")
+              ? t("stepOf", {
+                  step: stage === "choose" ? 1 : stage === "settings" ? 2 : 3,
+                  total: 3,
+                })
               : "";
 
         $("signin-host").textContent = host(state.serverUrl);
@@ -8084,37 +9157,76 @@
         );
         if (ok) show(state.enrolled ? "permissions" : "signin");
       });
+      // Advances from step 2 (settings) to step 3 (profile), running an inline
+      // BYOK endpoint check first when needed.
+      const continueFromSettings = async () => {
+        if (source === "byok") {
+          if (byokTesting || mainByok.isChecking()) return;
+          if (!mainByok.isVerified()) {
+            byokTesting = true;
+            render();
+            const result = await mainByok.verify({ silent: true });
+            byokTesting = false;
+            if (
+              result.stale ||
+              step !== "welcome" ||
+              stage !== "settings" ||
+              source !== "byok"
+            ) {
+              render();
+              return;
+            }
+            if (!result.ok) {
+              mainByok.fail(
+                byokFailureMessage(result.answer),
+                byokFailureField(result.answer),
+              );
+              render();
+              return;
+            }
+          }
+        }
+        setStage("profile", "forward");
+      };
+      $("settings-continue").addEventListener("click", continueFromSettings);
+
       // The install runs on its own; this window follows its progress.
       const install = async () => {
         const chosen = source;
+        const startStage = stage;
         const byokPayload = chosen === "byok" ? mainByok.config() : undefined;
-        // BYOK is tested once, quietly, before Install; only a failure shows,
-        // under the fields.
+        // BYOK is tested once, quietly, before Install (unless already verified
+        // for the exact same configuration); only a failure shows under the fields.
         if (byokPayload) {
-          if (byokTesting) return;
-          byokTesting = true;
-          mainByok.fail("");
-          render();
-          const answer = await byokAsk(
-            { op: "local.byok.check", byok: byokPayload },
-            "byokCheck",
-          );
-          byokTesting = false;
-          if (answer.state !== "ready") {
-            mainByok.fail(
-              BYOK_FAILURES[answer.code]
-                ? t(BYOK_FAILURES[answer.code])
-                : answer.message,
-              answer.code === "BYOK_AUTH_FAILED"
-                ? "key"
-                : answer.code === "BYOK_NOT_FOUND"
-                  ? "model"
-                  : "url",
-            );
+          if (byokTesting || mainByok.isChecking()) return;
+          if (!mainByok.isVerified()) {
+            byokTesting = true;
             render();
-            return;
+            const result = await mainByok.verify({ silent: true });
+            byokTesting = false;
+            if (
+              result.stale ||
+              step !== "welcome" ||
+              stage !== startStage ||
+              source !== "byok"
+            ) {
+              render();
+              return;
+            }
+            if (!result.ok) {
+              mainByok.fail(
+                byokFailureMessage(result.answer),
+                byokFailureField(result.answer),
+              );
+              setStage("settings", "back");
+              render();
+              return;
+            }
           }
         }
+        const trimmedName = profileName.trim();
+        if (utf8ByteLength(trimmedName) > MAX_PROFILE_NAME_BYTES) return;
+        const profilePayload = trimmedName ? { name: trimmedName } : undefined;
         const ok = await run(
           {
             op: "local.start",
@@ -8131,6 +9243,7 @@
             ...(pickedModel && chosen === "local"
               ? { model: pickedModel }
               : {}),
+            ...(profilePayload ? { profile: profilePayload } : {}),
           },
           "local-error",
         );
@@ -8142,7 +9255,16 @@
           const from = $("hd-mark").getBoundingClientRect();
           show("installing");
           flyMark(from, $("sc-mark"), 820);
-          enter([$("installing-bar"), $("installing-line")], 260, 90);
+          enter(
+            [
+              $("installing-title"),
+              $("installing-lead"),
+              $("installing-bar"),
+              $("installing-line"),
+            ].filter((el) => !el.hidden),
+            220,
+            75,
+          );
           anim($("floaters"), [{ opacity: 0 }, { opacity: 1 }], {
             duration: 900,
             delay: 400,
@@ -8288,6 +9410,7 @@
         picked = true;
         const changed = source !== value;
         source = value;
+        if (value !== "subscription") pendingAutoConnect.clear();
         if (prewarm && (value === "local" || value === "byok"))
           triggerPiPrewarm(value);
         render();
@@ -8326,9 +9449,21 @@
       $("source-continue").addEventListener("click", () =>
         setStage("settings", "forward"),
       );
-      $("source-back").addEventListener("click", () =>
-        setStage("choose", "back"),
-      );
+      $("source-back").addEventListener("click", () => {
+        if (byokTesting) return;
+        setStage(stage === "profile" ? "settings" : "choose", "back");
+      });
+      // Profile step: required display name input with live letter-avatar preview.
+      $("profile-name").addEventListener("input", () => {
+        profileName = $("profile-name").value;
+        render();
+      });
+      $("profile-name").addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || isImeComposition(event)) return;
+        if (stage !== "profile" || $("local-install").disabled) return;
+        event.preventDefault();
+        $("local-install").click();
+      });
       // The model picker.
       $("model-change").addEventListener("click", openSheet);
       $("model-sheet-close").addEventListener("click", () => closeSheet());
@@ -8387,7 +9522,12 @@
           )
         )
           return;
-        const primary = ["source-continue", "local-install", "open"]
+        const primary = [
+          "source-continue",
+          "settings-continue",
+          "local-install",
+          "open",
+        ]
           .map((id) => $(id))
           .find((el) => el.offsetParent !== null && !el.disabled);
         if (!primary) return;
@@ -8397,13 +9537,15 @@
       document.addEventListener("keydown", (event) => {
         if (
           event.key !== "Escape" ||
+          event.defaultPrevented ||
+          byokTesting ||
           sheetOpen ||
           step !== "welcome" ||
-          stage !== "settings" ||
+          (stage !== "settings" && stage !== "profile") ||
           combos.some((combo) => combo.open)
         )
           return;
-        setStage("choose", "back");
+        setStage(stage === "profile" ? "settings" : "choose", "back");
       });
 
       // The runtime rows. Each command returns at once; the row follows
@@ -8413,9 +9555,14 @@
         const runtime = row.dataset.runtime;
         row
           .querySelector("[data-runtime-install]")
-          .addEventListener("click", () =>
-            runtimeRun({ op: "local.runtime.install", runtime }),
-          );
+          .addEventListener("click", async () => {
+            pendingAutoConnect.add(runtime);
+            const ok = await runtimeRun({
+              op: "local.runtime.install",
+              runtime,
+            });
+            if (!ok) pendingAutoConnect.delete(runtime);
+          });
         row
           .querySelector("[data-runtime-signin]")
           ?.addEventListener("click", () =>
@@ -8423,9 +9570,10 @@
           );
         row
           .querySelector("[data-runtime-cancel]")
-          .addEventListener("click", () =>
-            runtimeRun({ op: "local.runtime.cancel", runtime }),
-          );
+          .addEventListener("click", () => {
+            pendingAutoConnect.delete(runtime);
+            runtimeRun({ op: "local.runtime.cancel", runtime });
+          });
         row
           .querySelector("[data-runtime-open]")
           ?.addEventListener("click", () => {

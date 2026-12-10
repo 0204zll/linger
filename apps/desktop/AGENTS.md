@@ -286,37 +286,46 @@ Gateway and runs Agents. The daemon exits with the app.
   Software Update, then try again."; see
   [Packaging Details](../../docs/desktop-release.md#packaging-details) for
   where the minimum comes from.
-  The welcome has two steps in one window of fixed size, with the main
+  The welcome has three steps in one window of fixed size, with the main
   button in a fixed place (`data-stage` on the section: `intro`,
-  `choose`, `settings`). The intro shows only the mark and "Welcome to
+  `choose`, `settings`, `profile`). The intro shows only the mark and "Welcome to
   Linger"; its outline draws, it fills with ink, the dot drops in with one
   soft bounce, and the words rise. It never waits for the check of this
   computer: after `introMs` (2.6 s, 1.2 s with reduced motion; the page
   tests pass 0 unless they watch the intro) the mark flies along a curve
   into the picked card's mark (a
   shared-element move with a soft spring, about 780 ms) while the title
-  fades and the cards rise in one after another. Step 1 offers three
-  source cards, each a title and one short line,
-  with no subtitle, badges or tags: Local model ("On this computer"), BYOK
-  ("Your API key") and Subscription ("ChatGPT or Claude plan"). Every card
+  fades and the cards rise in one after another. Step 1 ("Create your first
+  agent") offers three source cards, each a title and one short line: Local
+  model ("Running AI models on this device"), Model API key ("Connect with
+  your own model API key") and Subscription ("Use your existing AI
+  subscription"). Every card
   carries the same mark, with no colour per source: the picked one fills
   with ink and its dot pops in, the others show only its outline.
   The card picked first is the advice: the Local model when the
   localmodels report recommends `local-models` with a model that runs now
   and no subscription runtime is signed in, else Subscription (also while
-  the check runs); BYOK is never picked. While the check (and a first
+  the check runs); Model API key (`byok`) is never picked. While the check (and a first
   download of the localmodels tool) runs, the Local model card can be
   picked and says "Checking this computer…" with a soft shimmer, no
   spinner and no tool names; Continue to it shows step 2's model card as
-  a shimmering outline with Change and Install off until the answer fills
+  a shimmering outline with Change and Set up workspace off until the answer fills
   it in. The advice settles once, when the answer arrives (the glider
   moves); a card the person picked, or went on with, never moves by
   itself. A local model that cannot run, or is held, shows its card
-  disabled ("Not available here" or "On hold") with the reason under the
-  cards and Check again, and Continue stays off while it is picked; a
-  failed check says "Couldn't check this computer." BYOK and Subscription
-  never wait for the check or use its answer. Step 2 shows the chosen source's
-  settings, Back (or Escape) and Install. The install location shows only
+  disabled ("Not available here" or "Temporarily unavailable") with the reason and any
+  Check again / driver actions inside the Local model card itself (keeping
+  step 1 card heights and stage top offset stable across check completion),
+  and Continue stays off while it is picked; a
+  failed check says "Couldn't check this computer." Model API key and Subscription
+  never wait for the check or use its answer. Step 2 (`settings`) shows the
+  chosen source's settings with a one-line context lead, Workspace folder,
+  Back (or Escape) and Continue. Step 3 (`profile`) collects a required
+  display name (UTF-8 `<= 120` bytes, with a live letter-avatar preview), Back
+  (or Escape), and Set up workspace before entering Step 4 (`installing`).
+  `LocalServerModule.#applyProfile` applies the chosen name best-effort via
+  `PATCH /v0/tenants/{tenant}/account-profile` (sending only `name`, UTF-8
+  `<= 120` bytes) before the workspace opens. The install location shows only
   when the default one fails its check, with the error and Change inline;
   setup takes no app keys. The Local model installs Pi with the planned
   model (`runtime: "local"`). Step 1 previews the eligible local model name and
@@ -340,7 +349,7 @@ Gateway and runs Agents. The daemon exits with the app.
   / fidelity chips, and small Quality and Speed bars from the kit's numbers; a
   model that cannot fit is dimmed with what it needs ("Needs 96 GB of memory",
   rounded up to a common memory size, of which a model may use three quarters).
-  Step 3 names the accelerated engine (e.g. "Downloading PolyStrata engine")
+  Step 4 names the accelerated engine (e.g. "Downloading PolyStrata engine")
   while downloading it. Setup's words name no operating system except
   where a step is truly specific to one (the macOS permissions). A pick other than the kit's is priced again for
   this computer (`local.model.check`, the answer as state's `modelCheck`);
@@ -358,19 +367,22 @@ Gateway and runs Agents. The daemon exits with the app.
   `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line, any other
   keeps the check's own message.
   Subscription lists Claude Code and Codex, each a name and one status
-  line (Not installed, Installing with a bar, Not signed in, Signing in…,
-  Signed in), read from this computer through the
+  line (Not connected, Preparing… with a bar, Authorizing…,
+  Connected), read from this computer through the
   installer's headless commands (`setup-sources.ts`: `--runtime-status`,
-  `--prepare-runtime`, `--runtime-login`); Claude Code and Codex offer
-  Install with a progress bar and then Sign in (with the link, a code to
-  paste or a device code, and Cancel). Pi has no row: the installer installs
-  it by itself when a source needs it. Install is enabled
-  only while Claude Code or Codex is signed in and nothing installs or
-  signs in. With both signed in, Codex is the default runtime and Claude Code
+  `--prepare-runtime`, `--runtime-login`); Claude Code and Codex offer a
+  unified Connect button that installs the runtime when needed (`Preparing…`
+  with a progress bar) and then automatically continues into OAuth
+  authorization (`Authorizing…`, with the link, a code to paste or a device
+  code, and Cancel) while the user stays on the Subscription settings step.
+  Pi has no row: the installer installs
+  it by itself when a source needs it. Continue is enabled
+  only while Claude Code or Codex is connected and no subscription runtime is
+  preparing or authorizing. With both connected, Codex is the default runtime and Claude Code
   is configured too (`linkedRuntimes`, `linked-runtimes.json` in the
   instance). BYOK and Subscription download no local model; Settings ›
   Models adds one later. While the Local model's installation downloads,
-  its wait offers "Use Subscription or BYOK meanwhile"
+  its wait offers "Use Subscription or a model API key meanwhile"
   (`local.leave-local`), back to step 1: the installer's job is cancelled,
   the model keeps downloading into the model library in the background
   (`--download-local-model`, for Settings › Models), step 1's Local
@@ -400,10 +412,10 @@ Gateway and runs Agents. The daemon exits with the app.
   or `facts.gpu_vendor_class` when the library document is absent),
   `setup-plan.ts` surfaces `gpu-unsupported` with `gpuVendor` so Setup explains
   that managed local models require an NVIDIA GPU or Apple Silicon and points
-  users toward BYOK (including an existing local server) or Subscription instead
+  users toward a model API key (including an existing local server) or Subscription instead
   of saying no local model fits. The Local model card stays
   visible once the check ends: disabled, "Not available here", with that
-  reason. For `cuda-driver-update-required` and
+  reason inside the card. For `cuda-driver-update-required` and
   `cuda-driver-version-unknown`, the page explains the NVIDIA graphics driver
   requirement (with required driver branch via `@linger/service-kit/nvidia-driver`),
   offers one-click verified Windows GeForce RTX driver installation
@@ -670,7 +682,7 @@ Gateway and runs Agents. The daemon exits with the app.
   counter's `subject` (installer `ProgressCounter.subject`, `source` for the
   desktop's own source download) carries into `transfer.subject`/`name`, and
   the page's line words only fetched bytes as downloads (`bundled` keeps the
-  step's words); the "use Subscription or BYOK meanwhile" button stays for
+  step's words); the "Use Subscription or a model API key meanwhile" button stays for
   the whole local-model install, and `leaveLocalModel()` seeds the background
   model download from the last `model` transfer. During
   installation, `InstallerApi.run` and `#awaitAgents` use fast initial polling

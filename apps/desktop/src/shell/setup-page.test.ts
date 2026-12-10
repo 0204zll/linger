@@ -493,7 +493,7 @@ describe("setup page two-step welcome", () => {
     expect(run).toHaveBeenCalledWith({ op: "local.runtimes.check" });
     // The intro hands off by itself; the check is still running.
     await vi.waitFor(() => expect(stage()).toBe("choose"), { timeout: 5000 });
-    expect($("step-label").textContent).toBe("Step 1 of 2");
+    expect($("step-label").textContent).toBe("Step 1 of 3");
     // No step marks in the corner; the step is read out, not drawn.
     expect(document.querySelector("#pips, .pips")).toBeNull();
     expect($("welcome-checking").hidden).toBe(true);
@@ -528,11 +528,20 @@ describe("setup page two-step welcome", () => {
         '[data-step="welcome"] :is(.eyebrow:not(.behind), .lead)',
       ),
     ).toBeNull();
-    expect($("source-local-about").textContent).toBe("On this computer");
-    expect($("source-byok-about").textContent).toBe("Your API key");
-    expect($("source-sub-about").textContent).toBe(
-      "Claude, ChatGPT, or Antigravity plan",
+    expect($("welcome-title").textContent).toBe("Create your first agent");
+    expect($("welcome-lead").hidden).toBe(true);
+    expect($("source-local-about").textContent).toBe(
+      "Running AI models on this device",
     );
+    expect(card("byok").querySelector("b")!.textContent).toBe("Model API key");
+    expect($("source-byok-about").textContent).toBe(
+      "Connect with your own model API key",
+    );
+    expect($("source-sub-about").textContent).toBe(
+      "Use your existing AI subscription",
+    );
+    expect($("source-sub-about").textContent).not.toMatch(/ChatGPT|Claude/i);
+    expect(document.body.textContent).not.toContain("BYOK");
     expect($("source-continue").hidden).toBe(false);
     expect($("local-install").hidden).toBe(true);
     expect($("plan-line").textContent).toBe("");
@@ -651,7 +660,7 @@ describe("setup page two-step welcome", () => {
     const { run } = await openPage(welcome(capable), "welcome");
     $("source-continue").click();
     expect(stage()).toBe("settings");
-    expect($("step-label").textContent).toBe("Step 2 of 2");
+    expect($("step-label").textContent).toBe("Step 2 of 3");
     expect($("welcome-title").textContent).toBe("Local model");
     expect($("local-row").hidden).toBe(false);
     expect($("subscription-row").hidden).toBe(true);
@@ -698,18 +707,29 @@ describe("setup page two-step welcome", () => {
     );
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
     expect($("source-sub-about").textContent).toBe(
-      "Claude, ChatGPT, or Antigravity plan",
+      "Use your existing AI subscription",
     );
   });
 
   it("holds a local model that needs free memory and checks again on request", async () => {
     const { run } = await openPage(welcome(held), "welcome");
     expect(card("local").disabled).toBe(true);
-    expect($("source-local-about").textContent).toBe("On hold");
+    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
     expect($("plan-why").textContent).toBe(
-      "On hold: Not enough free memory. Close other apps.",
+      "Not enough free memory. Close other apps.",
     );
+    expect($("local-card-item").contains($("plan-why"))).toBe(true);
+    expect($("local-card-item").contains($("local-recheck"))).toBe(true);
+    expect(card("local").contains($("local-recheck"))).toBe(false);
+    expect(document.querySelector(".wz-aux")!.contains($("plan-why"))).toBe(
+      false,
+    );
+    expect(
+      document.querySelector(".wz-aux")!.contains($("local-recheck")),
+    ).toBe(false);
+    expect($("local-card-item").dataset.hasWhy).toBe("true");
+    expect($("local-card-item").dataset.actions).toBe("recheck");
     expect($("local-recheck").hidden).toBe(false);
     $("local-recheck").click();
     await vi.waitFor(() =>
@@ -752,9 +772,9 @@ describe("setup page two-step welcome", () => {
       "welcome",
     );
     expect($("plan-why").textContent).toBe(
-      "On hold: Other programs are using GPU 1's memory (3.0 GB free, 9.0 GB needed). Close apps using the GPU. Not enough free memory (2.7 GB free, 12.7 GB needed). Close other apps.",
+      "Other programs are using GPU 1's memory (3.0 GB free, 9.0 GB needed). Close apps using the GPU. Not enough free memory (2.7 GB free, 12.7 GB needed). Close other apps.",
     );
-    expect($("source-local-about").textContent).toBe("On hold");
+    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
     expect(document.body.textContent).not.toContain(TOOL_WORDS);
   });
 
@@ -787,8 +807,10 @@ describe("setup page two-step welcome", () => {
         recommendation: "codex",
       };
       const { run } = await openPage(welcome(blockedWithoutPlan), "welcome");
-      expect($("plan-why").textContent).toBe(`On hold: ${expectWhy}`);
-      expect($("source-local-about").textContent).toBe("On hold");
+      expect($("plan-why").textContent).toBe(expectWhy);
+      expect($("source-local-about").textContent).toBe(
+        "Temporarily unavailable",
+      );
       expect(card("local").disabled).toBe(true);
       $("local-recheck").click();
       await vi.waitFor(() =>
@@ -856,12 +878,14 @@ describe("setup page two-step welcome", () => {
     };
     const { run } = await openPage(welcome(blockedCuda), "welcome");
     expect($("plan-why").textContent).toBe(
-      "On hold: Your NVIDIA driver supports CUDA 12.1, but local models require NVIDIA driver 550+ (CUDA 12.4). Update your NVIDIA graphics driver (no CUDA Toolkit needed), then choose Check again.",
+      "Your NVIDIA driver supports CUDA 12.1, but local models require NVIDIA driver 550+ (CUDA 12.4). Update your NVIDIA graphics driver (no CUDA Toolkit needed), then choose Check again.",
     );
     expect(
       $("plan-why").textContent?.match(/choose Check again/g),
     ).toHaveLength(1);
-    expect($("source-local-about").textContent).toBe("On hold");
+    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
+    expect($("local-card-item").dataset.actions).toBe("driver");
+    expect($("local-card-item").contains($("local-plan-actions"))).toBe(true);
     expect($("local-recheck").hidden).toBe(false);
     expect($("local-driver-action").hidden).toBe(false);
     expect($("local-driver-action").textContent).toBe("Download NVIDIA driver");
@@ -891,11 +915,11 @@ describe("setup page two-step welcome", () => {
     const cases: [SetupLocalModelsCheck, string][] = [
       [
         { ...held, reasons: [reason({ code: "gpu-sharing-required" })] },
-        "On hold: Another app is using the GPU.",
+        "Another app is using the GPU.",
       ],
       [
         { ...held, reasons: [reason({ code: "plan-unavailable" })] },
-        "On hold: Another app is using the memory it needs. Quit it.",
+        "Another app is using the memory it needs. Quit it.",
       ],
       [
         { ...small, reasons: [reason({ code: "gpu-ownership-unknown" })] },
@@ -984,25 +1008,25 @@ describe("setup page two-step welcome", () => {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "amd" })],
         },
-        "AMD GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use BYOK (including an existing local server) or Subscription instead.",
+        "AMD GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
       ],
       [
         {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "intel" })],
         },
-        "Intel GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use BYOK (including an existing local server) or Subscription instead.",
+        "Intel GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
       ],
       [
         {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "none" })],
         },
-        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use BYOK (including an existing local server) or Subscription instead.",
+        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
       ],
       [
         { ...small, reasons: [reason({ code: "gpu-unsupported" })] },
-        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use BYOK (including an existing local server) or Subscription instead.",
+        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
       ],
       [
         { ...small, reasons: [reason({ code: "a-new-code" })] },
@@ -1111,6 +1135,10 @@ describe("setup page subscription runtimes", () => {
       "welcome",
     );
     open("subscription");
+    expect($("welcome-lead").hidden).toBe(false);
+    expect($("welcome-lead").textContent).toBe(
+      "Connect an AI tool on this device to power your agent.",
+    );
     // Claude Code, Codex, and Antigravity only; Pi installs by itself when it is needed.
     expect(
       [...document.querySelectorAll<HTMLElement>(".choice.runtime")].map(
@@ -1120,33 +1148,40 @@ describe("setup page subscription runtimes", () => {
     // A name and one status line each: no plans, versions or roles.
     for (const runtime of ["claude", "codex", "antigravity"])
       expect(inRow(runtime, "[data-runtime-sub]").textContent).toBe(
-        "Not installed",
+        "Not connected",
       );
     expect(inRow("claude", "[data-runtime-install]").hidden).toBe(false);
+    expect(inRow("claude", "[data-runtime-install]").textContent).toBe(
+      "Connect",
+    );
     expect(inRow("claude", "[data-runtime-signin]").hidden).toBe(true);
     expect(button("local-install").disabled).toBe(true);
-    expect($("plan-line").textContent).toBe("Sign in to one to continue");
+    expect($("plan-line").textContent).toBe("Connect at least one to continue");
     // Pi alone is not enough, and is not shown.
     push(welcome(small, { runtimes: rows({}, {}, { installed: true }) }));
     expect(button("local-install").disabled).toBe(true);
-    // Installed but not signed in: Sign in.
+    // Installed but not connected: Connect (never "Sign in").
     push(
       welcome(small, {
         runtimes: rows({ installed: true, version: "2.1.0" }, {}, {}),
       }),
     );
     expect(inRow("claude", "[data-runtime-sub]").textContent).toBe(
-      "Not signed in",
+      "Not connected",
     );
     expect(inRow("claude", "[data-runtime-signin]").hidden).toBe(false);
+    expect(inRow("claude", "[data-runtime-signin]").textContent).toBe(
+      "Connect",
+    );
+    expect($("subscription-row").textContent).not.toMatch(/sign in/i);
     expect(button("local-install").disabled).toBe(true);
     push(
       welcome(small, {
         runtimes: rows({ installed: true, signedIn: true }, {}, {}),
       }),
     );
-    // Signed in says so under the name; the tick only marks it.
-    expect(inRow("claude", "[data-runtime-sub]").textContent).toBe("Signed in");
+    // Connected says so under the name; the tick only marks it.
+    expect(inRow("claude", "[data-runtime-sub]").textContent).toBe("Connected");
     expect(inRow("claude", "[data-runtime-done]").hidden).toBe(false);
     expect(inRow("claude", "[data-runtime-done]").textContent).toBe("");
     expect(button("local-install").disabled).toBe(false);
@@ -1185,9 +1220,9 @@ describe("setup page subscription runtimes", () => {
     expect(progress.hidden).toBe(false);
     expect(progress.getAttribute("aria-valuenow")).toBe("40");
     expect(progress.querySelector(".pct")!.textContent).toBe("40%");
-    expect(progress.getAttribute("aria-label")).toBe("Installing Codex");
+    expect(progress.getAttribute("aria-label")).toBe("Preparing Codex");
     expect(inRow("codex", "[data-runtime-install]").hidden).toBe(true);
-    expect(inRow("codex", "[data-runtime-sub]").textContent).toBe("Installing");
+    expect(inRow("codex", "[data-runtime-sub]").textContent).toBe("Preparing…");
     // One at a time: Install waits for it.
     expect(button("local-install").disabled).toBe(true);
     expect($("plan-line").textContent).toBe("Waiting for Codex…");
@@ -1210,6 +1245,41 @@ describe("setup page subscription runtimes", () => {
     expect(inRow("codex", "[data-runtime-sub]").dataset.warn).toBe("true");
     expect(inRow("codex", "[data-runtime-install]").textContent).toBe(
       "Try Again",
+    );
+  });
+
+  it("auto-starts OAuth sign-in after a Connect-triggered install finishes", async () => {
+    const { run, push } = await openPage(
+      welcome(small, { runtimes: rows() }),
+      "welcome",
+    );
+    open("subscription");
+    inRow("claude", "[data-runtime-install]").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({
+        op: "local.runtime.install",
+        runtime: "claude",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    push(
+      welcome(small, {
+        runtimes: rows({
+          state: "installing",
+          install: { completed: 50, total: 100 },
+        }),
+      }),
+    );
+    push(
+      welcome(small, {
+        runtimes: rows({ installed: true, signedIn: false, state: "idle" }),
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({
+        op: "local.runtime.signin",
+        runtime: "claude",
+      }),
     );
   });
 
@@ -1241,7 +1311,7 @@ describe("setup page subscription runtimes", () => {
       }),
     );
     expect(inRow("claude", "[data-runtime-sub]").textContent).toBe(
-      "Signing in…",
+      "Authorizing…",
     );
     expect(inRow("claude", ".runtime-wait").hidden).toBe(false);
     expect(inRow("claude", "[data-runtime-cancel]").hidden).toBe(false);
@@ -1466,12 +1536,15 @@ describe("setup page BYOK", () => {
   it("asks only for an address, a key and a model, and tests them quietly on Install", async () => {
     const { run } = await openPage(welcome(capable), "welcome");
     open("byok");
-    expect($("welcome-title").textContent).toBe("BYOK");
+    expect($("welcome-title").textContent).toBe("Model API key");
+    expect($("welcome-lead").hidden).toBe(false);
+    expect($("welcome-lead").textContent).toBe(
+      "Your key stays on this device and powers your agent.",
+    );
     expect($("byok-row").hidden).toBe(false);
     expect($("local-row").hidden).toBe(true);
     expect($("subscription-row").hidden).toBe(true);
-    // Three fields (with model-list refresh and Test on the model row), and no
-    // separate path/endpoint inputs.
+    // Three fields, with model discovery and Test inline (no separate path/endpoint inputs).
     expect(
       [...$("byok-fields").querySelectorAll("input")].map((input) => input.id),
     ).toEqual(["byok-url", "byok-key", "byok-model"]);
@@ -1565,7 +1638,7 @@ describe("setup page BYOK", () => {
     );
     expect($("byok-status").getAttribute("role")).toBe("alert");
     expect(installed(run)).toEqual([]);
-    expect($("local-install-label").textContent).toBe("Install");
+    expect($("local-install-label").textContent).toBe("Set up workspace");
     expect(button("local-install").disabled).toBe(false);
     // The error goes once the fields change.
     type("byok-model", "glm-4.5-air");
@@ -1620,79 +1693,6 @@ describe("setup page BYOK", () => {
       await vi.waitFor(() => expect($("byok-status").textContent).toBe(shown));
       type("byok-model", "glm-4.6");
     }
-    expect(installed(run)).toEqual([]);
-  });
-
-  it("lists BYOK models from the endpoint and runs manual Test on the Setup BYOK step", async () => {
-    const base = welcome(small);
-    const { run } = await openPage(base, "welcome");
-    open("byok");
-    type("byok-url", "http://192.168.10.118:18100/v1/chat/completions");
-    type("byok-key", "sk-lan-key");
-
-    run.mockImplementation(async (command: SetupCommand) => {
-      if (command.op === "local.byok.models") {
-        return withLocal(base, {
-          byokModels: {
-            state: "ready",
-            url: "http://192.168.10.118:18100/v1/models",
-            models: [
-              {
-                id: "qwen3-coder-30b",
-                name: "Qwen3 Coder 30B",
-                contextWindow: 131_072,
-              },
-              { id: "deepseek-r1", name: "deepseek-r1" },
-            ],
-          },
-        });
-      }
-      if (command.op === "local.byok.check") {
-        return withLocal(base, {
-          byokCheck: {
-            state: "ready",
-            protocol: "openai-chat",
-            url: "http://192.168.10.118:18100/v1/chat/completions",
-            modelId: "qwen3-coder-30b",
-            contextWindow: 131_072,
-          },
-        });
-      }
-      return base;
-    });
-
-    button("byok-list").click();
-    await vi.waitFor(() =>
-      expect(
-        document.querySelector(
-          '#byok-model-menu [data-value="qwen3-coder-30b"]',
-        ),
-      ).not.toBeNull(),
-    );
-    expect(run).toHaveBeenCalledWith({
-      op: "local.byok.models",
-      byok: {
-        baseUrl: "http://192.168.10.118:18100/v1",
-        path: "",
-        endpoint: "/chat/completions",
-        protocol: "openai-chat",
-        apiKey: "sk-lan-key",
-      },
-    });
-    (
-      document.querySelector(
-        '#byok-model-menu [data-value="qwen3-coder-30b"]',
-      ) as HTMLButtonElement
-    ).click();
-    expect(($("byok-model") as HTMLInputElement).value).toBe("qwen3-coder-30b");
-    expect(button("byok-test").disabled).toBe(false);
-
-    button("byok-test").click();
-    await vi.waitFor(() => expect($("byok-status").hidden).toBe(false));
-    expect($("byok-status").dataset.tone).toBe("ok");
-    expect($("byok-status").getAttribute("role")).toBe("status");
-    expect($("byok-status").textContent).toContain("Connected");
-    expect($("byok-status").textContent).toContain("128k");
     expect(installed(run)).toEqual([]);
   });
 
@@ -1838,7 +1838,7 @@ describe("setup page leaving the local model's wait", () => {
       ...base,
       localServer: { ...base.localServer, backgroundModel: background },
     });
-    expect($("installing-step").textContent).toBe("Setting up your workspace");
+    expect($("installing-step").textContent).toBe("Configuring your workspace");
     const ready = state("ready", { email: "admin@gmail.com" });
     push({
       ...ready,
@@ -1920,10 +1920,15 @@ describe("setup page installing", () => {
       "installing-plan",
     ])
       expect(document.getElementById(id)).toBeNull();
-    expect($("installing-step").textContent).toBe("Setting up your workspace");
+    expect($("installing-title").textContent).toBe("Setting up your workspace");
+    expect($("installing-lead").hidden).toBe(false);
+    expect($("installing-lead").textContent).toBe(
+      "Starting local services and preparing your first agent on this device.",
+    );
+    expect($("installing-step").textContent).toBe("Configuring your workspace");
     expect($("installing-count").textContent).toMatch(/^\d+%$/u);
     push(withLocal("installing", { step: "agents" }));
-    expect($("installing-step").textContent).toBe("Waking up your agents");
+    expect($("installing-step").textContent).toBe("Creating your first agent");
     // The runtime lookup says what the bar waits on, in the same line.
     push(withLocal("installing", { waiting: "runtime" }));
     expect($("installing-step").textContent).toBe("Checking the AI runtime…");
@@ -1978,7 +1983,9 @@ describe("setup page installing", () => {
         },
       }),
     );
-    expect($("installing-step").textContent).toBe("Downloading Linger");
+    expect($("installing-step").textContent).toBe(
+      "Preparing workspace components",
+    );
     // The download moves the bar through its step: 26 of 62 MB of the
     // first of the install's steps.
     const steps = withLocal("installing").localServer.steps.length;
@@ -2017,7 +2024,7 @@ describe("setup page installing", () => {
       "Downloading the local model",
     );
     push(withLocal("installing", { source: "local" }));
-    expect($("installing-step").textContent).toBe("Setting up your workspace");
+    expect($("installing-step").textContent).toBe("Configuring your workspace");
   });
 
   it("calls a copy from the package by its step, and names what it fetches", async () => {
@@ -2034,7 +2041,7 @@ describe("setup page installing", () => {
         },
       }),
     );
-    expect($("installing-step").textContent).toBe("Preparing services");
+    expect($("installing-step").textContent).toBe("Starting local services");
     const fetched = (
       subject: string,
       name?: string,
@@ -2067,7 +2074,8 @@ describe("setup page installing", () => {
     const { push } = await openPage(
       withLocal("failed", { message: "Services did not start" }),
     );
-    expect($("installing-title").textContent).toBe("Installation stopped");
+    expect($("installing-title").textContent).toBe("Setup stopped");
+    expect($("installing-lead").hidden).toBe(true);
     expect($("installing-error").textContent).toBe("Services did not start");
     expect($("installing-actions").hidden).toBe(false);
     const section = document.querySelector('[data-step="installing"]')!;
@@ -2519,16 +2527,30 @@ describe("setup page in Chinese", () => {
     await openPage(welcome(capable), "welcome", "zh-CN");
     // The harness loads the body only; static text comes from data-t.
     expect($("intro-title").textContent).toBe(zh.welcomeTitle);
+    expect($("welcome-title").textContent).toBe(zh.chooseTitle);
+    expect($("welcome-lead").hidden).toBe(true);
     expect($("step-label").textContent).toBe(
-      fill(zh.stepOf, { step: "1", total: "2" }),
+      fill(zh.stepOf, { step: "1", total: "3" }),
     );
     expect($("source-local-about").textContent).toBe(zh.sourceLocalAbout);
+    expect(card("byok").querySelector("b")!.textContent).toBe(zh.sourceByok);
+    expect($("source-byok-about").textContent).toBe(zh.sourceByokAbout);
+    expect($("source-sub-about").textContent).toBe(zh.sourceSubAbout);
+    expect($("source-sub-about").textContent).not.toMatch(/ChatGPT|Claude/i);
+    expect(document.body.textContent).not.toContain("BYOK");
     $("source-continue").click();
     expect($("step-label").textContent).toBe(
-      fill(zh.stepOf, { step: "2", total: "2" }),
+      fill(zh.stepOf, { step: "2", total: "3" }),
     );
+    expect($("welcome-lead").hidden).toBe(false);
+    expect($("welcome-lead").textContent).toBe(zh.settingsLeadLocal);
     expect($("plan-line").textContent).toBe("");
     expect($("local-install-label").textContent).toBe(zh.install);
+    $("source-back").click();
+    expect($("welcome-lead").hidden).toBe(true);
+    open("byok");
+    expect($("welcome-title").textContent).toBe(zh.sourceByok);
+    expect($("welcome-lead").textContent).toBe(zh.settingsLeadByok);
   });
 
   it("words the subscription runtimes from the catalog", async () => {
@@ -2543,17 +2565,25 @@ describe("setup page in Chinese", () => {
       "zh-CN",
     );
     open("subscription");
+    expect($("welcome-lead").textContent).toBe(zh.settingsLeadSub);
     expect(inRow("claude", "[data-runtime-sub]").textContent).toBe(
       zh.rtInstalledNotSignedIn,
     );
-    expect(inRow("codex", "[data-runtime-sub]").textContent).toBe(zh.signedIn);
+    expect(inRow("claude", "[data-runtime-signin]").textContent).toBe(
+      zh.rtConnect,
+    );
+    expect(inRow("codex", "[data-runtime-sub]").textContent).toBe(
+      zh.rtConnected,
+    );
   });
 
   it("words a held local model from the catalog", async () => {
     await openPage(welcome(held), "welcome", "zh-CN");
-    expect($("plan-why").textContent).toBe(
-      fill(zh.heldWhy, { reasons: zh.reasonHeld }),
-    );
+    expect($("source-local-about").textContent).toBe(zh.onHold);
+    expect($("plan-why").textContent).toBe(zh.reasonHeld);
+    expect($("local-recheck").textContent).toBe(zh.checkAgain);
+    expect($("local-card-item").contains($("plan-why"))).toBe(true);
+    expect($("local-card-item").contains($("local-recheck"))).toBe(true);
   });
 
   it("names the download in its words", async () => {
@@ -2576,6 +2606,8 @@ describe("setup page in Chinese", () => {
       "installing",
       "zh-CN",
     );
+    expect($("installing-title").textContent).toBe(zh.installingTitle);
+    expect($("installing-lead").textContent).toBe(zh.installingLead);
     expect($("installing-step").textContent).toBe(zh.stepModel);
   });
 
@@ -3418,7 +3450,9 @@ describe("setup page local model plan", () => {
       "welcome",
     );
     expect(card("local").getAttribute("aria-checked")).toBe("true");
-    expect($("source-local-about").textContent).toBe("On this computer");
+    expect($("source-local-about").textContent).toBe(
+      "Running AI models on this device",
+    );
     $("source-continue").click();
     expect($("local-model-name").textContent).toBe("inkling-2-mini:Q4_K_M");
     expect(
@@ -3897,10 +3931,17 @@ describe("setup page layout guards", () => {
     // Model picker sheet stays anchored to the viewport even if Step 2 scrolls.
     expect(styleBlock).toMatch(/\.msheet\s*\{[^}]*position:\s*fixed;/s);
 
-    // Driver actions wrap and the sign-in modal scrolls on the overlay rather
-    // than clipping BYOK combobox menus or Test toasts inside .sheet.
+    // Driver actions wrap inside the Local model card without shrinking Step 1
+    // card heights to 84px or shifting .wz-stage on ordinary recheck states;
+    // the sign-in modal scrolls on the overlay rather than clipping BYOK
+    // combobox menus or Test toasts inside .sheet.
     expect(styleBlock).toMatch(
-      /\.wz-aux\s+\.plan-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
+      /\.src-local-item\s+\.plan-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
+    );
+    expect(styleBlock).not.toMatch(/#local-plan-actions:not\(\[hidden\]\)/s);
+    expect(styleBlock).not.toMatch(/height:\s*84px;/s);
+    expect(styleBlock).toMatch(
+      /section\[data-stage="choose"\]:has\(#local-driver-action:not\(\[hidden\]\)\)\s*\.wz-stage/s,
     );
     expect(styleBlock).toMatch(
       /\.signin-modal\s*\{[^}]*display:\s*flex;[^}]*padding:\s*16px;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s,
@@ -4103,5 +4144,730 @@ describe("setup page intent-triggered Pi prewarm", () => {
     expect(badFieldRule).toBeDefined();
     expect(badFieldRule).toContain("height: auto");
     expect(badFieldRule).toContain("min-height: 64px");
+  });
+
+  it("hides the API key visibility toggle when the key input is empty and resets visibility when cleared", async () => {
+    await openPage(welcome(capable), "welcome");
+    open("byok");
+    const keyInput = $("byok-key") as HTMLInputElement;
+    const eyeBtn = $("byok-fields").querySelector(
+      'button[aria-label="Show key"]',
+    ) as HTMLButtonElement;
+    expect(eyeBtn).not.toBeNull();
+    expect(eyeBtn.hidden).toBe(true);
+    expect(eyeBtn.disabled).toBe(true);
+    expect(keyInput.type).toBe("password");
+
+    const setKey = (value: string) => {
+      keyInput.value = value;
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    setKey("sk-demo-key");
+    expect(eyeBtn.hidden).toBe(false);
+    expect(eyeBtn.disabled).toBe(false);
+    expect(eyeBtn.dataset.icon).toBe("off");
+
+    eyeBtn.click();
+    expect(keyInput.type).toBe("text");
+    expect(eyeBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(eyeBtn.getAttribute("aria-label")).toBe("Hide key");
+    expect(eyeBtn.dataset.icon).toBe("open");
+
+    setKey("");
+    expect(eyeBtn.hidden).toBe(true);
+    expect(eyeBtn.disabled).toBe(true);
+    expect(keyInput.type).toBe("password");
+    expect(eyeBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(eyeBtn.getAttribute("aria-label")).toBe("Show key");
+    expect(eyeBtn.dataset.icon).toBe("off");
+  });
+
+  it("discovers models manually and automatically, filters and picks via keyboard/mouse, and handles listing errors", async () => {
+    const base = welcome(capable);
+    const patchLocal = (
+      patch: Partial<SetupState["localServer"]>,
+    ): SetupState => ({
+      ...base,
+      localServer: { ...base.localServer, ...patch },
+    });
+    const { run } = await openPage(base, "welcome");
+    open("byok");
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.byok.models") {
+        return patchLocal({
+          byokModels: {
+            state: "ready",
+            url: "https://api.openai.com/v1/models",
+            models: [
+              { id: "gpt-5.4", name: "GPT-5.4", contextWindow: 128_000 },
+              {
+                id: "gpt-5-mini",
+                name: "GPT-5 Mini",
+                contextWindow: 128_000,
+              },
+              {
+                id: "claude-sonnet-4-6",
+                name: "Claude Sonnet 4.6",
+                contextWindow: 200_000,
+              },
+            ],
+          },
+        });
+      }
+      return base;
+    });
+
+    fill("byok-url", "https://api.openai.com");
+    fill("byok-key", "sk-list-test");
+    // Blurring the API key field triggers automatic model discovery once.
+    $("byok-key").dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({
+        op: "local.byok.models",
+        byok: {
+          baseUrl: "https://api.openai.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          apiKey: "sk-list-test",
+        },
+      }),
+    );
+    await vi.waitFor(() => expect($("byok-model-toggle").hidden).toBe(false));
+
+    // Clicking refresh opens the portaled listbox with all models.
+    button("byok-list").click();
+    const menu = $("byok-model-menu");
+    await vi.waitFor(() => expect(menu.hidden).toBe(false));
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.children).toHaveLength(3);
+    expect(
+      [...menu.querySelectorAll('[role="option"]')].map((el) =>
+        el.textContent?.trim(),
+      ),
+    ).toEqual(["gpt-5.4", "gpt-5-mini", "claude-sonnet-4-6"]);
+
+    // Filtering narrows the options live.
+    fill("byok-model", "mini");
+    expect(menu.hidden).toBe(false);
+    expect(
+      [...menu.querySelectorAll('[role="option"]')].map(
+        (el) => (el as HTMLElement).dataset.value,
+      ),
+    ).toEqual(["gpt-5-mini"]);
+
+    // Escape closes the combobox without navigating back to step 1.
+    const modelInput = $("byok-model") as HTMLInputElement;
+    modelInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(menu.hidden).toBe(true);
+    expect(
+      document.querySelector<HTMLElement>('[data-step="welcome"]')?.dataset
+        .stage,
+    ).toBe("settings");
+    expect($("byok-row").hidden).toBe(false);
+
+    // ArrowDown reopens and highlights the first option; IME Enter is ignored, real Enter selects.
+    modelInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(menu.hidden).toBe(false);
+    modelInput.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+      }),
+    );
+    expect(menu.hidden).toBe(false);
+    modelInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(menu.hidden).toBe(true);
+    expect(modelInput.value).toBe("gpt-5.4");
+
+    // A listing failure shows a quiet note under the model row without blocking manual input.
+    run.mockImplementation(async (command: SetupCommand) =>
+      command.op === "local.byok.models"
+        ? patchLocal({
+            byokModels: {
+              state: "failed",
+              message: "Endpoint does not expose /models.",
+            },
+          })
+        : base,
+    );
+    button("byok-list").click();
+    await vi.waitFor(() => expect($("byok-model-note").hidden).toBe(false));
+    expect($("byok-model-note").textContent).toBe(
+      "Endpoint does not expose /models.",
+    );
+    fill("byok-model", "custom-model-id");
+    expect(button("byok-test").disabled).toBe(false);
+    expect(button("local-install").disabled).toBe(false);
+  });
+
+  it("tests BYOK connection inline with success/failure states and clears stale status on edit", async () => {
+    const base = welcome(capable);
+    const patchLocal = (
+      patch: Partial<SetupState["localServer"]>,
+    ): SetupState => ({
+      ...base,
+      localServer: { ...base.localServer, ...patch },
+    });
+    const { run } = await openPage(base, "welcome");
+    open("byok");
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const mockCheck = (
+      fn: () => Promise<SetupState["localServer"]["byokCheck"]>,
+    ) =>
+      run.mockImplementation(async (command: SetupCommand) =>
+        command.op === "local.byok.check"
+          ? patchLocal({ byokCheck: await fn() })
+          : base,
+      );
+
+    fill("byok-url", "https://api.openai.com/v1");
+    fill("byok-key", "sk-good-key");
+    fill("byok-model", "gpt-5.4");
+
+    let resolveCheck!: (check: SetupState["localServer"]["byokCheck"]) => void;
+    mockCheck(() => new Promise((resolve) => (resolveCheck = resolve)));
+
+    button("byok-test").click();
+    expect(button("byok-test").disabled).toBe(true);
+    expect(button("byok-test").textContent).toBe("Testing…");
+    expect(button("local-install").disabled).toBe(true);
+
+    resolveCheck({
+      state: "ready",
+      protocol: "openai-chat",
+      url: "https://api.openai.com/v1/chat/completions",
+      modelId: "gpt-5.4",
+      contextWindow: 131_072,
+    });
+
+    await vi.waitFor(() => expect($("byok-check-ok").hidden).toBe(false));
+    expect($("byok-check-ok").textContent).toContain("Connected");
+    expect($("byok-check-ok").textContent).toContain("gpt-5.4");
+    expect($("byok-check-ok").textContent).toContain("128k context");
+    expect($("byok-status").hidden).toBe(true);
+    expect(button("byok-test").disabled).toBe(false);
+    expect(button("byok-test").textContent).toBe("Test");
+
+    // Editing any field clears the previous Connected status.
+    fill("byok-model", "gpt-5-mini");
+    expect($("byok-check-ok").hidden).toBe(true);
+
+    // Failed test highlights the matching field (key for BYOK_AUTH_FAILED).
+    mockCheck(async () => ({
+      state: "failed",
+      code: "BYOK_AUTH_FAILED",
+      message: "HTTP 401 Unauthorized",
+    }));
+    button("byok-test").click();
+    await vi.waitFor(() => expect($("byok-status").hidden).toBe(false));
+    expect($("byok-status").textContent).toBe("This API key was refused.");
+    expect($("byok-key").closest(".fld")?.getAttribute("data-bad")).toBe(
+      "true",
+    );
+    expect($("byok-check-ok").hidden).toBe(true);
+
+    // Updating the key clears the error.
+    fill("byok-key", "sk-new-key");
+    expect($("byok-status").hidden).toBe(true);
+    expect($("byok-key").closest(".fld")?.getAttribute("data-bad")).toBe(
+      "false",
+    );
+  });
+
+  it("ignores auto model-list failures when only base URL is entered, and shows errors on manual refresh or with API key", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    const open = (which: string) => {
+      card(which).click();
+      $("source-continue").click();
+    };
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    open("byok");
+
+    let nextModels: SetupState["localServer"]["byokModels"] = {
+      state: "failed",
+      message:
+        "rejected the API key (HTTP 401): no API key was sent in Authorization header",
+    };
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.models") {
+        return {
+          ...base,
+          localServer: { ...base.localServer, byokModels: nextModels },
+        };
+      }
+      return base;
+    });
+
+    // Only base URL entered (empty API key) -> auto fetch fails with 401 -> silent!
+    fill("byok-url", "http://192.168.10.118:3425");
+    $("byok-url").dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ op: "local.byok.models" }),
+      ),
+    );
+    await vi.waitFor(() => expect(button("byok-list").disabled).toBe(false));
+    expect($("byok-model-note").hidden).toBe(true);
+    expect($("byok-model-note").textContent).toBe("");
+
+    // Manual refresh click without key -> error IS shown.
+    button("byok-list").click();
+    await vi.waitFor(() => expect($("byok-model-note").hidden).toBe(false));
+    expect($("byok-model-note").textContent).toContain("HTTP 401");
+
+    // Typing into API key immediately clears the previous model list error.
+    fill("byok-key", "sk-partial");
+    expect($("byok-model-note").hidden).toBe(true);
+    expect($("byok-model-note").textContent).toBe("");
+
+    // Auto fetch with a key that still fails -> error IS shown.
+    $("byok-key").dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() => expect($("byok-model-note").hidden).toBe(false));
+    expect($("byok-model-note").textContent).toContain("HTTP 401");
+
+    // Local endpoint with empty key that succeeds -> models populate normally.
+    nextModels = {
+      state: "ready",
+      url: "http://127.0.0.1:11434/v1/models",
+      models: [{ id: "qwen3:8b" }],
+    };
+    fill("byok-key", "");
+    fill("byok-url", "http://127.0.0.1:11434");
+    $("byok-url").dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() => expect($("byok-model-toggle").hidden).toBe(false));
+    expect($("byok-model-note").hidden).toBe(true);
+  });
+
+  it("walks through the profile step with letter avatar preview, preserves state, and submits profile on install", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+
+    // Step 1 -> Step 2 (Local model)
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect($("settings-continue").hidden).toBe(false);
+    expect($("local-install").hidden).toBe(true);
+    expect($("profile-panel").hidden).toBe(true);
+
+    // Step 2 -> Step 3 (Profile)
+    $("settings-continue").click();
+    expect(stage()).toBe("profile");
+    expect($("step-label").textContent).toBe("Step 3 of 3");
+    expect($("profile-panel").hidden).toBe(false);
+    expect($("source-panel").hidden).toBe(true);
+    expect($("source-back").hidden).toBe(false);
+    expect($("settings-continue").hidden).toBe(true);
+    expect($("local-install").hidden).toBe(false);
+
+    // Custom avatar picker/upload are removed; letter-avatar preview follows the product's initials logic.
+    expect($("profile-avatars")).toBeNull();
+    expect($("profile-upload")).toBeNull();
+    const preview = $("profile-avatar-preview");
+    expect(preview.textContent).toBe("?");
+
+    // Auto-focuses name input on entering profile and keeps Install disabled until non-empty.
+    const nameInput = $("profile-name") as HTMLInputElement;
+    expect(document.activeElement).toBe(nameInput);
+    expect(nameInput.placeholder).toBe("Enter your name");
+    expect(button("local-install").disabled).toBe(true);
+
+    // Whitespace-only name still keeps Install disabled and blocks Enter submit.
+    nameInput.value = "   ";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(button("local-install").disabled).toBe(true);
+    expect(preview.textContent).toBe("?");
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(installed(run)).toHaveLength(0);
+
+    // Enter a display name enables Install and updates the letter-avatar initials.
+    nameInput.value = "Alex Rivera";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(button("local-install").disabled).toBe(false);
+    expect(preview.textContent).toBe("AR");
+
+    // Going back to settings and returning to profile preserves name & letter preview.
+    $("source-back").click();
+    expect(stage()).toBe("settings");
+    $("settings-continue").click();
+    expect(stage()).toBe("profile");
+    expect(($("profile-name") as HTMLInputElement).value).toBe("Alex Rivera");
+    expect(preview.textContent).toBe("AR");
+
+    // IME composition Enter does not submit.
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+      }),
+    );
+    expect(installed(run)).toHaveLength(0);
+
+    // Plain Enter in name input submits local.start with only { name }.
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await vi.waitFor(() => expect(installed(run)).toHaveLength(1));
+    expect(installed(run)[0]).toMatchObject({
+      op: "local.start",
+      runtime: "local",
+      profile: { name: "Alex Rivera" },
+    });
+    expect(
+      (installed(run)[0] as { profile?: Record<string, unknown> }).profile,
+    ).toEqual({ name: "Alex Rivera" });
+  });
+
+  it("enforces the 120-byte UTF-8 profile name limit on step 3", async () => {
+    const base = welcome(capable);
+    await openPage(base, "welcome");
+    $("source-continue").click();
+    $("settings-continue").click();
+    expect(stage()).toBe("profile");
+
+    const nameInput = $("profile-name") as HTMLInputElement;
+    // 40 three-byte characters = 120 UTF-8 bytes (allowed).
+    nameInput.value = "\u4e2d".repeat(40);
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(button("local-install").disabled).toBe(false);
+    expect($("profile-name-error").hidden).toBe(true);
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+
+    // 41 three-byte characters = 123 UTF-8 bytes (rejected client-side).
+    nameInput.value = "\u4e2d".repeat(41);
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(button("local-install").disabled).toBe(true);
+    expect($("profile-name-error").hidden).toBe(false);
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("blocks advancing from BYOK settings to profile when endpoint check fails, then advances without a second probe on install", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    fill("byok-url", "https://api.openai.com/v1");
+    fill("byok-key", "sk-bad-key");
+    fill("byok-model", "gpt-5.4");
+
+    let checkCalls = 0;
+    let checkResult: SetupState["localServer"]["byokCheck"] = {
+      state: "failed",
+      code: "BYOK_AUTH_FAILED",
+      message: "HTTP 401",
+    };
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.check") {
+        checkCalls += 1;
+        return {
+          ...base,
+          localServer: { ...base.localServer, byokCheck: checkResult },
+        };
+      }
+      return base;
+    });
+
+    $("settings-continue").click();
+    await vi.waitFor(() => expect($("byok-status").hidden).toBe(false));
+    expect(stage()).toBe("settings");
+    expect(checkCalls).toBe(1);
+
+    checkResult = {
+      state: "ready",
+      protocol: "openai-chat",
+      url: "https://api.openai.com/v1/chat/completions",
+      modelId: "gpt-5.4",
+      contextWindow: 128_000,
+    };
+    fill("byok-key", "sk-good-key");
+    $("settings-continue").click();
+    await vi.waitFor(() => expect(stage()).toBe("profile"));
+    expect(checkCalls).toBe(2);
+
+    // Submitting install on step 3 reuses the verification from Continue.
+    fill("profile-name", "Ada");
+    $("local-install").click();
+    await vi.waitFor(() => expect(installed(run)).toHaveLength(1));
+    expect(checkCalls).toBe(2);
+  });
+
+  it("disables Back and ignores Escape while BYOK Continue check is in flight", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    fill("byok-url", "https://api.openai.com/v1");
+    fill("byok-key", "sk-live");
+    fill("byok-model", "gpt-5.4");
+
+    let resolveCheck!: (state: SetupState) => void;
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.check") {
+        return new Promise<SetupState>((resolve) => {
+          resolveCheck = resolve;
+        });
+      }
+      return base;
+    });
+
+    $("settings-continue").click();
+    await vi.waitFor(() => expect(button("source-back").disabled).toBe(true));
+
+    // Escape and Back click must not leave settings while probing.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    $("source-back").click();
+    expect(stage()).toBe("settings");
+
+    resolveCheck({
+      ...base,
+      localServer: {
+        ...base.localServer,
+        byokCheck: {
+          state: "ready",
+          protocol: "openai-chat",
+          url: "https://api.openai.com/v1/chat/completions",
+          modelId: "gpt-5.4",
+          contextWindow: 128_000,
+        },
+      },
+    });
+    await vi.waitFor(() => expect(stage()).toBe("profile"));
+    expect(button("source-back").disabled).toBe(false);
+  });
+
+  it("clears stale BYOK connected status and model list when returning after an install attempt", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    fill("byok-url", "https://api.openai.com/v1");
+    fill("byok-key", "sk-live");
+    fill("byok-model", "gpt-5.4");
+
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.models") {
+        return {
+          ...base,
+          localServer: {
+            ...base.localServer,
+            byokModels: {
+              state: "ready",
+              url: "https://api.openai.com/v1/models",
+              models: [{ id: "gpt-5.4" }],
+            },
+          },
+        };
+      }
+      if (command.op === "local.byok.check") {
+        return {
+          ...base,
+          localServer: {
+            ...base.localServer,
+            byokCheck: {
+              state: "ready",
+              protocol: "openai-chat",
+              url: "https://api.openai.com/v1/chat/completions",
+              modelId: "gpt-5.4",
+              contextWindow: 128_000,
+            },
+          },
+        };
+      }
+      if (command.op === "local.start") {
+        return {
+          ...base,
+          localServer: {
+            ...base.localServer,
+            phase: "failed",
+            message: "Disk full",
+          },
+        };
+      }
+      return base;
+    });
+
+    $("byok-list").click();
+    await vi.waitFor(() => expect($("byok-model-toggle").hidden).toBe(false));
+    $("byok-test").click();
+    await vi.waitFor(() => expect($("byok-check-ok").hidden).toBe(false));
+
+    $("settings-continue").click();
+    expect(stage()).toBe("profile");
+    fill("profile-name", "Ada");
+    $("local-install").click();
+    await vi.waitFor(() => {
+      expect(installed(run)).toHaveLength(1);
+      expect(
+        document.querySelector('section[data-step="installing"].active'),
+      ).not.toBeNull();
+    });
+
+    // Return to BYOK settings after clearKeys() ran: Connected banner and model list must be cleared.
+    $("install-back").click();
+    card("byok").click();
+    $("source-continue").click();
+    expect(($("byok-key") as HTMLInputElement).value).toBe("");
+    expect($("byok-check-ok").hidden).toBe(true);
+    expect($("byok-model-toggle").hidden).toBe(true);
+    expect($("byok-model-menu").hidden).toBe(true);
+  });
+
+  it("does not open an empty dropdown when /models returns an empty list", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    const urlInput = $("byok-url") as HTMLInputElement;
+    urlInput.value = "https://api.openai.com/v1";
+    urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.models") {
+        return {
+          ...base,
+          localServer: {
+            ...base.localServer,
+            byokModels: {
+              state: "ready",
+              url: "https://api.openai.com/v1/models",
+              models: [],
+            },
+          },
+        };
+      }
+      return base;
+    });
+
+    $("byok-list").click();
+    await vi.waitFor(() =>
+      expect(run.mock.calls.some(([c]) => c.op === "local.byok.models")).toBe(
+        true,
+      ),
+    );
+    expect($("byok-model-toggle").hidden).toBe(true);
+    expect($("byok-model-menu").hidden).toBe(true);
+    expect($("byok-model").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("does not auto-trigger subscription OAuth or block other sources after leaving Subscription settings", async () => {
+    const base = welcome(capable);
+    const installingState: SetupState = {
+      ...base,
+      localServer: {
+        ...base.localServer,
+        runtimes: [
+          {
+            runtime: "codex",
+            installed: false,
+            signedIn: false,
+            state: "installing",
+          },
+          {
+            runtime: "claude",
+            installed: false,
+            signedIn: false,
+            state: "idle",
+          },
+        ],
+      },
+    };
+    const { run, push } = await openPage(base, "welcome");
+    card("subscription").click();
+    $("source-continue").click();
+
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.runtime.install") return installingState;
+      return base;
+    });
+
+    const codexRow = document.querySelector(
+      '.choice.runtime[data-runtime="codex"]',
+    ) as HTMLElement;
+    (
+      codexRow.querySelector("[data-runtime-install]") as HTMLButtonElement
+    ).click();
+    await vi.waitFor(() =>
+      expect(
+        run.mock.calls.some(([c]) => c.op === "local.runtime.install"),
+      ).toBe(true),
+    );
+
+    // Leave Subscription settings and switch to Local model while codex is still installing.
+    $("source-back").click();
+    card("local").click();
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    // Background subscription install must not block Local model Continue button.
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // When codex finishes installing in the background, OAuth signin must NOT fire.
+    push({
+      ...base,
+      localServer: {
+        ...base.localServer,
+        runtimes: [
+          {
+            runtime: "codex",
+            installed: true,
+            signedIn: false,
+            state: "idle",
+          },
+          {
+            runtime: "claude",
+            installed: false,
+            signedIn: false,
+            state: "idle",
+          },
+        ],
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(run.mock.calls.some(([c]) => c.op === "local.runtime.signin")).toBe(
+      false,
+    );
   });
 });

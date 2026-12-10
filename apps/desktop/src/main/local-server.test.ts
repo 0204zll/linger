@@ -13204,4 +13204,105 @@ describe("LocalServerModule setup sources", () => {
       await f.host.stop("quit");
     }
   });
+
+  it("patches account-profile with name, cookie, and origin before opening the server", async () => {
+    const order: string[] = [];
+    let patchRequest:
+      | {
+          method: string;
+          headers: Record<string, string>;
+          body: Record<string, unknown>;
+        }
+      | undefined;
+    const server = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v0/me") {
+        return Response.json({
+          actors: [{ kind: "human", tenant_id: "t1" }],
+        });
+      }
+      if (
+        url.pathname === "/v0/tenants/t1/account-profile" &&
+        init?.method === "PATCH"
+      ) {
+        order.push("patch_profile");
+        const headers = new Headers(init.headers);
+        patchRequest = {
+          method: init.method,
+          headers: {
+            accept: headers.get("accept") ?? "",
+            "content-type": headers.get("content-type") ?? "",
+            origin: headers.get("origin") ?? "",
+            cookie: headers.get("cookie") ?? "",
+          },
+          body: JSON.parse(String(init.body ?? "{}")) as Record<
+            string,
+            unknown
+          >,
+        };
+        return Response.json({
+          name: "Ada Lovelace",
+        });
+      }
+      if (url.pathname === "/v0/tenants/t1/another-me") {
+        return Response.json({ agent_actor_id: "actor_anotherme_1" });
+      }
+      if (url.pathname === "/v0/tenants/t1/rooms") {
+        return Response.json({
+          items: [{ name: "Getting Started" }],
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        fetch: server,
+        sessionCookie: async () => "session=s",
+      }),
+      {},
+      checkout,
+    );
+    f.setServer.mockImplementation(() => {
+      order.push("set_server");
+      return true;
+    });
+    f.preloadAuthenticated.mockImplementation(() => {
+      order.push("preload_authenticated");
+    });
+
+    await f.host.start();
+    try {
+      await f.module.beginSetup({
+        runtime: "recommended",
+        profile: { name: "  Ada Lovelace  " },
+      });
+      expect(patchRequest).toEqual({
+        method: "PATCH",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: "session=s",
+        },
+        body: {
+          name: "Ada Lovelace",
+        },
+      });
+      expect(order.indexOf("patch_profile")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("patch_profile")).toBeLessThan(
+        order.indexOf("set_server"),
+      );
+      expect(order.indexOf("patch_profile")).toBeLessThan(
+        order.indexOf("preload_authenticated"),
+      );
+      expect(f.module.status().phase).toBe("ready");
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
 });
