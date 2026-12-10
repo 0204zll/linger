@@ -1,4 +1,4 @@
-import { ArrowDown01Icon, Mic01Icon } from "@hugeicons/core-free-icons";
+import { Mic01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
@@ -7,8 +7,10 @@ import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AppLogoTile } from "@/features/apps/app-logo";
 import {
   ProviderKeyLink,
   useProviderKeyForm,
@@ -31,6 +33,8 @@ import {
   writeStorage,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { voiceKeyMessages } from "@/features/rooms/voice-control/voice-key.messages";
+import { accountSettingsMessages } from "@/features/settings/account-settings.messages";
+import { ProviderKeySettingRow } from "@/features/settings/api-keys-settings";
 import {
   SettingRow,
   SettingsCard,
@@ -46,16 +50,15 @@ import type {
   TeamHubVoiceProviderKeyStatus,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
-import { RichMessage, useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
+import { useT } from "@/i18n/use-translation";
 
 import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
 import {
   describeVoiceProviderSaveError,
-  VOICE_KEY_STORAGE_VARIABLE,
   VOICE_PROVIDER_DETAILS,
 } from "./voice-provider-keys";
+import { voiceProviderLogo } from "./voice-provider-logos";
 import { VoiceTtsSection } from "./voice-tts-section";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
@@ -115,6 +118,19 @@ export function VoiceSettingsPage() {
     providerParam === "xai" || providerParam === "soniox"
       ? providerParam
       : undefined;
+  const [handledDeepLinkProvider, setHandledDeepLinkProvider] = useState<
+    TeamHubVoiceProvider | undefined
+  >(undefined);
+  const deepLinkOpenProvider =
+    requestedProvider && requestedProvider !== handledDeepLinkProvider
+      ? requestedProvider
+      : undefined;
+  function dismissDeepLink(provider: TeamHubVoiceProvider) {
+    if (requestedProvider === provider) {
+      setHandledDeepLinkProvider(provider);
+    }
+  }
+
   const desktop = useDesktopComputer();
 
   const policy = useVoiceMediaPolicy(tenantId, true);
@@ -269,6 +285,27 @@ export function VoiceSettingsPage() {
 
   return (
     <SettingsPage title={t(m.title)}>
+      {initialLoading ? (
+        <div
+          aria-hidden
+          className="inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5"
+        >
+          <Skeleton className="h-7 w-16 rounded-md" />
+          <Skeleton className="h-7 w-16 rounded-md opacity-50" />
+        </div>
+      ) : localSpeech ? (
+        <VoiceSourceSwitch
+          active={savedSource}
+          // Local is saved with its Computer, so wait until that is known.
+          disabled={
+            !settingsLoaded ||
+            settingsMutation.isPending ||
+            computersQuery.isPending
+          }
+          onChange={handleSelectSource}
+          value={visiblePanel}
+        />
+      ) : null}
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
       ) : null}
@@ -281,12 +318,6 @@ export function VoiceSettingsPage() {
           role="status"
         >
           <SettingsCard>
-            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-8 w-36 rounded-full" />
-            </div>
-          </SettingsCard>
-          <SettingsCard>
             <div className="space-y-2.5 px-4 py-4">
               <Skeleton className="h-4 w-40" />
               <Skeleton className="h-10 w-full rounded-lg" />
@@ -295,23 +326,6 @@ export function VoiceSettingsPage() {
         </div>
       ) : (
         <>
-          {localSpeech ? (
-            <SettingsCard>
-              <SettingRow label={t(m.voiceModeLabel)}>
-                <VoiceSourceSwitch
-                  // Local is saved with its Computer, so wait until that is known.
-                  disabled={
-                    !settingsLoaded ||
-                    settingsMutation.isPending ||
-                    computersQuery.isPending
-                  }
-                  onChange={handleSelectSource}
-                  value={savedSource}
-                />
-              </SettingRow>
-            </SettingsCard>
-          ) : null}
-
           {visiblePanel === "cloud" ? (
             <div
               className="flex flex-col gap-7"
@@ -338,29 +352,25 @@ export function VoiceSettingsPage() {
                 </FormFeedback>
               ) : null}
 
-              <SettingsSection title={t(m.liveVoiceHeading)}>
-                <SettingsCard>
-                  <ProviderKeyRow
-                    initiallyOpen={requestedProvider === "xai"}
-                    key={`xai:${requestedProvider ?? ""}`}
-                    keyStatus={policy?.xai_key}
-                    provider="xai"
-                    tenantId={tenantId}
-                  />
-                </SettingsCard>
-              </SettingsSection>
+              <VoiceProviderKeySection
+                initiallyOpen={deepLinkOpenProvider === "xai"}
+                key={`xai:${requestedProvider ?? ""}`}
+                keyStatus={policy?.xai_key}
+                onDismissDeepLink={() => dismissDeepLink("xai")}
+                provider="xai"
+                tenantId={tenantId}
+                title={t(m.liveVoiceHeading)}
+              />
 
-              <SettingsSection title={t(m.meetingRecordingHeading)}>
-                <SettingsCard>
-                  <ProviderKeyRow
-                    initiallyOpen={requestedProvider === "soniox"}
-                    key={`soniox:${requestedProvider ?? ""}`}
-                    keyStatus={policy?.soniox_key}
-                    provider="soniox"
-                    tenantId={tenantId}
-                  />
-                </SettingsCard>
-              </SettingsSection>
+              <VoiceProviderKeySection
+                initiallyOpen={deepLinkOpenProvider === "soniox"}
+                key={`soniox:${requestedProvider ?? ""}`}
+                keyStatus={policy?.soniox_key}
+                onDismissDeepLink={() => dismissDeepLink("soniox")}
+                provider="soniox"
+                tenantId={tenantId}
+                title={t(m.meetingRecordingHeading)}
+              />
 
               {languageAndInputCard}
             </div>
@@ -403,37 +413,114 @@ export function VoiceSettingsPage() {
   );
 }
 
-function ProviderKeyRow({
+function VoiceProviderKeySection({
   initiallyOpen,
   keyStatus,
+  onDismissDeepLink,
   provider,
   tenantId,
+  title,
 }: {
   initiallyOpen: boolean;
   keyStatus: TeamHubVoiceProviderKeyStatus | undefined;
+  onDismissDeepLink: () => void;
+  provider: TeamHubVoiceProvider;
+  tenantId: string;
+  title: string;
+}) {
+  const t = useT();
+  const details = VOICE_PROVIDER_DETAILS[provider];
+  const logoUrl = voiceProviderLogo(provider);
+  const fromServer = keyStatus?.source === "environment";
+  const canSave = !fromServer && keyStatus?.can_save !== false;
+  const [dialogOpen, setDialogOpen] = useState(initiallyOpen && canSave);
+  const [keySaved, setKeySaved] = useState(false);
+
+  const detail = t(
+    fromServer
+      ? provider === "xai"
+        ? m.xaiDetailFromEnvironment
+        : m.sonioxDetailFromEnvironment
+      : keyStatus?.can_save === false
+        ? accountSettingsMessages.composioDetailCannotSave
+        : details.purpose,
+  );
+
+  function open() {
+    setKeySaved(false);
+    setDialogOpen(true);
+  }
+
+  return (
+    <SettingsSection title={title}>
+      <SettingsCard>
+        <ProviderKeySettingRow
+          canSave={canSave}
+          dataProvider={provider}
+          detail={detail}
+          logoUrl={logoUrl}
+          name={details.name}
+          onOpen={open}
+          source={keyStatus?.source}
+        />
+      </SettingsCard>
+
+      {keySaved ? (
+        <p
+          className="flex items-center gap-2 text-sm text-app-success"
+          role="status"
+        >
+          <Icon icon={Tick02Icon} size={16} />
+          {t(accountSettingsMessages.providerKeySaved, {
+            provider: details.name,
+          })}
+        </p>
+      ) : null}
+
+      {dialogOpen ? (
+        <VoiceProviderKeyDialog
+          logoUrl={logoUrl}
+          onClose={() => {
+            onDismissDeepLink();
+            setDialogOpen(false);
+          }}
+          onSaved={() => {
+            onDismissDeepLink();
+            setKeySaved(true);
+            setDialogOpen(false);
+          }}
+          provider={provider}
+          tenantId={tenantId}
+        />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function VoiceProviderKeyDialog({
+  logoUrl,
+  onClose,
+  onSaved,
+  provider,
+  tenantId,
+}: {
+  logoUrl: string;
+  onClose: () => void;
+  onSaved: () => void;
   provider: TeamHubVoiceProvider;
   tenantId: string;
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const details = VOICE_PROVIDER_DETAILS[provider];
-  const [open, setOpen] = useState(initiallyOpen);
-  const configured = keyStatus !== undefined && keyStatus.source !== "none";
-  const fromServer = keyStatus?.source === "environment";
-  const canSave = !fromServer && keyStatus?.can_save !== false;
-
-  const keyForm = useProviderKeyForm({
+  const form = useProviderKeyForm({
     describeError: (error) =>
       describeVoiceProviderSaveError(error, provider, t),
-    hasSavedKey: configured,
     label: t(voiceKeyMessages.apiKey, { provider: details.name }),
     labelAction: <ProviderKeyLink href={details.href} />,
-    layout: "inline",
-    onCancel: () => {
-      if (!configured) setOpen(false);
-    },
+    onCancel: onClose,
+    onSaved,
     pendingLabel: t(voiceKeyMessages.turningOn),
-    readOnly: !canSave,
     save: async (apiKey) => {
       await teamHubData(
         client.api.PUT("/v0/voice-provider-keys/{provider}", {
@@ -446,74 +533,20 @@ function ProviderKeyRow({
   });
 
   return (
-    <div className="px-4 py-3" data-voice-provider-key={provider}>
-      <button
-        aria-expanded={open}
-        aria-label={details.name}
-        className="flex w-full items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => {
-          if (open) keyForm.hide();
-          setOpen(!open);
-        }}
-        type="button"
-      >
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-semibold text-foreground ring-1 ring-inset ring-border/45"
-        >
-          {details.name.charAt(0)}
+    <ModalDialog
+      closeOnBackdrop
+      footer={form.actions}
+      onClose={onClose}
+      size="sm"
+      title={
+        <span className="flex items-center gap-2.5">
+          <AppLogoTile name={details.name} small url={logoUrl} />
+          {t(accountSettingsMessages.providerKey, { provider: details.name })}
         </span>
-        <span className="min-w-0 flex-1 text-sm font-medium text-foreground">
-          {details.name}
-        </span>
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              configured ? "bg-app-success" : "bg-muted-foreground/50",
-            )}
-          />
-          {t(
-            fromServer
-              ? m.keyStatusServer
-              : configured
-                ? m.keyStatusReady
-                : m.keyStatusMissing,
-          )}
-        </span>
-        <Icon
-          className={cn(
-            "shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-            open ? "rotate-0" : "-rotate-90",
-          )}
-          icon={ArrowDown01Icon}
-          size={14}
-        />
-      </button>
-
-      <AutoHeight open={open}>
-        <div className="pt-3">
-          {canSave || configured ? (
-            keyForm.fields
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              <RichMessage
-                message={voiceKeyMessages.cannotSaveHere}
-                tags={{
-                  code: (text) => <code className="font-mono">{text}</code>,
-                }}
-                values={{
-                  provider: details.name,
-                  storageVariable: VOICE_KEY_STORAGE_VARIABLE,
-                  variable: details.environmentVariable,
-                }}
-              />
-            </p>
-          )}
-        </div>
-      </AutoHeight>
-    </div>
+      }
+    >
+      <div className="px-5 py-4 text-sm text-app-body">{form.fields}</div>
+    </ModalDialog>
   );
 }
 

@@ -178,9 +178,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   pill, and reads no local model library state itself.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
   place voice models live; Settings › Models has no voice tab or
-  sections. One `Voice mode` choice, a `Cloud` | `Local` radio switch
-  (`[data-voice-source]`), decides how every voice feature runs, and the page
-  shows that source's setup (`[data-voice-source-panel]`) after waiting for
+  sections. One `Voice mode` segmented control (`SegmentedTabs`, `Local` |
+  `Cloud`, wrapped with `[data-voice-source]` and a neutral active dot matching
+  Settings › Models' `ModelSourceTabs`) sits directly under the page heading,
+  decides how every voice feature runs, and shows that source's setup
+  (`[data-voice-source-panel]`) after waiting for
   both `voice-settings` and `voice-media-policy` so Local users see a loading
   skeleton instead of a Cloud panel flash. The choice is `speech_provider`
   (`cloud` or `local`, saved with `local_computer_id`; `auto` reads as what
@@ -196,30 +198,27 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `configure` to local speech and local TTS. Sections are labelled regions built
   from `voice-settings-layout.tsx`:
   1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
-     `Meeting recording` (`Soniox`) — each with its own card and one provider
-     row (`[data-voice-provider-key]`) showing Ready, Set by your server, or
-     Not set, and an identical muted icon tile.
-     Each provider starts collapsed; its header toggles a panel with one key
-     field. Stored keys are strictly write-only / replace-only: a saved key
-     stays read-only with a masked placeholder and a pencil button as the only
-     way to enter edit mode (no stored-key reveal endpoint or eye button).
-     Clicking the pencil unlocks the field with the paste placeholder, an eye
-     toggle for the unsaved draft only, and inline cancel and save icons; Enter
-     saves and Escape cancels. Cancelling, collapsing (`useProviderKeyForm.hide`),
-     or saving clears any draft, edit mode, visibility, and error and restores
-     the mask. Server-managed environment keys remain read-only without edit
-     controls. Saving uses `PUT /v0/voice-provider-keys/{provider}`. Missing
-     cloud keys lead here from `VoiceKeyDialog` through `?provider=xai` or
-     `?provider=soniox`, which opens the Cloud panel with that provider
-     expanded even when `speech_provider` is `local` (showing an info banner
-     with a `Switch to Cloud` action without mutating the saved source on
+     `Meeting recording` (`Soniox`) — each with its own card using the same
+     `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
+     Settings › Services: provider brand logo (`AppLogoTile`), `KeySourcePill`
+     (`Active` or `Set by your server`, omitted when unset), one-line description
+     (including the server environment variable when set by the server, or
+     `Not set on this server.` when storage is unavailable), and an `Add key` /
+     `Replace key` button when `can_save` is true. Clicking the button opens a
+     `ModalDialog` backed by `useProviderKeyForm` (`PUT
+/v0/voice-provider-keys/{provider}`), with a `Get a key` link to the
+     provider's console and a draft visibility toggle. Missing cloud keys lead
+     here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
+     which shows the Cloud panel and opens that provider's key dialog when
+     editable even if `speech_provider` is `local` (showing an info banner with
+     a `Switch to Cloud` action without mutating the saved source on
      navigation). `ApiKeysSettings` manages only Composio; voice keys have no
-     second form there or in the setup dialog. Get a key links to the provider's
-     console from the missing-key field. Cloud shows `Language` and microphone
-     `Input` together in one card below the provider sections, without a
-     `Speaking` section.
-  2. Local: `Listening` (`VoiceLocalModelsSection` listed inline, then one card
-     with `Language` and microphone `Input`) and `Speaking` (`VoiceTtsSection`:
+     second form there or in the setup dialog. Cloud shows `Language` and
+     microphone `Input` together in one card below the provider sections,
+     without a `Text to speech` section.
+  2. Local: `Speech to text` (`VoiceLocalModelsSection` listed inline, then one
+     card with `Language` and microphone `Input`) and `Text to speech`
+     (`VoiceTtsSection`:
      `VoiceTtsModelRow` listing local TTS models inline without a `System speech`
      option, then `Voice` with `Preview`; switching voices stops active preview,
      fallback notices render once, and idle local TTS pre-warming runs only when
@@ -235,10 +234,15 @@ computer` group. An absent model is downloadable unless the Computer refuses
      (`voice-model-choice.tsx`); the row itself is the radio that picks the
      model. Rows carry no brand icon or model name: the title is a capability
      label from structured fields only (`quality_rating`, `language_count`,
-     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard; models sharing a
-     label read Higher or Best quality by size) and the one line under it is
-     `{count} languages · {size}`, replaced by download, loading or failure
-     status while one applies. Download, Cancel, Retry, and (once downloaded) a
+     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard, Legacy;
+     `visibleLocalSpeechModels` soft-retires absent `fast-cjk` rows once a
+     compact multilingual `< 550 MiB` replacement takes the `Tiny` slot, while
+     keeping already-downloaded `fast-cjk` rows usable and deletable as `Legacy`;
+     remaining same-tier collisions read Higher or Best quality by size) and the
+     one line under it names
+     up to two known languages (e.g. `English and Chinese · {size}`) or falls
+     back to `{count} languages · {size}`, replaced by download, loading or
+     failure status while one applies. Download, Cancel, Retry, and (once
      direct Delete icon button sit at the row's end, with no expandable details
      drawer. The delete and runtime-failure dialogs name the model by its label.
      TTS lists put MOSS first without changing the selected model or default

@@ -2346,8 +2346,7 @@
     "writePolicyAuto": "自动",
     "writePolicyAlwaysAllow": "始终允许写入",
     "writePolicyAlwaysAsk": "始终询问",
-    "noAgentsWithAccess": "还没有 Agent 有权访问这个账号。",
-    "editApiKey": "编辑 API 密钥"
+    "noAgentsWithAccess": "还没有 Agent 有权访问这个账号。"
   },
   "webSearch": {
     "apiKey": "{backend} API 密钥",
@@ -2733,11 +2732,10 @@
   "voiceKey": {
     "title": "{provider} 密钥",
     "turnOnVoice": "开启语音",
-    "sonioxPurpose": "用于会议转写，以及随手记和对话中的听写。",
-    "xaiPurpose": "使用 xAI 开启实时双向语音对话。",
+    "sonioxPurpose": "用于会议、随手记和对话的语音转文字。",
+    "xaiPurpose": "与 Agent 进行实时语音对话。",
     "apiKey": "{provider} API 密钥",
     "turningOn": "正在开启语音…",
-    "cannotSaveHere": "这台服务器无法在这里保存 {provider} 密钥。需要由运行它的人设置 <code>{variable}</code>，或者设置 <code>{storageVariable}</code>，这样才能在这里保存密钥。",
     "invalidKey": "请输入有效的 API 密钥。",
     "keyRejected": "{provider} 拒绝了这个密钥。请检查后再试一次。",
     "noBalance": "你的 {provider} 账户余额已用完，或已达到每月预算。请在 {provider} Console 充值或提高预算后再试一次。",
@@ -4041,12 +4039,15 @@
     "ttsErrorPlatformUnsupported": "这台电脑的平台暂不支持该 TTS 模型。",
     "ttsErrorForbidden": "仅这台电脑的所有者可更改本地 TTS 模型。",
     "capabilityAccurate": "精准",
+    "capabilityLegacy": "旧版",
     "capabilityMultilingual": "多语言",
     "capabilityTiny": "轻量",
     "capabilityStandard": "标准",
     "capabilityHigherQuality": "{label} · 更高质量",
     "capabilityBestQuality": "{label} · 最佳质量",
     "modelSummary": "{count} 种语言 · {size}",
+    "modelSummaryNamed": "{languages} · {size}",
+    "languagePair": "{first}和{second}",
     "quickSetupLocalLiveSubtitle": "在本地电脑下载语音转文字与文字转语音模型，或切换到云端。",
     "quickSetupStartDictation": "先开始听写",
     "voiceModeLabel": "语音模式",
@@ -4059,6 +4060,8 @@
     "keyStatusReady": "就绪",
     "keyStatusServer": "由服务器配置",
     "keyStatusMissing": "未设置",
+    "xaiDetailFromEnvironment": "与 Agent 进行实时语音对话。由服务器上的 XAI_API_KEY 设置。",
+    "sonioxDetailFromEnvironment": "用于会议、随手记和对话的语音转文字。由服务器上的 SONIOX_API_KEY 设置。",
     "cloudKeyWhileLocalNotice": "当前语音模式为本地。切换到云端即可使用 {provider}。"
   },
   "voiceSpeechSwitch": {

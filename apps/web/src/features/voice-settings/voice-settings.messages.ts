@@ -7,11 +7,15 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   sourceLocal: "Local",
   liveVoiceHeading: "Live voice calls",
   meetingRecordingHeading: "Meeting recording",
-  listeningHeading: "Listening",
-  speakingHeading: "Speaking",
+  listeningHeading: "Speech to text",
+  speakingHeading: "Text to speech",
   keyStatusReady: "Ready",
   keyStatusServer: "Set by your server",
   keyStatusMissing: "Not set",
+  xaiDetailFromEnvironment:
+    "Real-time voice chat with agents. Set with XAI_API_KEY on the server.",
+  sonioxDetailFromEnvironment:
+    "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
   cloudKeyWhileLocalNotice:
     "Voice mode is currently set to Local. Switch to Cloud to use {provider}.",
   speechModelHeading: "Speech-to-text",
@@ -48,12 +52,15 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "No supported GPU was detected on this computer; running on CPU automatically.",
 
   capabilityAccurate: "Accurate",
+  capabilityLegacy: "Legacy",
   capabilityMultilingual: "Multilingual",
   capabilityTiny: "Tiny",
   capabilityStandard: "Standard",
   capabilityHigherQuality: "{label} · Higher quality",
   capabilityBestQuality: "{label} · Best quality",
   modelSummary: "{count} languages · {size}",
+  modelSummaryNamed: "{languages} · {size}",
+  languagePair: "{first} and {second}",
   sizeKb: "{kb} KB",
   sizeMb: "{mb} MB",
   sizeGb: "{gb} GB",

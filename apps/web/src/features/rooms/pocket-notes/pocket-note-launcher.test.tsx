@@ -685,9 +685,10 @@ describe("PocketNoteLauncher", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Switch to Local Speech Model" }),
       );
-      expect(
-        await screen.findByRole("radio", { name: "Local" }),
-      ).toHaveAttribute("aria-checked", "true");
+      expect(await screen.findByRole("tab", { name: "Local" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
     });
 
     it("omits Switch to Local Speech CTA on SaaS, local ASR failure, and mic failure", async () => {

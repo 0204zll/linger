@@ -5,14 +5,11 @@ export const voiceKeyMessages = defineMessages("voiceKey", {
   title: "{provider} key",
   turnOnVoice: "Turn on voice",
   manageInVoiceSettings: "Manage the {provider} key in Voice → Cloud.",
-  sonioxPurpose:
-    "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
-  xaiPurpose: "Enables real-time two-way Live Voice conversations using xAI.",
+  sonioxPurpose: "Speech to text for meetings, Pocket Notes, and chat.",
+  xaiPurpose: "Real-time voice chat with agents.",
   apiKey: "{provider} API key",
   turningOn: "Turning on voice…",
   setupFailed: "Voice could not be turned on. Try again.",
-  cannotSaveHere:
-    "This server cannot save a {provider} key here. Whoever runs it must set <code>{variable}</code>, or set <code>{storageVariable}</code> so keys can be saved here.",
   invalidKey: "Enter a valid API key.",
   keyRejected: "{provider} rejected this key. Check it and try again.",
   noBalance:

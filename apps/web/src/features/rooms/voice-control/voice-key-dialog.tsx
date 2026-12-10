@@ -52,6 +52,7 @@ import {
   localSpeechQueryOptions,
   localTtsQueryKey,
   resolveSpeechComputer,
+  visibleLocalSpeechModels,
   updateVoiceSettings,
   voiceSettingsQueryKey,
   voiceSettingsQueryOptions,
@@ -587,7 +588,7 @@ function LocalQuickSetupPanel({
   }
 
   const speechModels = useMemo(
-    () => speechQuery.data?.models ?? [],
+    () => visibleLocalSpeechModels(speechQuery.data?.models ?? []),
     [speechQuery.data?.models],
   );
   const ttsModels = useMemo(

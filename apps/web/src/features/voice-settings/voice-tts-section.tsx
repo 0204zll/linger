@@ -31,6 +31,7 @@ import {
 import {
   formatTtsVoiceLabel,
   isCloningVoice,
+  sortLocalTtsVoices,
   resolveSelectedTtsModel,
   ttsActionErrorCopy,
   ttsFallbackReasonCopy,
@@ -327,7 +328,10 @@ function useLocalTtsLibrary({
   function handleSelectModel(nextModelId: string) {
     onBeforeSelect?.();
     const model = models.find((item) => item.id === nextModelId);
-    const nextVoice = model?.voices?.[0]?.id ?? model?.default_voice ?? null;
+    const nextVoice =
+      sortLocalTtsVoices(model?.voices ?? [])[0]?.id ??
+      model?.default_voice ??
+      null;
     onUpdateSettings(
       {
         tts_engine: "local",
@@ -411,7 +415,7 @@ export function VoiceTtsSection({
   });
 
   const localVoices = useMemo(
-    () => library.selectedModel?.voices ?? [],
+    () => sortLocalTtsVoices(library.selectedModel?.voices ?? []),
     [library.selectedModel?.voices],
   );
   const activeLocalVoiceId = useMemo(() => {

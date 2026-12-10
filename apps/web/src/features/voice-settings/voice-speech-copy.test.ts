@@ -1,7 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { translate } from "@/i18n/language";
+import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
+import type { TeamHubLocalSpeechModel } from "@/features/teamhub/teamhub-types";
 
+import {
+  voiceModelCapabilityLabels,
+  voiceModelSummary,
+} from "./voice-model-choice";
+import {
+  sortLocalSpeechModels,
+  visibleLocalSpeechModels,
+} from "./voice-settings-queries";
 import {
   applySteadyDownload,
   formatSpeechDownloadPercent,
@@ -197,5 +207,187 @@ describe("steadyModelDownload", () => {
       totalBytes: TOTAL,
       verifying: true,
     });
+  });
+});
+
+describe("visibleLocalSpeechModels & voiceModelCapabilityLabels", () => {
+  const MB = 1024 * 1024;
+  const base = {
+    active: false,
+    engine: "sherpa-onnx",
+    gpu_supported: false,
+    languages: ["en", "zh"],
+    license: "Apache-2.0",
+    license_url: "https://example.test/license",
+    ram_estimate_bytes: 1024 * MB,
+    vram_estimate_bytes: 0,
+  };
+
+  function speechCatalog(senseVoiceState: TeamHubLocalSpeechModel["state"]) {
+    return [
+      {
+        ...base,
+        disk_size_bytes: 941 * MB,
+        id: "qwen3-asr-0.6b",
+        language_count: 30,
+        name: "Qwen3-ASR 0.6B (INT8)",
+        quality_rating: "high-multilingual",
+        state: "idle",
+      },
+      {
+        ...base,
+        disk_size_bytes: 229 * MB,
+        id: "sensevoice-small",
+        language_count: 5,
+        name: "SenseVoice Small (INT8)",
+        quality_rating: "fast-cjk",
+        state: senseVoiceState,
+      },
+      {
+        ...base,
+        disk_size_bytes: 459 * MB,
+        id: "cohere-transcribe-2.0-nano",
+        language_count: 14,
+        name: "Cohere Transcribe 2 Nano (ONNX)",
+        quality_rating: "high-multilingual",
+        state: "absent",
+      },
+    ] satisfies TeamHubLocalSpeechModel[];
+  }
+
+  it("gives Accurate and Tiny stable labels and marks already-downloaded superseded fast-cjk rows as Legacy", () => {
+    const raw = speechCatalog("idle");
+    const sorted = sortLocalSpeechModels(raw);
+    expect(sorted.map((model) => model.id)).toEqual([
+      "qwen3-asr-0.6b",
+      "cohere-transcribe-2.0-nano",
+      "sensevoice-small",
+    ]);
+
+    const visible = visibleLocalSpeechModels(raw);
+    expect(visible.map((model) => model.id)).toEqual([
+      "qwen3-asr-0.6b",
+      "cohere-transcribe-2.0-nano",
+      "sensevoice-small",
+    ]);
+
+    const labels = voiceModelCapabilityLabels(visible, translate);
+    expect(labels.get("qwen3-asr-0.6b")).toBe("Accurate");
+    expect(labels.get("cohere-transcribe-2.0-nano")).toBe("Tiny");
+    expect(labels.get("sensevoice-small")).toBe("Legacy");
+  });
+
+  it("soft-retires absent fast-cjk models once a compact multilingual replacement is present", () => {
+    const visible = visibleLocalSpeechModels(speechCatalog("absent"));
+    expect(visible.map((model) => model.id)).toEqual([
+      "qwen3-asr-0.6b",
+      "cohere-transcribe-2.0-nano",
+    ]);
+
+    const labels = voiceModelCapabilityLabels(visible, translate);
+    expect(labels.get("qwen3-asr-0.6b")).toBe("Accurate");
+    expect(labels.get("cohere-transcribe-2.0-nano")).toBe("Tiny");
+  });
+
+  it("keeps absent fast-cjk models visible on older kits without a compact multilingual replacement", () => {
+    const olderKit = speechCatalog("absent").filter(
+      (model) => model.id !== "cohere-transcribe-2.0-nano",
+    );
+    const visible = visibleLocalSpeechModels(olderKit);
+    expect(visible.map((model) => model.id)).toEqual([
+      "qwen3-asr-0.6b",
+      "sensevoice-small",
+    ]);
+
+    const labels = voiceModelCapabilityLabels(visible, translate);
+    expect(labels.get("qwen3-asr-0.6b")).toBe("Accurate");
+    expect(labels.get("sensevoice-small")).toBe("Tiny");
+  });
+});
+
+describe("voiceModelSummary", () => {
+  const MB = 1024 * 1024;
+
+  afterEach(() => {
+    resetLanguageForTest();
+  });
+
+  it("names up to two known languages with English first and falls back to count otherwise", async () => {
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 132 * MB,
+          id: "kokoro-v1.0-int8",
+          language_count: 2,
+          languages: ["zh", "en"],
+        },
+        translate,
+      ),
+    ).toBe("English and Chinese · 132 MB");
+
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 64 * MB,
+          id: "en-only",
+          language_count: 1,
+          languages: ["en-US"],
+        },
+        translate,
+      ),
+    ).toBe("English · 64 MB");
+
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 237 * MB,
+          id: "sensevoice-small",
+          language_count: 5,
+          languages: ["zh", "en", "ja", "ko", "yue"],
+        },
+        translate,
+      ),
+    ).toBe("5 languages · 237 MB");
+
+    // Older backends omitting languages or reporting unknown/mismatched codes fall back to count.
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 132 * MB,
+          id: "legacy",
+          language_count: 2,
+        },
+        translate,
+      ),
+    ).toBe("2 languages · 132 MB");
+
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 132 * MB,
+          id: "mismatch",
+          language_count: 2,
+          languages: ["en"],
+        },
+        translate,
+      ),
+    ).toBe("2 languages · 132 MB");
+
+    await setLanguage("zh-CN");
+    expect(
+      voiceModelSummary(
+        {
+          disk_size_bytes: 132 * MB,
+          id: "kokoro-v1.0-int8",
+          language_count: 2,
+          languages: ["zh", "en"],
+        },
+        translate,
+      ),
+    ).toBe(
+      `${zhCN.voiceSettings.languagePair
+        .replace("{first}", zhCN.voiceSettings.languageEn)
+        .replace("{second}", zhCN.voiceSettings.languageZh)} · 132 MB`,
+    );
   });
 });

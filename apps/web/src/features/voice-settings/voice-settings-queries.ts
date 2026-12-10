@@ -9,9 +9,12 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalSpeechActionRequest,
+  TeamHubLocalSpeechModel,
   TeamHubUpdateVoiceSettingsRequest,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
+
+import { hasCompactMultilingualPeer } from "./voice-model-choice";
 
 const voiceSettingsPath = "/v0/tenants/{tenantId}/voice-settings";
 const localSpeechPath =
@@ -32,6 +35,48 @@ export const DEFAULT_VOICE_SETTINGS: TeamHubVoiceSettings = {
   tts_volume: 100,
   use_gpu: true,
 };
+
+function speechQualityRank(qualityRating: string | undefined): number {
+  if (qualityRating === "high-multilingual") return 2;
+  if (qualityRating === "fast-cjk") return 0;
+  return 1;
+}
+
+/**
+ * Orders local speech models consistently across Settings and quick setup:
+ * highest capability tier first, then larger models before smaller ones so
+ * Accurate sits directly above Tiny (and any downloaded Legacy row).
+ */
+export function sortLocalSpeechModels(
+  models: readonly TeamHubLocalSpeechModel[],
+): TeamHubLocalSpeechModel[] {
+  return [...models].sort((left, right) => {
+    const rankDiff =
+      speechQualityRank(right.quality_rating) -
+      speechQualityRank(left.quality_rating);
+    if (rankDiff !== 0) return rankDiff;
+    return right.disk_size_bytes - left.disk_size_bytes;
+  });
+}
+
+/**
+ * Filters and orders local speech models for Settings and quick setup:
+ * soft-retires absent fast-cjk models once a compact multilingual replacement
+ * is advertised by the Computer, while keeping already-downloaded legacy rows
+ * usable and deletable until removed.
+ */
+export function visibleLocalSpeechModels(
+  models: readonly TeamHubLocalSpeechModel[],
+): TeamHubLocalSpeechModel[] {
+  const hasCompactReplacement = hasCompactMultilingualPeer(models);
+  const visible = hasCompactReplacement
+    ? models.filter(
+        (model) =>
+          !(model.quality_rating === "fast-cjk" && model.state === "absent"),
+      )
+    : models;
+  return sortLocalSpeechModels(visible);
+}
 
 export type SpeechInventoryComputer = TeamHubLocalComputerPage["items"][number];
 

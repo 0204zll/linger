@@ -1,10 +1,4 @@
-import { CloudIcon, ComputerIcon } from "@hugeicons/core-free-icons";
-
-import { Icon } from "@/components/ui/icon";
-import {
-  segmentedItemClassName,
-  segmentedTrackClassName,
-} from "@/components/ui/segmented-tabs";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { useT } from "@/i18n/use-translation";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
@@ -12,49 +6,55 @@ import { voiceSettingsMessages as m } from "./voice-settings.messages";
 /** Where voice runs: cloud providers, or models on the Human's Computer. */
 export type VoiceSource = "cloud" | "local";
 
-/** Shared Cloud / Local pill toggle used by Settings → Voice and quick voice setup. */
+/**
+ * Shared Local / Cloud segmented tabs matching Settings › Models'
+ * ModelSourceTabs; a neutral dot marks the active source when provided.
+ */
 export function VoiceSourceSwitch({
-  disabled,
+  active,
+  disabled = false,
   onChange,
   value,
 }: {
-  disabled: boolean;
+  active?: VoiceSource;
+  disabled?: boolean;
   onChange: (next: VoiceSource) => void;
   value: VoiceSource;
 }) {
   const t = useT();
   const options: readonly {
-    icon: typeof CloudIcon;
     id: VoiceSource;
     label: string;
   }[] = [
-    { icon: CloudIcon, id: "cloud", label: t(m.sourceCloud) },
-    { icon: ComputerIcon, id: "local", label: t(m.sourceLocal) },
+    { id: "local", label: t(m.sourceLocal) },
+    { id: "cloud", label: t(m.sourceCloud) },
   ];
   return (
-    <div
-      aria-label={t(m.voiceModeLabel)}
-      className={segmentedTrackClassName}
-      role="radiogroup"
-    >
-      {options.map((option) => {
-        const selected = option.id === value;
-        return (
-          <button
-            aria-checked={selected}
-            className={segmentedItemClassName(selected)}
-            data-voice-source={option.id}
-            disabled={disabled && !selected}
-            key={option.id}
-            onClick={() => onChange(option.id)}
-            role="radio"
-            type="button"
-          >
-            <Icon icon={option.icon} size={13} />
+    <SegmentedTabs
+      disabled={disabled}
+      items={options.map((option) => ({
+        id: option.id,
+        label: (
+          <>
+            {option.id === active ? (
+              <span
+                aria-label={t(m.statusInUse)}
+                className="size-1.5 rounded-full bg-muted-foreground"
+                role="img"
+              />
+            ) : null}
             {option.label}
-          </button>
-        );
-      })}
-    </div>
+          </>
+        ),
+        wrap: (tab) => (
+          <span className="inline-flex" data-voice-source={option.id}>
+            {tab}
+          </span>
+        ),
+      }))}
+      label={t(m.voiceModeLabel)}
+      onChange={onChange}
+      value={value}
+    />
   );
 }
