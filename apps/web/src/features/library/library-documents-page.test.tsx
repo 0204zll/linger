@@ -685,9 +685,13 @@ describe("Library Documents", () => {
     renderPage(runtime);
 
     expect(await screen.findByLabelText("My pages documents")).toBeVisible();
+    expect(screen.queryByLabelText("Example pages")).toBeNull();
+    // Recent keeps them after whatever was opened.
     expect(
-      screen.queryByRole("link", { name: /Getting started with Linger/ }),
-    ).toBeNull();
+      within(screen.getByRole("region", { name: "Recent" })).getByRole("link", {
+        name: /Getting started with Linger/,
+      }),
+    ).toBeVisible();
   });
 
   it("does not expose Favorite controls or views", async () => {
@@ -707,9 +711,8 @@ describe("Library Documents", () => {
     linked.from = [
       { binding_kind: "room", context_id: "room-all", label: "Planning" },
     ];
-    renderPage(runtime);
+    const files = await openAsShared(runtime);
 
-    const files = await screen.findByLabelText("My pages documents");
     expect(await within(files).findByText("Visible in Planning")).toBeVisible();
     expect(within(files).getByText("No linked context")).toBeVisible();
   });
@@ -723,17 +726,34 @@ describe("Library Documents", () => {
       { binding_kind: "wiki_page", context_id: "wiki-1" },
       { binding_kind: "wiki_source", context_id: "wiki-1", label: "Wiki" },
     ];
-    renderPage(runtime);
+    const files = await openAsShared(runtime);
 
-    const files = await screen.findByLabelText("My pages documents");
     expect(
       await within(files).findByText("Visible in Planning, Personal Wiki"),
     ).toBeVisible();
   });
 
-  it("renders Workspace file rows with owner, time, download, and more actions", async () => {
+  it("names the owner and time of each row in Shared with me", async () => {
+    const runtime = await signedInRuntime();
+    seedNativeDocument(runtime, "shared-file-row");
+    const document = (await listOwnedDocuments(runtime)).items[0]!;
+    const files = await openAsShared(runtime);
+
+    expect(
+      (await within(files).findAllByText(document.owner.display_name))[0],
+    ).toBeVisible();
+    expect(files.querySelector("time")).toHaveAttribute(
+      "dateTime",
+      document.updated_at,
+    );
+  });
+
+  it("says when each of My pages was last edited, without an owner column", async () => {
     const runtime = await signedInRuntime();
     const seeded = seedNativeDocument(runtime, "workspace-file-row");
+    seeded.from = [
+      { binding_kind: "room", context_id: "room-all", label: "Planning" },
+    ];
     const document = (await listOwnedDocuments(runtime)).items.find(
       (item) => item.id === seeded.id,
     )!;
@@ -743,9 +763,15 @@ describe("Library Documents", () => {
     expect(
       within(files).getByRole("link", { name: documentFileName(document) }),
     ).toBeVisible();
-    // With no Document in the list linked anywhere, the row says nothing about it.
-    expect(within(files).queryByText("No linked context")).toBeNull();
-    expect(within(files).getByText(document.owner.display_name)).toBeVisible();
+    expect(
+      within(files).getByText(
+        `Last edited ${formatUpdatedAt(document.updated_at)}`,
+      ),
+    ).toBeVisible();
+    // Every page here is the reader's own, and where it is visible is not
+    // what they look for in this list.
+    expect(within(files).queryByText(document.owner.display_name)).toBeNull();
+    expect(within(files).queryByText("Visible in Planning")).toBeNull();
     // Download lives in the row's actions menu, not as its own button.
     expect(
       within(files).queryByRole("button", {
@@ -757,23 +783,23 @@ describe("Library Documents", () => {
         name: `Actions for ${document.title}`,
       }),
     ).toBeVisible();
-    expect(files.querySelector("time")).toHaveAttribute(
-      "dateTime",
-      document.updated_at,
-    );
-    expect(files.querySelector("time")?.textContent).toBe(
-      formatUpdatedAt(document.updated_at),
-    );
   });
 
-  it("reuses the complete detail menu and canonical delete confirmation from Recent", async () => {
+  it("reuses the complete detail menu and canonical delete confirmation in My pages", async () => {
     const runtime = await signedInRuntime();
     const document = seedNativeDocument(runtime, "overview-menu-document");
     const trash = declareTrashResponse(runtime, document);
     renderPage(runtime);
-    const recent = await screen.findByRole("region", { name: "Recent" });
+    const files = await screen.findByLabelText("My pages documents");
+    // Recent cards only open the page; their actions live in the list.
+    expect(
+      within(screen.getByRole("region", { name: "Recent" })).queryByRole(
+        "button",
+        { name: `Actions for ${document.title}` },
+      ),
+    ).toBeNull();
     fireEvent.click(
-      await within(recent).findByRole("button", {
+      await within(files).findByRole("button", {
         name: `Actions for ${document.title}`,
       }),
     );
@@ -2461,6 +2487,25 @@ async function chooseMenuAction(menuLabel: string, action: string) {
 }
 
 type TreeNodeSource = TeamHubDocumentPage["items"][number];
+
+/** Shows the seeded Documents as Shared with me and returns that list. */
+async function openAsShared(
+  runtime: Awaited<ReturnType<typeof signedInRuntime>>,
+) {
+  const documents = (await listOwnedDocuments(runtime)).items;
+  runtime.server.on(
+    "GET",
+    "/v0/tenants/{tenantId}/me/shared-document-tree",
+    () => ({ items: documents.map((document) => treeDocumentNode(document)) }),
+  );
+  runtime.server.on("GET", "/v0/library/documents", () => ({
+    items: documents,
+    page: { has_more: false },
+  }));
+  renderPage(runtime);
+  fireEvent.click(await screen.findByRole("tab", { name: "Shared with me" }));
+  return screen.findByLabelText("Shared with me documents");
+}
 
 function treeDocumentNode(
   document: TreeNodeSource,

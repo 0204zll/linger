@@ -9,12 +9,8 @@ import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
-import {
-  calendarMonths,
-  formatMeetingDay,
-  formatMeetingWhen,
-} from "./meetings-calendar";
-import { MeetingsPanel } from "./meetings-panel";
+import { formatMeetingDay, formatMeetingWhen } from "./meetings-calendar";
+import { MeetingsPanel, MeetingsRangeControl } from "./meetings-panel";
 
 const words = zhCN.meetings;
 const entry = {
@@ -52,7 +48,12 @@ function renderPanel() {
   const router = createMemoryRouter(
     [
       {
-        element: <MeetingsPanel empty={null} tenantId="tenant-1" />,
+        element: (
+          <>
+            <MeetingsRangeControl tenantId="tenant-1" />
+            <MeetingsPanel empty={null} tenantId="tenant-1" />
+          </>
+        ),
         path: "/t/:tenantId/library",
       },
     ],
@@ -89,9 +90,6 @@ describe("Meetings in the language on screen", () => {
     expect(formatMeetingWhen("2026-10-01", "09:05:00")).toBe(
       words.whenFormat.replace("{day}", day).replace("{time}", "09:05"),
     );
-    expect(calendarMonths("2026-10-01", new Map()).at(-1)!.label).toBe(
-      chinese({ month: "short" }),
-    );
   });
 
   it("names the range, the day and each meeting again when the language changes", async () => {
@@ -101,14 +99,16 @@ describe("Meetings in the language on screen", () => {
       .replace("{day}", chinese({ day: "numeric", month: "short" }))
       .replace("{time}", "09:05");
     const name = words.meetingNamed.replace("{when}", when);
-    expect(await screen.findByRole("link", { name })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: words.rangeAll })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    // The row's link reads the name, then its Summary tag.
+    expect(
+      await screen.findByRole("link", { name: new RegExp(`^${name}`) }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: words.range }),
+    ).toHaveTextContent(words.rangeAll);
     expect(
       screen.getByRole("button", {
-        name: words.deleteNamed.replace("{name}", name),
+        name: words.actionsFor.replace("{name}", name),
       }),
     ).toBeInTheDocument();
     expect(
@@ -117,13 +117,13 @@ describe("Meetings in the language on screen", () => {
 
     await act(() => setLanguage("en"));
     expect(
-      screen.getByRole("link", { name: "Meeting Oct 1, 09:05" }),
+      screen.getByRole("link", { name: /^Meeting Oct 1, 09:05/ }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Meeting calendar" }),
     ).toHaveTextContent("Oct");
     expect(
-      screen.getByRole("button", { name: /^Thu, Oct 1 · Today/ }),
-    ).toBeInTheDocument();
+      screen.getByRole("region", { name: "Meetings on 2026-10-01" }),
+    ).toHaveTextContent(/^Today1/);
   });
 });

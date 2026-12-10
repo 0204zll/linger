@@ -17,18 +17,7 @@ export function RecentCardsSkeleton({ label }: { label?: string }) {
       {skeletonKeys.map((key) => (
         <div aria-hidden className="workspace-recent-card" key={key}>
           <span className="workspace-recent-link">
-            <span className="workspace-recent-icon">
-              <Skeleton className="size-4 rounded" />
-            </span>
-            <span className="workspace-recent-name">
-              <Skeleton className="h-[1lh] w-3/4" />
-            </span>
-            <span className="workspace-recent-meta">
-              <Skeleton className="h-[1lh] w-1/2" />
-            </span>
-            <span className="mt-2.5 text-xs">
-              <Skeleton className="h-[1lh] w-12" />
-            </span>
+            <span className="workspace-recent-frame" />
           </span>
         </div>
       ))}
@@ -77,13 +66,12 @@ export function LibraryOverviewSkeleton() {
           </h3>
           <RecentCardsSkeleton />
         </section>
-        <div className="workspace-file-tabs flex h-9 items-center gap-6 pl-3">
-          <Skeleton className="h-4 w-16" />
-          <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-4 w-16" />
-        </div>
-        <div className="workspace-file-filters h-7">
-          <Skeleton className="h-7 w-20" />
+        <div className="workspace-tab-row">
+          <div className="workspace-file-tabs flex h-9 items-center gap-6 pl-3">
+            <Skeleton className="h-4 w-16" />
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-4 w-16" />
+          </div>
           <Skeleton className="h-7 w-32" />
         </div>
         <DocumentRowsSkeleton />

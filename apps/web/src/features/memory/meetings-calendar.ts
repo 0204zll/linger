@@ -13,20 +13,6 @@ export interface CalendarMeeting {
   summaryReady: boolean;
 }
 
-export interface CalendarDay {
-  date: string;
-  count: number;
-  future: boolean;
-}
-
-/** One month block: Monday-first week columns; days outside the month are null. */
-export interface CalendarMonth {
-  key: string;
-  label: string;
-  weeks: (CalendarDay | null)[][];
-}
-
-const monthsShown = 12;
 // Meeting folders are named in the server's local time; the calendar uses the
 // same dates so a meeting sits on the same day in both places.
 const meetingPath =
@@ -73,54 +59,8 @@ export function meetingsByDate(
   return days;
 }
 
-/** LeetCode-style month blocks for the last year, ending with this month. */
-export function calendarMonths(
-  today: string,
-  counts: ReadonlyMap<string, number>,
-  locale: string = formatLocale(),
-): CalendarMonth[] {
-  const [year, month] = today.split("-").map(Number) as [number, number];
-  const months: CalendarMonth[] = [];
-  for (let back = monthsShown - 1; back >= 0; back--) {
-    const first = new Date(Date.UTC(year, month - 1 - back, 1));
-    const days = new Date(
-      Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0),
-    ).getUTCDate();
-    const lead = (first.getUTCDay() + 6) % 7;
-    const weeks: (CalendarDay | null)[][] = [];
-    for (let slot = 0; slot < lead + days; slot++) {
-      if (slot % 7 === 0) weeks.push(Array<CalendarDay | null>(7).fill(null));
-      if (slot < lead) continue;
-      const day = new Date(first);
-      day.setUTCDate(slot - lead + 1);
-      const date = day.toISOString().slice(0, 10);
-      weeks.at(-1)![slot % 7] = {
-        date,
-        count: counts.get(date) ?? 0,
-        future: date > today,
-      };
-    }
-    months.push({
-      key: first.toISOString().slice(0, 7),
-      label: dateFormat(locale, "month").format(first),
-      weeks,
-    });
-  }
-  return months;
-}
-
-/** 0 (none) to 4 (busiest) shades of gray. */
-export function meetingLevel(count: number): 0 | 1 | 2 | 3 | 4 {
-  if (count <= 0) return 0;
-  if (count === 1) return 1;
-  if (count === 2) return 2;
-  if (count <= 4) return 3;
-  return 4;
-}
-
-type DateParts = "month" | "monthDay" | "weekday" | "weekdayMonthDay";
+type DateParts = "monthDay" | "weekday" | "weekdayMonthDay";
 const dateParts: Record<DateParts, Intl.DateTimeFormatOptions> = {
-  month: { month: "short" },
   monthDay: { month: "short", day: "numeric" },
   weekday: { weekday: "short" },
   weekdayMonthDay: { weekday: "short", month: "short", day: "numeric" },

@@ -96,11 +96,10 @@ describe("Library Home", () => {
       screen.queryByRole("button", { name: "Search documents" }),
     ).not.toBeInTheDocument();
     expect(
-      await screen.findByRole("combobox", { name: "File type" }),
+      await screen.findByRole("combobox", { name: "Sort documents" }),
     ).toBeVisible();
-    expect(
-      screen.getByRole("combobox", { name: "Sort documents" }),
-    ).toBeVisible();
+    // Sorting is the list's one control; there is no type filter.
+    expect(screen.queryByRole("combobox", { name: "File type" })).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "Shared with me" }));
     expect(router.state.location.search).toBe("?tab=shared");
@@ -115,13 +114,15 @@ describe("Library Home", () => {
     expect(
       await screen.findByRole("heading", { name: "Record your first meeting" }),
     ).toBeVisible();
-    expect(screen.queryByRole("combobox", { name: "File type" })).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Sort documents" }),
+    ).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "My pages" }));
     expect(router.state.location.search).toBe("");
   });
 
-  it("lists canonical recently updated Documents as cards with source and owner", async () => {
+  it("lists canonical recently updated Documents as page sketches", async () => {
     const runtime = createDocumentTestRuntime();
 
     renderHome(runtime);
@@ -130,18 +131,17 @@ describe("Library Home", () => {
     expect(
       await within(recent).findByRole("link", { name: "product-v0-brief.md" }),
     ).toBeVisible();
-    expect(within(recent).getAllByText("Visible in room")[0]).toBeVisible();
-    expect(within(recent).getAllByText("Jenny Bin")[0]).toBeVisible();
-    expect(recent.querySelector("time")).not.toBeNull();
-    // Download lives in the card's actions menu, not as its own button.
+    // A card is only its sketch: no owner, source or time under it.
+    expect(within(recent).queryByText("Visible in room")).toBeNull();
+    expect(within(recent).queryByText("Jenny Bin")).toBeNull();
+    expect(recent.querySelector("time")).toBeNull();
+    // A card only opens its page: no download or actions buttons on it.
     expect(
-      within(recent).queryByRole("button", {
-        name: "Download product-v0-brief.md",
-      }),
+      within(recent).queryByRole("button", { name: /^Download / }),
     ).toBeNull();
     expect(
-      within(recent).getAllByRole("button", { name: /^Actions for / })[0],
-    ).toBeVisible();
+      within(recent).queryByRole("button", { name: /^Actions for / }),
+    ).toBeNull();
     expect(screen.queryByText(/blocknote/i)).not.toBeInTheDocument();
   });
 

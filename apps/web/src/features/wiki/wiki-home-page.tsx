@@ -1,9 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowLeft02Icon,
+  Building05Icon,
+  Tag01Icon,
+  Task01Icon,
+} from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { useTabIndicator } from "@/components/ui/tab-indicator";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -66,6 +71,14 @@ const entityHues = [
 export function entityColor(index: number): string {
   return entityHues[Math.abs(index) % entityHues.length]!;
 }
+
+/** Row icons in a collection's list; the card header keeps the section's own
+ * icon, so a row reads as one item and the header as the collection. */
+export const wikiRowIcons = {
+  clients: Building05Icon,
+  projects: Task01Icon,
+  topics: Tag01Icon,
+} satisfies Partial<Record<WikiCollection, IconSvgElement>>;
 
 /** A person's initials sit on a light tint of their color. */
 export function personAvatarStyle(index: number) {
@@ -326,7 +339,6 @@ function WikiOverview({
               empty={status(m.noProjects)}
               entries={projects}
               kind="projects"
-              lead={() => <Icon icon={wikiSectionIcons.projects} size={14} />}
               title={t(m.projects)}
               to={`${base}/projects`}
             />
@@ -335,7 +347,6 @@ function WikiOverview({
               empty={status(m.noTopics)}
               entries={topics}
               kind="topics"
-              lead={() => <Icon icon={wikiSectionIcons.topics} size={14} />}
               title={t(m.topics)}
               to={`${base}/topics`}
             />
@@ -344,7 +355,6 @@ function WikiOverview({
               empty={status(m.noPeople)}
               entries={people}
               kind="contacts"
-              lead={(entry) => initials(entryName(entry))}
               title={t(m.people)}
               to={`${base}/contacts`}
             />
@@ -353,7 +363,6 @@ function WikiOverview({
               empty={status(m.noCompanies)}
               entries={companies}
               kind="clients"
-              lead={() => <Icon icon={wikiSectionIcons.clients} size={14} />}
               title={t(m.companies)}
               to={`${base}/clients`}
             />
@@ -450,7 +459,6 @@ function EntryCard({
   empty,
   entries,
   kind,
-  lead,
   tenantId,
   title,
   to,
@@ -460,7 +468,6 @@ function EntryCard({
   empty: ReactNode;
   entries: WikiEntry[];
   kind: WikiCollection;
-  lead: (entry: WikiEntry) => ReactNode;
   tenantId: string;
   title: string;
   to: string;
@@ -476,7 +483,7 @@ function EntryCard({
       />
       {entries.length ? (
         <div className="wiki-card-rows">
-          {entries.slice(0, 3).map((entry) => {
+          {entries.slice(0, 3).map((entry, index) => {
             const desc = description(entry);
             return (
               <WikiEntryLink
@@ -486,11 +493,18 @@ function EntryCard({
                 key={entry.key}
                 tenantId={tenantId}
               >
+                {/* Each row takes the palette in order, as the collection
+                    page does, so a page keeps its color in both places. */}
                 <span
                   className="wiki-card-lead"
                   data-round={kind === "contacts" ? "" : undefined}
+                  style={personAvatarStyle(index)}
                 >
-                  {lead(entry)}
+                  {kind === "contacts" ? (
+                    initials(entryName(entry))
+                  ) : (
+                    <Icon icon={wikiRowIcons[kind]} size={14} />
+                  )}
                 </span>
                 <span className="wiki-card-text">
                   <span className="wiki-card-name">{entryName(entry)}</span>

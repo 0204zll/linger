@@ -7,7 +7,7 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { commonMessages } from "@/i18n/common.messages";
 import { useTranslation, useT } from "@/i18n/use-translation";
 import { formatLocale } from "@/i18n/language";
-import { dateTimeFormat } from "@/lib/date-format";
+import { dateTimeFormat, formatUpdatedAt } from "@/lib/date-format";
 import type {
   TeamHubDocumentPlacementNode,
   TeamHubDocumentTreeSummary,
@@ -40,29 +40,6 @@ export function folderChildren(
     else documents.push(item.document);
   }
   return { documents, folders };
-}
-
-/** Every Document below a folder (the whole tree when undefined), at any depth. */
-export function folderDescendantDocuments(
-  items: readonly TeamHubDocumentPlacementNode[],
-  folderId: string | undefined,
-) {
-  const childrenByParent = new Map<
-    string | undefined,
-    TeamHubDocumentPlacementNode[]
-  >();
-  for (const item of items) {
-    const siblings = childrenByParent.get(item.parent_id) ?? [];
-    siblings.push(item);
-    childrenByParent.set(item.parent_id, siblings);
-  }
-  const documents: TeamHubDocumentTreeSummary[] = [];
-  const pending = [...(childrenByParent.get(folderId) ?? [])];
-  for (let item = pending.pop(); item; item = pending.pop()) {
-    if (item.node_kind === "document") documents.push(item.document);
-    else pending.push(...(childrenByParent.get(item.id) ?? []));
-  }
-  return documents;
 }
 
 /** The folder and its ancestors, outermost first; empty when the folder is gone. */
@@ -125,13 +102,17 @@ export function LibraryFolderBreadcrumb({
 }
 
 export function LibraryFolderRow({
+  editedInline = false,
   folder,
   onOpen,
 }: {
+  /** Say when it was last edited under its name, with no date column. */
+  editedInline?: boolean;
   folder: LibraryFolder;
   onOpen: (folderId: string) => void;
 }) {
-  const { language, t } = useTranslation();
+  const translation = useTranslation();
+  const { language, t } = translation;
   const date = new Date(folder.updated_at);
   return (
     <div className="workspace-file-row">
@@ -146,18 +127,31 @@ export function LibraryFolderRow({
         </span>
         <span className="min-w-0">
           <strong>{folder.name}</strong>
-          <span className="workspace-file-context">{t(m.folder)}</span>
+          <span className="workspace-file-context">
+            {editedInline
+              ? `${t(m.folder)} · ${t(m.lastEdited, {
+                  time: formatUpdatedAt(
+                    folder.updated_at,
+                    undefined,
+                    translation,
+                  ),
+                })}`
+              : t(m.folder)}
+          </span>
         </span>
       </button>
-      <div className="workspace-file-metadata">
-        <time dateTime={folder.updated_at} title={folder.updated_at}>
-          {Number.isNaN(date.valueOf())
-            ? "—"
-            : dateTimeFormat(folderDateOptions, formatLocale(language)).format(
-                date,
-              )}
-        </time>
-      </div>
+      {editedInline ? null : (
+        <div className="workspace-file-metadata">
+          <time dateTime={folder.updated_at} title={folder.updated_at}>
+            {Number.isNaN(date.valueOf())
+              ? "—"
+              : dateTimeFormat(
+                  folderDateOptions,
+                  formatLocale(language),
+                ).format(date)}
+          </time>
+        </div>
+      )}
       <span aria-hidden="true" />
     </div>
   );

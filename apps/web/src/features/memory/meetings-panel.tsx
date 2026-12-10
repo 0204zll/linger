@@ -1,45 +1,38 @@
 import {
-  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
   Delete02Icon,
-  File01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { ActionMenu } from "@/components/ui/action-menu";
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import {
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import {
-  calendarMonths,
   formatMeetingDay,
-  formatMeetingMonthDay,
   formatMeetingWeekday,
   formatMeetingWhen,
-  meetingLevel,
   meetingsByDate,
 } from "./meetings-calendar";
+import { Select, SelectItem } from "@/components/ui/select";
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useTranslation } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 import { dayKey } from "@/lib/date-format";
 import { meetingPath, useMeetings } from "./memory-queries";
 import { HideMeetingDialog } from "./hide-meeting-dialog";
 import { meetingsMessages as m } from "./meetings.messages";
+import {
+  formatMonthShortLabel,
+  groupDaysByMonth,
+  monthKeyOf,
+  shiftMonth,
+} from "./wiki-report-stream-model";
 
-const levelClass = [
-  "bg-[#f1f0ec]",
-  "bg-[#dedcd1]",
-  "bg-[#b5b3a5]",
-  "bg-[#7d7b6e]",
-  "bg-app-ink",
-] as const;
 const recentDayCount = 7;
 
 /** Which meetings the panel shows; `?meetings=` keeps the choice in the URL. */
@@ -78,39 +71,69 @@ function shiftDate(date: string, days: number) {
 }
 
 /**
+ * The Meetings range choice, shown by the page beside its tabs. It writes
+ * `?meetings=`, which the panel reads; before the first meeting it is absent,
+ * since the intro stands in for the ranges.
+ */
+export function MeetingsRangeControl({ tenantId }: { tenantId: string }) {
+  const { t } = useTranslation();
+  const meetings = useMeetings(tenantId);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const range = meetingsRangeFromSearch(searchParams);
+  if (!meetings.data?.length) return null;
+
+  function chooseRange(next: MeetingsRange) {
+    setSearchParams(
+      (current) => {
+        const params = new URLSearchParams(current);
+        params.set("meetings", rangeParam[next]);
+        return params;
+      },
+      { replace: true },
+    );
+  }
+
+  return (
+    <Select
+      align="right"
+      aria-label={t(m.range)}
+      onValueChange={(next) => chooseRange(next as MeetingsRange)}
+      value={range}
+      variant="pill"
+    >
+      {meetingRanges.map((candidate) => (
+        <SelectItem key={candidate.id} value={candidate.id}>
+          {t(candidate.label)}
+        </SelectItem>
+      ))}
+    </Select>
+  );
+}
+
+/**
  * The Workspace Meetings tab. Today, Past 7 days, and All meetings choose the
- * range: the past seven days show one gray square per day, All meetings a
- * LeetCode-style year. Choosing a day scrolls the list to it; search narrows
- * the list by file name, date, or time.
+ * range. Each day's meetings sit beside one date tile, like the rows of My
+ * pages; All meetings adds the daily-report month strip, whose days scroll the
+ * list to their meetings. Search narrows the list by title, date, or time.
  */
 export function MeetingsPanel({
   empty,
   tenantId,
 }: {
-  /** Shown in place of ranges and the calendar before the first meeting. */
+  /** Shown in place of the list before the first meeting. */
   empty: ReactNode;
   tenantId: string;
 }) {
   const { language, t } = useTranslation();
+  const locale = formatLocale(language);
   const meetings = useMeetings(tenantId);
   const byDate = useMemo(
     () => meetingsByDate(meetings.data ?? []),
     [meetings.data],
   );
   const today = dayKey(new Date());
-  const months = useMemo(
-    () =>
-      calendarMonths(
-        today,
-        new Map([...byDate].map(([date, items]) => [date, items.length])),
-        formatLocale(language),
-      ),
-    [byDate, today, language],
-  );
-  const latest = [...byDate.keys()].sort().at(-1);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const range = meetingsRangeFromSearch(searchParams);
-  const recentOnly = range === "week";
   const rangeFrom =
     range === "all"
       ? ""
@@ -121,22 +144,17 @@ export function MeetingsPanel({
     meetingRanges.find((candidate) => candidate.id === range)!.label,
   );
   const [chosen, setChosen] = useState<string>();
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  // A new range starts without a chosen day.
+  const [shownRange, setShownRange] = useState(range);
+  if (shownRange !== range) {
+    setShownRange(range);
+    setChosen(undefined);
+  }
   const [tip, setTip] = useState<{ text: string; x: number; y: number }>();
   const [deleting, setDeleting] = useState<{
     captureId: string;
     name: string;
   }>();
-  const recentDays = Array.from({ length: recentDayCount }, (_, index) => {
-    const date = shiftDate(today, index - (recentDayCount - 1));
-    return {
-      date,
-      count: byDate.get(date)?.length ?? 0,
-      weekday: formatMeetingWeekday(date),
-      label: formatMeetingMonthDay(date),
-    };
-  });
-  const selected = chosen ?? (byDate.has(today) ? today : (latest ?? today));
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const days = [...byDate.entries()]
@@ -154,6 +172,38 @@ export function MeetingsPanel({
         : items,
     }))
     .filter((day) => day.items.length > 0);
+  const itemsByDate = new Map(days.map((day) => [day.date, day.items]));
+  // All meetings groups its days under month headings, as the daily reports do.
+  const groups =
+    range === "all"
+      ? groupDaysByMonth(
+          days.map((day) => day.date),
+          locale,
+        )
+      : [{ days: days.map((day) => day.date), label: "", monthKey: "" }];
+
+  // The month strip moves between the first meeting's month and this one.
+  const todayMonth = monthKeyOf(today);
+  const earliest = [...byDate.keys()].sort()[0];
+  const minMonth =
+    earliest && monthKeyOf(earliest) < todayMonth
+      ? monthKeyOf(earliest)
+      : todayMonth;
+  const [rawMonth, setRawMonth] = useState(todayMonth);
+  const viewedMonth =
+    rawMonth < minMonth
+      ? minMonth
+      : rawMonth > todayMonth
+        ? todayMonth
+        : rawMonth;
+  const monthDays = Array.from(
+    { length: daysInMonth(viewedMonth) },
+    (_, index) => {
+      const date = `${viewedMonth}-${String(index + 1).padStart(2, "0")}`;
+      return { count: byDate.get(date)?.length ?? 0, date };
+    },
+  );
+
   function meetingName(meeting: {
     date: string;
     time: string;
@@ -167,17 +217,11 @@ export function MeetingsPanel({
     );
   }
   const dayRefs = useRef(new Map<string, HTMLElement>());
-  // A day chosen on the calendar brings its meetings into view.
+  // A day chosen on the month strip brings its meetings into view.
   useEffect(() => {
     if (chosen)
       dayRefs.current.get(chosen)?.scrollIntoView?.({ block: "nearest" });
   }, [chosen]);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  // Open on the current month at the right edge.
-  useLayoutEffect(() => {
-    const grid = scrollRef.current;
-    if (grid) grid.scrollLeft = grid.scrollWidth;
-  }, [meetings.data]);
 
   function showTip(cell: Element, day: { date: string; count: number }) {
     const box = cell.getBoundingClientRect();
@@ -191,294 +235,200 @@ export function MeetingsPanel({
     });
   }
 
-  function chooseRange(next: MeetingsRange) {
-    setChosen(undefined);
-    setCollapsed(new Set());
-    setSearchParams(
-      (current) => {
-        const params = new URLSearchParams(current);
-        params.set("meetings", rangeParam[next]);
-        return params;
-      },
-      { replace: true },
-    );
-  }
-
-  // Until the meetings load it is unknown whether the ranges or the intro
-  // belong here; with no meeting at all, they have nothing to show.
+  // Until the meetings load it is unknown whether the list or the intro
+  // belongs here; with no meeting at all, there is nothing to list.
   if (meetings.isPending) return null;
   if (meetings.isSuccess && meetings.data.length === 0) return empty;
 
   return (
     <div className="flex flex-col gap-4">
-      <div
-        aria-label={t(m.range)}
-        className="inline-flex w-fit gap-0.5 rounded-lg bg-muted p-0.5"
-        role="radiogroup"
-      >
-        {meetingRanges.map((candidate) => (
-          <button
-            aria-checked={candidate.id === range}
-            className={`h-7 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
-              candidate.id === range
-                ? "bg-card text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            key={candidate.id}
-            onClick={() => chooseRange(candidate.id)}
-            role="radio"
-            type="button"
-          >
-            {t(candidate.label)}
+      {meetings.isError ? (
+        <p role="alert" className="text-sm text-app-danger">
+          {t(m.couldNotLoad)}{" "}
+          <button type="button" onClick={() => void meetings.refetch()}>
+            {t(commonMessages.retry)}
           </button>
-        ))}
-      </div>
-      <div>
-        {meetings.isError ? (
-          <p role="alert" className="text-sm text-app-danger">
-            {t(m.couldNotLoad)}{" "}
-            <button type="button" onClick={() => void meetings.refetch()}>
-              {t(commonMessages.retry)}
-            </button>
-          </p>
-        ) : (
-          <div className="flex w-full flex-col gap-4">
-            {range === "today" ? null : (
-              <section
-                aria-label={t(m.calendar)}
-                className="rounded-xl border border-border bg-card p-4 md:p-5"
-              >
-                {recentOnly ? (
-                  // The past seven days as the same gray squares, one per day,
-                  // large enough to carry their weekday, date, and count.
-                  <div className="mx-auto grid max-w-2xl grid-cols-7 gap-2 text-[12px] text-app-muted sm:gap-3">
-                    {recentDays.map((day) => {
-                      const level = meetingLevel(day.count);
-                      return (
-                        <div
-                          className="flex min-w-0 flex-col items-center gap-1.5"
-                          key={day.date}
-                        >
-                          <button
-                            aria-label={t(m.dayCount, {
-                              count: day.count,
-                              date: day.date,
-                            })}
-                            aria-pressed={day.date === selected}
-                            className={`meeting-calendar-cell flex aspect-square w-full items-center justify-center rounded-lg text-[15px] font-semibold tabular-nums transition-colors hover:outline hover:outline-1 hover:outline-app-ink/40 ${levelClass[level]} ${level >= 3 ? "text-app-surface" : "text-app-ink"} ${day.date === today ? "meeting-today" : ""} ${day.date === selected ? "ring-2 ring-app-ink ring-offset-2 ring-offset-app-surface" : ""}`}
-                            onClick={() => {
-                              setChosen(day.date);
-                              setCollapsed((current) => {
-                                const next = new Set(current);
-                                next.delete(day.date);
-                                return next;
-                              });
-                            }}
-                            title={t(m.dayCountTip, {
-                              count: day.count,
-                              date: day.date,
-                            })}
-                            type="button"
-                          >
-                            {day.count || ""}
-                          </button>
-                          <span className="text-center leading-4">
-                            <span className="block font-medium text-app-ink">
-                              {day.date === today ? t(m.today) : day.weekday}
-                            </span>
-                            {day.label}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <>
-                    {/* Squares scale with the card; narrow screens scroll instead
-                    of shrinking them below a readable size. */}
-                    <div
-                      ref={scrollRef}
-                      className="workspace-scrollbar overflow-x-auto pb-1"
-                    >
-                      <div className="flex min-w-[860px] items-start gap-3 text-[12px] text-app-muted">
-                        {months.map((month) => (
-                          <div
-                            key={month.key}
-                            className="flex min-w-0 flex-col items-center gap-1.5"
-                            style={{ flex: `${month.weeks.length} 1 0` }}
-                          >
-                            <div
-                              className="grid w-full gap-[3px]"
-                              style={{
-                                gridAutoFlow: "column",
-                                gridTemplateColumns: `repeat(${month.weeks.length}, minmax(0, 1fr))`,
-                                gridTemplateRows: "repeat(7, auto)",
-                              }}
-                            >
-                              {month.weeks.flatMap((week, index) =>
-                                week.map((day, weekday) =>
-                                  !day || day.future ? (
-                                    <span
-                                      key={day?.date ?? `${index}:${weekday}`}
-                                      className="aspect-square w-full"
-                                    />
-                                  ) : (
-                                    <button
-                                      key={day.date}
-                                      aria-label={t(m.dayCount, {
-                                        count: day.count,
-                                        date: day.date,
-                                      })}
-                                      aria-pressed={day.date === selected}
-                                      className={`meeting-heatmap-cell aspect-square w-full rounded-[4px] ${levelClass[meetingLevel(day.count)]} ${day.date === today ? "meeting-today" : ""} ${day.date === selected ? "ring-2 ring-app-ink ring-offset-1 ring-offset-app-surface" : ""}`}
-                                      onClick={() => {
-                                        setChosen(day.date);
-                                        setCollapsed((current) => {
-                                          const next = new Set(current);
-                                          next.delete(day.date);
-                                          return next;
-                                        });
-                                      }}
-                                      onBlur={() => setTip(undefined)}
-                                      onFocus={(event) =>
-                                        showTip(event.currentTarget, day)
-                                      }
-                                      onMouseEnter={(event) =>
-                                        showTip(event.currentTarget, day)
-                                      }
-                                      onMouseLeave={() => setTip(undefined)}
-                                      type="button"
-                                    />
-                                  ),
-                                ),
-                              )}
-                            </div>
-                            <span className="leading-3">{month.label}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
-                {tip ? (
-                  <span
-                    aria-hidden="true"
-                    className="meeting-tip"
-                    style={{ left: tip.x, top: tip.y }}
-                  >
-                    {tip.text}
-                  </span>
-                ) : null}
-              </section>
-            )}
-            <section aria-label={rangeLabel} className="meeting-events">
-              <div className="flex flex-wrap items-center gap-3 py-3">
-                <label className="flex h-9 w-full items-center gap-2 rounded-lg border border-border bg-card px-3 text-muted-foreground transition-colors hover:border-border-hover focus-within:border-foreground focus-within:ring-2 focus-within:ring-ring/40 sm:w-64">
-                  <Icon icon={Search01Icon} size={16} />
-                  <input
-                    aria-label={t(m.search)}
-                    className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-app-placeholder"
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder={t(m.searchPlaceholder)}
-                    type="search"
-                    value={query}
-                  />
-                </label>
+        </p>
+      ) : (
+        <>
+          <label className="relative block w-full">
+            <Icon
+              icon={Search01Icon}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+              size={14}
+            />
+            <input
+              aria-label={t(m.search)}
+              className="h-9 w-full rounded-lg border border-border bg-card pr-3 pl-9 text-sm text-foreground transition-colors duration-150 placeholder:text-app-placeholder hover:border-border-hover focus-visible:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t(m.searchPlaceholder)}
+              type="search"
+              value={query}
+            />
+          </label>
+          {range === "all" && !needle ? (
+            <section
+              aria-label={t(m.calendar)}
+              className="mb-3 rounded-[var(--app-card-radius)] border border-border bg-card px-4 py-3.5"
+            >
+              <div className="mb-3 flex items-center justify-center gap-1">
+                <Button
+                  aria-label={t(m.previousMonth)}
+                  disabled={viewedMonth <= minMonth}
+                  onClick={() => {
+                    setTip(undefined);
+                    setRawMonth(shiftMonth(viewedMonth, -1));
+                  }}
+                  size="compactIcon"
+                  tone="ghost"
+                >
+                  <Icon icon={ArrowLeft01Icon} size={16} />
+                </Button>
+                <span className="min-w-[56px] text-center text-xs font-semibold text-foreground tabular-nums">
+                  {formatMonthShortLabel(
+                    viewedMonth,
+                    Number(today.slice(0, 4)),
+                    locale,
+                  )}
+                </span>
+                <Button
+                  aria-label={t(m.nextMonth)}
+                  disabled={viewedMonth >= todayMonth}
+                  onClick={() => {
+                    setTip(undefined);
+                    setRawMonth(shiftMonth(viewedMonth, 1));
+                  }}
+                  size="compactIcon"
+                  tone="ghost"
+                >
+                  <Icon icon={ArrowRight01Icon} size={16} />
+                </Button>
               </div>
-              {chosen && !byDate.has(chosen) && !needle ? (
-                <p className="px-4 py-2.5 text-sm text-app-muted md:px-5">
-                  {t(m.noneOnDay, { day: formatMeetingDay(chosen) })}
-                </p>
+              {/* A fixed 31-slot grid keeps every month the same width. */}
+              <div className="grid grid-cols-[repeat(31,minmax(0,1fr))] gap-0.5 sm:gap-1.5">
+                {monthDays.map((day) => (
+                  <button
+                    aria-label={t(m.dayCount, {
+                      count: day.count,
+                      date: day.date,
+                    })}
+                    className={cn(
+                      "h-5 w-full rounded-[4px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      day.date > today
+                        ? "bg-muted/40 opacity-35"
+                        : day.count
+                          ? "cursor-pointer bg-muted-foreground/60 hover:ring-1 hover:ring-foreground"
+                          : "cursor-default bg-muted/70",
+                      day.date === today && "ring-1 ring-foreground",
+                    )}
+                    disabled={!day.count || day.date > today}
+                    key={day.date}
+                    onBlur={() => setTip(undefined)}
+                    onClick={() => setChosen(day.date)}
+                    onFocus={(event) => showTip(event.currentTarget, day)}
+                    onMouseEnter={(event) => showTip(event.currentTarget, day)}
+                    onMouseLeave={() => setTip(undefined)}
+                    type="button"
+                  />
+                ))}
+              </div>
+              {tip ? (
+                <span
+                  aria-hidden="true"
+                  className="meeting-tip"
+                  style={{ left: tip.x, top: tip.y }}
+                >
+                  {tip.text}
+                </span>
               ) : null}
-              {days.length ? (
-                <div>
-                  {days.map((day) => (
+            </section>
+          ) : null}
+          <section aria-label={rangeLabel} className="flex flex-col gap-9">
+            {days.length ? (
+              groups.map((group) => (
+                <div key={group.monthKey}>
+                  {group.label ? (
+                    <h3 className="m-0 mb-1 border-b border-border pb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                      {group.label}
+                    </h3>
+                  ) : null}
+                  {group.days.map((date) => (
                     <section
-                      aria-label={t(m.meetingsOn, { date: day.date })}
-                      className="meeting-date-group"
-                      key={day.date}
+                      aria-label={t(m.meetingsOn, { date })}
+                      className="meeting-day"
+                      key={date}
                       ref={(node) => {
-                        if (node) dayRefs.current.set(day.date, node);
-                        else dayRefs.current.delete(day.date);
+                        if (node) dayRefs.current.set(date, node);
+                        else dayRefs.current.delete(date);
                       }}
                     >
-                      <h3>
-                        <button
-                          aria-expanded={!collapsed.has(day.date)}
-                          className="meeting-date-toggle"
-                          onClick={() =>
-                            setCollapsed((current) => {
-                              const next = new Set(current);
-                              if (next.has(day.date)) next.delete(day.date);
-                              else next.add(day.date);
-                              return next;
-                            })
-                          }
-                          type="button"
-                        >
-                          {day.date === today
-                            ? t(m.dayToday, { day: formatMeetingDay(day.date) })
-                            : formatMeetingDay(day.date)}
-                          <Icon
-                            icon={ArrowDown01Icon}
-                            size={14}
-                            className={
-                              collapsed.has(day.date) ? "-rotate-90" : ""
-                            }
-                          />
-                        </button>
-                      </h3>
-                      <ul className="pb-2" hidden={collapsed.has(day.date)}>
-                        {day.items.map((meeting) => {
-                          const to = meetingPath(tenantId, meeting.id);
+                      <span
+                        className="meeting-date-tile"
+                        data-today={date === today ? "" : undefined}
+                        title={formatMeetingDay(date, locale)}
+                      >
+                        <span>
+                          {date === today
+                            ? t(m.today)
+                            : formatMeetingWeekday(date, locale)}
+                        </span>
+                        <span>{Number(date.slice(8))}</span>
+                      </span>
+                      <ul className="min-w-0">
+                        {itemsByDate.get(date)!.map((meeting) => {
                           const name = meetingName(meeting);
                           return (
-                            <li
-                              className="group flex items-center gap-3 transition-colors duration-300 hover:bg-muted/70"
-                              key={meeting.id}
-                            >
+                            <li className="meeting-row" key={meeting.id}>
                               <Link
-                                className="min-w-0 flex-1 truncate py-2 text-sm text-app-ink"
+                                aria-label={name}
+                                className="min-w-0"
                                 title={
                                   meeting.title
                                     ? `${meeting.title} · ${formatMeetingWhen(meeting.date, meeting.time, t)}`
                                     : undefined
                                 }
-                                to={to}
+                                to={meetingPath(tenantId, meeting.id)}
                               >
-                                {name}
-                              </Link>
-                              {meeting.title ? (
-                                <span className="shrink-0 text-xs tabular-nums text-app-muted">
-                                  {meeting.time.slice(0, 5)}
+                                <span className="block truncate text-sm text-app-ink">
+                                  {name}
                                 </span>
-                              ) : null}
-                              {meeting.summaryReady ? (
-                                // The meeting entry opens on its summary.
-                                <Link
-                                  aria-label={t(m.summaryOf, { name })}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded text-xs text-app-muted hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
-                                  to={to}
-                                >
-                                  <Icon icon={File01Icon} size={12} />
-                                  {t(m.summary)}
-                                </Link>
-                              ) : null}
-                              <button
-                                data-voice-risk="never"
-                                aria-label={t(m.deleteNamed, { name })}
-                                className="flex size-6 shrink-0 items-center justify-center rounded text-app-muted opacity-0 transition-opacity hover:text-app-danger focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-                                onClick={() =>
-                                  setDeleting({
-                                    captureId: meeting.captureId,
-                                    name,
-                                  })
-                                }
-                                title={t(m.deleteMeeting)}
-                                type="button"
-                              >
-                                <Icon icon={Delete02Icon} size={14} />
-                              </button>
+                                {meeting.title || meeting.summaryReady ? (
+                                  <span className="mt-1 flex items-center gap-1.5 text-xs leading-[18px] text-app-muted">
+                                    {meeting.summaryReady ? (
+                                      // The meeting entry opens on its summary.
+                                      <span className="rounded-md bg-app-warning/10 px-1.5 text-app-warning">
+                                        {t(m.summary)}
+                                      </span>
+                                    ) : null}
+                                    {meeting.title ? (
+                                      <span className="tabular-nums">
+                                        {meeting.time.slice(0, 5)}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                ) : null}
+                              </Link>
+                              <ActionMenu
+                                buttonClassName="workspace-file-action"
+                                items={[
+                                  {
+                                    danger: true,
+                                    icon: (
+                                      <Icon icon={Delete02Icon} size={16} />
+                                    ),
+                                    label: t(m.deleteMeeting),
+                                    onSelect: (close) => {
+                                      close();
+                                      setDeleting({
+                                        captureId: meeting.captureId,
+                                        name,
+                                      });
+                                    },
+                                    voiceRisk: "never",
+                                  },
+                                ]}
+                                label={t(m.actionsFor, { name })}
+                              />
                             </li>
                           );
                         })}
@@ -486,21 +436,21 @@ export function MeetingsPanel({
                     </section>
                   ))}
                 </div>
-              ) : (
-                <p className="px-4 py-3 text-sm text-app-muted md:px-5">
-                  {needle
-                    ? t(m.noMatch, { query: query.trim() })
-                    : range === "today"
-                      ? t(m.noneToday)
-                      : recentOnly
-                        ? t(m.noneThisWeek)
-                        : t(m.noneYet)}
-                </p>
-              )}
-            </section>
-          </div>
-        )}
-      </div>
+              ))
+            ) : (
+              <p className="py-3 text-sm text-app-muted">
+                {needle
+                  ? t(m.noMatch, { query: query.trim() })
+                  : range === "today"
+                    ? t(m.noneToday)
+                    : range === "week"
+                      ? t(m.noneThisWeek)
+                      : t(m.noneYet)}
+              </p>
+            )}
+          </section>
+        </>
+      )}
       {deleting ? (
         <HideMeetingDialog
           captureId={deleting.captureId}
@@ -511,4 +461,10 @@ export function MeetingsPanel({
       ) : null}
     </div>
   );
+}
+
+/** How many days a `YYYY-MM` month has. */
+function daysInMonth(monthKey: string) {
+  const [year, month] = monthKey.split("-").map(Number) as [number, number];
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }

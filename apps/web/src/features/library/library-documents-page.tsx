@@ -12,7 +12,10 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocumentTreeSummary } from "@/features/teamhub/teamhub-types";
-import { MeetingsPanel } from "@/features/memory/meetings-panel";
+import {
+  MeetingsPanel,
+  MeetingsRangeControl,
+} from "@/features/memory/meetings-panel";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -22,13 +25,16 @@ import {
 import { DocumentDeleteDialog } from "./document-delete-dialog";
 import {
   LibraryGetStarted,
-  LibraryGuideRecents,
+  LibraryGuideRecentCards,
 } from "./guides/library-get-started";
 import { LibraryTabIntro } from "./guides/library-tab-intro";
 import { RecentDocumentCards } from "./library-document-results";
 import { LibraryDocumentsHeader } from "./library-documents-header";
 import { NewFolderDialog } from "./library-folder-browser";
-import { LibraryFolderListing } from "./library-folder-listing";
+import {
+  LibraryFolderListing,
+  LibrarySortSelect,
+} from "./library-folder-listing";
 import { libraryMessages as m } from "./library.messages";
 import { readDroppedUploadSources } from "./library-upload-queue";
 import {
@@ -59,7 +65,7 @@ const UnifiedDocumentTimelineDialog = lazy(() =>
 );
 
 /** The centered Library column fits one row of four Recent cards. */
-const RECENT_CARD_LIMIT = 4;
+const RECENT_CARD_LIMIT = 12;
 
 export function LibraryDocumentsPage() {
   const { client } = useTeamHubRuntime();
@@ -85,7 +91,6 @@ export function LibraryDocumentsPage() {
       ...(folderId ? { folder: folderId } : {}),
     });
   }
-  const [fileType, setFileType] = useState("");
   const [sortBy, setSortBy] = useState("updated");
   const copy = useCopyToMyDocuments(client, tenantId);
   const { tree, treeModel } = useOwnedDocumentTree(client, tenantId);
@@ -94,7 +99,6 @@ export function LibraryDocumentsPage() {
   const { browsedTree, folderId, levelDocuments, openedFolder, trail } =
     useLibraryFolderLevel({
       client,
-      fileType,
       requestedFolder: searchParams.get("folder"),
       tab,
       tenantId,
@@ -130,15 +134,13 @@ export function LibraryDocumentsPage() {
   });
   const createBusy =
     Boolean(treeModel.creating) || treeModel.pending || Boolean(tree.error);
-  // Nothing of one's own yet: the guides stand in as example pages, in the
-  // My pages list and, before anything was opened, in Recent.
+  // Nothing of one's own yet: the guides stand in as example pages in the
+  // My pages list. Recent always ends with them.
   const nothingOwned =
     tree.isSuccess &&
     treeItems.length === 0 &&
     treeModel.pendingUploads.length === 0;
   const ownedEmpty = tab === "owned" && !folderId && nothingOwned;
-  const guideRecents =
-    nothingOwned && recent.isSuccess && recentDocuments.length === 0;
   const sharedEmpty =
     tab === "shared" &&
     !folderId &&
@@ -228,18 +230,22 @@ export function LibraryDocumentsPage() {
                 treeModel.onUploadFolder(files, ownedFolderId)
               }
             />
-            {guideRecents ? (
-              <LibraryGuideRecents tenantId={tenantId} />
-            ) : (
-              <RecentDocumentCards
-                documentActions={documentActions}
-                documents={recentDocuments}
-                error={recent.error}
-                pending={recent.isPending}
-                tenantId={tenantId}
-              />
-            )}
-            <WorkspaceTabs onChange={chooseTab} value={tab} />
+            <RecentDocumentCards
+              documents={recentDocuments}
+              error={recent.error}
+              pending={recent.isPending}
+              tenantId={tenantId}
+              trailing={<LibraryGuideRecentCards tenantId={tenantId} />}
+            />
+            {/* Each tab's own control sits at the end of the tab row. */}
+            <div className="workspace-tab-row">
+              <WorkspaceTabs onChange={chooseTab} value={tab} />
+              {tab === "meetings" ? (
+                <MeetingsRangeControl tenantId={tenantId} />
+              ) : ownedEmpty || sharedLoading || sharedEmpty ? null : (
+                <LibrarySortSelect onChange={setSortBy} value={sortBy} />
+              )}
+            </div>
             {tab === "meetings" ? (
               <MeetingsPanel
                 empty={<LibraryTabIntro kind="meetings" />}
@@ -248,32 +254,31 @@ export function LibraryDocumentsPage() {
             ) : sharedLoading ? null : sharedEmpty ? (
               <LibraryTabIntro kind="shared" />
             ) : (
-              <LibraryFolderListing
-                activeView={activeView}
-                browsedError={browsedTree.error}
-                browsedPending={browsedTree.isPending}
-                documentActions={documentActions}
-                documents={levelDocuments}
-                examples={
-                  ownedEmpty ? (
-                    <LibraryGetStarted tenantId={tenantId} />
-                  ) : undefined
-                }
-                error={treeModel.error}
-                fileType={fileType}
-                folderId={folderId}
-                folders={openedFolder.folders}
-                onCopy={copy.beginCopy}
-                onDismissError={treeModel.onDismissError}
-                onFileTypeChange={setFileType}
-                onOpenFolder={openFolder}
-                onSortByChange={setSortBy}
-                pendingUploads={treeModel.pendingUploads}
-                sortBy={sortBy}
-                tab={tab}
-                tenantId={tenantId}
-                trail={trail}
-              />
+              <div className={tab === "owned" ? "library-my-pages" : undefined}>
+                <LibraryFolderListing
+                  activeView={activeView}
+                  browsedError={browsedTree.error}
+                  browsedPending={browsedTree.isPending}
+                  documentActions={documentActions}
+                  documents={levelDocuments}
+                  examples={
+                    ownedEmpty ? (
+                      <LibraryGetStarted tenantId={tenantId} />
+                    ) : undefined
+                  }
+                  error={treeModel.error}
+                  folderId={folderId}
+                  folders={openedFolder.folders}
+                  onCopy={copy.beginCopy}
+                  onDismissError={treeModel.onDismissError}
+                  onOpenFolder={openFolder}
+                  pendingUploads={treeModel.pendingUploads}
+                  sortBy={sortBy}
+                  tab={tab}
+                  tenantId={tenantId}
+                  trail={trail}
+                />
+              </div>
             )}
           </div>
         </main>

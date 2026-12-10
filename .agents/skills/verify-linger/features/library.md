@@ -78,12 +78,12 @@ For a denial comparison, inspect result identities and types. Every Human in the
 
 ## Meetings and personal visibility
 
-**Journey:** Open an authorized archived meeting in the **Meetings** tab (`/t/{tenantId}/library?tab=meetings`, supporting `Past 7 days` default 7-day strip, `All meetings` year heatmap, `Today` list-only view, and meeting search) with distinct participants and a unique transcript marker.
+**Journey:** Open an authorized archived meeting in the **Meetings** tab (`/t/{tenantId}/library?tab=meetings`, supporting the `Today`, `Past 7 days` (default), and `All meetings` ranges, each day's meetings beside one date tile, the `All meetings` month strip, and meeting search) with distinct participants and a unique transcript marker.
 Inspect its recording and transcript (`Transcript` / `Summary` tabs and reader controls on `/t/{tenantId}/library/meetings?entry=<id>&file=summary|transcript`, with the audio player rendered at the bottom of `Summary`), attribution and source Document identity.
-Delete it from Meetings (`HideMeetingDialog`), then reopen the list and calendar.
+Delete it from its row's actions menu in Meetings (`HideMeetingDialog`), then reopen the list and the `All meetings` month strip.
 For a fresh recording, `summary.md` appears only after the meeting's Wiki refresh publishes. The meeting page has no refresh action.
 
-**Pass:** The meeting disappears from the Space's Meetings list and calendar (`capture_sessions.hidden_at` is currently scoped by `(id, tenant_id)`, so hiding is Space-wide in single-Human deployments rather than per-Human).
+**Pass:** The meeting disappears from the Space's Meetings list and month strip (`capture_sessions.hidden_at` is currently scoped by `(id, tenant_id)`, so hiding is Space-wide in single-Human deployments rather than per-Human).
 The `capture_sessions` record, underlying recording/transcript Documents, and already-published Memory/Wiki outputs remain intact and readable under their existing permissions.
 
 **Evidence:** Keep Human identity, Capture/Document IDs, deletion confirmation, refreshed Meetings list, and fresh direct Document reads.

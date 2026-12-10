@@ -21,6 +21,9 @@ export const libraryMessages = defineMessages("library", {
 
   // Recent cards and the file list.
   recent: "Recent",
+  lastEdited: "Last edited {time}",
+  recentPrevious: "Previous",
+  recentNext: "Next",
   loadingDocuments: "Loading documents…",
   recentUnavailable: "Recent documents are unavailable.",
   listUnavailable: "Document list is unavailable.",
@@ -32,21 +35,6 @@ export const libraryMessages = defineMessages("library", {
   uploadUploading: "{filename} upload uploading",
 
   // Filters and one open folder.
-  fileType: "File type",
-  typeAll: "All types",
-  typeMarkdown: "Markdown",
-  typePdf: "PDF",
-  typeWord: "Word",
-  typeSpreadsheet: "Spreadsheets (Excel / CSV)",
-  typePresentation: "PowerPoint",
-  typeHtml: "HTML",
-  typeText: "Plain text",
-  typeImage: "Images",
-  typeAudio: "Audio",
-  typeVideo: "Video",
-  typeArchive: "Archives",
-  typeCode: "Code",
-  typeOthers: "Others",
   sortDocuments: "Sort documents",
   sortByModified: "Sort by last modified",
   sortByName: "Sort by name",

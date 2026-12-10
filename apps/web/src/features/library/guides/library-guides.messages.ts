@@ -3,7 +3,6 @@ import { defineMessages } from "@/i18n/messages";
 export const libraryGuideMessages = defineMessages("libraryGuides", {
   examplePages: "Example pages",
   exampleBadge: "Example",
-  guideKind: "Guide",
   guideMeta: "Guide · {minutes} min read",
   addFirstPage: "Add your first page",
   addFirstPageHint:

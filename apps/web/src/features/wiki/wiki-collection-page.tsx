@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
-import { Building03Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import { Search01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 import { Navigate, useParams } from "react-router";
@@ -21,6 +21,7 @@ import {
   WikiBack,
   WikiEntryLink,
   WikiHomePage,
+  wikiRowIcons,
 } from "./wiki-home-page";
 import { type WikiEntry, wikiPreviewPages } from "./wiki-preview-pages";
 import { usePersonalWikiRefresh } from "./wiki-refresh";
@@ -144,7 +145,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
                   className="company-icon"
                   style={{ color: entityColor(index) }}
                 >
-                  <Icon icon={Building03Icon} size={16} />
+                  <Icon icon={wikiRowIcons.clients} size={16} />
                 </span>
               ) : null}
               <span className="min-w-0 flex-1">

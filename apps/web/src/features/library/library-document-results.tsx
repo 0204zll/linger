@@ -1,7 +1,12 @@
-import type { ReactNode } from "react";
-import { Loading03Icon } from "@hugeicons/core-free-icons";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Loading03Icon,
+} from "@hugeicons/core-free-icons";
 import { Link } from "react-router";
 
+import { buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 import {
@@ -41,26 +46,50 @@ export type LibraryRowDocument = TeamHubDocumentTreeSummary &
  * the file a reader was just in is one click away.
  */
 export function RecentDocumentCards({
-  documentActions,
   documents,
   error,
   pending,
   tenantId,
+  trailing,
 }: {
-  documentActions: (document: TeamHubDocument) => RoomDocumentMenuActions;
   documents: TeamHubDocument[];
   error: Error | null;
   pending: boolean;
   tenantId: string;
+  /** Cards after the opened Documents: the guides. */
+  trailing?: ReactNode;
 }) {
   const translation = useTranslation();
   const { t } = translation;
-  const recentShowUnlinked = anyLinked(documents);
-  // Nothing opened yet: the row would only say so, so it stays out of the way.
-  if (!pending && !error && documents.length === 0) return null;
+  const carousel = useCarouselEdges(pending ? -1 : documents.length);
+  // Nothing opened and nothing to follow: the row would only say so.
+  if (!pending && !error && documents.length === 0 && !trailing) return null;
+  const arrow = buttonClassName({ size: "icon" });
   return (
     <section aria-label={t(m.recent)} className="workspace-recent">
-      <h3 className="workspace-recent-title">{t(m.recent)}</h3>
+      <div className="workspace-recent-head">
+        <h3 className="workspace-recent-title">{t(m.recent)}</h3>
+        <div className="flex gap-2">
+          <button
+            aria-label={t(m.recentPrevious)}
+            className={arrow}
+            disabled={carousel.atStart}
+            onClick={() => carousel.page(-1)}
+            type="button"
+          >
+            <Icon icon={ArrowLeft01Icon} size={16} />
+          </button>
+          <button
+            aria-label={t(m.recentNext)}
+            className={arrow}
+            disabled={carousel.atEnd}
+            onClick={() => carousel.page(1)}
+            type="button"
+          >
+            <Icon icon={ArrowRight01Icon} size={16} />
+          </button>
+        </div>
+      </div>
       {pending ? (
         <RecentCardsSkeleton label={t(m.loadingDocuments)} />
       ) : error ? (
@@ -68,10 +97,13 @@ export function RecentDocumentCards({
           {error.message || t(m.recentUnavailable)}
         </p>
       ) : (
-        <div className="workspace-recent-cards">
+        <div
+          className="workspace-recent-cards"
+          data-more={carousel.atEnd ? undefined : ""}
+          ref={carousel.ref}
+        >
           {documents.map((document) => {
             const fileName = documentFileName(document);
-            const context = documentContext(document, recentShowUnlinked, t);
             return (
               <article className="workspace-recent-card" key={document.id}>
                 <Link
@@ -79,42 +111,93 @@ export function RecentDocumentCards({
                   className="workspace-recent-link"
                   to={`/t/${encodeURIComponent(tenantId)}/documents/${encodeURIComponent(document.id)}`}
                 >
-                  <span className="workspace-recent-icon">
-                    <WorkspaceFileIcon filename={fileName} />
-                  </span>
-                  <span className="workspace-recent-name">{fileName}</span>
-                  <span className="workspace-recent-meta">
-                    <span>{document.owner.display_name}</span>
-                    {context ? (
-                      <>
-                        {" · "}
-                        <span>{context}</span>
-                      </>
-                    ) : null}
-                  </span>
-                  <time
-                    dateTime={document.updated_at}
-                    title={exactTime(document.updated_at, translation)}
-                  >
-                    {formatUpdatedAt(
-                      document.updated_at,
-                      undefined,
-                      translation,
-                    )}
-                  </time>
+                  <DocumentSketch document={document} fileName={fileName} />
                 </Link>
-                <DocumentActionsMenu
-                  actions={documentActions(document)}
-                  buttonClassName="workspace-file-action"
-                  label={t(m.actionsFor, { name: document.title })}
-                />
               </article>
             );
           })}
+          {trailing}
         </div>
       )}
     </section>
   );
+}
+
+/**
+ * A Document's card picture: a sketch of a page with its type icon, its title
+ * and a few lines, not its content, so no Document is read to draw it.
+ */
+function DocumentSketch({
+  document,
+  fileName,
+}: {
+  document: TeamHubDocument;
+  fileName: string;
+}) {
+  return (
+    <span aria-hidden="true" className="workspace-recent-frame">
+      <span className="workspace-recent-sheet">
+        <span className="workspace-recent-sheet-head">
+          <WorkspaceFileIcon filename={fileName} />
+          <span className="truncate">{document.title}</span>
+        </span>
+        {/* Two line patterns, picked by ID, so neighbors do not look cloned. */}
+        <span
+          className="workspace-recent-lines"
+          data-kind={
+            document.id.charCodeAt(document.id.length - 1) % 2 ? "list" : "text"
+          }
+        >
+          <span />
+          <span />
+          <span />
+          <span />
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/**
+ * Which ends of a horizontal row are in view, and paging by most of a view.
+ * `contents` changes whenever the row is rebuilt, so it is measured again.
+ */
+function useCarouselEdges(contents: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ atEnd: true, atStart: true });
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const update = () => {
+      const atEnd =
+        element.scrollLeft + element.clientWidth >= element.scrollWidth - 1;
+      const atStart = element.scrollLeft <= 0;
+      setEdges((edges) =>
+        edges.atEnd === atEnd && edges.atStart === atStart
+          ? edges
+          : { atEnd, atStart },
+      );
+    };
+    update();
+    element.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      element.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [contents]);
+  return {
+    ...edges,
+    page(direction: -1 | 1) {
+      const element = ref.current;
+      element?.scrollBy({
+        behavior: "smooth",
+        left: direction * element.clientWidth * 0.8,
+      });
+    },
+    ref,
+  };
 }
 
 /**
@@ -173,7 +256,8 @@ export function LibraryDocumentResults({
   section: LibrarySection;
   tenantId: string;
 }) {
-  const t = useT();
+  const translation = useTranslation();
+  const { t } = translation;
   if (pending) {
     return <DocumentRowsSkeleton label={t(m.loadingDocuments)} />;
   }
@@ -185,6 +269,9 @@ export function LibraryDocumentResults({
     );
   }
   const showUnlinked = anyLinked(documents);
+  // Every page in My pages is the reader's own, so the owner says nothing;
+  // its row says when it was last edited in place of the owner and time.
+  const own = section === "my-documents";
   if (
     documents.length === 0 &&
     folders.length === 0 &&
@@ -205,6 +292,7 @@ export function LibraryDocumentResults({
     >
       {folders.map((folder) => (
         <LibraryFolderRow
+          editedInline={own}
           folder={folder}
           key={folder.id}
           onOpen={onOpenFolder}
@@ -241,7 +329,18 @@ export function LibraryDocumentResults({
       ))}
       {documents.map((document) => (
         <DocumentRow
-          context={documentContext(document, showUnlinked, t)}
+          context={
+            own
+              ? t(m.lastEdited, {
+                  time: formatUpdatedAt(
+                    document.updated_at,
+                    undefined,
+                    translation,
+                  ),
+                })
+              : documentContext(document, showUnlinked, t)
+          }
+          editedInline={own}
           document={document}
           key={document.id}
           actions={documentActions(document)}
@@ -267,11 +366,13 @@ function exactTime(iso: string, translation: Translation) {
 function DocumentRow({
   context,
   document,
+  editedInline,
   actions,
   onCopyToMyDocuments,
   tenantId,
 }: {
   context: string;
+  editedInline: boolean;
   document: LibraryRowDocument;
   actions: RoomDocumentMenuActions;
   onCopyToMyDocuments?: () => void;
@@ -294,7 +395,7 @@ function DocumentRow({
           ) : null}
         </span>
       </Link>
-      <WorkspaceFileMetadata document={document} />
+      {editedInline ? null : <WorkspaceFileMetadata document={document} />}
       <DocumentActionsMenu
         actions={{ ...actions, onCopyToMyDocuments }}
         buttonClassName="workspace-file-action"
