@@ -128,10 +128,10 @@ export function PanelTabStrip({
 
   return (
     <div
-      className="flex h-11 shrink-0 items-center bg-sidebar"
+      className="flex h-11 shrink-0 items-center bg-sidebar pl-1"
       data-testid="panel-tab-toolbar"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-0.5 pl-1">
+      <div className="flex min-w-0 flex-1 items-center gap-0.5">
         {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- composite widget: focus is managed on its child items */}
         <div
           aria-label={t(m.panelTabs)}

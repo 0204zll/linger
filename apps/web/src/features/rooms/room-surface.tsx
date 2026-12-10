@@ -721,7 +721,7 @@ function RoomPanelSidebarFallback({
     <aside
       aria-busy="true"
       aria-label={t(roomSurfaceMessages.loadingPanelSidebar)}
-      className="panel-sidebar relative h-full min-h-0 shrink-0 bg-app-sidebar px-1 pb-1"
+      className="panel-sidebar relative h-full min-h-0 shrink-0 bg-app-sidebar"
       data-open="true"
       data-voice-area="sidebar"
       style={
@@ -730,7 +730,7 @@ function RoomPanelSidebarFallback({
         } as CSSProperties
       }
     >
-      <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+      <div className="panel-sidebar-body flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden px-1 pb-1">
         <div className="flex h-11 shrink-0 items-center gap-2 px-1">
           <span className="text-xs text-app-muted">
             {t(roomSurfaceMessages.sidebar)}

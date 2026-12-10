@@ -146,6 +146,10 @@ describe("RoomSurface command availability", () => {
       });
       expect(loading).toHaveAttribute("data-open", "true");
       expect(loading).toHaveAttribute("aria-busy", "true");
+      const fallbackToolbar = loading.querySelector(
+        ".panel-sidebar-body > :first-child",
+      );
+      expect(fallbackToolbar).toHaveClass("h-11", "px-1");
       fireEvent.change(composer, {
         target: { value: "Typing while the panel loads" },
       });

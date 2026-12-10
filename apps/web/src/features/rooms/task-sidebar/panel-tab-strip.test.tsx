@@ -40,8 +40,9 @@ describe("PanelTabStrip", () => {
 
     const tablist = screen.getByRole("tablist", { name: "Panel tabs" });
     const strip = tablist.parentElement?.parentElement;
-    expect(strip).toHaveClass("h-11", "bg-sidebar");
+    expect(strip).toHaveClass("h-11", "bg-sidebar", "pl-1");
     expect(strip).not.toHaveClass("border-b");
+    expect(tablist.parentElement).not.toHaveClass("pl-1");
     expect(tablist).toHaveClass("overflow-x-auto", "overflow-y-hidden");
     expect(tablist).toHaveClass("items-center", "gap-1");
     const firstTab = within(tablist).getByRole("tab", { name: /Alpha task/ });
@@ -171,7 +172,7 @@ describe("PanelTabStrip", () => {
     );
 
     const toolbar = screen.getByTestId("panel-launcher-toolbar");
-    expect(toolbar).toHaveClass("h-11");
+    expect(toolbar).toHaveClass("h-11", "px-1");
     expect(toolbar).not.toHaveClass("border-b");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     const add = screen.getByRole("button", { name: "Add panel view" });

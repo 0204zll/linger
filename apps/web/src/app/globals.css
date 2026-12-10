@@ -2155,6 +2155,18 @@ a[href][aria-disabled="true"],
     gap: 4px;
     padding-inline: 8px;
   }
+  /* With the list collapsed on macOS, reserve a 12px leading track so a narrow
+     chat pane cannot push a long title into the traffic-light zone while wider
+     panes remain strictly centred. */
+  :root[data-desktop-shell][data-desktop-chrome="inset"]
+    .app-shell:not(:has(.app-secondary-navigation))
+    .app-room-surface
+    > .room-header {
+    grid-template-columns: minmax(12px, 1fr) minmax(0, auto) minmax(
+        max-content,
+        1fr
+      );
+  }
   :root[data-desktop-shell] .app-room-surface > .room-header h1 {
     font-weight: 600;
   }
@@ -2520,11 +2532,21 @@ a[href][aria-disabled="true"],
     .app-shell:has(.panel-sidebar[data-maximized="true"])
     .app-navigation {
     display: flex;
+    width: var(--app-rail-width);
   }
   :root[data-desktop-shell]
     .app-shell:has(.panel-sidebar[data-maximized="true"])
-    .app-secondary-navigation {
+    .app-navigation
+    > :not(.app-primary-navigation) {
     display: none;
+  }
+  /* A maximized panel meets the 62px macOS rail directly, so its top toolbar
+     clears the native traffic lights just like the list header and frame bar. */
+  :root[data-desktop-shell][data-desktop-chrome="inset"]
+    .panel-sidebar[data-maximized="true"]
+    .panel-sidebar-body
+    > :first-child {
+    padding-left: 24px;
   }
 }
 
@@ -5062,6 +5084,24 @@ button.question-choice:focus-visible {
   .app-room-layout .panel-sidebar [data-panel-resize-handle],
   .panel-maximize-control {
     display: none;
+  }
+}
+
+@media (min-width: 48rem) and (max-width: 63.999rem) {
+  /* Below 64rem an open detail pane replaces the chat column; when the list is
+     collapsed too, its top bar meets the 62px macOS rail directly and must
+     clear the native traffic lights. */
+  :root[data-desktop-shell][data-desktop-chrome="inset"]
+    .app-shell:not(:has(.app-secondary-navigation))
+    .app-room-layout[data-detail-open="true"]
+    .panel-sidebar-body
+    > :first-child,
+  :root[data-desktop-shell][data-desktop-chrome="inset"]
+    .app-shell:not(:has(.app-secondary-navigation))
+    .app-room-layout[data-detail-open="true"]
+    .room-profile-panel
+    > header {
+    padding-left: 24px;
   }
 }
 
