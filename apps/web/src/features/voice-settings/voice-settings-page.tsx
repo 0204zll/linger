@@ -279,7 +279,7 @@ export function VoiceSettingsPage() {
   const languageAndInputCard = (
     <SettingsCard>
       <SettingRow label={t(m.languageLabel)}>
-        <div className="w-full sm:w-52">
+        <div className="min-w-0">
           <LanguageSelect
             disabled={settingsMutation.isPending}
             onChange={(language) =>
@@ -576,8 +576,9 @@ function LanguageSelect({
   const options = useMemo(() => speechLanguageOptions(t), [t]);
   return (
     <Select
+      align="right"
       aria-label={t(m.languageLabel)}
-      className="w-full"
+      variant="pill"
       disabled={disabled}
       onValueChange={onChange}
       value={value}
@@ -727,10 +728,11 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
               {t(m.inputGrantAccess)}
             </Button>
           ) : (
-            <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
+            <div className="min-w-0">
               <Select
+                align="right"
                 aria-label={t(m.inputLabel)}
-                className="w-full"
+                variant="pill"
                 onValueChange={(value) => void handleSelectDevice(value)}
                 value={selectValue}
               >

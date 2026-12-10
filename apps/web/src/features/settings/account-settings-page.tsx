@@ -71,11 +71,12 @@ function GeneralPreferencesSection() {
           }
           label={t(settingsMessages.interfaceLanguage)}
         >
-          <div className="w-full sm:w-52">
+          <div className="min-w-0">
             {/* Each language is named in itself, so it can be found from any other. */}
             <Select
+              align="right"
               aria-label={t(settingsMessages.interfaceLanguage)}
-              className="w-full"
+              variant="pill"
               disabled={switching}
               onValueChange={choose}
               value={language}

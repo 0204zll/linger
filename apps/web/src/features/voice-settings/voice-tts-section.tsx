@@ -634,10 +634,11 @@ export function VoiceTtsSection({
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
+              <div className="min-w-0">
                 <Select
+                  align="right"
                   aria-label={t(m.ttsVoiceLabel)}
-                  className="w-full"
+                  variant="pill"
                   disabled={savingSettings || localVoices.length === 0}
                   onValueChange={(nextVoice) => {
                     stopPreview();
