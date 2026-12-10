@@ -738,6 +738,15 @@ export function ChannelsSettingsPage() {
       </header>
 
       <div className="mt-6 flex min-w-0 flex-col gap-4">
+        {imessage && imessageStatus ? (
+          <DesktopIMessageDetail
+            defaultAdding={openIMessage}
+            defaultOpen={openIMessage}
+            imessage={imessage}
+            status={imessageStatus}
+          />
+        ) : null}
+
         {channelsQuery.isError ? (
           <FormFeedback tone="danger">
             {t(channelsMessages.loadFailed)}
@@ -764,15 +773,6 @@ export function ChannelsSettingsPage() {
           status={wechatStatus}
           statusError={wechatError}
         />
-
-        {imessage && imessageStatus ? (
-          <DesktopIMessageDetail
-            defaultAdding={openIMessage}
-            defaultOpen={openIMessage}
-            imessage={imessage}
-            status={imessageStatus}
-          />
-        ) : null}
       </div>
 
       {pairingOpen ? (
