@@ -278,7 +278,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       await localToggle.click();
 
       const listeningSection = page.getByRole("region", {
-        name: "Listening",
+        name: "Speech to text",
         exact: true,
       });
       await expect(
