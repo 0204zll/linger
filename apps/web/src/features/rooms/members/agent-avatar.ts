@@ -103,12 +103,23 @@ export function agentAvatarAppearance(key: AgentAvatarKey): {
   return agentAvatarAppearance(avatarKeyFromSeed(key));
 }
 
+// The starter Agents keep these characters (TeamHub's
+// agentregistry/starter/*.json), so a derived avatar never repeats them in a
+// fresh workspace.
+const STARTER_FIGURES: ReadonlySet<AgentFigure> = new Set(["crane", "fox"]);
+
 export function avatarKeyFromSeed(seed: string): AgentAvatarKey {
   let hash = 0;
   for (const char of seed) {
     hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   }
-  return AGENT_AVATAR_KEYS[hash % AGENT_AVATAR_KEYS.length]!;
+  // Step past a starter's character instead of changing the modulus, so every
+  // other derived avatar stays the one it already was.
+  let index = hash % AGENT_FIGURE_NAMES.length;
+  while (STARTER_FIGURES.has(AGENT_FIGURE_NAMES[index]!)) {
+    index = (index + 1) % AGENT_FIGURE_NAMES.length;
+  }
+  return AGENT_AVATAR_KEYS[index]!;
 }
 
 /** A new Agent draws one of the characters at random, on its own background. */
