@@ -2804,7 +2804,6 @@
     "linkNotWikiPage": "这个链接指向的不是可用的 Wiki 页面。",
     "linkCouldNotOpen": "无法打开链接的这个 Wiki 页面。它可能已不可用，或者你已失去访问权限。请重试。",
     "feedHint": "你的 Wiki 会从这些内容里逐渐丰富。",
-    "dailyTonight": "今晚",
     "dailyFirstReport": "第一份日报会在午夜前后到来：你做了哪些决定、见了谁、还有哪些事情未完成。"
   },
   "auth": {

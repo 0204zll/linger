@@ -12,10 +12,9 @@ import {
 } from "./wiki-display-state";
 import {
   editedLabel,
-  entityColor,
   entryName,
   initials,
-  personAvatarStyle,
+  entityTone,
   useWikiCollectionPages,
   useWikiGraphNodes,
   WikiBack,
@@ -134,16 +133,14 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
               {collection === "contacts" ? (
                 <span
                   aria-hidden="true"
-                  className="person-avatar"
-                  style={personAvatarStyle(index)}
+                  className={`person-avatar ${entityTone("contacts", index).avatar}`}
                 >
                   {initials(entryName(entry))}
                 </span>
               ) : collection === "clients" ? (
                 <span
                   aria-hidden="true"
-                  className="company-icon"
-                  style={{ color: entityColor(index) }}
+                  className={`company-icon ${entityTone("clients", index).ink}`}
                 >
                   <Icon icon={wikiRowIcons.clients} size={16} />
                 </span>

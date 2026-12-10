@@ -1,19 +1,14 @@
 import {
   ArrowRight01Icon,
   BubbleChatIcon,
-  Building03Icon,
-  Calendar03Icon,
   File01Icon,
-  Folder01Icon,
-  HashtagIcon,
   Mic01Icon,
-  UserIcon,
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { buttonClassName } from "@/components/ui/button";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { Icon } from "@/components/ui/icon";
 import {
   libraryGuidePath,
   libraryGuides,
@@ -22,7 +17,10 @@ import { anotherMeQueryOptions } from "@/features/rooms/room-queries";
 import type { SourcePane } from "@/features/settings/account-more-dialog";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { Message } from "@/i18n/messages";
-import { useT } from "@/i18n/use-translation";
+import { formatLocale } from "@/i18n/language";
+import { useT, useTranslation } from "@/i18n/use-translation";
+import { dayKey } from "@/lib/date-format";
+import { formatMeetingWeekday } from "@/features/memory/meetings-calendar";
 
 import companiesCover from "./art/cover-companies.svg";
 import dailyCover from "./art/cover-daily.svg";
@@ -34,15 +32,6 @@ import type { WikiCollection } from "./wiki-display-state";
 import { wikiMessages as m } from "./wiki.messages";
 
 type IntroKind = "daily" | WikiCollection;
-
-/** Each Wiki section's icon, on its home card and its intro. */
-export const wikiSectionIcons: Record<IntroKind, IconSvgElement> = {
-  clients: Building03Icon,
-  contacts: UserIcon,
-  daily: Calendar03Icon,
-  projects: Folder01Icon,
-  topics: HashtagIcon,
-};
 
 const intros: Record<
   IntroKind,
@@ -198,30 +187,12 @@ export function WikiCollectionIntro({
 }
 
 /**
- * A Wiki home card's title row; with a count and a link once its section has
- * pages.
+ * A Wiki home card's title row, as Library titles a section.
  */
-export function WikiCardHeader({
-  count,
-  icon,
-  more,
-  title,
-}: {
-  count?: number;
-  icon: IconSvgElement;
-  more?: { label: string; to: string };
-  title: string;
-}) {
+export function WikiCardHeader({ title }: { title: string }) {
   return (
     <div className="wiki-card-header">
-      <Icon icon={icon} size={16} />
       <h2 className="wiki-card-title">{title}</h2>
-      {count ? <span className="wiki-card-count">{count}</span> : null}
-      {more ? (
-        <Link className="wiki-card-more" to={more.to}>
-          {more.label}
-        </Link>
-      ) : null}
     </div>
   );
 }
@@ -239,7 +210,10 @@ const collectionKinds: WikiCollection[] = [
  * Linger something to read.
  */
 export function WikiOverviewIntro({ tenantId }: { tenantId: string }) {
-  const t = useT();
+  const { language, t } = useTranslation();
+  const locale = formatLocale(language);
+  // Tonight's report is the first; its tile dates it as the reports will be.
+  const today = dayKey(new Date());
   const base = `/t/${encodeURIComponent(tenantId)}/library/wiki`;
   const cover = (kind: IntroKind) => (
     <span className="wiki-card-cover" data-kind={kind}>
@@ -251,18 +225,30 @@ export function WikiOverviewIntro({ tenantId }: { tenantId: string }) {
       <div className="wiki-overview">
         <Link className="wiki-card" to={`${base}/${intros.daily.path}`}>
           {cover("daily")}
-          <WikiCardHeader
-            icon={wikiSectionIcons.daily}
-            title={t(m.dailyReport)}
-          />
-          <ol className="wiki-timeline">
-            <li data-latest="">
-              <span className="wiki-timeline-date">{t(m.dailyTonight)}</span>
-              <p className="wiki-timeline-summary">{t(m.dailyFirstReport)}</p>
-            </li>
-            <li aria-hidden="true" data-placeholder="" />
-            <li aria-hidden="true" data-placeholder="" />
-          </ol>
+          <WikiCardHeader title={t(m.dailyReport)} />
+          <div className="wiki-card-rows">
+            <span className="wiki-card-row" data-latest="">
+              <span className="meeting-date-tile" data-today="">
+                <span>{formatMeetingWeekday(today, locale)}</span>
+                <span>{Number(today.slice(8))}</span>
+              </span>
+              <span className="wiki-card-text">
+                <span className="wiki-daily-summary">
+                  {t(m.dailyFirstReport)}
+                </span>
+              </span>
+            </span>
+            <span
+              aria-hidden="true"
+              className="wiki-card-row"
+              data-placeholder=""
+            />
+            <span
+              aria-hidden="true"
+              className="wiki-card-row"
+              data-placeholder=""
+            />
+          </div>
         </Link>
         <div className="wiki-overview-cards">
           {collectionKinds.map((kind) => (
@@ -272,10 +258,7 @@ export function WikiOverviewIntro({ tenantId }: { tenantId: string }) {
               to={`${base}/${intros[kind].path}`}
             >
               {cover(kind)}
-              <WikiCardHeader
-                icon={wikiSectionIcons[kind]}
-                title={t(intros[kind].label)}
-              />
+              <WikiCardHeader title={t(intros[kind].label)} />
               <p className="wiki-card-caption">{t(intros[kind].tile)}</p>
             </Link>
           ))}
@@ -291,7 +274,7 @@ function WikiOverviewFeed({ tenantId }: { tenantId: string }) {
   const t = useT();
   const actions = useFeedActions(tenantId);
   return (
-    <section className="mt-3 mb-8 flex flex-wrap items-center gap-2 rounded-xl bg-app-surface p-3 pl-4 shadow-outline">
+    <section className="mt-4 mb-8 flex flex-wrap items-center gap-2 rounded-xl bg-app-surface p-3 pl-4 shadow-outline">
       <div className="min-w-56 flex-1">
         <p className="m-0 text-sm font-semibold text-app-ink">
           {t(m.feedPrompt)}
