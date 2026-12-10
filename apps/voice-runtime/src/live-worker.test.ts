@@ -4984,14 +4984,36 @@ describe("clientTools", () => {
       string,
       { type?: string; enum?: string[]; description?: string }
     >;
+    const xaiProps = pageActionTool.parameters.properties as Record<
+      string,
+      { type?: string; enum?: string[]; description?: string }
+    >;
     expect(Object.keys(cascadedProps).sort()).toEqual(
-      Object.keys(
-        pageActionTool.parameters.properties as Record<string, unknown>,
-      ).sort(),
+      Object.keys(xaiProps).sort(),
     );
     expect(cascadedProps.action?.enum).toEqual(actionProp.enum);
+    expect(cascadedProps.mode?.enum).toEqual(xaiProps.mode?.enum);
+    expect(cascadedPageAction.parameters.required).toEqual(
+      pageActionTool.parameters.required,
+    );
     for (const prop of Object.values(cascadedProps)) {
       expect(prop.description).toBeUndefined();
     }
+
+    const xaiReadPage = clientTools("web", "xai").find(
+      (tool) => tool.name === "read_page",
+    )!;
+    const cascadedReadPage = clientTools("web", "cascaded").find(
+      (tool) => tool.name === "read_page",
+    )!;
+    const cascadedReadProps = cascadedReadPage.parameters.properties as Record<
+      string,
+      { type?: string; description?: string }
+    >;
+    expect(Object.keys(cascadedReadProps)).toEqual(
+      Object.keys(xaiReadPage.parameters.properties as Record<string, unknown>),
+    );
+    expect(cascadedReadProps.focus?.type).toBe("string");
+    expect(cascadedReadProps.focus?.description).toBeUndefined();
   });
 });

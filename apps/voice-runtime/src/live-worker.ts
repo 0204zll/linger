@@ -453,62 +453,62 @@ export const pageActionTool: LiveTool = {
   },
 };
 
-const cascadedBrowserTools: LiveTool[] = [
-  {
-    name: "end_voice_mode",
-    description:
-      "End this voice call and leave voice mode when the user says goodbye or asks to hang up/quit voice (not for closing a panel/dialog or past chat goodbyes); say a brief goodbye in the same reply.",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    name: "read_page",
-    description:
-      "Read visible text and actionable targets in this product's window (optional focus prioritizes related targets; cannot see other sites/apps—use start_task).",
-    parameters: {
-      type: "object",
-      properties: {
-        focus: { type: "string" },
-      },
-    },
-  },
-];
+function stripSchemaDescriptions(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "description") continue;
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      if (key === "properties") {
+        const props: Record<string, unknown> = {};
+        for (const [propName, propVal] of Object.entries(
+          value as Record<string, unknown>,
+        )) {
+          props[propName] =
+            propVal !== null &&
+            typeof propVal === "object" &&
+            !Array.isArray(propVal)
+              ? stripSchemaDescriptions(propVal as Record<string, unknown>)
+              : propVal;
+        }
+        out[key] = props;
+      } else {
+        out[key] = stripSchemaDescriptions(value as Record<string, unknown>);
+      }
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
-const cascadedPageActionTool: LiveTool = {
-  name: "page_action",
-  description:
+const cascadedClientToolDescriptions: Readonly<Record<string, string>> = {
+  end_voice_mode:
+    "End this voice call and leave voice mode when the user says goodbye or asks to hang up/quit voice (not for closing a panel/dialog or past chat goodbyes); say a brief goodbye in the same reply.",
+  read_page:
+    "Read visible text and actionable targets in this product's window (optional focus prioritizes related targets; cannot see other sites/apps—use start_task).",
+  page_action:
     "Operate this product's own window only (never external sites, apps, browser, or desktop; use start_task for those). " +
     "Actions: open_room (room name), return_room (back to call's room), click (target button/link/nav/switch/checkbox), type (fills text only, never sends; omit target for chat input or use t-number/name; mode=replace|append), scroll (target=up/down/top/bottom/left/right, optional text=g-number/region), back, close (dialog/panel/search), search (page search box), open_result (s-number from read_page, never document_id), open_document (document_id from search_documents or message with matching title, never Attach file; verify opened file), jump_section (h-number or heading), voice_window (target=mute/unmute/expand/shrink/move_left/move_right), react (emoji like +1/heart/ok_hand). " +
     "Prefer clickable numbers from read_page (e/r/s/h/g); call read_page first if unsure; use only when asked to operate the page. " +
     "Results: only done succeeded; report no_effect and not_found honestly as not done; ambiguous: ask user or read_page for a number, never guess; needs_confirmation: ask user first and retry with confirmed=true only after clear agreement.",
-  parameters: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        enum: [
-          "open_room",
-          "return_room",
-          "click",
-          "type",
-          "scroll",
-          "back",
-          "close",
-          "search",
-          "open_result",
-          "open_document",
-          "jump_section",
-          "voice_window",
-          "react",
-        ],
-      },
-      target: { type: "string" },
-      text: { type: "string" },
-      mode: { type: "string", enum: ["replace", "append"] },
-      confirmed: { type: "boolean" },
-    },
-    required: ["action"],
-  },
 };
+
+function compactCascadedClientTool(tool: LiveTool): LiveTool {
+  return {
+    name: tool.name,
+    description: cascadedClientToolDescriptions[tool.name] ?? tool.description,
+    parameters: stripSchemaDescriptions(tool.parameters),
+  };
+}
+
+const cascadedBrowserTools: LiveTool[] = browserTools.map(
+  compactCascadedClientTool,
+);
+
+const cascadedPageActionTool: LiveTool =
+  compactCascadedClientTool(pageActionTool);
 
 /**
  * The tools the client performs. A phone has no page to read or operate, so

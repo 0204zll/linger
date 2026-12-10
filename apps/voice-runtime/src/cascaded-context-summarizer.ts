@@ -16,16 +16,10 @@ export interface CascadedContextCompactionConfig {
   readonly maxUnsummarizedMessages?: number;
   /** Recent messages preserved verbatim when compacting. */
   readonly minRecentMessagesToKeep?: number;
-  /** Timeout for one background summarization call in milliseconds. */
-  readonly summaryTimeoutMs?: number;
   /** Max characters kept for a single tool result stored in history. */
   readonly maxHistoryToolResultChars?: number;
-  /** Max characters kept for the generated rolling summary text. */
-  readonly maxSummaryChars?: number;
   /** Hard token ceiling for deterministic fallback trimming if summarization fails. */
   readonly hardMaxHistoryTokens?: number;
-  /** Disable async summarization and token-based compaction. */
-  readonly disabled?: boolean;
 }
 
 export interface ResolvedContextCompactionConfig {
@@ -33,11 +27,8 @@ export interface ResolvedContextCompactionConfig {
   readonly minConversationTokensBeforeCompaction: number;
   readonly maxUnsummarizedMessages: number;
   readonly minRecentMessagesToKeep: number;
-  readonly summaryTimeoutMs: number;
   readonly maxHistoryToolResultChars: number;
-  readonly maxSummaryChars: number;
   readonly hardMaxHistoryTokens: number;
-  readonly disabled: boolean;
 }
 
 export const DEFAULT_CONTEXT_COMPACTION_CONFIG: ResolvedContextCompactionConfig =
@@ -46,12 +37,12 @@ export const DEFAULT_CONTEXT_COMPACTION_CONFIG: ResolvedContextCompactionConfig 
     minConversationTokensBeforeCompaction: 3_500,
     maxUnsummarizedMessages: 16,
     minRecentMessagesToKeep: 6,
-    summaryTimeoutMs: 12_000,
     maxHistoryToolResultChars: 2_400,
-    maxSummaryChars: 2_000,
     hardMaxHistoryTokens: 24_000,
-    disabled: false,
   };
+
+export const CONTEXT_SUMMARY_TIMEOUT_MS = 12_000;
+export const CONTEXT_SUMMARY_MAX_CHARS = 2_000;
 
 const SINGLE_MESSAGE_COMPACTION_TOKEN_THRESHOLD = 1_200;
 const MAX_SUMMARY_INPUT_ENTRY_CHARS = 4_000;
@@ -98,27 +89,16 @@ export function resolveContextCompactionConfig(
       config.minRecentMessagesToKeep ??
         DEFAULT_CONTEXT_COMPACTION_CONFIG.minRecentMessagesToKeep,
     ),
-    summaryTimeoutMs: Math.max(
-      1_000,
-      config.summaryTimeoutMs ??
-        DEFAULT_CONTEXT_COMPACTION_CONFIG.summaryTimeoutMs,
-    ),
     maxHistoryToolResultChars: Math.max(
       200,
       config.maxHistoryToolResultChars ??
         DEFAULT_CONTEXT_COMPACTION_CONFIG.maxHistoryToolResultChars,
-    ),
-    maxSummaryChars: Math.max(
-      300,
-      config.maxSummaryChars ??
-        DEFAULT_CONTEXT_COMPACTION_CONFIG.maxSummaryChars,
     ),
     hardMaxHistoryTokens: Math.max(
       2_000,
       config.hardMaxHistoryTokens ??
         DEFAULT_CONTEXT_COMPACTION_CONFIG.hardMaxHistoryTokens,
     ),
-    disabled: config.disabled ?? DEFAULT_CONTEXT_COMPACTION_CONFIG.disabled,
   };
 }
 
@@ -229,22 +209,28 @@ export function selectCompactionSplitIndex(
   let candidate = history.length - Math.max(1, minRecentMessagesToKeep);
   if (candidate <= 0) return 0;
 
-  // Never leave an orphaned [tool_result ...] at the start of the kept tail.
-  while (candidate > 0 && isToolResultMessage(history[candidate]!)) {
-    candidate -= 1;
-  }
-  // If the kept tail now begins on an assistant turn whose preceding entry is
-  // the tool result it answered, step back over that tool result too so the
-  // kept tail starts on a clean user/system turn boundary when possible.
+  // If candidate lands on an assistant reply answering a preceding
+  // [tool_result ...], step onto that tool result so the full exchange stays
+  // together.
   if (
     candidate > 0 &&
     history[candidate]!.role === "assistant" &&
     isToolResultMessage(history[candidate - 1]!)
   ) {
-    while (candidate > 0 && isToolResultMessage(history[candidate - 1]!)) {
+    candidate -= 1;
+  }
+  // Never start the kept tail on an orphaned [tool_result ...]; walk back over
+  // the tool-result run, any opening assistant acknowledgment, and its
+  // triggering user turn.
+  if (candidate > 0 && isToolResultMessage(history[candidate]!)) {
+    while (candidate > 0 && isToolResultMessage(history[candidate]!)) {
       candidate -= 1;
     }
-    if (candidate > 0 && history[candidate - 1]!.role === "user") {
+    if (
+      candidate > 0 &&
+      history[candidate]!.role === "assistant" &&
+      history[candidate - 1]!.role === "user"
+    ) {
       candidate -= 1;
     }
   }

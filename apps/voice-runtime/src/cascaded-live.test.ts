@@ -5407,4 +5407,110 @@ describe("CascadedLiveSession", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("still triggers async compaction after a quiet mid-TTS tool settlement (reply: false)", async () => {
+    const asr = createFakeAsr();
+    const vad = createScriptedVad([]);
+    const ttsGate = createDeferred<void>();
+    let summaryCalls = 0;
+    let turnNumber = 0;
+
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_quiet_tool_compaction",
+      asr: asr.provider,
+      vad,
+      eotDetector: { predict: async () => 0.9 },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 4,
+        minRecentMessagesToKeep: 2,
+      },
+      setup: {
+        instructions: "Speak briefly.",
+        tools: [
+          {
+            name: "start_task",
+            description: "Start a task.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+        history: [
+          { role: "user", text: "Earlier question one." },
+          { role: "assistant", text: "Earlier answer one." },
+          { role: "user", text: "Earlier question two." },
+          { role: "assistant", text: "Earlier answer two." },
+        ],
+        tenantId: "tenant_1",
+      },
+      llmStream: async function* (input) {
+        if (input.turnKey.includes(":summary:")) {
+          summaryCalls += 1;
+          yield {
+            type: "delta",
+            text: "Summary of earlier questions and started task.",
+          };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        turnNumber += 1;
+        if (turnNumber === 1) {
+          yield { type: "delta", text: "Starting that task now." };
+          yield {
+            type: "tool_calls",
+            calls: [
+              {
+                callId: "call_start_1",
+                name: "start_task",
+                arguments: '{"goal":"research"}',
+              },
+            ],
+          };
+          yield {
+            type: "done",
+            statefulSession: true,
+            sessionInstanceId: "inst_1",
+          };
+          return;
+        }
+        yield { type: "delta", text: "All set." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_1",
+        };
+      },
+      tts: {
+        synthesize: async () => {
+          if (turnNumber === 1) {
+            await ttsGate.promise;
+          }
+          return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
+        },
+      },
+    });
+
+    try {
+      const iter = session.events()[Symbol.asyncIterator]();
+      // Turn 1 emits start_task while opening speech TTS is still blocked.
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "function_calls");
+
+      // Quiet tool settlement arrives mid-TTS before opening speech completes.
+      session.sendToolResults(
+        [{ callId: "call_start_1", output: '{"status":"started"}' }],
+        { reply: false },
+      );
+      ttsGate.resolve();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+
+      // Turn 2 completes normally; cleared #pendingToolFollowup allows compaction.
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+      await flushMicrotasks(12);
+      expect(summaryCalls).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
 });

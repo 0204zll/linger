@@ -2,12 +2,15 @@ import {
   buildCompactionSummaryInput,
   compactToolResultForHistory,
   CONTEXT_SUMMARY_INSTRUCTIONS,
+  CONTEXT_SUMMARY_MAX_CHARS,
+  CONTEXT_SUMMARY_TIMEOUT_MS,
   countUnsummarizedMessages,
   estimateHistoryTokens,
   estimateTextTokens,
   estimateToolsCatalogTokens,
   formatConversationSummaryMessage,
   isSummaryMessage,
+  isToolResultMessage,
   resolveContextCompactionConfig,
   selectCompactionSplitIndex,
   trimHistoryToHardTokenCeiling,
@@ -255,23 +258,36 @@ export class CascadedLlmController {
         this.#history.length > 1 && isSummaryMessage(this.#history[0]!) ? 1 : 0;
       this.#history.splice(dropIdx, 1);
     }
-    if (!this.#compactionConfig.disabled) {
-      trimHistoryToHardTokenCeiling(
-        this.#history,
-        this.#compactionConfig.hardMaxHistoryTokens,
-        this.#compactionConfig.minRecentMessagesToKeep,
-      );
+    const trimmed = trimHistoryToHardTokenCeiling(
+      this.#history,
+      this.#compactionConfig.hardMaxHistoryTokens,
+      this.#compactionConfig.minRecentMessagesToKeep,
+    );
+    if (trimmed && this.#sessionSeeded) {
+      this.resetSession();
     }
   }
 
-  pushToolResultHistory(summary: string): void {
-    const stored = this.#compactionConfig.disabled
-      ? summary
-      : compactToolResultForHistory(
+  pushToolResultHistory(
+    summary: string,
+    options?: { readonly compactImmediately?: boolean },
+  ): void {
+    const stored = options?.compactImmediately
+      ? compactToolResultForHistory(
           summary,
           this.#compactionConfig.maxHistoryToolResultChars,
-        );
+        )
+      : summary;
     this.pushHistory({ role: "system", text: stored });
+  }
+
+  compactToolResultsInHistory(): void {
+    const maxChars = this.#compactionConfig.maxHistoryToolResultChars;
+    for (const entry of this.#history) {
+      if (isToolResultMessage(entry) && entry.text.length > maxChars) {
+        entry.text = compactToolResultForHistory(entry.text, maxChars);
+      }
+    }
   }
 
   removeUserHistoryEntry(
@@ -479,20 +495,32 @@ export class CascadedLlmController {
     this.#pendingSeededDeltas = [];
   }
 
-  #maybeStartAsyncCompaction(canContinue?: () => boolean): void {
+  #enforceHardSessionCeiling(): void {
     if (
-      this.#compactionConfig.disabled ||
-      this.#compaction ||
-      this.#completedTurnCount < this.#compactionCooldownUntilTurn ||
-      (canContinue && !canContinue())
+      this.estimatedContextTokens < this.#compactionConfig.hardMaxHistoryTokens
     ) {
       return;
     }
+    trimHistoryToHardTokenCeiling(
+      this.#history,
+      this.#compactionConfig.hardMaxHistoryTokens,
+      this.#compactionConfig.minRecentMessagesToKeep,
+    );
+    if (this.#sessionSeeded) {
+      this.resetSession();
+    }
+  }
 
-    const historyTokens = estimateHistoryTokens(this.#history);
-    const estimatedTokensBefore =
-      this.#basePromptTokens +
-      Math.max(this.#sessionConversationTokens, historyTokens);
+  #maybeStartAsyncCompaction(canContinue?: () => boolean): void {
+    if (this.#compaction || (canContinue && !canContinue())) {
+      return;
+    }
+    if (this.#completedTurnCount < this.#compactionCooldownUntilTurn) {
+      this.#enforceHardSessionCeiling();
+      return;
+    }
+
+    const estimatedTokensBefore = this.estimatedContextTokens;
     const effectiveMaxTokens = Math.max(
       this.#compactionConfig.maxContextTokens,
       this.#basePromptTokens +
@@ -551,7 +579,7 @@ export class CascadedLlmController {
           instructions: CONTEXT_SUMMARY_INSTRUCTIONS,
           input: summaryInput,
           tools: [],
-          timeoutMs: this.#compactionConfig.summaryTimeoutMs,
+          timeoutMs: CONTEXT_SUMMARY_TIMEOUT_MS,
           signal: abort.signal,
         })) {
           if (abort.signal.aborted || (canContinue && !canContinue())) {
@@ -575,11 +603,12 @@ export class CascadedLlmController {
           ? ""
           : formatConversationSummaryMessage(
               parts.join(""),
-              this.#compactionConfig.maxSummaryChars,
+              CONTEXT_SUMMARY_MAX_CHARS,
             );
         if (!formatted) {
           this.#compactionCooldownUntilTurn =
             this.#completedTurnCount + COMPACTION_FAILURE_COOLDOWN_TURNS;
+          this.#enforceHardSessionCeiling();
           safeLogInfo(
             {
               voiceSessionId: this.#sessionId,
@@ -631,6 +660,7 @@ export class CascadedLlmController {
         if (!abort.signal.aborted && this.#compaction === compaction) {
           this.#compactionCooldownUntilTurn =
             this.#completedTurnCount + COMPACTION_FAILURE_COOLDOWN_TURNS;
+          this.#enforceHardSessionCeiling();
         }
       } finally {
         if (this.#compaction === compaction) {
@@ -917,6 +947,9 @@ export class CascadedLlmController {
         );
       }
     } finally {
+      if (params.afterTool) {
+        this.compactToolResultsInHistory();
+      }
       params.onFinally();
     }
     return {

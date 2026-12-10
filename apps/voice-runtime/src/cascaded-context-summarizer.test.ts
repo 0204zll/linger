@@ -53,21 +53,23 @@ describe("cascaded-context-summarizer helpers", () => {
     expect(compacted).toContain("[tool output truncated for history]");
   });
 
-  it("protects trailing tool-result exchanges when selecting a split boundary", () => {
+  it("protects trailing tool-result exchanges including opening speech when selecting a split boundary", () => {
     const history: CompactionMessage[] = [
       { role: "user", text: "turn 1" },
       { role: "assistant", text: "reply 1" },
       { role: "user", text: "turn 2" },
       { role: "assistant", text: "reply 2" },
       { role: "user", text: "check mail" },
+      { role: "assistant", text: "Let me check your inbox." },
       { role: "system", text: '[tool_result call_id=c1]\n{"emails":[]}' },
       { role: "assistant", text: "No new mail." },
       { role: "user", text: "thanks" },
     ];
-    // Keeping 3 trailing messages would land on [tool_result] (index 5);
-    // splitter walks back to keep the tool-call user turn together.
+    // Landing on final assistant (keep 2) or directly on [tool_result] (keep 3)
+    // must walk back past the tool result, opening assistant, and triggering user turn.
+    expect(selectCompactionSplitIndex(history, 2)).toBe(4);
     expect(selectCompactionSplitIndex(history, 3)).toBe(4);
-    expect(countUnsummarizedMessages(history)).toBe(8);
+    expect(countUnsummarizedMessages(history)).toBe(9);
   });
 
   it("does not re-summarize a lone existing summary message", () => {
@@ -444,5 +446,255 @@ describe("CascadedLlmController async watermark compaction", () => {
     // 3rd turn after failure retries cleanly.
     await completeTurn("t4");
     expect(summaryAttempts).toBe(2);
+  });
+
+  it("delivers full raw tool output on non-seeded and session_stale-retried afterTool turns, then compacts history afterward", async () => {
+    const hugeMarker = "TRAILING_DOC_MARKER_XYZ";
+    const hugeToolSummary = `[tool_result call_id=c_doc]\n${"A".repeat(3_000)}${hugeMarker}`;
+    const observedInputs: string[] = [];
+
+    // 1) Non-seeded (stateless) afterTool turn sees full output, then history compacts.
+    const statelessController = new CascadedLlmController({
+      sessionId: "vs_aftertool_stateless",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [{ role: "user", text: "Read the document." }],
+        tools: [],
+      },
+      contextCompaction: { maxHistoryToolResultChars: 400 },
+      llmStream: async function* (input) {
+        observedInputs.push(input.input);
+        yield { type: "delta", text: "Read it." };
+        yield { type: "done", statefulSession: false };
+      },
+    });
+
+    statelessController.pushToolResultHistory(hugeToolSummary);
+    const abort1 = new AbortController();
+    const prep1 = await statelessController.prepareTurnStream({
+      buildInput: () =>
+        statelessController.formatTurnInput({
+          deltaLines: [`SYSTEM: ${hugeToolSummary}`],
+          afterTool: true,
+        }),
+      turnId: "turn_after_1",
+      signal: abort1.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await statelessController.consumeTurnStream({
+      prepared: prep1!,
+      turnId: "turn_after_1",
+      buildInput: () =>
+        statelessController.formatTurnInput({
+          deltaLines: [`SYSTEM: ${hugeToolSummary}`],
+          afterTool: true,
+        }),
+      allowTools: true,
+      afterTool: true,
+      signal: abort1.signal,
+      isActive: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    expect(observedInputs[0]).toContain(hugeMarker);
+    // Subsequent history formatting sees the compacted tool result.
+    const nextPrompt = statelessController.formatConversationInput().input;
+    expect(nextPrompt).not.toContain(hugeMarker);
+    expect(nextPrompt).toContain("[tool output truncated for history]");
+
+    // 2) Stateful afterTool turn hitting session_stale reseed still sees full output.
+    const staleInputs: string[] = [];
+    let staleAttempt = 0;
+    const statefulController = new CascadedLlmController({
+      sessionId: "vs_aftertool_stale",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [],
+      },
+      contextCompaction: { maxHistoryToolResultChars: 400 },
+      llmStream: async function* (input) {
+        staleInputs.push(input.input);
+        staleAttempt += 1;
+        if (staleAttempt === 1) {
+          yield { type: "delta", text: "Checking." };
+          yield {
+            type: "done",
+            statefulSession: true,
+            sessionInstanceId: "inst_1",
+          };
+          return;
+        }
+        if (staleAttempt === 2) {
+          yield {
+            type: "error",
+            code: "session_stale",
+            message: "session reset",
+          };
+          return;
+        }
+        yield { type: "delta", text: "Found marker." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_2",
+        };
+      },
+    });
+    // Seed session first.
+    statefulController.pushHistory({ role: "user", text: "Open doc." });
+    const seedAbort = new AbortController();
+    const seedPrep = await statefulController.prepareTurnStream({
+      buildInput: () =>
+        statefulController.formatTurnInput({ deltaLines: ["USER: Open doc."] }),
+      turnId: "turn_seed",
+      signal: seedAbort.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await statefulController.consumeTurnStream({
+      prepared: seedPrep!,
+      turnId: "turn_seed",
+      buildInput: () =>
+        statefulController.formatTurnInput({ deltaLines: ["USER: Open doc."] }),
+      allowTools: true,
+      afterTool: false,
+      signal: seedAbort.signal,
+      isActive: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    expect(statefulController.isSeeded).toBe(true);
+
+    // Push full tool result, hit session_stale on delta turn -> :reseed must see hugeMarker!
+    statefulController.pushToolResultHistory(hugeToolSummary);
+    const staleAbort = new AbortController();
+    const stalePrep = await statefulController.prepareTurnStream({
+      buildInput: () =>
+        statefulController.formatTurnInput({
+          deltaLines: [`SYSTEM: ${hugeToolSummary}`],
+          afterTool: true,
+        }),
+      turnId: "turn_after_stale",
+      signal: staleAbort.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await statefulController.consumeTurnStream({
+      prepared: stalePrep!,
+      turnId: "turn_after_stale",
+      buildInput: () =>
+        statefulController.formatTurnInput({
+          deltaLines: [`SYSTEM: ${hugeToolSummary}`],
+          afterTool: true,
+        }),
+      allowTools: true,
+      afterTool: true,
+      signal: staleAbort.signal,
+      isActive: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    expect(staleInputs[2]).toContain(hugeMarker);
+    expect(statefulController.formatConversationInput().input).not.toContain(
+      hugeMarker,
+    );
+  });
+
+  it("rotates stateful resident session when hard token ceiling fallback triggers", async () => {
+    const controller = new CascadedLlmController({
+      sessionId: "vs_hard_ceiling",
+      connectionId: "conn_1",
+      instructions: "Base.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 4,
+        minRecentMessagesToKeep: 2,
+        hardMaxHistoryTokens: 2_000,
+      },
+      llmStream: async function* (input) {
+        if (input.turnKey.includes(":summary:")) {
+          yield { type: "error", code: "failed", message: "down" };
+          return;
+        }
+        yield { type: "delta", text: "Ok." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_1",
+        };
+      },
+    });
+
+    // Seed session.
+    controller.pushHistory({ role: "user", text: "hi" });
+    const a1 = new AbortController();
+    const p1 = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: hi"] }),
+      turnId: "t1",
+      signal: a1.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: p1!,
+      turnId: "t1",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: hi"] }),
+      allowTools: false,
+      afterTool: false,
+      signal: a1.signal,
+      isActive: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    expect(controller.isSeeded).toBe(true);
+
+    // Pushing huge messages past hardMaxHistoryTokens=2_000 must trim AND rotate session.
+    controller.pushHistory({ role: "user", text: "x".repeat(4_000) });
+    controller.pushHistory({ role: "assistant", text: "y".repeat(4_000) });
+    controller.pushHistory({ role: "user", text: "z".repeat(4_000) });
+    expect(controller.isSeeded).toBe(false);
   });
 });

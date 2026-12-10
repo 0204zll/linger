@@ -421,13 +421,17 @@ export class CascadedLiveSession implements LiveSession {
       if (summary) {
         this.#activeTurn.pendingToolSummaries.push(summary);
       }
-      if (options?.reply !== false) {
+      if (options?.reply === false) {
+        this.#pendingToolFollowup = undefined;
+      } else {
         this.#activeTurn.pendingToolReply = true;
       }
       return;
     }
     if (summary) {
-      this.#llm.pushToolResultHistory(summary);
+      this.#llm.pushToolResultHistory(summary, {
+        compactImmediately: options?.reply === false,
+      });
       if (options?.reply === false) {
         this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
       }
@@ -556,7 +560,7 @@ export class CascadedLiveSession implements LiveSession {
         });
       }
       for (const summary of pendingToolSummaries) {
-        this.#llm.pushToolResultHistory(summary);
+        this.#llm.pushToolResultHistory(summary, { compactImmediately: true });
       }
       if (!active.llmStarted) {
         // Turn was canceled before sending any input to the LLM (for example
@@ -665,6 +669,7 @@ export class CascadedLiveSession implements LiveSession {
       this.#abortActiveReply();
     }
     if (!params.afterTool) {
+      this.#pendingToolFollowup = undefined;
       this.#lastReplyRounds = [];
       this.#lastReplyPlayedCursorMs = 0;
     }
@@ -906,7 +911,9 @@ export class CascadedLiveSession implements LiveSession {
     const queuedToolSummaries = state.active.pendingToolSummaries.splice(0);
     const queuedToolReply = state.active.pendingToolReply;
     for (const summary of queuedToolSummaries) {
-      this.#llm.pushToolResultHistory(summary);
+      this.#llm.pushToolResultHistory(summary, {
+        compactImmediately: !queuedToolReply,
+      });
       if (!queuedToolReply) {
         this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
       }
