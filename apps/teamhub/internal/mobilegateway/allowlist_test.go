@@ -31,3 +31,12 @@ func TestAllowedRoomCreationAndAgentUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedExternalConnectionDisconnects(t *testing.T) {
+	if !allowed("POST", "/v0/external-connections/conn_1/disconnects") {
+		t.Fatal("POST /v0/external-connections/:id/disconnects should be allowed on mobile")
+	}
+	if allowed("DELETE", "/v0/external-connections/conn_1") {
+		t.Fatal("DELETE /v0/external-connections/:id must not be allowed on mobile")
+	}
+}

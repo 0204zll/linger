@@ -153,6 +153,10 @@ answers the card. The Gateway removes `Cookie`, `Authorization`,
 the phone's device Session. `WEB_PUBLIC_ORIGIN`, cookies and CORS are
 untouched because no request leaves the process.
 
+A paired phone can disconnect a work account through
+`POST /v0/external-connections/:id/disconnects`. This stops access to the
+same Connection on the computer.
+
 A phone answers every decision card kind. Two can only be declined there,
 because what they ask happens on the computer itself: `browser_connection`
 (connecting that computer's Chrome) and `computer_permission` (granting a

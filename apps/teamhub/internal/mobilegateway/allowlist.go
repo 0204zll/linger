@@ -81,6 +81,7 @@ var mobileRoutes = []struct {
 	{"POST", "/v0/external-connections"},
 	{"POST", "/v0/external-connections/:/reauthorizations"},
 	{"POST", "/v0/external-connections/:/status-checks"},
+	{"POST", "/v0/external-connections/:/disconnects"},
 	{"PUT", "/v0/external-apps/provider-key"},
 	{"GET", "/v0/web-search/backends"},
 	{"PUT", "/v0/web-search/backends/:/key"},
