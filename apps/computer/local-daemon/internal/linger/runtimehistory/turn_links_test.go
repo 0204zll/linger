@@ -2,8 +2,12 @@ package runtimehistory
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +58,93 @@ func TestRecordAndInspectAntigravityTurnsCorrelatesNoToolIDLessAndSuccessiveRuns
 		if page.Records[i].TurnID != "antigravity-turn-2" {
 			t.Fatalf("record %d turn_id = %q, want antigravity-turn-2", i, page.Records[i].TurnID)
 		}
+	}
+}
+
+func TestRecordAntigravityTurnPreservesIDsAfterMalformedPrefix(t *testing.T) {
+	for _, historicalLine := range []string{
+		`{"type":"PLANNER_RESPONSE"}`,
+		strings.Repeat("malformed", 4096),
+	} {
+		storeRoot := t.TempDir()
+		const sessionID = "agy-session"
+		logsDir := filepath.Join("brain", sessionID, ".system_generated", "logs")
+		if err := os.MkdirAll(filepath.Join(storeRoot, logsDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		prefix := "{\"type\":\"USER_INPUT\"}\n" + historicalLine + "\r\n\n"
+		suffix := "{\"type\":\"USER_INPUT\"}\r\n" + `{"type":"USER_INPUT","step_index":42}`
+		if err := os.WriteFile(filepath.Join(storeRoot, logsDir, "transcript.jsonl"), []byte(prefix+suffix), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const turnID = "agy-current"
+		if recorded, err := RecordAntigravityTurn(storeRoot, sessionID, turnID, int64(len(prefix))); !recorded || err != nil {
+			t.Fatalf("RecordAntigravityTurn = (%t, %v), want (true, nil)", recorded, err)
+		}
+		root, err := os.OpenRoot(storeRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links := readTurnLinks(root, filepath.Join(logsDir, turnLinksFileName))
+		_ = root.Close()
+		if want := map[string]string{"ordinal-3": turnID, "step-42": turnID}; !maps.Equal(links, want) {
+			t.Fatalf("turn links = %v, want %v", links, want)
+		}
+	}
+}
+
+func TestScanAntigravityTurnLinksSkipsPrefixForIndexedTurn(t *testing.T) {
+	prefix := `{"type":"USER_INPUT"}` + "\n"
+	suffix := `{"type":"PLANNER_RESPONSE"}` + "\n" + `{"type":"USER_INPUT","step_index":42}` + "\n"
+	offset := int64(len(prefix))
+	reader := antigravitySuffixReader{ReaderAt: strings.NewReader(prefix + suffix), startOffset: offset}
+	links, err := scanAntigravityTurnLinks(reader, offset, int64(len(prefix+suffix)), "agy-current")
+	if want := map[string]string{"step-42": "agy-current"}; err != nil || !maps.Equal(links, want) {
+		t.Fatalf("turn links = (%v, %v), want (%v, nil)", links, err, want)
+	}
+}
+
+type antigravitySuffixReader struct {
+	io.ReaderAt
+	startOffset int64
+}
+
+func (r antigravitySuffixReader) ReadAt(p []byte, offset int64) (int, error) {
+	if offset < r.startOffset && (offset != r.startOffset-1 || len(p) != 1) {
+		return 0, fmt.Errorf("unexpected prefix read at offset %d for %d bytes", offset, len(p))
+	}
+	return r.ReaderAt.ReadAt(p, offset)
+}
+
+func TestRecordAntigravityTurnFallbackIDsMatchFromAnyOffset(t *testing.T) {
+	beforePartial := `{"type":"SYSTEM_MESSAGE"}` + "\r\n\n"
+	prefix := beforePartial + `{"type":"PLANNER_RESPONSE"}` + "\r\n"
+	suffix := "\n" + `{"type":"USER_INPUT"}` + "\r\n" + `{"type":"USER_INPUT","step_index":1.5}`
+	for _, tc := range []struct {
+		name   string
+		offset int
+	}{
+		{name: "full transcript", offset: 0},
+		{name: "aligned offset", offset: len(prefix)},
+		{name: "mid-line offset", offset: len(beforePartial) + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storeRoot := t.TempDir()
+			const sessionID, turnID = "agy-session", "agy-current"
+			path := writeAntigravityTranscript(t, storeRoot, sessionID, prefix+suffix)
+			if recorded, err := RecordAntigravityTurn(storeRoot, sessionID, turnID, int64(tc.offset)); !recorded || err != nil {
+				t.Fatalf("RecordAntigravityTurn = (%t, %v), want (true, nil)", recorded, err)
+			}
+			root, err := os.OpenRoot(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			links := readTurnLinks(root, turnLinksFileName)
+			if want := map[string]string{"ordinal-4": turnID, "ordinal-5": turnID}; !maps.Equal(links, want) {
+				t.Fatalf("turn links = %v, want %v", links, want)
+			}
+		})
 	}
 }
 
@@ -122,5 +213,27 @@ func TestRecordAndInspectPiTurnsCorrelatesInFlightToolCallsAndSuccessiveRuns(t *
 		if page.Records[i].TurnID != "pi-turn-2" {
 			t.Fatalf("record %d turn_id = %q, want pi-turn-2", i, page.Records[i].TurnID)
 		}
+	}
+}
+
+func TestRecordPiTurnSkipsMalformedPrefix(t *testing.T) {
+	sessionDir := t.TempDir()
+	const sessionID = "pi-session"
+	prefix := `{"type":"message","id":"u1","message":{"role":"user"}}` + "\nmalformed\n"
+	suffix := `{"type":"message","id":"u2","message":{"role":"user"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(sessionDir, "transcript_"+sessionID+".jsonl"), []byte(prefix+suffix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const turnID = "pi-current"
+	if recorded, err := RecordPiTurn(sessionDir, sessionID, turnID, int64(len(prefix))); !recorded || err != nil {
+		t.Fatalf("RecordPiTurn = (%t, %v), want (true, nil)", recorded, err)
+	}
+	root, err := os.OpenRoot(sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if links := readTurnLinks(root, turnLinksFileName); !maps.Equal(links, map[string]string{"u2": turnID}) {
+		t.Fatalf("turn links = %v, want u2 linked to %q", links, turnID)
 	}
 }

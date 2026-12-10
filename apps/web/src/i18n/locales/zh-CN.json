@@ -1844,7 +1844,6 @@
     "openReplyMessage": "在对话中打开回复",
     "blockInput": "输入",
     "blockOutput": "输出",
-    "blockError": "错误",
     "blockPath": "路径",
     "blockFile": "文件",
     "blockQuery": "查询",

@@ -213,24 +213,16 @@ describe("activity panels in the language on screen", () => {
   });
 
   it.each(["en", "zh-CN"] as const)(
-    "places abnormal outcomes beside the step and heading and localizes input fields in %s",
+    "places one neutral outcome chip beside the step and localizes input fields in %s",
     async (language) => {
       await setLanguage(language);
       const zh = language === "zh-CN";
       const m = zhCN.runtimeStatus;
-      for (const [outcome, label, tone] of [
-        ["failed", zh ? m.outcomeFailed : "Failed", "text-app-danger"],
-        [
-          "canceled",
-          zh ? m.outcomeCanceled : "Canceled",
-          "text-app-activity-muted",
-        ],
-        [
-          "declined",
-          zh ? m.outcomeDeclined : "Declined",
-          "text-app-activity-muted",
-        ],
-        ["succeeded", undefined, undefined],
+      for (const [outcome, label] of [
+        ["failed", zh ? m.outcomeFailed : "Failed"],
+        ["canceled", zh ? m.outcomeCanceled : "Canceled"],
+        ["declined", zh ? m.outcomeDeclined : "Declined"],
+        ["succeeded", undefined],
       ] as const) {
         const { unmount } = render(
           <RuntimeActivityPath
@@ -261,6 +253,17 @@ describe("activity panels in the language on screen", () => {
                   type: "activity.finished",
                   activity_id: "click",
                   outcome,
+                  ...(outcome === "failed"
+                    ? {
+                        content: [
+                          {
+                            label: "Error",
+                            format: "text",
+                            content: "Target unavailable",
+                          },
+                        ],
+                      }
+                    : {}),
                 },
               },
             ]}
@@ -272,18 +275,33 @@ describe("activity panels in the language on screen", () => {
         const card = screen.getByRole("region");
         const header = within(card).getByTitle("Click");
         expect(header).not.toHaveClass("font-mono");
-        if (label && tone) {
+        expect(header.nextElementSibling).toBeNull();
+        if (label) {
           const rowStatus = within(row).getByText(label);
-          const cardStatus = within(card).getByText(label);
           expect(summary.nextElementSibling).toBe(rowStatus);
-          expect(header.nextElementSibling).toBe(cardStatus);
-          expect(rowStatus).toHaveClass(tone);
-          expect(cardStatus).toHaveClass(tone);
+          expect(screen.getAllByText(label)).toHaveLength(1);
+          expect(rowStatus).toHaveClass(
+            "bg-app-activity-hover",
+            "text-app-activity-muted",
+          );
+          expect(within(row).getByRole("img")).toHaveClass(
+            "text-app-activity-muted",
+          );
           if (outcome === "failed") {
-            expect(within(row).getByRole("img")).toHaveClass("text-app-danger");
+            expect(
+              within(card).queryByText(zh ? "\u9519\u8bef" : "Error"),
+            ).toBeNull();
+            const error = within(card)
+              .getByText("Target unavailable")
+              .closest("pre");
+            expect(error).toHaveClass(
+              "font-mono",
+              "text-[12px]",
+              "leading-[1.65]",
+            );
+            expect(error?.parentElement).toHaveClass("text-app-activity-muted");
           }
         } else {
-          expect(header.nextElementSibling).toBeNull();
           expect(summary.nextElementSibling).toHaveAttribute(
             "aria-hidden",
             "true",
@@ -291,7 +309,7 @@ describe("activity panels in the language on screen", () => {
         }
         expect(
           within(card).getByText(zh ? m.fieldRole : "Role").nextElementSibling,
-        ).toHaveTextContent("button");
+        ).toHaveClass("font-mono", "text-[12px]", "leading-[1.65]");
         expect(
           within(card).getByText(zh ? m.fieldName : "Name").nextElementSibling,
         ).toHaveTextContent("Save");
@@ -714,18 +732,20 @@ describe("activity panels in the language on screen", () => {
     expect(runRow.querySelector(".activity-shimmer")).toBeNull();
   });
 
-  it("words a Run's steps in Chinese and keeps the commands as written", async () => {
+  it("words a native Run's failure in Chinese and keeps the wrapping command as written", async () => {
     await setLanguage("zh-CN");
+    const command = "pnpm --filter @linger/web test src/i18n/catalog.test.ts";
     const records = [
       codex(1, "tool_call", "response_item.function_call", {
-        arguments: JSON.stringify({ cmd: "pnpm test" }),
+        arguments: JSON.stringify({ cmd: command }),
         call_id: "c1",
         name: "exec_command",
         type: "function_call",
       }),
       codex(2, "tool_result", "response_item.function_call_output", {
         call_id: "c1",
-        output: "12 passed",
+        is_error: true,
+        output: "Command exited with code 1",
         type: "function_call_output",
       }),
     ];
@@ -735,11 +755,24 @@ describe("activity panels in the language on screen", () => {
       screen.getByRole("list", { name: zhCN.runtimeStatus.activityLog }),
     ).toBeInTheDocument();
     const ran = screen.getByTitle(
-      run.ran.replace("<detail>{detail}</detail>", "pnpm test"),
+      run.ran.replace("<detail>{detail}</detail>", command),
     );
     fireEvent.click(ran);
-    expect(screen.getByRole("region", { name: run.output })).toHaveTextContent(
-      "12 passed",
+    const card = screen.getByRole("region", { name: run.output });
+    expect(within(card).getByTitle(command)).toHaveClass(
+      "font-mono",
+      "whitespace-pre-wrap",
+    );
+    expect(within(card).getAllByText(command)).toHaveLength(1);
+    expect(within(card).getByText("Command exited with code 1")).toHaveClass(
+      "text-app-activity-muted",
+      "font-mono",
+    );
+    const failed = screen.getByText(zhCN.runtimeStatus.outcomeFailed);
+    expect(ran.nextElementSibling).toBe(failed);
+    expect(failed).toHaveClass(
+      "bg-app-activity-hover",
+      "text-app-activity-muted",
     );
   });
 

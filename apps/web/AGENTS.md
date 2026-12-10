@@ -40,11 +40,15 @@ build:assets` to check the initial JS budget.
   chat, including when the Run published it to a different Room or Thread.
   Task activity and conversation views pause their
   live indicators while the Task waits for approval.
-  Expanded Activity cards show commands, file paths, queries, or named fields
-  with protocol metadata stripped from display and copy. Failed, canceled, and
-  declined steps show their outcome beside the step and card titles. Native
-  Markdown reads preserve the source and highlight headings, list markers,
-  and bold spans.
+  Input-only single-file reads and shell commands stay quiet with hover tooltips.
+  Expanded Activity cards abbreviate absolute home directory prefixes to `~`
+  and keep full paths in tooltips and copy. Shell-backed reads with a known
+  file path show and copy that path. Commands wrap without body duplication.
+  Structured tool input hides protocol metadata from display and copy.
+  Failed, canceled, and declined steps
+  show one muted outcome chip beside the step title and render card errors in
+  muted monospace. Native reads of `.md`, `.mdx`, and `.markdown` files
+  preserve the source and highlight headings, list markers, and bold spans.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list

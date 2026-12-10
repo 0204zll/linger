@@ -1,6 +1,7 @@
 package runtimehistory
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -133,44 +133,13 @@ func RecordAntigravityTurn(storeRoot, sessionID, daemonTurnID string, startOffse
 	if startOffset < 0 || size < startOffset {
 		startOffset = 0
 	}
-	raw := make([]byte, int(size))
-	if _, err := io.ReadFull(io.NewSectionReader(file, 0, size), raw); err != nil {
-		return false, err
-	}
-	hasNewline := len(raw) > 0 && raw[len(raw)-1] == '\n'
-	lines := bytes.Split(raw, []byte{'\n'})
-	if hasNewline {
-		lines = lines[:len(lines)-1]
+	if startOffset == size {
+		return false, nil
 	}
 
-	updates := map[string]string{}
-	sawAnyUserInput := false
-	firstStepAtOrAfter := ""
-	var offset int64
-	for ordinal, rawLine := range lines {
-		lineStart := offset
-		offset += int64(len(rawLine)) + 1
-		line := bytes.TrimSuffix(rawLine, []byte{'\r'})
-		if len(line) == 0 {
-			continue
-		}
-		var value map[string]any
-		if json.Unmarshal(line, &value) != nil {
-			break
-		}
-		kind := stringValue(value, "type", 256)
-		stepTurn := antigravityRawStepTurnID(value, ordinal)
-		if kind == "USER_INPUT" {
-			sawAnyUserInput = true
-			if lineStart >= startOffset {
-				updates[stepTurn] = daemonTurnID
-			}
-		} else if lineStart >= startOffset && firstStepAtOrAfter == "" {
-			firstStepAtOrAfter = stepTurn
-		}
-	}
-	if len(updates) == 0 && !sawAnyUserInput && startOffset == 0 && firstStepAtOrAfter != "" {
-		updates[firstStepAtOrAfter] = daemonTurnID
+	updates, err := scanAntigravityTurnLinks(file, startOffset, size, daemonTurnID)
+	if err != nil {
+		return false, err
 	}
 	if len(updates) == 0 {
 		return false, nil
@@ -198,11 +167,85 @@ func RecordAntigravityTurn(storeRoot, sessionID, daemonTurnID string, startOffse
 	return true, nil
 }
 
-func antigravityRawStepTurnID(value map[string]any, ordinal int) string {
-	if raw, ok := value["step_index"].(float64); ok && raw >= 0 && math.Trunc(raw) == raw && raw <= maxJSONSafeInteger {
-		return "step-" + strconv.FormatInt(int64(raw), 10)
+func scanAntigravityTurnLinks(file io.ReaderAt, startOffset, size int64, daemonTurnID string) (map[string]string, error) {
+	partialLine := false
+	if startOffset > 0 {
+		var b [1]byte
+		if _, err := file.ReadAt(b[:], startOffset-1); err != nil {
+			return nil, err
+		}
+		partialLine = b[0] != '\n'
 	}
-	return "ordinal-" + strconv.Itoa(ordinal)
+	scanner := turnTranscriptScanner(file, startOffset, size)
+	relativeOrdinal := 0
+	if partialLine && scanner.Scan() {
+		relativeOrdinal++
+	}
+	baseOrdinal := 0
+	baseOrdinalKnown := startOffset == 0
+	updates := map[string]string{}
+	firstStep := ""
+	for ; scanner.Scan(); relativeOrdinal++ {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var value map[string]any
+		if json.Unmarshal(line, &value) != nil {
+			break
+		}
+		kind := stringValue(value, "type", 256)
+		if kind != "USER_INPUT" && (startOffset != 0 || firstStep != "") {
+			continue
+		}
+		stepTurn := antigravityIndexedStepTurnID(value)
+		if stepTurn == "" {
+			if !baseOrdinalKnown {
+				var err error
+				baseOrdinal, err = transcriptLineOffset(file, startOffset)
+				if err != nil {
+					return nil, err
+				}
+				baseOrdinalKnown = true
+			}
+			stepTurn = "ordinal-" + strconv.Itoa(baseOrdinal+relativeOrdinal)
+		}
+		if kind == "USER_INPUT" {
+			updates[stepTurn] = daemonTurnID
+		} else {
+			firstStep = stepTurn
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(updates) == 0 && firstStep != "" {
+		updates[firstStep] = daemonTurnID
+	}
+	return updates, nil
+}
+
+// transcriptLineOffset counts physical lines to keep fallback IDs stable across
+// full reads and reads that start at a turn's byte offset.
+func transcriptLineOffset(file io.ReaderAt, offset int64) (int, error) {
+	reader := io.NewSectionReader(file, 0, offset)
+	var buf [32 << 10]byte
+	ordinal := 0
+	for remaining := offset; remaining > 0; {
+		n, err := io.ReadFull(reader, buf[:min(int64(len(buf)), remaining)])
+		if err != nil {
+			return 0, err
+		}
+		ordinal += bytes.Count(buf[:n], []byte{'\n'})
+		remaining -= int64(n)
+	}
+	return ordinal, nil
+}
+
+func turnTranscriptScanner(file io.ReaderAt, startOffset, size int64) *bufio.Scanner {
+	scanner := bufio.NewScanner(io.NewSectionReader(file, startOffset, size-startOffset))
+	scanner.Buffer(make([]byte, 32<<10), maxRolloutBytes+1)
+	return scanner
 }
 
 func openPiTranscriptInSessionDir(sessionDir, sessionID string) (*os.Root, *os.File, os.FileInfo, error) {
@@ -303,25 +346,14 @@ func RecordPiTurn(sessionDir, sessionID, daemonTurnID string, startOffset int64)
 	if startOffset < 0 || size < startOffset {
 		startOffset = 0
 	}
-	raw := make([]byte, int(size))
-	if _, err := io.ReadFull(io.NewSectionReader(file, 0, size), raw); err != nil {
-		return false, err
-	}
-	hasNewline := len(raw) > 0 && raw[len(raw)-1] == '\n'
-	lines := bytes.Split(raw, []byte{'\n'})
-	if hasNewline {
-		lines = lines[:len(lines)-1]
+	if startOffset == size {
+		return false, nil
 	}
 
+	scanner := turnTranscriptScanner(file, startOffset, size)
 	updates := map[string]string{}
-	var offset int64
-	for _, rawLine := range lines {
-		lineStart := offset
-		offset += int64(len(rawLine)) + 1
-		if lineStart < startOffset {
-			continue
-		}
-		line := bytes.TrimSuffix(rawLine, []byte{'\r'})
+	for scanner.Scan() {
+		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
@@ -339,6 +371,9 @@ func RecordPiTurn(sessionDir, sessionID, daemonTurnID string, startOffset int64)
 		if id := stringValue(value, "id", 256); id != "" {
 			updates[id] = daemonTurnID
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
 	}
 	if len(updates) == 0 {
 		return false, nil

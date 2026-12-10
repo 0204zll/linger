@@ -604,7 +604,8 @@ func TestWebSearchPublishesDeferredQueryAndURLOnFinish(t *testing.T) {
 	// Codex starts a web search before reporting its query, then sends the query on completion.
 	projection := eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-1", ToolName: "web_search", ActivityKind: native.ActivitySearch, Input: map[string]any{}})
-	events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-1", ToolName: "web_search", Status: "completed", Output: "vitest docs Bearer secret-val"})
+	events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-1", ToolName: "web_search", Status: "completed",
+		Input: map[string]any{"query": "vitest docs Bearer secret-val"}, Output: "raw results"})
 	finished := events[len(events)-1].(map[string]any)
 	content, _ := finished["content"].([]map[string]any)
 	if len(content) != 1 || content[0]["label"] != "Query" || content[0]["format"] != "text" {
@@ -616,7 +617,8 @@ func TestWebSearchPublishesDeferredQueryAndURLOnFinish(t *testing.T) {
 
 	// Deferred openPage URL is published with label URL.
 	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-url", ToolName: "web_search", ActivityKind: native.ActivityBrowse, Input: map[string]any{}})
-	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-url", ToolName: "web_search", Status: "completed", Output: "https://example.com/guide"})
+	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-url", ToolName: "web_search", Status: "completed",
+		Input: map[string]any{"url": "https://example.com/guide"}, Output: "raw page content"})
 	finished = events[len(events)-1].(map[string]any)
 	content, _ = finished["content"].([]map[string]any)
 	if len(content) != 1 || content[0]["label"] != "URL" || content[0]["content"] != "https://example.com/guide" {
@@ -625,9 +627,29 @@ func TestWebSearchPublishesDeferredQueryAndURLOnFinish(t *testing.T) {
 
 	// When the query was already present at start, completion does not duplicate it.
 	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-2", ToolName: "web_search", ActivityKind: native.ActivitySearch, Input: map[string]any{"query": "linger"}})
-	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-2", ToolName: "web_search", Status: "completed", Output: "linger"})
+	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-2", ToolName: "web_search", Status: "completed", Input: map[string]any{"query": "linger"}})
 	if finished := events[len(events)-1].(map[string]any); finished["content"] != nil {
 		t.Fatalf("web search with known query duplicated content: %v", finished)
+	}
+}
+
+func TestWebSearchWithMissingInputKeepsResultsOutOfActivity(t *testing.T) {
+	for _, tc := range []struct{ name, tool, output string }{
+		{"Claude", "WebSearch", `[{"type":"text","text":"Private search results"}]`},
+		{"Antigravity", "search_web", "https://example.com/private-result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projection := eventProjection{operationID: "operation"}
+			projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "search", ToolName: tc.tool, ActivityKind: native.ActivitySearch})
+			events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "search", ToolName: tc.tool, Status: "completed", Output: tc.output})
+			if len(events) != 2 {
+				t.Fatalf("events = %v, want tool result and activity completion", events)
+			}
+			finished := events[1].(map[string]any)
+			if finished["type"] != "activity.finished" || finished["outcome"] != "succeeded" || finished["content"] != nil {
+				t.Fatalf("activity completion = %v, want no public content", finished)
+			}
+		})
 	}
 }
 

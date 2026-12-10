@@ -105,9 +105,13 @@ describe("RuntimeHistoryView", () => {
   });
 
   it("shows native tool names, not their arguments, in activity history", () => {
+    const worktreePath =
+      "/home/leo/repos/worktrees/linger/branch/docs/guide.md";
+    const command = "pnpm --filter @linger/web test src/i18n/catalog.test.ts";
+    const error = "Command exited with code 1";
     const tools = [
-      ["exec_command", { cmd: "rg needle src" }],
-      ["exec_command", { cmd: "cat README.md" }],
+      ["exec_command", { cmd: command, path: "/workspace" }],
+      ["exec_command", { cmd: `cat ${worktreePath}` }],
       ["send_message", {}],
     ] as const;
     const records = tools.map(([name, args], ordinal) =>
@@ -118,13 +122,26 @@ describe("RuntimeHistoryView", () => {
         native_record: { payload: { name, arguments: JSON.stringify(args) } },
       }),
     );
-    render(<RuntimeHistoryView records={records} />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Exec command · 3 steps" }),
+    records.push(
+      claudeRecord(3, "tool_result", {
+        tool_name: "exec_command",
+        tool_call_id: "call-0",
+        native_type: "response_item.function_call_output",
+        native_record: { payload: { output: error, is_error: true } },
+      }),
     );
+    render(<RuntimeHistoryView records={records} />);
+    const group = screen.getByRole("button", {
+      name: "Exec command · 3 steps",
+    });
+    expect(group).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(group);
     expect(screen.getAllByText("exec_command")).toHaveLength(2);
     expect(screen.getByText("send_message")).toBeVisible();
-    expect(screen.queryByText("rg needle src")).not.toBeInTheDocument();
+    expect(screen.queryByText(command)).toBeNull();
+    expect(screen.queryByText(`cat ${worktreePath}`)).toBeNull();
+    expect(screen.queryByText(error)).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
   });
 
   it("names native MCP completions by the raw invocation's tool", () => {

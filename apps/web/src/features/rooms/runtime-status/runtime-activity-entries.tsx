@@ -8,39 +8,21 @@ import { cn } from "@/lib/cn";
 
 import {
   activityBlockDetail,
-  activityDetailText,
   type ActivityDetailField,
 } from "./runtime-activity-details";
 import type {
   RuntimeActivityEntry,
   RuntimeActivityPresentation,
 } from "./runtime-presentation-events";
-import {
-  isAbnormalActivityOutcome,
-  runtimeActivityOutcomeLabel,
-} from "./runtime-live-status";
+import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import { toolNameLabel } from "./runtime-tool-presentation";
 
-export { hasActivityDetails } from "./runtime-activity-details";
-
 const COPIED_RESET_MS = 1300;
 
-interface ActivityStatusBadgeProps {
-  label: string;
-  tone: "danger" | "muted";
-}
-
-export function ActivityStatusBadge({ label, tone }: ActivityStatusBadgeProps) {
+export function ActivityStatusBadge({ label }: { label: string }) {
   return (
-    <span
-      className={cn(
-        "shrink-0 text-[11.5px] whitespace-nowrap",
-        tone === "danger"
-          ? "font-medium text-app-danger"
-          : "text-app-activity-muted",
-      )}
-    >
+    <span className="shrink-0 rounded bg-app-activity-hover px-1.5 py-0.5 text-[11px] leading-none font-normal whitespace-nowrap text-app-activity-muted">
       {label}
     </span>
   );
@@ -48,7 +30,7 @@ export function ActivityStatusBadge({ label, tone }: ActivityStatusBadgeProps) {
 
 /**
  * Pure white hairline card shared across every Activity detail surface:
- * pure card-white header (`40px`, inner hairline divider), zero gray fill,
+ * card-white header with an inner hairline divider, zero gray fill,
  * zero shadow, and an optional copy action with 1.3s green check confirmation.
  */
 export function ActivityPureCard({
@@ -57,16 +39,18 @@ export function ActivityPureCard({
   copyText,
   diffStats,
   headerText,
+  headerTitle = headerText,
   monoHeader = false,
-  statusBadge,
+  wrapHeader = false,
 }: {
   ariaLabel?: string;
   children: ReactNode;
   copyText?: string;
   diffStats?: { added: number; removed: number };
   headerText?: string;
+  headerTitle?: string;
   monoHeader?: boolean;
-  statusBadge?: ActivityStatusBadgeProps;
+  wrapHeader?: boolean;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -102,18 +86,33 @@ export function ActivityPureCard({
       className="activity-doc-card mt-[10px] mb-[6px] overflow-hidden rounded-[10px] border border-app-activity-hairline bg-card"
     >
       {headerText ? (
-        <div className="flex h-10 items-center justify-between gap-2.5 border-b border-app-activity-hairline-inner bg-card pr-3 pl-4 last:border-b-0">
-          <div className="flex min-w-0 items-baseline gap-2">
+        <div
+          className={cn(
+            "flex justify-between gap-2.5 border-b border-app-activity-hairline-inner bg-card pr-3 pl-4 last:border-b-0",
+            wrapHeader ? "min-h-10 items-start py-2" : "h-10 items-center",
+          )}
+        >
+          <div
+            className={cn(
+              "flex min-w-0 items-baseline gap-2",
+              wrapHeader && "pt-0.5",
+            )}
+          >
             <span
               className={cn(
-                "min-w-0 truncate font-normal text-app-activity-muted",
-                monoHeader ? "font-mono text-[12.2px]" : "text-[13px]",
+                "min-w-0 font-normal",
+                wrapHeader ? "whitespace-pre-wrap break-words" : "truncate",
+                monoHeader
+                  ? cn(
+                      "font-mono text-[12px] leading-[1.55]",
+                      wrapHeader ? "text-app-ink" : "text-app-activity-muted",
+                    )
+                  : "text-[13px] text-app-activity-muted",
               )}
-              title={headerText}
+              title={headerTitle}
             >
               {headerText}
             </span>
-            {statusBadge ? <ActivityStatusBadge {...statusBadge} /> : null}
             {diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? (
               <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap">
                 <span className="mr-1 text-app-activity-diff-add">
@@ -157,15 +156,10 @@ export function ActivityFieldRows({
     <dl className="space-y-1">
       {fields.map(({ key, label, text }) => (
         <div className="flex items-baseline gap-3" key={key}>
-          <dt className="max-w-[40%] shrink-0 break-words text-app-activity-muted">
+          <dt className="max-w-[40%] shrink-0 text-[12px] break-words text-app-activity-muted">
             {label}
           </dt>
-          <dd
-            className={cn(
-              "min-w-0 whitespace-pre-wrap break-words",
-              key === "script" && "font-mono",
-            )}
-          >
+          <dd className="min-w-0 font-mono text-[12px] leading-[1.65] whitespace-pre-wrap break-words">
             {text}
           </dd>
         </div>
@@ -195,21 +189,25 @@ export function RuntimeActivityEntries({
     return block ? [block] : [];
   });
   const progressNotes = entries.flatMap((entry) => {
-    const note = entry.type === "progress" && activityDetailText(entry.detail);
-    return note ? [note] : [];
+    const note = entry.type === "progress" && entry.detail;
+    return note && note.trim() ? [note] : [];
   });
   const copyPayload = contentBlocks
     .flatMap((block) => (block.copyText ? [block.copyText] : []))
     .join("\n\n");
   const isSearchLike = kind === "search" || kind === "browse";
-  const heading = contentBlocks.find((block) => block.headerText);
-  const statusBadge: ActivityStatusBadgeProps | undefined =
-    isAbnormalActivityOutcome(outcome)
-      ? {
-          label: runtimeActivityOutcomeLabel(t, outcome),
-          tone: outcome === "failed" ? "danger" : "muted",
-        }
-      : undefined;
+  const heading =
+    contentBlocks.find((block) => block.wrapHeader) ??
+    contentBlocks.find((block) => block.headerText);
+  const headerValue = heading?.headerTitle ?? heading?.headerText;
+  const bodyBlocks = contentBlocks.flatMap((block) => {
+    const value = block.headerTitle ?? block.headerText;
+    const body =
+      block.standaloneBody && value !== headerValue
+        ? { ...block, ...block.standaloneBody }
+        : block;
+    return body.text || body.label || body.fields.length ? [body] : [];
+  });
   const diff = contentBlocks
     .flatMap((block) => (block.isDiff ? [block.text] : []))
     .join("\n");
@@ -217,21 +215,30 @@ export function RuntimeActivityEntries({
   return (
     <ActivityPureCard
       ariaLabel={t(m.stepDetails, { title })}
-      copyText={isSearchLike ? undefined : copyPayload || undefined}
-      diffStats={diff && !statusBadge ? countDiffLines(diff) : undefined}
+      copyText={
+        isSearchLike && !heading?.wrapHeader
+          ? undefined
+          : copyPayload || undefined
+      }
+      diffStats={
+        diff && !isAbnormalActivityOutcome(outcome)
+          ? countDiffLines(diff)
+          : undefined
+      }
       headerText={heading?.headerText ?? (tool ? toolNameLabel(tool) : title)}
+      headerTitle={heading?.headerTitle}
       monoHeader={heading?.monoHeader}
-      statusBadge={statusBadge}
+      wrapHeader={heading?.wrapHeader}
     >
-      {contentBlocks.length || progressNotes.length ? (
+      {bodyBlocks.length || progressNotes.length ? (
         <div className="workspace-scrollbar max-h-[248px] overflow-y-auto text-[12px] leading-[1.7] text-app-body">
-          {contentBlocks.map((block, index) => (
+          {bodyBlocks.map((block, index) => (
             <div
               className={cn(
                 "space-y-1 border-b border-app-activity-hairline-inner last:border-b-0",
                 !block.isDiff &&
                   (isSearchLike ? "px-4 pt-2.5 pb-3" : "px-4 py-[14px]"),
-                block.danger && "text-app-danger",
+                block.danger && "text-app-activity-muted",
               )}
               key={index}
             >
@@ -251,19 +258,14 @@ export function RuntimeActivityEntries({
                 ) : block.monoBody ? (
                   <pre
                     className={cn(
-                      "font-mono whitespace-pre-wrap break-words select-text",
-                      block.danger ? "text-app-danger" : "text-app-body",
+                      "font-mono text-[12px] leading-[1.65] whitespace-pre-wrap break-words select-text",
+                      block.danger && "text-app-activity-muted",
                     )}
                   >
                     <code>{block.text}</code>
                   </pre>
                 ) : (
-                  <p
-                    className={cn(
-                      "whitespace-pre-wrap break-words",
-                      block.danger ? "text-app-danger" : "text-app-body",
-                    )}
-                  >
+                  <p className="whitespace-pre-wrap break-words">
                     {block.text}
                   </p>
                 )

@@ -31,8 +31,9 @@ func TestCodexActivityKinds(t *testing.T) {
 		codexCompletedItem(map[string]any{"id": "browser", "type": "mcpToolCall", "server": "browser", "tool": "navigate", "status": "completed"}),
 		codexStartedItem(map[string]any{"id": "dynamic", "type": "dynamicToolCall", "tool": "lookup", "arguments": map[string]any{}}),
 		codexStartedItem(map[string]any{"id": "web", "type": "webSearch", "query": "", "action": map[string]any{"type": "search", "query": "Tokyo flights"}}),
-		codexCompletedItem(map[string]any{"id": "web", "type": "webSearch", "query": "Tokyo flights", "action": map[string]any{"type": "search", "query": "Tokyo flights"}}),
+		codexCompletedItem(map[string]any{"id": "web", "type": "webSearch", "query": "Tokyo flights"}),
 		codexStartedItem(map[string]any{"id": "page", "type": "webSearch", "query": "", "action": map[string]any{"type": "openPage", "url": "https://example.com/fares"}}),
+		codexCompletedItem(map[string]any{"id": "page", "type": "webSearch", "action": map[string]any{"type": "openPage", "url": "https://example.com/fares"}}),
 		codexAgentMessage("m1", "done", nil),
 	}}
 	fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
@@ -59,8 +60,9 @@ func TestCodexActivityKinds(t *testing.T) {
 		{"tool-result/browser", ActivityBrowse, nil},
 		{"tool-use/dynamic", ActivityTool, nil},
 		{"tool-use/web", ActivitySearch, map[string]any{"query": "Tokyo flights"}},
-		{"tool-result/web", ActivitySearch, nil},
+		{"tool-result/web", ActivitySearch, map[string]any{"query": "Tokyo flights"}},
 		{"tool-use/page", ActivityBrowse, map[string]any{"url": "https://example.com/fares"}},
+		{"tool-result/page", ActivityBrowse, map[string]any{"url": "https://example.com/fares"}},
 	}
 	for _, check := range checks {
 		event, ok := byKey[check.key]
@@ -81,7 +83,7 @@ func TestCodexActivityKinds(t *testing.T) {
 	if e := byKey["tool-use/dynamic"]; e.ToolName != "lookup" {
 		t.Fatalf("dynamic = %+v", e)
 	}
-	if e := byKey["tool-result/web"]; e.ToolName != "web_search" || e.Output != "Tokyo flights" || e.Input != nil {
+	if e := byKey["tool-result/web"]; e.ToolName != "web_search" || e.Output != "Tokyo flights" {
 		t.Fatalf("web result = %+v", e)
 	}
 }

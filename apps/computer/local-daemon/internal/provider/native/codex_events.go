@@ -439,7 +439,7 @@ func (op *codexOperation) item(method string, item *codexItem) {
 		if output == "" {
 			output, _ = input["url"].(string)
 		}
-		op.emit(Event{Kind: EventToolOutput, ToolName: "web_search", InvocationID: item.ID, Output: output,
+		op.emit(Event{Kind: EventToolOutput, ToolName: "web_search", InvocationID: item.ID, Input: input, Output: output,
 			Status: codexStatus(item.Status), ActivityKind: kind})
 	case "mcpToolCall", "dynamicToolCall":
 		name := item.Tool

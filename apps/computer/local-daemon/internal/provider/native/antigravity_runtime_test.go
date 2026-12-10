@@ -738,6 +738,79 @@ func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T
 	}
 }
 
+func TestAntigravityChunksRetryTurnLinkOnlyWhenTranscriptSizeChanges(t *testing.T) {
+	appDataDir := t.TempDir()
+	const sessionID = "session-chunks"
+	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(logsDir, "transcript.jsonl")
+	prefix := `{"step_index":0,"type":"USER_INPUT"}` + "\n"
+	response := `{"step_index":1,"type":"PLANNER_RESPONSE"}`
+	userInput := `{"step_index":1,"type":"USER_INPUT"}`
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(transcript, []byte(prefix+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := &antigravityTurn{
+		appDataDir: appDataDir, sessionID: sessionID, turnID: "turn-chunks",
+		transcriptOffset: int64(len(prefix)), transcriptSizeChecked: int64(len(prefix)),
+		runCtx: t.Context(), events: make(chan Event, 16), prompting: true,
+		requests: newModelRequestClock(GranularityDelta),
+	}
+	message := json.RawMessage(`{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk"}}}`)
+	thought := json.RawMessage(`{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thought"}}}`)
+	now := time.Now()
+	write(response + "\n")
+	turn.update(message, now)
+	if turn.turnLinked || turn.transcriptSizeChecked != int64(len(prefix+response)+1) {
+		t.Fatal("first chunk did not check the unlinked transcript")
+	}
+
+	// A same-size rewrite would link the turn if a chunk parsed it again.
+	rewrite := userInput + strings.Repeat(" ", len(response)-len(userInput)) + "\n"
+	write(rewrite)
+	turn.update(message, now)
+	turn.update(thought, now)
+	turn.update(message, now)
+	if turn.turnLinked {
+		t.Fatal("chunks reread the transcript at the same size")
+	}
+	write(rewrite + response + "\n")
+	turn.update(message, now)
+	if !turn.turnLinked {
+		t.Fatal("chunk did not link the turn after transcript growth")
+	}
+}
+
+func TestAntigravityForcesTurnLinkAtUnchangedTranscriptSize(t *testing.T) {
+	appDataDir := t.TempDir()
+	const sessionID = "session-force"
+	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"step_index":0,"type":"USER_INPUT"}` + "\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn := &antigravityTurn{
+		appDataDir: appDataDir, sessionID: sessionID, turnID: "turn-force",
+		transcriptSizeChecked: int64(len(transcript)),
+	}
+	turn.recordTurnLink(false)
+	if turn.turnLinked {
+		t.Fatal("non-forced check linked the turn at the same transcript size")
+	}
+	turn.recordTurnLink(true)
+	if !turn.turnLinked {
+		t.Fatal("forced check did not link the turn at the same transcript size")
+	}
+}
+
 func TestAntigravityPublishesRedactedToolProgressForOpenCalls(t *testing.T) {
 	turn := &antigravityTurn{
 		runCtx:    t.Context(),

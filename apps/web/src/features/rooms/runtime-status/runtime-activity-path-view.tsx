@@ -25,9 +25,12 @@ import { cn } from "@/lib/cn";
 
 import { MessageMarkdown } from "../chat/message-markdown";
 import {
+  activityStepTooltip,
+  hasActivityDetails,
+} from "./runtime-activity-details";
+import {
   ActivityPureCard,
   ActivityStatusBadge,
-  hasActivityDetails,
   RuntimeActivityEntries,
 } from "./runtime-activity-entries";
 import { ActivityAccordion, ActivityMorphLine } from "./runtime-activity-morph";
@@ -460,7 +463,7 @@ function ActionClusterRow({
     const canPeek =
       presentedSteps.length > 1 ||
       (singleStep !== undefined &&
-        hasActivityDetails(singleStep.step.entries, singleStep.step.outcome));
+        hasActivityDetails(singleStep.step.entries, singleStep.step.kind));
 
     return (
       <li className="mb-5 last:mb-0" data-activity-live="true">
@@ -580,18 +583,21 @@ function SettledStepRow({
   const t = useT();
   const panelId = useId();
   const [open, setOpen] = useState(false);
-  const expandable = hasActivityDetails(step.entries, step.outcome);
+  const expandable = hasActivityDetails(step.entries, step.kind);
   const labeledName = t(m.labeled, {
     label: presentation.label,
     value: step.tool,
   });
+  const status = isAbnormalActivityOutcome(step.outcome) ? (
+    <ActivityStatusBadge label={runtimeActivityOutcomeLabel(t, step.outcome)} />
+  ) : null;
 
   if (!expandable) {
     return (
       <li className={cn("min-w-0", className)}>
         <div
           className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
-          title={labeledName}
+          title={activityStepTooltip(step.entries, step.kind) ?? labeledName}
         >
           <span
             aria-label={presentation.label}
@@ -601,6 +607,7 @@ function SettledStepRow({
             <Icon icon={presentation.glyph} size={14} />
           </span>
           <span className="min-w-0 truncate">{presentation.summary}</span>
+          {status}
           {step.unconfirmed ? (
             <span className="shrink-0 text-[11px] text-app-activity-muted">
               {t(m.unconfirmed)}
@@ -623,23 +630,13 @@ function SettledStepRow({
       >
         <span
           aria-label={presentation.label}
-          className={cn(
-            "inline-flex size-[15px] shrink-0 items-center justify-center transition-colors duration-150",
-            step.outcome === "failed"
-              ? "text-app-danger"
-              : "text-app-activity-muted group-hover:text-app-activity-muted-hover",
-          )}
+          className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover"
           role="img"
         >
           <Icon icon={presentation.glyph} size={14} />
         </span>
         <span className="min-w-0 truncate">{presentation.summary}</span>
-        {isAbnormalActivityOutcome(step.outcome) ? (
-          <ActivityStatusBadge
-            label={runtimeActivityOutcomeLabel(t, step.outcome)}
-            tone={step.outcome === "failed" ? "danger" : "muted"}
-          />
-        ) : null}
+        {status}
         {step.unconfirmed ? (
           <span className="shrink-0 text-[11px] text-app-activity-muted">
             {t(m.unconfirmed)}

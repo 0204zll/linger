@@ -21,6 +21,8 @@
   target or a count. The Daemon also publishes the English `status_steps`
   used by older clients. These fields and explicit `status_title` are written
   before other Input fields within the existing 4,000-rune limit.
+  A web search that learns its query or URL at completion publishes it from
+  structured tool input. Successful search results stay out of public Activity.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup
@@ -319,6 +321,9 @@
 - Antigravity publishes non-terminal tool updates as redacted progress on the
   open activity. The adapter caps detail at 200 Unicode characters and skips
   empty and repeated detail. Terminal updates finish the activity once.
+  While streaming, Antigravity retries native turn linking when the transcript
+  size changes and checks again at completion. Antigravity and Pi parse only
+  entries appended since the turn began when writing these links.
 - On Windows an npm-launched Runtime starts on the Node the bundle ships in
   `runtime/bin`, so an engine requirement a Runtime declares is independent of
   the Node installed on the machine; the machine's `PATH` stays the user's.

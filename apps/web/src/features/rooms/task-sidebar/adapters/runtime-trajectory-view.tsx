@@ -4,13 +4,15 @@ import { Fragment, useId, useMemo, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import {
   activityDetailFields,
-  activityDetailText,
+  activityJSONInputText,
   copyActivityFields,
+  displayActivityPath,
   type ActivityDetailField,
 } from "@/features/rooms/runtime-status/runtime-activity-details";
 import {
   ActivityFieldRows,
   ActivityPureCard,
+  ActivityStatusBadge,
   countDiffLines,
   DiffLinesBody,
 } from "@/features/rooms/runtime-status/runtime-activity-entries";
@@ -81,6 +83,7 @@ interface TrajectoryCall {
   /** The Runtime-neutral tool kind that picks the row's icon. */
   kind: string;
   output?: string;
+  paths?: string[];
   pending: boolean;
   verb: CallVerb;
 }
@@ -156,12 +159,16 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const { glyph } = toolAppearance(call.kind);
   const output = call.failed ? call.output : (call.diff ?? call.output);
   const hasDetails = Boolean(
-    call.failed ||
-    call.input ||
+    call.input?.trim() ||
     call.fields?.length ||
-    call.output ||
-    call.diff,
+    call.output?.trim() ||
+    call.diff?.trim(),
   );
+  const isFile = call.kind === "read" || call.kind === "file_change";
+  const isCommand = call.kind === "command";
+  const headerText = isFile
+    ? (call.paths ?? [call.detail]).map(displayActivityPath).join(", ")
+    : call.detail;
   const values = { detail: call.detail };
   const titleText = formatMessageParts(call.verb, language, catalog, values)
     .map((part) => part.text)
@@ -189,21 +196,17 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
     </span>
   );
   const failedBadge = call.failed ? (
-    <span className="shrink-0 text-[12px] font-medium text-app-danger">
-      {t(runtimeStatusMessages.outcomeFailed)}
-    </span>
+    <ActivityStatusBadge label={t(runtimeStatusMessages.outcomeFailed)} />
   ) : null;
 
   if (!hasDetails) {
     return (
       <li className="min-w-0">
-        <div className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted">
-          <span
-            className={cn(
-              "inline-flex size-[15px] shrink-0 items-center justify-center",
-              call.failed ? "text-app-danger" : "text-app-activity-muted",
-            )}
-          >
+        <div
+          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
+          title={isFile || isCommand ? call.detail : undefined}
+        >
+          <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted">
             <Icon icon={glyph} size={14} />
           </span>
           {label}
@@ -216,9 +219,14 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const diffStats =
     !call.failed && call.diff ? countDiffLines(call.diff) : undefined;
   const input = call.fields ? copyActivityFields(call.fields) : call.input;
-  const copyPayload = call.failed
-    ? [input, call.output, call.diff].filter(Boolean).join("\n\n")
-    : [input, output].filter(Boolean).join("\n\n");
+  const copyPayload = [
+    isFile || isCommand ? call.detail : undefined,
+    input,
+    output,
+    call.failed ? call.diff : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const isSearchCard = call.kind === "search" || call.kind === "browse";
 
   return (
@@ -230,14 +238,7 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
-        <span
-          className={cn(
-            "inline-flex size-[15px] shrink-0 items-center justify-center transition-colors duration-150",
-            call.failed
-              ? "text-app-danger"
-              : "text-app-activity-muted group-hover:text-app-activity-muted-hover",
-          )}
-        >
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
           <Icon icon={glyph} size={14} />
         </span>
         {label}
@@ -254,31 +255,13 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
       </button>
       <ActivityAccordion id={panelId} open={open}>
         <ActivityPureCard
-          ariaLabel={t(
-            call.failed
-              ? runtimeStatusMessages.outcomeFailed
-              : call.diff
-                ? m.changes
-                : output
-                  ? m.output
-                  : m.input,
-          )}
+          ariaLabel={t(call.diff ? m.changes : output ? m.output : m.input)}
           copyText={isSearchCard ? undefined : copyPayload || undefined}
           diffStats={diffStats}
-          headerText={call.detail}
-          monoHeader={
-            call.kind === "command" ||
-            call.kind === "file_change" ||
-            call.kind === "read"
-          }
-          statusBadge={
-            call.failed
-              ? {
-                  label: t(runtimeStatusMessages.outcomeFailed),
-                  tone: "danger",
-                }
-              : undefined
-          }
+          headerText={headerText}
+          headerTitle={call.detail}
+          monoHeader={isFile || isCommand}
+          wrapHeader={isCommand}
         >
           {call.fields?.length ? (
             <div className="workspace-scrollbar max-h-[248px] overflow-y-auto border-b border-app-activity-hairline-inner px-4 py-[14px] text-[12px] leading-[1.7] text-app-body last:border-b-0">
@@ -293,7 +276,7 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
           {call.failed ? (
             <>
               {call.output ? (
-                <pre className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-danger last:border-b-0">
+                <pre className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.65] whitespace-pre-wrap break-words text-app-activity-muted last:border-b-0">
                   {call.output.replace(/\n+$/, "")}
                 </pre>
               ) : null}
@@ -310,8 +293,7 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
             <DiffLinesBody diff={call.diff} />
           ) : output ? (
             call.kind === "read" &&
-            (/\.(?:md|mdx|markdown)$/i.test(call.detail) ||
-              markdownHeading.test(output)) ? (
+            /\.(?:md|mdx|markdown)$/i.test(call.detail) ? (
               <MarkdownSourceBody content={output} />
             ) : (
               <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
@@ -439,8 +421,9 @@ function trajectoryCall(
     stringValue(block?.name) ??
     stringValue(payload?.name) ??
     nativeKind;
-  const rawInput =
-    stringValue(payload?.input) ?? stringValue(payload?.arguments);
+  const nativeInput = stringValue(payload?.input);
+  const jsonArguments = stringValue(payload?.arguments);
+  const rawInput = nativeInput ?? jsonArguments;
   const args =
     asObject(block?.input) ??
     asObject(block?.arguments) ??
@@ -499,18 +482,17 @@ function trajectoryCall(
   if (tool === "apply_patch" || tool === "patch_apply") {
     const patch = stringValue(args?.input) ?? (args ? "" : (rawInput ?? ""));
     const changes = Array.isArray(args?.changes) ? args.changes : undefined;
-    const detail =
-      (patch ? patchFiles(patch) : "") ||
-      (changes ? changeListFiles(changes) : "") ||
-      t(m.files);
+    const patchPaths = patchFiles(patch);
+    const paths = patchPaths.length ? patchPaths : changeListFiles(changes);
     const diff =
       (patch ? patchLines(patch) : "") ||
       (changes ? changeListLines(changes) : "");
     return {
       ...base,
-      detail,
+      detail: paths.join(", ") || t(m.files),
       ...(diff ? { diff } : {}),
       kind: "file_change",
+      ...(paths.length ? { paths } : {}),
       verb: m.edited,
     };
   }
@@ -580,7 +562,9 @@ function trajectoryCall(
   if (["task", "agent"].includes(tool) && task)
     return { ...base, detail: task, kind: "delegation", verb: m.delegated };
   const fields = args ? activityDetailFields(t, args) : undefined;
-  const input = !args && rawInput ? activityDetailText(rawInput) : undefined;
+  const input = args
+    ? undefined
+    : (nativeInput ?? (jsonArguments && activityJSONInputText(jsonArguments)));
   return {
     ...base,
     detail: toolNameLabel(name),
@@ -591,13 +575,11 @@ function trajectoryCall(
   };
 }
 
-function changeListFiles(changes: readonly unknown[]) {
-  return changes
-    .flatMap((entry) => {
-      const path = stringValue(asObject(entry)?.path);
-      return path ? [path] : [];
-    })
-    .join(", ");
+function changeListFiles(changes: readonly unknown[] = []) {
+  return changes.flatMap((entry) => {
+    const path = stringValue(asObject(entry)?.path);
+    return path ? [path] : [];
+  });
 }
 
 function changeListLines(changes: readonly unknown[]) {
@@ -621,9 +603,9 @@ function changeListLines(changes: readonly unknown[]) {
 }
 
 function patchFiles(patch: string) {
-  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
-    .map((match) => match[1]!.trim())
-    .join(", ");
+  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(
+    (match) => match[1]!.trim(),
+  );
 }
 
 /** A Codex patch's lines; its envelope only repeats the files the row names. */

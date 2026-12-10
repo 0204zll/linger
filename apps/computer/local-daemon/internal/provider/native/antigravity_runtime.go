@@ -372,21 +372,22 @@ type antigravityTurn struct {
 	// sawActivity records whether the prompted turn observed any reasoning,
 	// tool call, or plan. Antigravity surfaces some upstream refusals as a
 	// plain agent_message_chunk followed by end_turn with no usage or activity.
-	sawActivity      bool
-	stopHookBlocked  bool
-	phase            string
-	ended            bool
-	wokenByUser      bool
-	steers           []*antigravitySteer
-	unregisterHook   func()
-	sessionID        string
-	appDataDir       string
-	transcriptOffset int64
-	turnLinked       bool
-	preTokens        *int64
-	textID           string
-	output           strings.Builder
-	tools            map[string]BackgroundTool
+	sawActivity           bool
+	stopHookBlocked       bool
+	phase                 string
+	ended                 bool
+	wokenByUser           bool
+	steers                []*antigravitySteer
+	unregisterHook        func()
+	sessionID             string
+	appDataDir            string
+	transcriptOffset      int64
+	transcriptSizeChecked int64
+	turnLinked            bool
+	preTokens             *int64
+	textID                string
+	output                strings.Builder
+	tools                 map[string]BackgroundTool
 	// Last progress per started call. Keep the IDs through the turn so a repeated
 	// start cannot reopen a finished activity.
 	publishedTools map[string]string
@@ -1045,6 +1046,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	t.mu.Lock()
 	t.appDataDir = appDataDir
 	t.transcriptOffset = transcriptOffset
+	t.transcriptSizeChecked = transcriptOffset
 	t.turnLinked = false
 	t.mu.Unlock()
 	promptFailed := func(code, message string, diagnostics RuntimeFailureDiagnostics) Outcome {
@@ -1766,6 +1768,17 @@ func (t *antigravityTurn) recordTurnLink(force bool) {
 	t.mu.Unlock()
 	if appDataDir == "" || sessionID == "" || turnID == "" {
 		return
+	}
+	if !force {
+		// ACP can stream many chunks between transcript writes.
+		size := antigravityTranscriptOffset(appDataDir, sessionID)
+		t.mu.Lock()
+		if t.turnLinked || t.sessionID != sessionID || t.turnID != turnID || size == t.transcriptSizeChecked {
+			t.mu.Unlock()
+			return
+		}
+		t.transcriptSizeChecked = size
+		t.mu.Unlock()
 	}
 	if recorded, err := runtimehistory.RecordAntigravityTurn(appDataDir, sessionID, turnID, offset); err == nil && recorded {
 		t.mu.Lock()

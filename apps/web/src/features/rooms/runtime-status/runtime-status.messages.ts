@@ -90,7 +90,6 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   openReplyMessage: "Open reply in chat",
   blockInput: "Input",
   blockOutput: "Output",
-  blockError: "Error",
   blockPath: "Path",
   blockFile: "File",
   blockQuery: "Query",

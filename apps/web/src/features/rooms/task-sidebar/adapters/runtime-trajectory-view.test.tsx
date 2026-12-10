@@ -1,22 +1,38 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
+import { writeClipboardText } from "@/lib/clipboard";
 
 import {
   hasVisibleTrajectoryItems,
   RuntimeTrajectoryView,
 } from "./runtime-trajectory-view";
 
+vi.mock("@/lib/clipboard", () => ({
+  writeClipboardText: vi.fn().mockResolvedValue(undefined),
+}));
+
 describe("RuntimeTrajectoryView", () => {
-  it("shows each Codex call with what it acted on and opens to its output", () => {
+  it("wraps a Codex command once in the card header and keeps its output copyable", async () => {
+    const command = "pnpm --filter @linger/web test src/i18n/catalog.test.ts";
     const records = [
       codex(0, "reasoning", "response_item.reasoning", {
         summary: [{ text: "**Checking the tests**", type: "summary_text" }],
         type: "reasoning",
       }),
       codex(1, "tool_call", "response_item.function_call", {
-        arguments: JSON.stringify({ cmd: "pnpm test" }),
+        arguments: JSON.stringify({
+          cmd: command,
+          path: "/workspace",
+          duration_ms: 100,
+        }),
         call_id: "c1",
         name: "exec_command",
         type: "function_call",
@@ -53,12 +69,37 @@ describe("RuntimeTrajectoryView", () => {
     render(<RuntimeTrajectoryView live records={records} />);
 
     expect(screen.getByText("Checking the tests")).toBeVisible();
-    const ran = screen.getByTitle("Ran pnpm test");
+    const ran = screen.getByTitle(`Ran ${command}`);
     const ranButton = ran.closest("button")!;
     expect(ranButton).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(ranButton);
     expect(ranButton).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("12 passed")).toBeVisible();
+    const commandCard = screen.getByRole("region", { name: "Output" });
+    const header = within(commandCard).getByTitle(command);
+    expect(header).toHaveTextContent(command);
+    expect(header).toHaveClass(
+      "font-mono",
+      "whitespace-pre-wrap",
+      "break-words",
+      "text-app-ink",
+    );
+    expect(header).not.toHaveClass("truncate");
+    expect(within(commandCard).getAllByText(command)).toHaveLength(1);
+    expect(commandCard.querySelector("pre")).toHaveTextContent("12 passed");
+    expect(commandCard).not.toHaveTextContent(/\/workspace|Duration/);
+    const copy = within(commandCard).getByRole("button", { name: "Copy" });
+    expect(copy).toHaveClass("shrink-0");
+    expect(copy.parentElement).toHaveClass(
+      "min-h-10",
+      "items-start",
+      "justify-between",
+    );
+    fireEvent.click(copy);
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenLastCalledWith(
+        `${command}\n\n12 passed`,
+      ),
+    );
     const edited = screen.getByTitle("Edited notes.md");
     fireEvent.click(edited.closest("button")!);
     expect(screen.getByText("-old line")).toHaveClass(
@@ -178,7 +219,6 @@ describe("RuntimeTrajectoryView", () => {
     ["README.md", "# Details\n"],
     ["guide.MDX", ""],
     ["notes.markdown", ""],
-    ["notes.txt", "Preamble\n###### Details\n"],
   ])("highlights Markdown source from %s", (path, intro) => {
     const source = intro + "1. Open **Settings**\n2. Read <details>";
     const records = [
@@ -216,7 +256,40 @@ describe("RuntimeTrajectoryView", () => {
     expect(card).not.toHaveTextContent("Succeeded");
   });
 
-  it("keeps protocol fields out of native tool details and shows failure beside both titles", () => {
+  it.each(["calculate.py", "script.sh", "notes.txt"])(
+    "renders %s as plain source even when it starts with a hash",
+    (path) => {
+      const source = "# comment\na ** 2 + b ** 2";
+      const records = [
+        claude(0, "assistant", [
+          {
+            id: "read",
+            input: { file_path: path },
+            name: "Read",
+            type: "tool_use",
+          },
+        ]),
+        claude(1, "user", [
+          { content: source, tool_use_id: "read", type: "tool_result" },
+        ]),
+      ];
+
+      render(<RuntimeTrajectoryView live={false} records={records} />);
+
+      fireEvent.click(screen.getByTitle("Read " + path));
+      const pre = screen
+        .getByRole("region", { name: "Output" })
+        .querySelector("pre");
+      expect(pre?.textContent).toBe(source);
+      expect(
+        pre?.querySelector(
+          ".text-app-activity-md-heading, .text-app-activity-md-bold",
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps protocol fields out of native tool details and places failure beside the step", () => {
     const records = [
       codex(0, "tool_call", "response_item.function_call", {
         arguments: JSON.stringify({
@@ -241,18 +314,68 @@ describe("RuntimeTrajectoryView", () => {
     render(<RuntimeTrajectoryView live={false} records={records} />);
 
     const summary = screen.getByTitle("Called Click");
-    expect(summary.nextElementSibling).toHaveTextContent("Failed");
+    const badge = screen.getByText("Failed");
+    expect(summary.nextElementSibling).toBe(badge);
+    expect(badge).toHaveClass(
+      "bg-app-activity-hover",
+      "text-app-activity-muted",
+    );
+    expect(summary.previousElementSibling).toHaveClass(
+      "text-app-activity-muted",
+    );
     fireEvent.click(summary);
-    const card = screen.getByRole("region", { name: "Failed" });
-    expect(
-      within(card).getByTitle("Click").nextElementSibling,
-    ).toHaveTextContent("Failed");
-    expect(within(card).getByText("Role").nextElementSibling).toHaveTextContent(
-      "button",
+    const card = screen.getByRole("region", { name: "Output" });
+    expect(screen.getAllByText("Failed")).toHaveLength(1);
+    expect(within(card).getByTitle("Click").nextElementSibling).toBeNull();
+    const role = within(card).getByText("Role").nextElementSibling;
+    expect(role).toHaveTextContent("button");
+    expect(role).toHaveClass("font-mono", "text-[12px]", "leading-[1.65]");
+    expect(within(card).getByText("Target unavailable")).toHaveClass(
+      "text-app-activity-muted",
+      "font-mono",
+      "leading-[1.65]",
     );
     expect(card).not.toHaveTextContent(
-      /status_title|status_steps|status_actions|\{/,
+      /Failed|Error|status_title|status_steps|status_actions|\{/,
     );
+  });
+
+  it("keeps native reads and failed commands without output quiet", () => {
+    const path = "/home/leo/linger/docs/guide.md";
+    const command = "git status --short";
+    render(
+      <RuntimeTrajectoryView
+        live={false}
+        records={[
+          ...[
+            ["Read", { file_path: path }],
+            ["exec_command", { cmd: command }],
+          ].map(([name, args], index) =>
+            codex(index, "tool_call", "response_item.function_call", {
+              arguments: JSON.stringify(args),
+              call_id: `c${index}`,
+              name,
+              type: "function_call",
+            }),
+          ),
+          codex(2, "tool_result", "response_item.function_call_output", {
+            call_id: "c1",
+            is_error: true,
+            output: "",
+            type: "function_call_output",
+          }),
+        ]}
+      />,
+    );
+    const readRow = screen.getByTitle(path);
+    const commandRow = screen.getByTitle(command);
+    expect(readRow).toHaveTextContent(`Read ${path}`);
+    expect(commandRow).toHaveTextContent(`Ran ${command}`);
+    expect(within(commandRow).getByText("Failed")).toHaveClass(
+      "text-app-activity-muted",
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
   });
 
   it("renders Pi powershell calls as shell commands", () => {
@@ -522,13 +645,64 @@ describe("RuntimeTrajectoryView", () => {
     expect(screen.getByTitle("Fetched https://example.com/spec")).toBeVisible();
   });
 
-  it("shows failure status and error output instead of misleading diff stats on failed edits", () => {
+  it.each(["apply_patch", "patch_apply"])(
+    "shortens every path in a %s header and keeps the raw paths in its tooltip and copy",
+    async (tool) => {
+      const paths = [
+        "/Users/alice/Desktop/a.ts",
+        "/home/alice/.config/linger/b.ts",
+      ];
+      const changes = paths.map((path) => ({
+        path,
+        kind: "add",
+        content: "new line",
+      }));
+      const patch = [
+        "*** Begin Patch",
+        ...paths.flatMap((path) => [`*** Add File: ${path}`, "+new line"]),
+        "*** End Patch",
+      ].join("\n");
+      const record =
+        tool === "apply_patch"
+          ? codex(0, "tool_call", "response_item.custom_tool_call", {
+              call_id: "patch",
+              input: patch,
+              name: tool,
+              type: "custom_tool_call",
+            })
+          : codex(0, "tool_call", "response_item.function_call", {
+              arguments: JSON.stringify({ changes }),
+              call_id: "patch",
+              name: tool,
+              type: "function_call",
+            });
+
+      render(<RuntimeTrajectoryView live={false} records={[record]} />);
+
+      const raw = paths.join(", ");
+      fireEvent.click(screen.getByTitle(`Edited ${raw}`));
+      const card = screen.getByRole("region", { name: "Changes" });
+      expect(within(card).getByTitle(raw)).toHaveTextContent(
+        "~/Desktop/a.ts, ~/.config/linger/b.ts",
+      );
+      fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
+      await waitFor(() =>
+        expect(
+          vi.mocked(writeClipboardText).mock.lastCall?.[0].split("\n")[0],
+        ).toBe(raw),
+      );
+    },
+  );
+
+  it("shortens a failed edit's header and retains the full path in the tooltip and copy", async () => {
+    const path = "/Users/alice/worktrees/my-branch/src/app.ts";
+    const error = "old_string not found in src/app.ts";
     const records: TeamHubMessageActivityRecord[] = [
       claude(0, "assistant", [
         {
           id: "edit-fail",
           input: {
-            file_path: "src/app.ts",
+            file_path: path,
             new_string: "const v = 2;",
             old_string: "const v = 999;",
           },
@@ -538,7 +712,7 @@ describe("RuntimeTrajectoryView", () => {
       ]),
       claude(1, "user", [
         {
-          content: "old_string not found in src/app.ts",
+          content: error,
           is_error: true,
           tool_use_id: "edit-fail",
           type: "tool_result",
@@ -562,16 +736,24 @@ describe("RuntimeTrajectoryView", () => {
 
     render(<RuntimeTrajectoryView live={false} records={records} />);
 
-    const summary = screen.getByTitle("Edited src/app.ts");
+    const summary = screen.getByTitle(`Edited ${path}`);
     expect(summary.nextElementSibling).toHaveTextContent("Failed");
     fireEvent.click(summary);
-    const card = screen.getByRole("region", { name: "Failed" });
-    expect(
-      within(card).getByTitle("src/app.ts").nextElementSibling,
-    ).toHaveClass("text-app-danger");
-    expect(
-      screen.getByText("old_string not found in src/app.ts"),
-    ).toBeVisible();
+    const card = screen.getByRole("region", { name: "Changes" });
+    expect(within(card).getByTitle(path)).toHaveTextContent(
+      "~/worktrees/my-branch/src/app.ts",
+    );
+    expect(card).not.toHaveTextContent(/\/Users\/alice|Failed/);
+    expect(within(card).getByText(error)).toHaveClass(
+      "text-app-activity-muted",
+      "font-mono",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenLastCalledWith(
+        `${path}\n\n${error}\n\n-const v = 999;\n+const v = 2;`,
+      ),
+    );
     expect(screen.getByText("Attempted changes")).toBeVisible();
     expect(screen.queryByText("+1")).not.toBeInTheDocument();
     expect(

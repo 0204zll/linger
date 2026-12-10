@@ -337,8 +337,15 @@ func antigravityTimestamp(value map[string]any) string {
 }
 
 func antigravityStepTurnID(item *parsedRecord) string {
-	if raw, ok := item.original["step_index"].(float64); ok && raw >= 0 && math.Trunc(raw) == raw && raw <= maxJSONSafeInteger {
-		return "step-" + strconv.FormatInt(int64(raw), 10)
+	if stepTurn := antigravityIndexedStepTurnID(item.original); stepTurn != "" {
+		return stepTurn
 	}
 	return "ordinal-" + strconv.Itoa(item.ordinal)
+}
+
+func antigravityIndexedStepTurnID(value map[string]any) string {
+	if raw, ok := value["step_index"].(float64); ok && raw >= 0 && math.Trunc(raw) == raw && raw <= maxJSONSafeInteger {
+		return "step-" + strconv.FormatInt(int64(raw), 10)
+	}
+	return ""
 }

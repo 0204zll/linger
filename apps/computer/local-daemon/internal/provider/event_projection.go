@@ -498,19 +498,21 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 			// createsTask can miss other commands in the script, and their
 			// output would come with it. Other successful outputs stay private:
 			// they can be whole files or accessibility trees.
-			output, _ := event["output"].(string)
 			label, text := "", ""
 			switch {
 			case outcome == "failed":
+				output, _ := event["output"].(string)
 				label, text = "Error", strings.TrimSpace(toolResultText(output))
-			case receipt:
-				label, text = "Output", taskID.FindString(toolResultText(output))
 			case pendingQuery && outcome == "succeeded":
-				text = strings.TrimSpace(toolResultText(output))
-				label = "Query"
-				if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
-					label = "URL"
+				query, _ := firstValue(message.Input, "query", "q").(string)
+				if query = strings.TrimSpace(query); query != "" {
+					label, text = "Query", query
+				} else if address, _ := message.Input["url"].(string); strings.TrimSpace(address) != "" {
+					label, text = "URL", strings.TrimSpace(address)
 				}
+			case receipt:
+				output, _ := event["output"].(string)
+				label, text = "Output", taskID.FindString(toolResultText(output))
 			}
 			if text != "" {
 				finished["content"] = []map[string]any{{"label": label, "format": "text", "content": clip(redact.Text(text), 500)}}
