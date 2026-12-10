@@ -6,7 +6,6 @@ import {
   buildUiObservationMaskStub,
   estimateContentTokens,
   extractUiExecObservationMeta,
-  fallbackCompactionReserveTokens,
   finiteNonNegative,
   isPlainRecord,
   isUiExecToolName,
@@ -335,6 +334,7 @@ function selectMaskingCandidates(
     baseProjectionTokens,
     projectedTokens,
     targetTokens,
+    compactThreshold,
   },
 ) {
   const buildCandidates = (slice) => {
@@ -378,7 +378,11 @@ function selectMaskingCandidates(
     return keepTwo;
   }
   const keepOne = buildCandidates(observations.slice(0, -1));
-  if (keepOne.selected.length === 0 || keepOne.totalSaved < minSavingsTokens) {
+  if (
+    keepOne.selected.length === 0 ||
+    keepOne.totalSaved < minSavingsTokens ||
+    baseProjectionTokens - keepOne.totalSaved > compactThreshold
+  ) {
     return undefined;
   }
   return keepOne;
@@ -495,7 +499,8 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
     }
     const reserveTokens =
       nonNegativeSafeInt(compactionSettings?.reserveTokens) ??
-      fallbackCompactionReserveTokens(contextWindow);
+      nonNegativeSafeInt(deps.DEFAULT_COMPACTION_SETTINGS?.reserveTokens) ??
+      0;
     const compactThreshold = contextWindow - reserveTokens;
     if (compactThreshold <= 0) {
       return undefined;
@@ -548,6 +553,7 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       baseProjectionTokens,
       projectedTokens,
       targetTokens,
+      compactThreshold,
     });
     if (!chosen) {
       return undefined;

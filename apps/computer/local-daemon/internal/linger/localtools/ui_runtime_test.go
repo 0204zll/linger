@@ -533,6 +533,7 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 			os: "darwin",
 			want: []string{
 				"ONLY for live browser or desktop GUI automation (including signed-in or bot-watched sites)—NEVER for chat replies, math/coding/writing tasks, ask-user cards, web search, shell/teamhub commands, or generating local files.",
+				"Open/inspect browser URLs (including localhost) via ui.page/ui.humanPage, not curl/wget; inspect/verify open desktop UI via ui_exec, not shell file reads.",
 				"survives settled script errors",
 				"ui.humanPage(homeURL)",
 				"macOS desktop: open/attach with const app=await ui.app(nameOrBundle);",
@@ -645,7 +646,10 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 	guideResp := f.execute(t, `return await ui.help('guide');`)
 	if !strings.Contains(string(guideResp), `"topic":"guide"`) ||
 		!strings.Contains(string(guideResp), "Core ui_exec workflow:") ||
-		!strings.Contains(string(guideResp), "existing defaults instead of pausing to re-confirm") {
+		!strings.Contains(string(guideResp), "existing defaults instead of pausing to re-confirm") ||
+		!strings.Contains(string(guideResp), "unless the task explicitly asks to verify file existence, contents, or checksums") ||
+		!strings.Contains(string(guideResp), "ask the user to take over and complete the verification") ||
+		!strings.Contains(string(guideResp), "visible challenge or reference ID") {
 		t.Fatalf("ui.help('guide') unexpected response: %s", guideResp)
 	}
 
@@ -668,7 +672,14 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 	}
 
 	linuxGuide := buildUIPlaybook("linux", true, true)
-	for _, want := range []string{"Linux desktop surface", "click_element", "unattended/Xvfb", "humanlike-browse"} {
+	for _, want := range []string{
+		"Linux desktop surface",
+		"click_element",
+		"unattended/Xvfb",
+		"humanlike-browse",
+		"Verify GUI edit outcomes via get_window_state({})",
+		"duplicate summaries via shell teamhub message send",
+	} {
 		if !strings.Contains(linuxGuide, want) {
 			t.Fatalf("linux playbook missing %q", want)
 		}
@@ -2716,9 +2727,9 @@ return await v.expect({ role: "status", text: "Draft saved" }, { timeout: 0 });
 		os       string
 		maxWords int
 	}{
-		{"darwin", 155},
-		{"linux", 155},
-		{"windows", 156},
+		{"darwin", 175},
+		{"linux", 175},
+		{"windows", 175},
 	} {
 		if gotWords := len(strings.Fields(uiExecDescription(tc.os))); gotWords > tc.maxWords {
 			t.Fatalf("uiExecDescription(%s) grew to %d words (max %d)", tc.os, gotWords, tc.maxWords)

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expect, it } from "vitest";
 
 type Handler = (...args: unknown[]) => unknown;
@@ -563,4 +566,358 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
 
   // Rollback disables gears cleanly.
   expect(registerThinkingBudgetGears(pi, { enabled: false })).toBe(false);
+});
+
+it("skips keepOne masking in real Pi when post-edit fallback would trigger premature threshold auto-compaction", async () => {
+  const { registerUiObservationMasking } = await loadPiMcp();
+  const piModule = (await import(
+    new URL(
+      "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/index.js",
+      import.meta.url,
+    ).href
+  )) as {
+    createAgentSession: (opts: Record<string, unknown>) => Promise<{
+      session: {
+        agent: { streamFunction: unknown };
+        subscribe: (
+          fn: (event: { type: string; reason?: string }) => void,
+        ) => void;
+        prompt: (text: string) => Promise<void>;
+        dispose: () => Promise<void> | void;
+      };
+    }>;
+    DefaultResourceLoader: new (opts: Record<string, unknown>) => {
+      reload: () => Promise<void>;
+    };
+    SessionManager: {
+      create: (
+        cwd: string,
+        sessionDir: string,
+      ) => {
+        getBranch: () => Array<{ type: string; targetId?: string }>;
+      };
+    };
+    SettingsManager: {
+      inMemory: (settings: Record<string, unknown>) => unknown;
+    };
+  };
+
+  const root = mkdtempSync(path.join(os.tmpdir(), "linger-pi-keepone-"));
+  try {
+    const agentDir = path.join(root, "agent");
+    const sessionDir = path.join(root, "sessions");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: "http://127.0.0.1:1/v1",
+            api: "openai-completions",
+            apiKey: "fixture",
+            models: [
+              { id: "test-model", contextWindow: 16000, maxTokens: 2048 },
+            ],
+          },
+        },
+      }),
+    );
+
+    const model = {
+      id: "test-model",
+      name: "test-model",
+      api: "openai-completions",
+      provider: "localmodels",
+      baseUrl: "http://127.0.0.1:1/v1",
+      reasoning: false,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 16000,
+      maxTokens: 2048,
+    };
+
+    let toolCallSeq = 0;
+    const uiExecAndMaskingExtension = (pi: {
+      on: (event: string, fn: Handler) => void;
+      getSettings?: () => unknown;
+      registerTool: (def: Record<string, unknown>) => void;
+    }) => {
+      pi.registerTool({
+        name: "mcp__computer__ui_exec",
+        label: "ui_exec",
+        description: "Test UI observation tool",
+        parameters: { type: "object", properties: {} },
+        async execute() {
+          toolCallSeq += 1;
+          const payload =
+            toolCallSeq === 1
+              ? "Observation #1 " + "alpha ".repeat(1400)
+              : "Observation #2 " + "beta ".repeat(4000);
+          return {
+            content: [
+              { type: "text", text: payload },
+              ...(toolCallSeq === 2
+                ? [
+                    { type: "image", data: "AA==", mimeType: "image/png" },
+                    { type: "image", data: "AA==", mimeType: "image/png" },
+                    { type: "image", data: "AA==", mimeType: "image/png" },
+                    { type: "image", data: "AA==", mimeType: "image/png" },
+                    { type: "image", data: "AA==", mimeType: "image/png" },
+                  ]
+                : []),
+              {
+                type: "text",
+                text: JSON.stringify({
+                  generation: toolCallSeq,
+                  receipts: [
+                    {
+                      server: "computer",
+                      method: "observe",
+                      status: "confirmed",
+                    },
+                  ],
+                }),
+              },
+            ],
+          };
+        },
+      });
+      registerUiObservationMasking(pi, { enabled: true });
+    };
+
+    const resourceLoader = new piModule.DefaultResourceLoader({
+      cwd: root,
+      agentDir,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      extensionFactories: [uiExecAndMaskingExtension],
+    });
+    await resourceLoader.reload();
+
+    const sessionManager = piModule.SessionManager.create(root, sessionDir);
+    // compactThreshold = 16000 - 2000 = 14000; watermark = 11900; emergency = 13160.
+    const settingsManager = piModule.SettingsManager.inMemory({
+      retry: { enabled: false },
+      compaction: { enabled: true, reserveTokens: 2000, keepRecentTokens: 500 },
+    });
+
+    const { session } = await piModule.createAgentSession({
+      cwd: root,
+      agentDir,
+      model,
+      thinkingLevel: "off",
+      resourceLoader,
+      sessionManager,
+      settingsManager,
+    });
+
+    const scriptedMessages = [
+      {
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: "toolUse",
+        usage: {
+          input: 500,
+          output: 60,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 560,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [
+          {
+            type: "toolCall",
+            id: "call_ui_1",
+            name: "mcp__computer__ui_exec",
+            arguments: {},
+          },
+        ],
+        timestamp: Date.now(),
+      },
+      {
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: "toolUse",
+        usage: {
+          input: 1200,
+          output: 60,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 1260,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [
+          {
+            type: "toolCall",
+            id: "call_ui_2",
+            name: "mcp__computer__ui_exec",
+            arguments: {},
+          },
+        ],
+        timestamp: Date.now(),
+      },
+      // Provider reports 13,400 tokens (above emergency 13,160, below compactThreshold 14,000),
+      // while Pi's chars/4 + image fallback after masking only obs #1 still exceeds 14,000.
+      {
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: "stop",
+        usage: {
+          input: 13300,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 13400,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [{ type: "text", text: "Observed both UI states." }],
+        timestamp: Date.now(),
+      },
+    ];
+
+    session.agent.streamFunction = () => {
+      const finalMessage = scriptedMessages.shift();
+      if (!finalMessage) {
+        throw new Error("unexpected extra model request");
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "start", partial: { ...finalMessage, content: [] } };
+          yield {
+            type: "done",
+            reason: finalMessage.stopReason,
+            message: finalMessage,
+          };
+        },
+        result: async () => finalMessage,
+      };
+    };
+
+    const compactions: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === "compaction_start") {
+        compactions.push(event.reason ?? "unknown");
+      }
+    });
+
+    await session.prompt(
+      "Inspect the desktop app state. " + "context ".repeat(2000),
+    );
+    await session.dispose();
+
+    expect(toolCallSeq).toBe(2);
+    expect(compactions).toEqual([]);
+    const contextEdits = sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "context_edit");
+    expect(contextEdits).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("uses Pi DEFAULT_COMPACTION_SETTINGS.reserveTokens when pi.getSettings() is unavailable", async () => {
+  const { registerUiObservationMasking } = await loadPiMcp();
+
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+  };
+
+  expect(registerUiObservationMasking(pi, { enabled: true })).toBe(true);
+
+  const bigObs = (idx: number) => ({
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      { type: "text", text: `Window obs #${idx} ` + "x".repeat(4000) },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: idx,
+          receipts: [
+            { server: "computer", method: "observe", status: "confirmed" },
+          ],
+        }),
+      },
+    ],
+  });
+
+  const obs1 = bigObs(1);
+  const obs2 = bigObs(2);
+  const turnEnd = handlers.get("turn_end")?.[0];
+  expect(turnEnd).toBeTypeOf("function");
+
+  // With Pi DEFAULT_COMPACTION_SETTINGS.reserveTokens (16384) and contextWindow=26384:
+  // compactThreshold = 10000, emergencyTokens = 9400.
+  // Projected 9500 triggers emergency keepOne masking because post-edit projection <= 10000.
+  const res = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 9500, output: 50 } },
+      toolResults: [obs2],
+      toolResultEntryIds: ["e2"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: obs1 },
+            messages: [obs1],
+          },
+          {
+            sourceEntry: { id: "e2", type: "message", message: obs2 },
+            messages: [obs2],
+          },
+        ],
+        contextMessages: [obs1, obs2],
+      },
+    },
+    {
+      model: { contextWindow: 26384 },
+      getContextUsage: () => ({ tokens: 9500 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+
+  expect(res?.entries.map((e) => e.targetId)).toEqual(["e1"]);
+
+  // When contextWindow <= DEFAULT_COMPACTION_SETTINGS.reserveTokens (16384),
+  // compactThreshold <= 0 so masking safely no-ops.
+  const noOp = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 9500, output: 50 } },
+      toolResults: [obs2],
+      toolResultEntryIds: ["e2"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: obs1 },
+            messages: [obs1],
+          },
+          {
+            sourceEntry: { id: "e2", type: "message", message: obs2 },
+            messages: [obs2],
+          },
+        ],
+        contextMessages: [obs1, obs2],
+      },
+    },
+    {
+      model: { contextWindow: 16384 },
+      getContextUsage: () => ({ tokens: 15000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+
+  expect(noOp).toBeUndefined();
 });

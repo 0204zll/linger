@@ -36,8 +36,6 @@ const UI_OBS_ESCALATIONS = new Set([
   "use_different_tool",
 ]);
 const UI_OBS_MAX_RECEIPTS = 6;
-const UI_OBS_MIN_RESERVE_TOKENS = 6144;
-const UI_OBS_MAX_RESERVE_TOKENS = 16384;
 
 export function isPlainRecord(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -55,18 +53,6 @@ export function finiteNonNegative(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
     : 0;
-}
-
-export function fallbackCompactionReserveTokens(contextWindow) {
-  const cw = positiveInt(contextWindow);
-  if (cw === undefined) {
-    return 0;
-  }
-  const bounded = Math.min(
-    Math.max(Math.floor(cw / 4), UI_OBS_MIN_RESERVE_TOKENS),
-    UI_OBS_MAX_RESERVE_TOKENS,
-  );
-  return Math.min(bounded, Math.floor(cw / 2));
 }
 
 export function isUiExecToolName(toolName) {
