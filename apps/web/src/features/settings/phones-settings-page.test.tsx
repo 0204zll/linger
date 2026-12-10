@@ -348,11 +348,14 @@ describe("Settings › Phones", () => {
       );
 
     const first = mountPage();
-    let section = await screen.findByRole("region", { name: "Relay" });
+    let section = await screen.findByRole("region", {
+      name: "Away from Wi-Fi",
+    });
     let toggle = await within(section).findByRole("switch", {
       name: "Use Relay",
     });
     expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(section).toHaveTextContent("Relay");
     expect(section).toHaveTextContent("Connected");
     expect(section).not.toHaveTextContent("Linger Global");
     expect(screen.queryByText("Add a node")).toBeNull();
@@ -370,7 +373,7 @@ describe("Settings › Phones", () => {
 
     // Remount with a fresh QueryClient; master switch stays Off, error surfaces cleanly, then resume restores exact per-node flags.
     mountPage();
-    section = await screen.findByRole("region", { name: "Relay" });
+    section = await screen.findByRole("region", { name: "Away from Wi-Fi" });
     toggle = await within(section).findByRole("switch", {
       name: "Use Relay",
     });
@@ -416,7 +419,9 @@ describe("Settings › Phones", () => {
         </TeamHubRuntimeProvider>
       </QueryClientProvider>,
     );
-    const section = await screen.findByRole("region", { name: "Relay" });
+    const section = await screen.findByRole("region", {
+      name: "Away from Wi-Fi",
+    });
     const toggle = await within(section).findByRole("switch", {
       name: "Use Relay",
     });
@@ -508,53 +513,56 @@ describe("Settings › Phones", () => {
     expect(within(list).getAllByText("iPhone")).toHaveLength(1);
   });
 
-  it("shows Same Wi-Fi and Tailscale direct status without exposing raw IP addresses", async () => {
+  it("groups Same Wi-Fi and Away from Wi-Fi (Relay + Tailscale) without exposing raw IPs or nodes", async () => {
     renderPage(
       () => [iphone],
       () => officialNodes,
       { lan: ["192.168.1.20"], tailscale: ["100.88.12.34"] },
     );
-    const list = await screen.findByRole("list", {
-      name: "Direct connection",
-    });
-    expect(list).toHaveTextContent("Same Wi-Fi");
-    expect(list).toHaveTextContent("Ready");
-    expect(list).not.toHaveTextContent("192.168.1.20");
-    expect(list).toHaveTextContent("Tailscale");
-    expect(list).toHaveTextContent("Detected");
-    expect(list).not.toHaveTextContent("100.88.12.34");
+    const sameWifi = await screen.findByRole("list", { name: "Same Wi-Fi" });
+    expect(sameWifi).toHaveTextContent("Local network");
+    expect(sameWifi).toHaveTextContent("Ready");
+    expect(sameWifi).not.toHaveTextContent("192.168.1.20");
+
+    const away = await screen.findByRole("list", { name: "Away from Wi-Fi" });
+    expect(away).toHaveTextContent("Relay");
+    expect(away).toHaveTextContent("Connected");
+    expect(away).not.toHaveTextContent("Linger Global");
+    expect(away).toHaveTextContent("Tailscale");
+    expect(away).toHaveTextContent("Detected");
+    expect(away).not.toHaveTextContent("100.88.12.34");
     expect(
-      within(list).queryByRole("button", { name: "Setup guide" }),
+      within(away).queryByRole("button", { name: "Setup guide" }),
     ).toBeNull();
   });
 
-  it("offers a collapsible Tailscale setup guide when no 100.x address is detected", async () => {
+  it("offers a collapsible Tailscale setup guide under Away from Wi-Fi when no 100.x address is detected", async () => {
     renderPage(
       () => [iphone],
       () => officialNodes,
       { lan: ["192.168.1.20"], tailscale: [] },
     );
-    const list = await screen.findByRole("list", {
-      name: "Direct connection",
-    });
-    expect(list).toHaveTextContent("Not detected");
-    const button = within(list).getByRole("button", { name: "Setup guide" });
+    const away = await screen.findByRole("list", { name: "Away from Wi-Fi" });
+    expect(away).toHaveTextContent("Not detected");
+    const button = within(away).getByRole("button", { name: "Setup guide" });
     expect(button).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
-    expect(list).toHaveTextContent("Install Tailscale on this computer");
-    fireEvent.click(within(list).getByRole("button", { name: "Hide guide" }));
-    expect(list).not.toHaveTextContent("Install Tailscale on this computer");
+    expect(away).toHaveTextContent("Install Tailscale on this computer");
+    fireEvent.click(within(away).getByRole("button", { name: "Hide guide" }));
+    expect(away).not.toHaveTextContent("Install Tailscale on this computer");
   });
 
-  it("hides the direct connection section when older TeamHub omits direct address fields", async () => {
+  it("hides Same Wi-Fi and Tailscale rows when older TeamHub omits direct address fields", async () => {
     renderPage(
       () => [iphone],
       () => officialNodes,
     );
-    await screen.findByRole("switch", { name: "Use Relay" });
+    const away = await screen.findByRole("list", { name: "Away from Wi-Fi" });
     expect(
-      screen.queryByRole("list", { name: "Direct connection" }),
-    ).toBeNull();
+      await within(away).findByRole("switch", { name: "Use Relay" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Same Wi-Fi" })).toBeNull();
+    expect(away).not.toHaveTextContent("Tailscale");
   });
 });

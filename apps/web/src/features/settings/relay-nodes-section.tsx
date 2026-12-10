@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -15,20 +16,19 @@ import {
   setRelaysEnabled,
 } from "./phone-queries";
 import { phonesMessages as m } from "./phones-settings.messages";
-import { SettingsCard, SettingsSection } from "./settings-ui";
+import { SettingsSection, settingsCardClassName } from "./settings-ui";
 
 /**
- * Single-row Relay card parallel to DirectConnectionSection. Persists the
- * deployment-wide Relay master switch atomically via `PATCH /v0/mobile/relays`
- * so pausing and resuming Relay preserves every active official or custom
- * endpoint (and any disabled endpoint) across page unmounts and restarts, while
- * paired phones automatically select the lowest-latency active route.
+ * Away-from-Wi-Fi routes (Relay and Tailscale) shown as peer single-layer rows.
+ * Relay persists the deployment-wide master switch atomically via
+ * `PATCH /v0/mobile/relays` without exposing individual relay nodes.
  */
-export function RelaySection() {
+export function AwayFromWifiSection() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const nodes = useQuery(relayNodesQueryOptions(client));
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const toggle = useMutation({
     mutationFn: (nextEnabled: boolean) => setRelaysEnabled(client, nextEnabled),
@@ -54,7 +54,7 @@ export function RelaySection() {
     enabled &&
     nodes.data.items.some((node) => node.enabled && node.connected),
   );
-  const status = unavailable
+  const relayStatus = unavailable
     ? { tone: "neutral" as const, text: t(m.relayUnavailable) }
     : !enabled
       ? { tone: "neutral" as const, text: t(m.relayOff) }
@@ -63,11 +63,13 @@ export function RelaySection() {
         : { tone: "neutral" as const, text: t(m.relayConnecting) };
 
   const switchDisabled = unavailable || toggle.isPending;
+  const hasTailscaleField = nodes.data?.tailscale_addresses !== undefined;
+  const tailscaleReady = (nodes.data?.tailscale_addresses?.length ?? 0) > 0;
 
   return (
-    <SettingsSection title={t(m.relayTitle)}>
+    <SettingsSection title={t(m.awayFromWifiTitle)}>
       {nodes.isPending ? (
-        <Skeleton className="h-14 w-full rounded-2xl" />
+        <Skeleton className="h-28 w-full rounded-2xl" />
       ) : nodes.isError ? (
         <div className="flex flex-col items-start gap-3">
           <FormFeedback tone="danger">{nodes.error.message}</FormFeedback>
@@ -77,39 +79,86 @@ export function RelaySection() {
         </div>
       ) : (
         <>
-          <SettingsCard divided={false}>
-            <label
-              className={cn(
-                "flex min-h-14 w-full items-center gap-4 rounded-2xl px-4 py-3 transition-colors duration-150 motion-reduce:transition-none",
-                switchDisabled
-                  ? "cursor-default"
-                  : "cursor-pointer hover:bg-muted/45",
-              )}
-            >
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block text-sm font-medium text-foreground">
-                  {t(m.relayToggle)}
+          <ul
+            aria-label={t(m.awayFromWifiTitle)}
+            className={settingsCardClassName}
+          >
+            <li>
+              <label
+                className={cn(
+                  "flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 motion-reduce:transition-none",
+                  switchDisabled
+                    ? "cursor-default"
+                    : "cursor-pointer hover:bg-muted/45",
+                )}
+              >
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block text-sm font-medium text-foreground">
+                    {t(m.relayLabel)}
+                  </span>
+                  <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <StatusDot tone={relayStatus.tone} />
+                    {relayStatus.text}
+                  </span>
                 </span>
-                <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <StatusDot tone={status.tone} />
-                  {status.text}
-                </span>
-              </span>
-              <input
-                aria-checked={enabled}
-                aria-label={t(m.relayToggle)}
-                checked={enabled}
-                className="agent-connector-switch"
-                disabled={switchDisabled}
-                onChange={(event) => {
-                  toggle.reset();
-                  toggle.mutate(event.target.checked);
-                }}
-                role="switch"
-                type="checkbox"
-              />
-            </label>
-          </SettingsCard>
+                <input
+                  aria-checked={enabled}
+                  aria-label={t(m.relayToggle)}
+                  checked={enabled}
+                  className="agent-connector-switch"
+                  disabled={switchDisabled}
+                  onChange={(event) => {
+                    toggle.reset();
+                    toggle.mutate(event.target.checked);
+                  }}
+                  role="switch"
+                  type="checkbox"
+                />
+              </label>
+            </li>
+
+            {hasTailscaleField ? (
+              <li className="flex flex-col gap-3 px-4 py-3">
+                <div className="flex min-h-8 items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-foreground">
+                      {t(m.tailscaleTitle)}
+                    </p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <StatusDot
+                        tone={tailscaleReady ? "success" : "neutral"}
+                      />
+                      {tailscaleReady
+                        ? t(m.tailscaleDetected)
+                        : t(m.tailscaleNotDetected)}
+                    </p>
+                  </div>
+                  {!tailscaleReady ? (
+                    <Button
+                      aria-expanded={guideOpen}
+                      onClick={() => setGuideOpen((open) => !open)}
+                      size="compact"
+                      tone="ghost"
+                    >
+                      {t(
+                        guideOpen
+                          ? m.tailscaleHideGuide
+                          : m.tailscaleSetupGuide,
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+
+                {!tailscaleReady && guideOpen ? (
+                  <ol className="flex flex-col gap-1.5 rounded-xl bg-muted/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+                    <li>{t(m.tailscaleStep1)}</li>
+                    <li>{t(m.tailscaleStep2)}</li>
+                    <li>{t(m.tailscaleStep3)}</li>
+                  </ol>
+                ) : null}
+              </li>
+            ) : null}
+          </ul>
           {toggle.isError ? (
             <FormFeedback tone="danger">{toggle.error.message}</FormFeedback>
           ) : null}

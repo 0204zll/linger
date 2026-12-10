@@ -19,7 +19,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 
-import { DirectConnectionSection } from "./direct-connection-section";
+import { SameWifiSection } from "./direct-connection-section";
 import { PhonePairingDialog } from "./phone-pairing-dialog";
 import {
   approvePairedPhone,
@@ -29,7 +29,7 @@ import {
   removePairedPhone,
 } from "./phone-queries";
 import { phonesMessages as m } from "./phones-settings.messages";
-import { RelaySection } from "./relay-nodes-section";
+import { AwayFromWifiSection } from "./relay-nodes-section";
 import { settingsMessages } from "./settings.messages";
 import {
   SettingsCard,
@@ -102,8 +102,8 @@ export function PhonesSettingsPage() {
 
       {phones.data ? (
         <>
-          <DirectConnectionSection />
-          <RelaySection />
+          <SameWifiSection />
+          <AwayFromWifiSection />
         </>
       ) : null}
 
