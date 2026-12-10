@@ -66,10 +66,7 @@ func runFakeTool(args []string) int {
 	}
 	verb := args[5]
 	if verb == "download" || verb == "load" || verb == "upgrade" {
-		marker := filepath.Join(state, "jobs", strconv.Itoa(os.Getpid()))
-		_ = os.MkdirAll(filepath.Dir(marker), 0o700)
-		_ = os.WriteFile(marker, nil, 0o600)
-		defer func() { _ = os.Remove(marker) }()
+		defer trackFakeJob(state)()
 	}
 	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	_, _ = fmt.Fprintf(log, "%s|PYTHONPATH=%s|cwd=%s|PI_CODING_AGENT_DIR=%s\n", strings.Join(args[5:], " "), os.Getenv("PYTHONPATH"), workingDirectory(), os.Getenv("PI_CODING_AGENT_DIR"))
@@ -228,6 +225,9 @@ func runFakeSpeechTool(state string, args []string) int {
 		return 3
 	}
 	verb := args[0]
+	if verb == "download" || verb == "load" {
+		defer trackFakeJob(state)()
+	}
 	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	_, _ = fmt.Fprintf(log, "speech %s\n", strings.Join(args, " "))
 	_ = log.Close()
@@ -307,6 +307,9 @@ func runFakeTtsTool(state string, args []string) int {
 		return 3
 	}
 	verb := args[0]
+	if verb == "download" || verb == "load" {
+		defer trackFakeJob(state)()
+	}
 	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	_, _ = fmt.Fprintf(log, "tts %s\n", strings.Join(args, " "))
 	_ = log.Close()
@@ -525,6 +528,93 @@ func runFakeSidecarScript(state, statusFile string, encoded []byte) int {
 	return script.Exit
 }
 
+func trackFakeJob(state string) func() {
+	pid := os.Getpid()
+	pidStr := strconv.Itoa(pid)
+	// Record the process identity before creating the active marker so test
+	// cleanup waits until the OS finishes tearing down the child process
+	// (releasing kit/ CWD and job output handles on Windows), while still
+	// recognizing children terminated via Process.Kill whose defer never ran.
+	if ident, inspected := inspectOSProcessIdentity(pid); inspected && ident != nil {
+		if encoded, err := json.Marshal(ident); err == nil {
+			pidDir := filepath.Join(state, "job-pids")
+			if os.MkdirAll(pidDir, 0o700) == nil {
+				_ = writeFileAtomic(pidDir, pidStr+".json", encoded)
+			}
+		}
+	}
+	marker := filepath.Join(state, "jobs", pidStr)
+	_ = os.MkdirAll(filepath.Dir(marker), 0o700)
+	_ = os.WriteFile(marker, nil, 0o600)
+	return func() { _ = os.Remove(marker) }
+}
+
+func hasRunningFakeJobs(root string) bool {
+	jobEntries, jobErr := os.ReadDir(filepath.Join(root, "state", "jobs"))
+	pidDir := filepath.Join(root, "state", "job-pids")
+	pidEntries, pidErr := os.ReadDir(pidDir)
+
+	verified := make(map[int]bool)
+	if pidErr == nil {
+		for _, entry := range pidEntries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(pidDir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			var ident diskProcessIdentity
+			if err := json.Unmarshal(raw, &ident); err != nil || ident.PID <= 1 {
+				continue
+			}
+			current, inspected := inspectOSProcessIdentity(ident.PID)
+			if inspected {
+				if current != nil && current.PID == ident.PID && current.UID == ident.UID && current.Started == ident.Started {
+					return true
+				}
+				verified[ident.PID] = true
+				continue
+			}
+			if alive, known := fakePIDAliveFallback(ident.PID); known {
+				if alive {
+					return true
+				}
+				verified[ident.PID] = true
+			}
+		}
+	}
+	if jobErr != nil {
+		return false
+	}
+	for _, entry := range jobEntries {
+		if entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err == nil {
+			if verified[pid] {
+				continue
+			}
+			current, inspected := inspectOSProcessIdentity(pid)
+			if inspected {
+				if current != nil && current.UID == currentProcessUID() {
+					return true
+				}
+				continue
+			}
+			if alive, known := fakePIDAliveFallback(pid); known {
+				if alive {
+					return true
+				}
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // fakeTool lays out a Tool that runs the fake.
 type fakeTool struct {
 	t     *testing.T
@@ -540,13 +630,13 @@ func newFakeTool(t *testing.T) *fakeTool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Jobs outlive Library.Close and write into this directory until they
-	// exit; wait for them before the TempDir cleanup removes it. Cleanups
-	// run last-registered first, so this runs after every Close.
+	// Jobs outlive Library/SpeechLibrary/TtsLibrary.Close and touch this
+	// directory until they exit; wait for them before the TempDir cleanup
+	// removes it. Cleanups run last-registered first, so this runs after
+	// every Close.
 	t.Cleanup(func() {
 		waitFor(t, "the fake tool's jobs to exit", func() bool {
-			entries, err := os.ReadDir(filepath.Join(root, "state", "jobs"))
-			return err != nil || len(entries) == 0
+			return !hasRunningFakeJobs(root)
 		})
 	})
 	executable, err := os.Executable()
