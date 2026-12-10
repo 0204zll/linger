@@ -18,11 +18,32 @@ export const SESSION_SECTIONS = {
 
 /** Entity page sections that readers outside the Wiki generator look up. */
 export const ENTITY_SECTIONS = {
+  basicInfo: "Basic Info",
   projectSummary: "Project Summary",
   projectDirections: "Project Directions",
+  related: "Related",
+  openItems: "Open Items",
+  closedItems: "Closed Items",
   interactionHistory: "Interaction History",
   changeLog: "Change Log",
 } as const;
+
+/** Entity page H2 sections omitted from reading views when empty. */
+export const ENTITY_EMPTY_HIDEABLE_SECTIONS = [
+  ENTITY_SECTIONS.basicInfo,
+  ENTITY_SECTIONS.projectSummary,
+  ENTITY_SECTIONS.projectDirections,
+  "Relationship Context",
+  "Collaboration Style",
+  "Needs And Interests",
+  "Needs And Constraints",
+  "Overview",
+  "Current Understanding",
+  ENTITY_SECTIONS.related,
+  ENTITY_SECTIONS.openItems,
+  ENTITY_SECTIONS.closedItems,
+  ENTITY_SECTIONS.interactionHistory,
+] as const;
 
 /**
  * Labels that lead the rendered list items of Decisions And Outcomes and

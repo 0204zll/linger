@@ -1,4 +1,6 @@
 import {
+  EMPTY_SECTION_TEXT,
+  ENTITY_EMPTY_HIDEABLE_SECTIONS,
   ENTITY_SECTIONS,
   REPORT_SOURCES_SECTION,
   SESSION_ITEM_LABELS,
@@ -24,6 +26,34 @@ export function isKnowledgeEvidenceMarker(text: string): boolean {
 
 export function isKnowledgeChangeLogHeading(title: string): boolean {
   return title.trim() === ENTITY_SECTIONS.changeLog;
+}
+
+export function isKnowledgeBasicInfoHeading(title: string): boolean {
+  return title.trim() === ENTITY_SECTIONS.basicInfo;
+}
+
+export function isKnowledgeProjectDirectionsHeading(title: string): boolean {
+  return title.trim() === ENTITY_SECTIONS.projectDirections;
+}
+
+export function isKnowledgeOpenItemsHeading(title: string): boolean {
+  return title.trim() === ENTITY_SECTIONS.openItems;
+}
+
+export function isKnowledgeClosedItemsHeading(title: string): boolean {
+  return title.trim() === ENTITY_SECTIONS.closedItems;
+}
+
+const emptyHideableEntityHeadings = new Set<string>(
+  ENTITY_EMPTY_HIDEABLE_SECTIONS,
+);
+
+export function isKnowledgeEmptyHideableHeading(title: string): boolean {
+  return emptyHideableEntityHeadings.has(title.trim());
+}
+
+export function isKnowledgeEmptySectionText(text: string): boolean {
+  return text.trim() === EMPTY_SECTION_TEXT;
 }
 
 /** Interaction History lists newest first and shows this many by default. */
@@ -157,6 +187,8 @@ export function prepareReadOnlyMarkdown(
   let lines = markdown.replace(/^\uFEFF/u, "").split(/\r?\n/u);
   lines = stripFrontmatter(lines);
   lines = stripKnowledgeSections(lines, hiddenSectionTitles);
+  lines = stripEmptyEntitySections(lines);
+  lines = reverseAppendedItemSections(lines);
   lines = stripMainTopicTimes(lines);
   lines = stripDuplicateTitle(lines, documentTitle);
   lines = normalizeDirectoryLinks(lines);
@@ -363,6 +395,7 @@ function stripKnowledgeSections(
       if (
         hiddenHeadingLevel === null &&
         (isKnowledgeSourceHeading(title) ||
+          (level >= 2 && isKnowledgeChangeLogHeading(title)) ||
           hiddenTitles.has(normalizeHeadingTitle(title)))
       ) {
         hiddenHeadingLevel = level;
@@ -379,6 +412,186 @@ function stripKnowledgeSections(
   }
 
   return result;
+}
+
+/**
+ * Drops empty entity sections whose only body is the generator's placeholder
+ * (`None observed.`). Record sections such as Meeting `Pattern` stay intact.
+ */
+function stripEmptyEntitySections(lines: string[]): string[] {
+  const result: string[] = [];
+  let fence: string | undefined;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const marker = /^\s{0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (
+        marker &&
+        marker[0] === fence[0] &&
+        marker.length >= fence.length &&
+        line.trim() === marker
+      ) {
+        fence = undefined;
+      }
+      result.push(line);
+      continue;
+    }
+
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (
+      heading &&
+      heading[1]!.length >= 2 &&
+      isKnowledgeEmptyHideableHeading(heading[2] ?? "")
+    ) {
+      const level = heading[1]!.length;
+      let next = index + 1;
+      const bodyLines: string[] = [];
+      let innerFence: string | undefined;
+      for (; next < lines.length; next += 1) {
+        const candidate = lines[next]!;
+        const innerMarker = /^\s{0,3}(`{3,}|~{3,})/u.exec(candidate)?.[1];
+        if (innerFence || innerMarker) {
+          if (!innerFence) innerFence = innerMarker;
+          else if (
+            innerMarker &&
+            innerMarker[0] === innerFence[0] &&
+            innerMarker.length >= innerFence.length &&
+            candidate.trim() === innerMarker
+          ) {
+            innerFence = undefined;
+          }
+          bodyLines.push(candidate.trim());
+          continue;
+        }
+        const nextHeading = /^\s{0,3}(#{1,6})\s/u.exec(candidate);
+        if (nextHeading && nextHeading[1]!.length <= level) break;
+        const trimmed = candidate.trim();
+        if (trimmed) bodyLines.push(trimmed);
+      }
+      if (
+        bodyLines.length === 1 &&
+        isKnowledgeEmptySectionText(stripKnowledgeCitations(bodyLines[0]!))
+      ) {
+        index = next - 1;
+        continue;
+      }
+    }
+
+    result.push(line);
+  }
+
+  return result;
+}
+
+const leadingIsoDate = /^\s*(?:[-+*]|\d+[.)])\s+(\d{4}-\d{2}(?:-\d{2})?)/u;
+
+/**
+ * The generator appends new `Open Items` and `Closed Items` entries to the
+ * bottom, while readers expect newest entries first (matching Interaction
+ * History). Reverses top-level list items in those sections unless their
+ * leading dates are already strictly newest-first.
+ */
+function reverseAppendedItemSections(lines: string[]): string[] {
+  const result: string[] = [];
+  let fence: string | undefined;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const marker = /^\s{0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (
+        marker &&
+        marker[0] === fence[0] &&
+        marker.length >= fence.length &&
+        line.trim() === marker
+      ) {
+        fence = undefined;
+      }
+      result.push(line);
+      continue;
+    }
+
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (
+      heading &&
+      heading[1]!.length >= 2 &&
+      (isKnowledgeOpenItemsHeading(heading[2] ?? "") ||
+        isKnowledgeClosedItemsHeading(heading[2] ?? ""))
+    ) {
+      const level = heading[1]!.length;
+      result.push(line);
+      let next = index + 1;
+      const body: string[] = [];
+      let innerFence: string | undefined;
+      for (; next < lines.length; next += 1) {
+        const candidate = lines[next]!;
+        const innerMarker = /^\s{0,3}(`{3,}|~{3,})/u.exec(candidate)?.[1];
+        if (innerFence || innerMarker) {
+          if (!innerFence) innerFence = innerMarker;
+          else if (
+            innerMarker &&
+            innerMarker[0] === innerFence[0] &&
+            innerMarker.length >= innerFence.length &&
+            candidate.trim() === innerMarker
+          ) {
+            innerFence = undefined;
+          }
+          body.push(candidate);
+          continue;
+        }
+        const nextHeading = /^\s{0,3}(#{1,6})\s/u.exec(candidate);
+        if (nextHeading && nextHeading[1]!.length <= level) break;
+        body.push(candidate);
+      }
+      result.push(...reverseTopLevelListItems(body));
+      index = next - 1;
+      continue;
+    }
+
+    result.push(line);
+  }
+
+  return result;
+}
+
+function reverseTopLevelListItems(lines: string[]): string[] {
+  const leadingBlanks: string[] = [];
+  const trailingBlanks: string[] = [];
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start]!.trim() === "") {
+    leadingBlanks.push(lines[start]!);
+    start += 1;
+  }
+  while (end > start && lines[end - 1]!.trim() === "") {
+    trailingBlanks.unshift(lines[end - 1]!);
+    end -= 1;
+  }
+
+  const items: string[][] = [];
+  for (let index = start; index < end; index += 1) {
+    const line = lines[index]!;
+    if (/^(?:[-+*]|\d+[.)])\s+/u.test(line)) {
+      items.push([line]);
+    } else if (items.length > 0 && (line.trim() === "" || /^\s+/u.test(line))) {
+      items.at(-1)!.push(line);
+    } else {
+      // Non-list prose present: keep original order untouched.
+      return lines;
+    }
+  }
+  if (items.length <= 1) return lines;
+
+  const firstDate = leadingIsoDate.exec(items[0]![0]!)?.[1];
+  const lastDate = leadingIsoDate.exec(items.at(-1)![0]!)?.[1];
+  if (firstDate && lastDate && firstDate > lastDate) {
+    return lines;
+  }
+
+  return [...leadingBlanks, ...items.reverse().flat(), ...trailingBlanks];
 }
 
 const mainTopicTime =

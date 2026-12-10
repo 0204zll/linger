@@ -7,6 +7,7 @@ import {
   scrollToDocumentAnchor,
   useDocumentAnchorLinks,
 } from "./document-anchor-links";
+import { extractRenderedDocumentHeadings } from "./document-headings";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -44,6 +45,60 @@ describe("document section navigation", () => {
     expect(scrollToDocumentAnchor(view.container, "#sources")).toBe(false);
     expect(scrollToDocumentAnchor(view.container, "#bad%ZZ")).toBe(false);
     expect(scrollToDocumentAnchor(view.container, "#missing")).toBe(false);
+  });
+
+  it("extracts only visible heading text and resolves canonical data-anchor-slugs", () => {
+    const view = render(
+      <div>
+        <div data-id="basic" data-anchor-slug="basic-info">
+          <h2>
+            <span>{"\u57fa\u672c\u4fe1\u606f"}</span>
+            <span style={{ display: "none" }} data-heading-ignore="true">
+              Basic Info
+            </span>
+          </h2>
+        </div>
+        <div data-id="dir-1" data-anchor-slug="direction-test">
+          <h5>
+            <span style={{ display: "none" }} data-heading-ignore="true">
+              Direction:{" "}
+            </span>
+            Test
+            <span data-heading-ignore="true">2026-12-10</span>
+          </h5>
+        </div>
+        <div data-id="dir-2" data-anchor-slug="direction-test">
+          <h5>
+            <span style={{ display: "none" }} data-heading-ignore="true">
+              Direction:{" "}
+            </span>
+            Test
+            <span data-heading-ignore="true">2026-12-11</span>
+          </h5>
+        </div>
+      </div>,
+    );
+    expect(extractRenderedDocumentHeadings(view.container)).toEqual([
+      {
+        id: "basic",
+        level: 2,
+        text: "\u57fa\u672c\u4fe1\u606f",
+        anchorSlug: "basic-info",
+      },
+      { id: "dir-1", level: 5, text: "Test", anchorSlug: "direction-test" },
+      { id: "dir-2", level: 5, text: "Test", anchorSlug: "direction-test" },
+    ]);
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    expect(scrollToDocumentAnchor(view.container, "#basic-info")).toBe(true);
+    expect(scroll.mock.instances.at(-1)).toBe(
+      view.container.querySelector('[data-id="basic"]'),
+    );
+    expect(scrollToDocumentAnchor(view.container, "#direction-test-1")).toBe(
+      true,
+    );
+    expect(scroll.mock.instances.at(-1)).toBe(
+      view.container.querySelector('[data-id="dir-2"]'),
+    );
   });
 
   it.each(["click", "keyboard"])(

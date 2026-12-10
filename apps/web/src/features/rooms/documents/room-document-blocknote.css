@@ -128,10 +128,10 @@
   padding: 28px 40px;
 }
 
-/* The page title tops the Town docs scale: above every heading in the body. */
+/* The page title aligns with the Wiki reading scale (28px title, 18px H2, 14px body). */
 .room-document-layout--knowledge .room-document-page-title {
-  font-size: 36px;
-  font-weight: 640;
+  font-size: 28px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
@@ -1111,7 +1111,7 @@
   .bn-block-outer:has(
     > .bn-block > .bn-block-content[data-content-type="paragraph"]
   )
-  + .bn-block-outer:not(.knowledge-change-log-entry):has(
+  + .bn-block-outer:not(.knowledge-direction-meta):has(
     > .bn-block > .bn-block-content[data-content-type="paragraph"]
   ) {
   margin-top: 0.75em;

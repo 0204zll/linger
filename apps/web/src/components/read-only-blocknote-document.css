@@ -176,7 +176,7 @@
   .bn-block-outer:has(
     > .bn-block > .bn-block-content[data-content-type="paragraph"]
   )
-  + .bn-block-outer:not(.knowledge-change-log-entry):has(
+  + .bn-block-outer:not(.knowledge-direction-meta):has(
     > .bn-block > .bn-block-content[data-content-type="paragraph"]
   ) {
   margin-top: 0.75em;

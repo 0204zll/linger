@@ -431,6 +431,90 @@ describe("Wiki Change Log heading", () => {
   ])("ignores %j", (title) =>
     expect(isKnowledgeChangeLogHeading(title)).toBe(false),
   );
+
+  it("strips Change Log and empty entity sections in knowledge previews while keeping Pattern", () => {
+    const markdown = [
+      "# Linger Voice",
+      "",
+      "## Project Summary",
+      "",
+      "Voice collaboration.",
+      "",
+      "## Closed Items",
+      "",
+      "None observed.",
+      "",
+      "## Pattern",
+      "",
+      "None observed.",
+      "",
+      "## Change Log",
+      "",
+      "- 2026-12-10 Created.",
+    ].join("\n");
+
+    expect(prepareReadOnlyMarkdown(markdown, "knowledge")).toBe(
+      [
+        "# Linger Voice",
+        "",
+        "## Project Summary",
+        "",
+        "Voice collaboration.",
+        "",
+        "## Pattern",
+        "",
+        "None observed.",
+      ].join("\n"),
+    );
+    expect(prepareReadOnlyMarkdown(markdown)).toBe(markdown);
+  });
+
+  it("does not strip H1 page titles named Change Log or Overview", () => {
+    const markdown = [
+      "# Change Log",
+      "",
+      "## Overview",
+      "",
+      "Tracked release history.",
+      "",
+      "## Change Log",
+      "",
+      "- 2026-12-10 Internal write log.",
+    ].join("\n");
+    expect(prepareReadOnlyMarkdown(markdown, "knowledge")).toBe(
+      ["# Change Log", "", "## Overview", "", "Tracked release history."].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("orders appended Open Items and Closed Items newest-first without reversing already descending sections", () => {
+    const appended = [
+      "## Open Items",
+      "",
+      "- 2026-11-01: Older item.",
+      "- 2026-12-08: Newer item.",
+      "",
+      "## Closed Items",
+      "",
+      "- 2026-12-10: Already newest first.",
+      "- 2026-11-05: Already older second.",
+    ].join("\n");
+
+    expect(prepareReadOnlyMarkdown(appended, "knowledge")).toBe(
+      [
+        "## Open Items",
+        "",
+        "- 2026-12-08: Newer item.",
+        "- 2026-11-01: Older item.",
+        "",
+        "## Closed Items",
+        "",
+        "- 2026-12-10: Already newest first.",
+        "- 2026-11-05: Already older second.",
+      ].join("\n"),
+    );
+  });
 });
 
 describe("Meeting note Main Topics", () => {
