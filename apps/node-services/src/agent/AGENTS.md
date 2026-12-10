@@ -81,6 +81,9 @@ take precedence.
   dedicated Document Comment input. Ordinary product resources use the CLI.
   TeamHub owns message bodies, stable Message identities, database Inbox state,
   product authorization and Context availability.
+- While a Context binding registers, the Run wake dispatcher keeps the latest
+  queued and steered hints for up to 30 seconds each. A repeated hint renews
+  the lifetime of its own kind.
 - The `ContextExecutor` and its Run loop (`run-loop.ts`) own the durable
   Local Run queue, active execution, steer,
   cancellation, and the only Runtime execution path. In a Meta Context a chat

@@ -72,6 +72,54 @@ describe("RunWakeDispatcher", () => {
     dispatcher.close();
   });
 
+  it.each(["queued", "steered"] as const)(
+    "delivers a fresh %s wake when a slow binding outlives the original hint",
+    async (freshKind) => {
+      let now = 0;
+      let finishClaim!: () => void;
+      const claim = new Promise<void>((resolve) => {
+        finishClaim = resolve;
+      });
+      const claimContext = vi.fn(() => claim);
+      const dispatcher = new RunWakeDispatcher({
+        claimContext,
+        listWaitingContexts: async () => [],
+        now: () => now,
+      });
+      dispatcher.wake(key, "queued");
+      await vi.waitFor(() => expect(claimContext).toHaveBeenCalledWith(key));
+      now = 29_999;
+      dispatcher.wake(key, freshKind);
+      dispatcher.wake(key, freshKind);
+      now = 30_000;
+      finishClaim();
+      await claim;
+      const bound = target();
+      dispatcher.registerTarget(bound.value);
+      expect(bound.kinds).toEqual([freshKind]);
+      dispatcher.close();
+    },
+  );
+
+  it("replays both live wake kinds once in their original order", () => {
+    let now = 0;
+    const dispatcher = new RunWakeDispatcher({
+      claimContext: async () => true,
+      listWaitingContexts: async () => [],
+      now: () => now,
+    });
+    dispatcher.wake(key, "steered");
+    now = 5;
+    dispatcher.wake(key, "queued");
+    now = 20_000;
+    dispatcher.wake(key, "steered");
+    now = 29_999;
+    const bound = target();
+    dispatcher.registerTarget(bound.value);
+    expect(bound.kinds).toEqual(["steered", "queued"]);
+    dispatcher.close();
+  });
+
   it("stops delivering to a target after its binding stops", async () => {
     const claimContext = vi.fn(async () => true);
     const dispatcher = new RunWakeDispatcher({

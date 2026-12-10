@@ -55,7 +55,10 @@ export class RunWakeDispatcher implements RunWakeTargetRegistrar {
   readonly #targets = new Map<string, RunWakeTarget>();
   readonly #earlyWakes = new Map<
     string,
-    { readonly kinds: Set<RunWakeKind>; readonly receivedAt: number }
+    {
+      readonly kinds: Map<RunWakeKind, number>;
+      readonly lastReceivedAt: number;
+    }
   >();
   readonly #stop = new AbortController();
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -85,8 +88,8 @@ export class RunWakeDispatcher implements RunWakeTargetRegistrar {
     if (this.#targets.has(key))
       throw new Error(`Run wake target already exists for ${key}`);
     this.#targets.set(key, target);
-    const early = this.#takeEarlyWake(key);
-    for (const kind of early ?? []) this.#deliver(key, target, kind);
+    const early = this.#takeEarlyWake(key, this.#now());
+    for (const kind of early?.keys() ?? []) this.#deliver(key, target, kind);
     return {
       stop: () => {
         if (this.#targets.get(key) === target) this.#targets.delete(key);
@@ -182,34 +185,31 @@ export class RunWakeDispatcher implements RunWakeTargetRegistrar {
 
   #recordEarlyWake(contextKey: string, kind: RunWakeKind): void {
     const now = this.#now();
-    this.#purgeEarlyWakes(now);
-    const existing = this.#earlyWakes.get(contextKey);
-    if (existing) {
-      existing.kinds.add(kind);
-      return;
-    }
+    const kinds =
+      this.#takeEarlyWake(contextKey, now) ?? new Map<RunWakeKind, number>();
     if (this.#earlyWakes.size >= EARLY_WAKE_MAX_KEYS) {
       const oldest = this.#earlyWakes.keys().next().value;
       if (oldest !== undefined) this.#earlyWakes.delete(oldest);
     }
-    this.#earlyWakes.set(contextKey, {
-      kinds: new Set([kind]),
-      receivedAt: now,
-    });
+    kinds.set(kind, now);
+    this.#earlyWakes.set(contextKey, { kinds, lastReceivedAt: now });
   }
 
-  #takeEarlyWake(contextKey: string): ReadonlySet<RunWakeKind> | undefined {
-    this.#purgeEarlyWakes(this.#now());
-    const wake = this.#earlyWakes.get(contextKey);
-    this.#earlyWakes.delete(contextKey);
-    return wake?.kinds;
-  }
-
-  #purgeEarlyWakes(now: number): void {
-    // Map insertion order is first-hint order.
+  #takeEarlyWake(
+    contextKey: string,
+    now: number,
+  ): Map<RunWakeKind, number> | undefined {
+    // Recording moves the Context to the end, in most-recent-hint order.
     for (const [key, wake] of this.#earlyWakes) {
-      if (now - wake.receivedAt < EARLY_WAKE_TTL_MS) break;
+      if (now - wake.lastReceivedAt < EARLY_WAKE_TTL_MS) break;
       this.#earlyWakes.delete(key);
     }
+    const wake = this.#earlyWakes.get(contextKey);
+    if (!wake) return undefined;
+    this.#earlyWakes.delete(contextKey);
+    for (const [kind, receivedAt] of wake.kinds) {
+      if (now - receivedAt >= EARLY_WAKE_TTL_MS) wake.kinds.delete(kind);
+    }
+    return wake.kinds;
   }
 }
