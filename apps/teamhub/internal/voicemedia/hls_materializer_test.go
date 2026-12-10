@@ -93,6 +93,20 @@ func supportsAACPacketDrop(ctx context.Context, ffmpeg string) bool {
 	return err == nil && strings.Contains(string(output), "\n  -drop ")
 }
 
+func TestTrimToRangeReportsMissingInput(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is unavailable")
+	}
+	temporary := t.TempDir()
+	input := filepath.Join(temporary, "missing.m4a")
+	m := &HLSMaterializer{ffmpeg: ffmpeg}
+	output, err := m.trimToRange(t.Context(), input, temporary, 0, 1_000, 3_000)
+	if err == nil || output != "" || !strings.Contains(err.Error(), "missing.m4a") || strings.Contains(err.Error(), "Option thread_queue_size") {
+		t.Fatalf("trimToRange with missing input = (%q, %v)", output, err)
+	}
+}
+
 func TestTrimToRangeLimitsStreamCopiedAudio(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {

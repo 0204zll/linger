@@ -39,6 +39,8 @@ const salvagedPlaylistSuffix = "#salvaged"
 
 var segmentIndexPattern = regexp.MustCompile(`(?:^|[-_/])(\d+)\.(?:aac|ts)$`)
 
+var inputQueueRejected = regexp.MustCompile(`(?m)^Option thread_queue_size \([^\r\n]*\) cannot be applied to input url `)
+
 type stagingStore interface {
 	Open(context.Context, string) (io.ReadCloser, error)
 	List(context.Context, string, string) ([]string, error)
@@ -106,6 +108,17 @@ func NewHLSMaterializerWithToolsBin(
 
 func (m *HLSMaterializer) resolveFFmpeg() (string, error) {
 	return m.resolveTool(&m.ffmpeg, "ffmpeg", "materialization")
+}
+
+func runAudioStreamCopy(ctx context.Context, ffmpeg string, args ...string) ([]byte, error) {
+	common := []string{"-hide_banner", "-loglevel", "error", "-y"}
+	queued := append(common, "-thread_queue_size", voiceMediaPacketQueueSize)
+	output, err := exec.CommandContext(ctx, ffmpeg, append(queued, args...)...).CombinedOutput()
+	// FFmpeg 9 rejects input queues during argument parsing, before opening media.
+	if err != nil && ctx.Err() == nil && inputQueueRejected.Match(output) {
+		return exec.CommandContext(ctx, ffmpeg, append(common, args...)...).CombinedOutput()
+	}
+	return output, err
 }
 
 func (m *HLSMaterializer) resolveFFprobe() (string, error) {
@@ -403,12 +416,11 @@ func (m *HLSMaterializer) joinSegments(
 	if err != nil {
 		return err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-y",
-		"-thread_queue_size", voiceMediaPacketQueueSize, "-f", inputFormat, "-i", transportPath,
+	output, commandErr := runAudioStreamCopy(ctx, ffmpeg,
+		"-f", inputFormat, "-i", transportPath,
 		"-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", outputPath,
 	)
-	if output, commandErr := command.CombinedOutput(); commandErr != nil {
+	if commandErr != nil {
 		return fmt.Errorf("materialize LiveKit voice media: %w: %s", commandErr, strings.TrimSpace(string(output)))
 	}
 	return nil
@@ -458,12 +470,11 @@ func (m *HLSMaterializer) excludeMediaRanges(ctx context.Context, inputPath, tem
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-y",
-		"-thread_queue_size", voiceMediaPacketQueueSize, "-i", inputPath, "-map", "0:a:0", "-c:a", "copy", "-bsf:a", bitstream,
+	output, commandErr := runAudioStreamCopy(ctx, ffmpeg,
+		"-i", inputPath, "-map", "0:a:0", "-c:a", "copy", "-bsf:a", bitstream,
 		"-movflags", "+faststart", outputPath,
 	)
-	if output, commandErr := command.CombinedOutput(); commandErr != nil {
+	if commandErr != nil {
 		return "", fmt.Errorf("exclude Voice media audio: %w: %s", commandErr, strings.TrimSpace(string(output)))
 	}
 	return outputPath, nil
@@ -485,13 +496,12 @@ func (m *HLSMaterializer) trimToRange(
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-y",
+	output, commandErr := runAudioStreamCopy(ctx, ffmpeg,
 		"-ss", fmt.Sprintf("%.3f", float64(startMS)/1000),
-		"-thread_queue_size", voiceMediaPacketQueueSize, "-i", joinedPath, "-t", fmt.Sprintf("%.3f", float64(durationMS)/1000),
+		"-i", joinedPath, "-t", fmt.Sprintf("%.3f", float64(durationMS)/1000),
 		"-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", outputPath,
 	)
-	if output, commandErr := command.CombinedOutput(); commandErr != nil {
+	if commandErr != nil {
 		return "", fmt.Errorf("trim LiveKit voice media: %w: %s", commandErr, strings.TrimSpace(string(output)))
 	}
 	return outputPath, nil
