@@ -49,8 +49,6 @@ export const computersMessages = defineMessages("computers", {
   access: "Access",
   accessDescription: "Browser, desktop apps & folders",
   allowedDesktopApps: "Allowed Desktop Apps",
-  noAllowedDesktopApps:
-    "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
   loadAppGrantsError: "Could not load allowed desktop apps.",
   allowedForAgent: "{agent} · {bundleId}",
   revoke: "Revoke",

@@ -114,7 +114,7 @@ export function ChannelCard({
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[15px] font-medium text-foreground">
+        <span className="block truncate text-sm font-medium text-foreground">
           {title}
         </span>
         {subtitle ? (

@@ -340,7 +340,7 @@ it("prioritizes active and installed harnesses above available ones and lists th
   expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 });
 
-it("offers Pi setup only without a model source and reports its other failures", () => {
+it("lights an installed Pi without a model source and reports its other failures", () => {
   const computer: TeamHubLocalComputerPage["items"][number] = {
     computer_id: "desktop",
     display_name: "Desktop Mac",
@@ -359,7 +359,10 @@ it("offers Pi setup only without a model source and reports its other failures",
   const { rerender } = render(
     <ComputerDetail {...props} computer={computer} />,
   );
-  expect(screen.getByRole("button", { name: "Set up" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Set up" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Couldn't check")).not.toBeInTheDocument();
 
   rerender(
     <ComputerDetail

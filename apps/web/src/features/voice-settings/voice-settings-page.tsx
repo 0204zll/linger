@@ -357,7 +357,7 @@ export function VoiceSettingsPage() {
                       disabled={settingsMutation.isPending}
                       onClick={() => handleSelectSource("cloud")}
                       size="compact"
-                      tone="secondary"
+                      tone="subtle"
                     >
                       {t(m.actionSwitchToCloud)}
                     </Button>
@@ -722,7 +722,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
               loading={grantingAccess}
               onClick={() => void handleGrantAccess()}
               size="compact"
-              tone="secondary"
+              tone="subtle"
             >
               {t(m.inputGrantAccess)}
             </Button>
@@ -754,7 +754,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
               else void micTest.startTest();
             }}
             size="compact"
-            tone={micTest.testing ? "primary" : "secondary"}
+            tone={micTest.testing ? "primary" : "subtle"}
           >
             {micTest.starting ? null : <Icon icon={Mic01Icon} size={14} />}
             {micTest.testing ? t(m.inputStopTest) : t(m.inputTest)}

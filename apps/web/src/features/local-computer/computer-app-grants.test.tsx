@@ -74,14 +74,13 @@ it("lists Allowed Desktop Apps and revokes a grant", async () => {
   await waitFor(() => {
     expect(revoked).toEqual(["grant_1"]);
   });
-  expect(
-    await screen.findByText(
-      "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
-    ),
-  ).toBeVisible();
+  // With nothing granted the section is left out of Access.
+  await waitFor(() =>
+    expect(screen.queryByText("Allowed Desktop Apps")).not.toBeInTheDocument(),
+  );
 });
 
-it("renders an error state with Retry on load failure instead of empty state", async () => {
+it("renders an error state with Retry on load failure", async () => {
   let attempt = 0;
   const client = {
     api: {
@@ -134,11 +133,6 @@ it("renders an error state with Retry on load failure instead of empty state", a
   expect(
     await screen.findByText("Could not load allowed desktop apps."),
   ).toBeVisible();
-  expect(
-    screen.queryByText(
-      "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
-    ),
-  ).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 

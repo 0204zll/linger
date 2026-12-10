@@ -36,7 +36,7 @@ import { accountProfileQueryKey } from "./account-profile-queries";
 import { accountSettingsMessages } from "./account-settings.messages";
 import background from "./profile-background.png";
 import { prepareProfileImage } from "./profile-image";
-import { settingsSurfaceClassName } from "./settings-ui";
+import { SettingRow, settingsSurfaceClassName } from "./settings-ui";
 
 const DEFAULT_LOGIN_EMAIL = "admin@gmail.com";
 
@@ -186,7 +186,7 @@ export function AccountProfileHero({
       </div>
 
       {/* Identity header: overlapping avatar + display name + modal edit button */}
-      <div className="flex flex-wrap items-end justify-between gap-4 bg-card px-6 pb-[22px]">
+      <div className="flex flex-wrap items-end justify-between gap-4 bg-card px-4 pb-5">
         <div className="flex min-w-0 flex-1 items-end gap-4">
           <div className="relative -mt-8 shrink-0 rounded-[17px] bg-card p-1 shadow-[0_1px_4px_rgba(26,25,23,0.07),0_0_0_1px_rgba(26,25,23,0.04)]">
             <AvatarEditButton
@@ -269,7 +269,7 @@ export function AccountProfileHero({
       </div>
 
       {processing || imageError || update.error ? (
-        <div className="bg-card px-6 pb-3">
+        <div className="bg-card px-4 pb-3">
           {processing ? (
             <p className="text-xs text-muted-foreground" role="status">
               {t(accountSettingsMessages.savingProfile)}
@@ -285,64 +285,43 @@ export function AccountProfileHero({
 
       {/* Lower credential plate inside the same unified User Card (remote / web only) */}
       {!hideCredentials ? (
-        <div className="border-t border-border bg-muted/35">
-          <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-            <div className="flex min-w-0 flex-1 items-center gap-4">
-              <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
-                {t(accountSettingsMessages.loginAccount)}
-              </span>
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                <span
-                  className="truncate font-mono text-[13.5px] font-[470] tracking-[-0.01em] text-foreground"
-                  title={account.email}
-                >
-                  {account.email}
-                </span>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {account.email ? (
-                <Button
-                  aria-label={t(accountSettingsMessages.copySignInAccount)}
-                  onClick={() => void copyEmail()}
-                  tone="ghost"
-                >
-                  <Icon
-                    className={copiedEmail ? "text-app-success" : undefined}
-                    icon={copiedEmail ? Tick02Icon : Copy01Icon}
-                    size={14}
-                  />
-                  <span>
-                    {copiedEmail
-                      ? t(commonMessages.copied)
-                      : t(commonMessages.copy)}
-                  </span>
-                </Button>
-              ) : null}
-              <Button className="bg-card" onClick={onChangeAccountClick}>
-                {t(accountSettingsMessages.changeAccount)}
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-6 py-3.5">
-            <div className="flex min-w-0 flex-1 items-center gap-4">
-              <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
-                {t(accountSettingsMessages.password)}
-              </span>
-              <span
-                aria-hidden="true"
-                className="select-none font-mono text-[13px] tracking-[0.14em] text-muted-foreground"
+        <div className="divide-inset before:mx-4 before:block before:h-px before:bg-border/60">
+          <SettingRow
+            description={account.email}
+            label={t(accountSettingsMessages.loginAccount)}
+          >
+            {account.email ? (
+              <Button
+                aria-label={t(accountSettingsMessages.copySignInAccount)}
+                onClick={() => void copyEmail()}
+                size="compact"
+                tone="ghost"
               >
-                ••••••••••••
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button className="bg-card" onClick={onChangePasswordClick}>
-                {t(accountSettingsMessages.changePassword)}
+                <Icon
+                  className={copiedEmail ? "text-app-success" : undefined}
+                  icon={copiedEmail ? Tick02Icon : Copy01Icon}
+                  size={14}
+                />
+                <span>
+                  {copiedEmail
+                    ? t(commonMessages.copied)
+                    : t(commonMessages.copy)}
+                </span>
               </Button>
-            </div>
-          </div>
+            ) : null}
+            <Button onClick={onChangeAccountClick} size="compact" tone="subtle">
+              {t(accountSettingsMessages.changeAccount)}
+            </Button>
+          </SettingRow>
+          <SettingRow label={t(accountSettingsMessages.password)}>
+            <Button
+              onClick={onChangePasswordClick}
+              size="compact"
+              tone="subtle"
+            >
+              {t(accountSettingsMessages.changePassword)}
+            </Button>
+          </SettingRow>
         </div>
       ) : null}
 

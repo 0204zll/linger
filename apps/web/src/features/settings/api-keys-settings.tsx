@@ -107,18 +107,18 @@ export function ProviderKeySettingRow({
   const t = useT();
   return (
     <div
-      className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center"
+      className="flex min-h-14 flex-col gap-3.5 px-4 py-3 sm:flex-row sm:items-center"
       data-voice-provider-key={dataProvider}
     >
       <AppLogoTile name={name} url={logoUrl} />
       <div className="min-w-0 flex-1">
-        <p className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+        <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
           {name}
           {source && source !== "none" ? (
             <KeySourcePill source={source} />
           ) : null}
         </p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">{detail}</p>
       </div>
       {canSave ? (
         <Button onClick={onOpen} size="compact" tone="subtle">

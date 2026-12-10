@@ -345,7 +345,7 @@ function DisclosureItem({
         aria-expanded={open}
         aria-label={title}
         className={cn(
-          "flex h-12 w-full items-center gap-3 px-4 text-left transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none",
+          "flex min-h-14 w-full items-center gap-3 px-4 text-left transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none",
           roundedClass,
         )}
         onClick={() => setOpen((value) => !value)}
@@ -365,7 +365,9 @@ function DisclosureItem({
         />
       </button>
       {open ? (
-        <div className="border-t border-border/60">{children}</div>
+        <div className="before:mx-4 before:block before:h-px before:bg-border/60">
+          {children}
+        </div>
       ) : null}
     </section>
   );
@@ -667,15 +669,15 @@ function HarnessTile({
   const runtime = computer.runtimes.find((item) => item.type === app);
   const supported = appSupported(computer, app);
   const rawStatus = runtime?.status ?? "not_installed";
-  // Pi ships with Linger and only needs a model source from Settings › Models,
-  // so without one it reads as not set up rather than signed out; its other
-  // failures show the runtime check like any installed app.
+  // Pi ships with Linger: once installed it is lit, and a missing model source
+  // shows where a model is chosen, not here. Not installed, it is set up from
+  // Settings › Models; its other failures show the runtime check like any app.
   const isPi = app === "pi";
-  const installed =
-    supported &&
-    rawStatus !== "not_installed" &&
-    !(isPi && rawStatus === "authentication_required");
-  const isReady = installed && rawStatus === "ready";
+  const installed = supported && rawStatus !== "not_installed";
+  const isReady =
+    installed &&
+    (rawStatus === "ready" ||
+      (isPi && rawStatus === "authentication_required"));
   const availableVersion =
     (isReady || rawStatus === "authentication_required") &&
     online &&
@@ -987,8 +989,8 @@ function AdvancedRows({
     [Link01Icon, computersMessages.reconnect, `${command} login`],
     [StopIcon, computersMessages.toolStop, `${command} daemon stop`],
   ];
-  const row = "flex min-h-11 flex-wrap items-center gap-3 px-4 py-2";
-  const label = "w-28 shrink-0 text-xs text-muted-foreground";
+  const row = "flex min-h-14 flex-wrap items-center gap-3 px-4 py-3";
+  const label = "w-28 shrink-0 text-sm font-medium text-foreground";
   return (
     <div className="divide-inset">
       <div className={row}>
@@ -1030,8 +1032,8 @@ function AdvancedRows({
         </span>
       </div>
       {cliInstallAvailable ? (
-        <div className={cn(row, "items-start py-2.5")}>
-          <span className={cn(label, "pt-1.5")}>
+        <div className={cn(row, "items-start")}>
+          <span className={cn(label, "pt-1")}>
             {t(computersMessages.troubleshoot)}
           </span>
           <span className="flex flex-wrap gap-1">

@@ -82,7 +82,7 @@ export function ComputerBrowserConnection({
               <Button
                 onClick={() => setOpen(true)}
                 size="compact"
-                tone={connected ? "ghost" : "secondary"}
+                tone={connected ? "ghost" : "subtle"}
               >
                 {connected
                   ? t(computersMessages.manage)

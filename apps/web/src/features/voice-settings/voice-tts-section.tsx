@@ -678,7 +678,7 @@ export function VoiceTtsSection({
                 onClick={() => void handleTogglePreview()}
                 size="compact"
                 title={previewDisabledTitle}
-                tone={playback.status === "idle" ? "secondary" : "primary"}
+                tone={playback.status === "idle" ? "subtle" : "primary"}
               >
                 <Icon
                   icon={playback.status === "idle" ? PlayIcon : StopIcon}
