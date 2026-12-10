@@ -15,7 +15,12 @@ import {
   normalizeLocalPiModel,
 } from "./local-computer-management.js";
 import type { ModelSignal } from "./adaptive-limit.js";
-import type { ModelEndpoint, ModelWork } from "./model-queue.js";
+import {
+  resolveQueueEndpoint,
+  sameModelEndpoint,
+  type ModelEndpoint,
+  type ModelWork,
+} from "./model-queue.js";
 import type {
   RunnerGatewayContext,
   RunnerGatewayControllers,
@@ -104,6 +109,7 @@ interface InFlightCall {
   readonly connectionEpoch: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
   readonly kind: string;
+  readonly endpoint: ModelEndpoint;
   readonly requestedModel?: string;
   readonly batchKey?: string;
   readonly priority: number;
@@ -135,7 +141,7 @@ export class RunnerModelInvocation {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "operations" | "queue"
+      "connections" | "operations" | "preparation" | "queue"
     >,
   ) {}
 
@@ -173,7 +179,12 @@ export class RunnerModelInvocation {
         };
       }
     }
-    const endpoint = { computerId, runtimeType: request.runtimeType };
+    const endpoint = resolveQueueEndpoint(
+      computerId,
+      request.runtimeType,
+      request.model,
+      this.owners.preparation().runtimeModelsForComputer(computerId),
+    );
     const { queue } = request;
     const batchKey = isBackgroundModelCall(queue.kind)
       ? (queue.batchKey ??
@@ -222,6 +233,7 @@ export class RunnerModelInvocation {
       const outcome = this.#wait(
         command,
         request,
+        endpoint,
         lease,
         wakeLocalModel,
         batchKey,
@@ -296,10 +308,8 @@ export class RunnerModelInvocation {
    * waiting work. Returns how many calls on endpoint are now yielding.
    */
   yieldCall(endpoint: ModelEndpoint, priority: number, count = 1): number {
-    const calls = [...this.#inFlight].filter(
-      ([, call]) =>
-        call.runnerId === endpoint.computerId &&
-        call.runtimeType === endpoint.runtimeType,
+    const calls = [...this.#inFlight].filter(([, call]) =>
+      sameModelEndpoint(call.endpoint, endpoint),
     );
     const alreadyYielding = calls.filter(([, call]) => call.yielding).length;
     if (alreadyYielding >= count) return alreadyYielding;
@@ -465,6 +475,7 @@ export class RunnerModelInvocation {
   #wait(
     command: ModelInvoke,
     request: RunnerModelInvokeRequest,
+    endpoint: ModelEndpoint,
     lease: Pick<ModelLease, "release">,
     wakeLocalModel: boolean,
     batchKey?: string,
@@ -517,6 +528,7 @@ export class RunnerModelInvocation {
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,
+        endpoint,
         kind,
         ...(requestedModel !== undefined ? { requestedModel } : {}),
         ...(batchKey !== undefined ? { batchKey } : {}),
@@ -538,10 +550,7 @@ export class RunnerModelInvocation {
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
       // Interactive work may have queued while this call was being admitted.
-      this.owners.queue().recheckInteractiveWait({
-        computerId: command.runner_id,
-        runtimeType: command.runtime_type,
-      });
+      this.owners.queue().recheckInteractiveWait(endpoint);
     });
   }
 
@@ -561,13 +570,9 @@ export class RunnerModelInvocation {
         ? modelSignal(result.outcome, call.runtimeType, call.batchKey)
         : undefined;
     if (signal)
-      this.owners
-        .queue()
-        .observe(
-          { computerId: call.runnerId, runtimeType: call.runtimeType },
-          signal,
-          { deferDrain: call.yieldable },
-        );
+      this.owners.queue().observe(call.endpoint, signal, {
+        deferDrain: call.yieldable,
+      });
     call.lease.release(
       "outcome" in result
         ? {

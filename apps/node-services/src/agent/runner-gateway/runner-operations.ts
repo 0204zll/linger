@@ -16,7 +16,11 @@ import {
   LocalComputerOfflineError,
   resolveOperationModel,
 } from "./local-computer-management.js";
-import type { ModelEndpoint } from "./model-queue.js";
+import {
+  resolveQueueEndpoint,
+  sameModelEndpoint,
+  type ModelEndpoint,
+} from "./model-queue.js";
 import { isServingConnection } from "./runner-connections.js";
 import type {
   CapacitySignal,
@@ -97,6 +101,10 @@ export class RunnerOperations {
 
   // Each Operation's model place, keyed by operation id, held until it retires.
   readonly #leases = new Map<string, ModelLease>();
+
+  // The exact queue endpoint each Operation acquired its lease from, so
+  // observations and yields stay on the same lane even if model catalogs shift.
+  readonly #leaseEndpoints = new Map<string, ModelEndpoint>();
 
   // Reconstructible reservations only: TeamHub remains the durable Run queue.
   readonly #capacityReservations = new Map<
@@ -201,11 +209,14 @@ export class RunnerOperations {
       ));
     try {
       // Holding this Context excludes a second Operation in the same session.
+      const endpoint = resolveQueueEndpoint(
+        target.runnerId,
+        target.request.runtime.type,
+        target.request.runtime.model,
+        this.owners.preparation().runtimeModelsForComputer(target.runnerId),
+      );
       const lease = await this.owners.queue().acquire(
-        {
-          computerId: target.runnerId,
-          runtimeType: target.request.runtime.type,
-        },
+        endpoint,
         {
           priority,
           kind: target.runKind ?? "chat",
@@ -236,6 +247,7 @@ export class RunnerOperations {
           { ...target, priority },
           permit.id,
           lease,
+          endpoint,
         );
       } catch (error) {
         lease.release({ outcome: "not_sent" });
@@ -246,17 +258,12 @@ export class RunnerOperations {
     }
   }
 
-  /** The running Operations on a Computer, or one of its Runtimes, and why
-   * each cannot yield, for the log of a stalled interactive wait. */
-  describeHolders(
-    computerId: string,
-    runtimeType?: string,
-  ): Record<string, unknown>[] {
-    return this.activeOperations(computerId)
-      .filter(
-        (operation) =>
-          runtimeType === undefined ||
-          operation.start.runtime_type === runtimeType,
+  /** The running Operations on an endpoint, and why each cannot yield, for
+   * the log of a stalled interactive wait. */
+  describeHolders(endpoint: ModelEndpoint): Record<string, unknown>[] {
+    return this.activeOperations(endpoint.computerId)
+      .filter((operation) =>
+        sameModelEndpoint(this.#operationEndpoint(operation), endpoint),
       )
       .map((operation) => ({
         operation_id: operation.start.operation_id,
@@ -282,7 +289,7 @@ export class RunnerOperations {
     yieldLowerRun(
       this.activeOperations(endpoint.computerId).filter(
         (operation) =>
-          operation.start.runtime_type === endpoint.runtimeType &&
+          sameModelEndpoint(this.#operationEndpoint(operation), endpoint) &&
           !this.#leases.get(operation.start.operation_id)?.suspended,
       ),
       priority,
@@ -294,8 +301,8 @@ export class RunnerOperations {
     if (!operationId) return undefined;
     const operation = this.#operations.get(operationId);
     if (
-      operation?.start.runner_id === endpoint.computerId &&
-      operation.start.runtime_type === endpoint.runtimeType
+      operation &&
+      sameModelEndpoint(this.#operationEndpoint(operation), endpoint)
     )
       return this.#leases.get(operationId)?.borrow();
     return undefined;
@@ -312,6 +319,7 @@ export class RunnerOperations {
     target: RunnerOperationTarget,
     capacityPermitId: string,
     lease: ModelLease,
+    leaseEndpoint: ModelEndpoint,
   ): Promise<RunnerOperation> {
     const model = this.owners
       .preparation()
@@ -364,6 +372,7 @@ export class RunnerOperations {
     });
     this.#operations.set(operation.start.operation_id, operation);
     this.#leases.set(operation.start.operation_id, lease);
+    this.#leaseEndpoints.set(operation.start.operation_id, leaseEndpoint);
     reservation.operationId = operation.start.operation_id;
     const prepare = operation.prepareCommand();
     try {
@@ -587,7 +596,9 @@ export class RunnerOperations {
   /** A Run that has just become able to yield, or whose yield is overdue,
    * lets the work waiting on its endpoint ask again. */
   #recheckYields(operation: RunnerOperationState): void {
-    this.owners.queue().recheckInteractiveWait(operationEndpoint(operation));
+    this.owners
+      .queue()
+      .recheckInteractiveWait(this.#operationEndpoint(operation));
     this.wakeCapacityWaiters();
   }
 
@@ -628,7 +639,7 @@ export class RunnerOperations {
     const usage = operation.usage;
     const failureCode = operation.failureCode;
     if (failureCode && OVERLOAD_FAILURES.has(failureCode))
-      this.owners.queue().observe(operationEndpoint(operation), {
+      this.owners.queue().observe(this.#operationEndpoint(operation), {
         type: "overload",
         reason: failureCode === "rate_limited" ? "rate_limit" : "transient",
       });
@@ -637,6 +648,7 @@ export class RunnerOperations {
       ...(usage ? { usage } : {}),
     });
     this.#leases.delete(operationId);
+    this.#leaseEndpoints.delete(operationId);
   }
 
   async #resumeModelLease(operation: RunnerOperationState): Promise<void> {
@@ -758,7 +770,7 @@ export class RunnerOperations {
     response: ModelResponded,
   ): void {
     if (response.first_item_at_unix_ms === undefined) return;
-    this.owners.queue().observe(operationEndpoint(operation), {
+    this.owners.queue().observe(this.#operationEndpoint(operation), {
       type: "latency",
       source: "run",
       latencyMs: response.first_item_at_unix_ms - response.started_at_unix_ms,
@@ -769,6 +781,13 @@ export class RunnerOperations {
       ),
       workTokens: response.usage.input,
     });
+  }
+
+  #operationEndpoint(operation: RunnerOperationState): ModelEndpoint {
+    return (
+      this.#leaseEndpoints.get(operation.start.operation_id) ??
+      operationEndpoint(operation)
+    );
   }
 
   getOperation(operationId: string): RunnerOperationState | undefined {
@@ -870,9 +889,11 @@ export const operationMCPPrepareIdentity = (
 });
 
 function operationEndpoint(operation: RunnerOperationState): ModelEndpoint {
+  const model = operation.start.request.runtime.model;
   return {
     computerId: operation.start.runner_id,
     runtimeType: operation.start.runtime_type,
+    ...(model ? { model } : {}),
   };
 }
 

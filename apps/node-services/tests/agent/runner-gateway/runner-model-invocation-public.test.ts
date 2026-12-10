@@ -2101,4 +2101,353 @@ describe("RunnerGateway model invocation", () => {
       current.connection.disconnect();
     }
   });
+
+  it("resolves Pi aliases onto one lane across RunnerOperations and RunnerSessionCompaction", async () => {
+    const localModel = "localmodels-lib-qwen4/qwen4";
+    const byokModel = "localmodels-byok/grok";
+    const piDiagnostics = runtimeDiagnostics({
+      ready: ["pi"],
+      link: "api",
+    }).map((diag) =>
+      diag.type === "pi"
+        ? {
+            ...diag,
+            models: [
+              {
+                id: localModel,
+                label: "Qwen4",
+                allowed_reasoning_effort: [],
+                is_default: true,
+                link: "api" as const,
+              },
+              {
+                id: byokModel,
+                label: "Grok",
+                allowed_reasoning_effort: [],
+                is_default: false,
+                link: "api" as const,
+              },
+            ],
+          }
+        : diag,
+    ) as RunnerHello["runtime_diagnostics"];
+    const { gateway, peer, connection } = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: piDiagnostics,
+      },
+      defaultAgentPlacement({
+        runtime: { type: "pi", model: localModel },
+      }),
+    );
+    try {
+      const sentCompactions = () =>
+        peer.sent.filter(
+          (envelope) =>
+            envelope.type === "execute" && envelope.kind === "session_compact",
+        );
+
+      const opTarget = sessionTarget();
+      const localRun = await gateway.startOperation({
+        ...opTarget,
+        runKind: "chat",
+        request: {
+          ...opTarget.request,
+          runtime: { type: "pi", model: "localmodels/localmodels-agent" },
+        },
+      });
+      const start = peer.sent.find(
+        (envelope): envelope is OperationStart =>
+          envelope.type === "operation.start",
+      )!;
+      await connection.receive(
+        event(start, 1, {
+          type: "operation.accepted",
+          command_id: start.command_id,
+          runner_pid: 101,
+        }),
+      );
+
+      // Compaction targeting pi-default resolves to localModel and must wait behind the 1-slot local Run.
+      const localCompaction = gateway.compactParkedSession(
+        {
+          runnerId: "runner-local",
+          agentId: "agent-reviewer",
+          executionContextKey: "context-compact-local",
+        },
+        {
+          runtimeType: "pi",
+          fallbackModel: "pi-default",
+          signal: new AbortController().signal,
+        },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCompactions()).toHaveLength(0);
+
+      // Compaction targeting BYOK runs in its own lane immediately.
+      const byokCompaction = gateway.compactParkedSession(
+        {
+          runnerId: "runner-local",
+          agentId: "agent-reviewer",
+          executionContextKey: "context-compact-byok",
+        },
+        {
+          runtimeType: "pi",
+          fallbackModel: byokModel,
+          signal: new AbortController().signal,
+        },
+      );
+      await vi.waitFor(() => expect(sentCompactions()).toHaveLength(1));
+      const byokCompactCmd = sentCompactions()[0]!;
+      expect(byokCompactCmd).toMatchObject({
+        type: "execute",
+        kind: "session_compact",
+        execution_context_key: "context-compact-byok",
+      });
+      if (
+        byokCompactCmd.type === "execute" &&
+        byokCompactCmd.kind === "session_compact"
+      ) {
+        await connection.receive({
+          type: "executed",
+          kind: "session_compact",
+          command_id: byokCompactCmd.command_id,
+          runner_id: "runner-local",
+          compact_id: byokCompactCmd.compact_id,
+          execution_context_key: "context-compact-byok",
+          outcome: "compacted",
+          pre_tokens: 10_000,
+          duration_ms: 100,
+        });
+      }
+      await expect(byokCompaction).resolves.toMatchObject({
+        outcome: "compacted",
+      });
+      // Still held while localRun holds the 1 local slot.
+      expect(sentCompactions()).toHaveLength(1);
+
+      // Finishing localRun frees the local lane and admits the pi-default compaction.
+      await connection.receive(
+        event(start, 2, {
+          type: "operation.completed",
+          result: { type: "run", final_response: "done", session: {} },
+        }),
+      );
+      await localRun.result;
+      await vi.waitFor(() => expect(sentCompactions()).toHaveLength(2));
+      const localCompactCmd = sentCompactions()[1]!;
+      expect(localCompactCmd).toMatchObject({
+        type: "execute",
+        kind: "session_compact",
+        execution_context_key: "context-compact-local",
+      });
+      if (
+        localCompactCmd.type === "execute" &&
+        localCompactCmd.kind === "session_compact"
+      ) {
+        await connection.receive({
+          type: "executed",
+          kind: "session_compact",
+          command_id: localCompactCmd.command_id,
+          runner_id: "runner-local",
+          compact_id: localCompactCmd.compact_id,
+          execution_context_key: "context-compact-local",
+          outcome: "compacted",
+          pre_tokens: 12_000,
+          duration_ms: 120,
+        });
+      }
+      await expect(localCompaction).resolves.toMatchObject({
+        outcome: "compacted",
+      });
+    } finally {
+      connection.disconnect();
+    }
+  });
+
+  it("isolates yieldCall, yieldFor, and borrowModelPlace across Pi local, BYOK, and unmodeled lanes", async () => {
+    const localModel = "localmodels-lib-qwen4/qwen4";
+    const byokModel = "localmodels-byok/grok";
+    const piDiagnostics = runtimeDiagnostics({
+      ready: ["pi"],
+      link: "api",
+    }).map((diag) =>
+      diag.type === "pi"
+        ? {
+            ...diag,
+            models: [
+              {
+                id: byokModel,
+                label: "Grok",
+                allowed_reasoning_effort: [],
+                is_default: true,
+                link: "api" as const,
+              },
+              {
+                id: localModel,
+                label: "Qwen4",
+                allowed_reasoning_effort: [],
+                is_default: false,
+                link: "api" as const,
+              },
+            ],
+          }
+        : diag,
+    ) as RunnerHello["runtime_diagnostics"];
+    const { gateway, peer, connection } = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: piDiagnostics,
+      },
+      defaultAgentPlacement({
+        runtime: { type: "pi", model: localModel },
+      }),
+    );
+    try {
+      // 1. Background wiki call on the BYOK lane.
+      const byokBg = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "pi",
+          model: byokModel,
+          input: "byok wiki",
+          queue: queued("wiki"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(1));
+      const byokBgCmd = sentInvocations(peer)[0]!;
+
+      // 2. Yieldable chat Run on the local lane.
+      const opTarget = sessionTarget();
+      const localRun = await gateway.startOperation({
+        ...opTarget,
+        runKind: "chat",
+        request: {
+          ...opTarget.request,
+          runtime: { type: "pi", model: localModel },
+        },
+      });
+      const start = peer.sent.find(
+        (envelope): envelope is OperationStart =>
+          envelope.type === "operation.start",
+      )!;
+      await connection.receive(
+        event(start, 1, {
+          type: "operation.accepted",
+          command_id: start.command_id,
+          runner_pid: 102,
+        }),
+      );
+      await connection.receive(
+        event(start, 2, {
+          type: "operation.event",
+          event: {
+            type: "run.started",
+            turn_id: "turn-local",
+            session: { threadId: "local-session", canYield: true },
+          },
+        }),
+      );
+      await connection.receive(
+        event(start, 3, {
+          type: "operation.event",
+          event: {
+            type: "tool.called",
+            call_id: "read",
+            tool_name: "read",
+            input: {},
+          },
+        }),
+      );
+
+      // 3. Unmodeled base Pi lane holds 1 slot, then a second unmodeled interactive call waits.
+      const baseFirst = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "pi",
+          input: "base first",
+          queue: queued("voice_ask"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(2));
+      const baseFirstCmd = sentInvocations(peer)[1]!;
+
+      const baseSecond = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "pi",
+          input: "base second",
+          queue: queued("voice_live"),
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      // Unmodeled base lane waiter must NOT cancel BYOK wiki or yield the local Run.
+      expect(
+        peer.sent.filter((command) => command.type === "cancel"),
+      ).toHaveLength(0);
+
+      // 4. Local approval using legacy alias borrows the local Run's lease and runs immediately.
+      const localApproval = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "pi",
+          model: "localmodels/localmodels-agent",
+          input: "local approval",
+          queue: queued("approval", start.operation_id),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(3));
+      const localApprovalCmd = sentInvocations(peer)[2]!;
+      expect(
+        peer.sent.filter((command) => command.type === "cancel"),
+      ).toHaveLength(0);
+      await invoked(connection, localApprovalCmd, "completed");
+      await expect(localApproval).resolves.toMatchObject({
+        outcome: "completed",
+      });
+
+      // 5. BYOK approval naming the local Run does NOT borrow the local lane; it queues on BYOK and yields BYOK wiki.
+      const byokApproval = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "pi",
+          model: byokModel,
+          input: "byok approval",
+          queue: queued("approval", start.operation_id),
+        }),
+      );
+      await vi.waitFor(() => expect(sentCancels(peer)).toHaveLength(1));
+      expect(sentCancels(peer)[0]).toMatchObject({
+        target: "model_invoke",
+        invoke_id: byokBgCmd.invoke_id,
+      });
+      await invoked(connection, byokBgCmd, "canceled");
+      await expect(byokBg).rejects.toBeInstanceOf(
+        RunnerModelInvokeYieldedError,
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(4));
+      await invoked(connection, sentInvocations(peer)[3]!, "completed");
+      await expect(byokApproval).resolves.toMatchObject({
+        outcome: "completed",
+      });
+
+      // Drain remaining unmodeled calls and local Run cleanly.
+      await invoked(connection, baseFirstCmd, "completed");
+      await expect(baseFirst).resolves.toMatchObject({ outcome: "completed" });
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(5));
+      await invoked(connection, sentInvocations(peer)[4]!, "completed");
+      await expect(baseSecond).resolves.toMatchObject({ outcome: "completed" });
+      await connection.receive(
+        event(start, 4, {
+          type: "operation.completed",
+          result: { type: "run", final_response: "done", session: {} },
+        }),
+      );
+      await localRun.result;
+    } finally {
+      connection.disconnect();
+    }
+  });
 });

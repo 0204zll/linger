@@ -1635,7 +1635,11 @@ async function runModelChain<T>(
       : undefined;
     const acquire = (key: string, signal: AbortSignal) =>
       state.options.gateway.acquireModelCall(
-        { computerId: placement.computerId, runtimeType },
+        {
+          computerId: placement.computerId,
+          runtimeType,
+          ...(resolved.wireModel ? { model: resolved.wireModel } : {}),
+        },
         {
           priority: policy.priority,
           kind: spec.kind,

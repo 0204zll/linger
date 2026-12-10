@@ -109,6 +109,7 @@ import {
   endpointConcurrency,
   endpointForegroundQuietWindowMs,
   ModelQueue,
+  resolveQueueEndpoint,
   type ModelEndpoint,
   type ModelWork,
 } from "./model-queue.js";
@@ -227,6 +228,7 @@ export class RunnerGateway
             )
             ? connection.localModelsSnapshot
             : undefined,
+          endpoint.model,
         );
       },
       options.now ?? Date.now,
@@ -238,11 +240,7 @@ export class RunnerGateway
         )
           this.#operations.yieldFor(endpoint, priority);
       },
-      (endpoint) =>
-        this.#operations.describeHolders(
-          endpoint.computerId,
-          endpoint.runtimeType,
-        ),
+      (endpoint) => this.#operations.describeHolders(endpoint),
       (endpoint) => {
         const connection = this.#connections.getConnection(endpoint.computerId);
         return (
@@ -253,7 +251,7 @@ export class RunnerGateway
           )
         );
       },
-      ({ computerId, runtimeType }) => {
+      ({ computerId, runtimeType, model }) => {
         if (runtimeType !== "pi") return 0;
         const connection = this.#connections.getConnection(computerId);
         if (
@@ -264,6 +262,7 @@ export class RunnerGateway
         return endpointForegroundQuietWindowMs(
           this.runtimeModels(computerId, runtimeType),
           connection.localModelsSnapshot,
+          model,
         );
       },
     );
@@ -616,7 +615,13 @@ export class RunnerGateway
     work: ModelWork,
     signal: AbortSignal,
   ): Promise<ModelLease> {
-    return this.#queue.acquire(endpoint, work, signal);
+    const resolved = resolveQueueEndpoint(
+      endpoint.computerId,
+      endpoint.runtimeType,
+      endpoint.model,
+      this.#preparation.runtimeModelsForComputer(endpoint.computerId),
+    );
+    return this.#queue.acquire(resolved, work, signal);
   }
 
   callComputerTool(request: ComputerToolRequest) {

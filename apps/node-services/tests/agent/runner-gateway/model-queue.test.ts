@@ -8,6 +8,8 @@ import {
   endpointForegroundQuietWindowMs,
   INTERACTIVE_STALL_MS,
   ModelQueue,
+  resolveQueueEndpoint,
+  sameModelEndpoint,
   type ModelEndpoint,
 } from "../../../src/agent/runner-gateway/model-queue.js";
 import { modelSignal } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
@@ -3365,5 +3367,242 @@ describe("ModelQueue BYOK scheduling", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(w2.value).toBeDefined();
     w2.value!.release(done);
+  });
+
+  it("pins local PolyStrata concurrency by targetModel even when defaultModel is BYOK", async () => {
+    const byokId = "localmodels-byok/grok-4.20-0309-non-reasoning";
+    const localId =
+      "localmodels-lib-qwen4-35b-a3b-gsq-iq3s-poly-gsq-rco-iq3-s/qwen4-35b-a3b-gsq-rco-iq3_s";
+    const models = [
+      { id: byokId, isDefault: true },
+      { id: localId, concurrency: 2, concurrencyFixed: true },
+    ];
+    const snapshot: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          pi_model: localId,
+          state: "loaded",
+          pool: "gpu:0",
+          concurrency: 2,
+        }),
+      ]),
+      pools: [
+        {
+          id: "gpu:0",
+          kind: "gpu",
+          gpu_index: 0,
+          total_bytes: 8 * 1024 ** 3,
+          used_bytes: 0,
+          holders: [],
+        },
+      ],
+    };
+
+    // Unspecified targetModel keeps existing BYOK default behavior.
+    expect(endpointConcurrency(models, snapshot)).toEqual({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    });
+    // Explicit BYOK targetModel resolves BYOK concurrency.
+    expect(endpointConcurrency(models, snapshot, byokId)).toEqual({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    });
+    // Explicit local targetModel bypasses BYOK defaultModel and stays pinned to 2 serving slots.
+    expect(endpointConcurrency(models, snapshot, localId)).toEqual({
+      initial: 2,
+      max: 2,
+      pinned: true,
+    });
+    // Also works via loaded localModels snapshot when runtime catalog lacks explicit concurrency.
+    expect(
+      endpointConcurrency(
+        [{ id: byokId, isDefault: true }, { id: localId }],
+        snapshot,
+        localId,
+      ),
+    ).toEqual({
+      initial: 2,
+      max: 2,
+      pinned: true,
+    });
+
+    // Foreground quiet window follows targetModel as well.
+    expect(endpointForegroundQuietWindowMs(models, snapshot, byokId)).toBe(0);
+    expect(endpointForegroundQuietWindowMs(models, snapshot, localId)).toBe(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+
+    // Queue runs two local chats concurrently while isolating BYOK traffic in its own lane.
+    let loadedSlots = 1;
+    const queue = new ModelQueue((ep) =>
+      endpointConcurrency(
+        [{ id: byokId, isDefault: true }, { id: localId }],
+        {
+          ...snapshot,
+          models: [{ ...snapshot.models[0]!, concurrency: loadedSlots }],
+        },
+        ep.model,
+      ),
+    );
+    const localEp: ModelEndpoint = {
+      computerId: "runner-win234",
+      runtimeType: "pi",
+      model: localId,
+    };
+    const byokEp: ModelEndpoint = {
+      computerId: "runner-win234",
+      runtimeType: "pi",
+      model: byokId,
+    };
+
+    const local1 = track(queue.acquire(localEp, run("local-1"), signal));
+    const local2 = track(queue.acquire(localEp, run("local-2"), signal));
+    const byok1 = track(queue.acquire(byokEp, run("byok-1"), signal));
+    await flush();
+    expect(local1.value).toBeDefined();
+    expect(local2.value).toBeUndefined();
+    expect(byok1.value).toBeDefined();
+
+    // Runtime-wide refreshEndpoint without model refreshes the per-model local lane and admits local2.
+    loadedSlots = 2;
+    queue.refreshEndpoint({ computerId: "runner-win234", runtimeType: "pi" });
+    await flush();
+    expect(local2.value).toBeDefined();
+
+    local1.value!.release(done);
+    local2.value!.release(done);
+    byok1.value!.release(done);
+  });
+
+  it("does not inherit another loaded local model's pin for an unmeasured local model and preserves configured BYOK concurrency under a local default", () => {
+    const modelA = "localmodels-lib-model-a/model-a";
+    const modelB = "localmodels-lib-model-b/model-b";
+    const byokPrimary = "localmodels-byok/grok-4";
+    const byokStale = "localmodels-byok/grok-3-old";
+
+    const models = [
+      { id: modelA, isDefault: true, concurrency: 4, concurrencyFixed: true },
+      { id: modelB },
+      { id: byokPrimary, concurrency: 3, concurrencyFixed: true },
+    ];
+    const snapshot = localModelsSnapshot([
+      baseModel({
+        id: "model-a:Q4",
+        pi_model: modelA,
+        state: "loaded",
+        concurrency: 4,
+      }),
+      baseModel({
+        id: "model-b:Q4",
+        pi_model: modelB,
+        state: "loading",
+        concurrency_probing: true,
+      }),
+    ]);
+
+    // Loaded Model A stays pinned to its own 4 slots.
+    expect(endpointConcurrency(models, snapshot, modelA)).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // Unmeasured Model B must not inherit Model A's 4-slot pin (would disable adaptive backoff).
+    expect(endpointConcurrency(models, snapshot, modelB)).toEqual({
+      initial: 1,
+      max: 8,
+    });
+    // Legacy generic local sentinel still falls back to the loaded local summary.
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-agent"),
+    ).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // BYOK lookup still finds configured concurrency when defaultModel is local and targetModel is legacy or stale.
+    expect(endpointConcurrency(models, snapshot, byokPrimary)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(endpointConcurrency(models, snapshot, byokStale)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-byok"),
+    ).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+
+    // resolveQueueEndpoint maps pi-default and legacy local/BYOK aliases onto concrete lanes.
+    const catalog = {
+      codex: [],
+      claude: [],
+      antigravity: [],
+      pi: [
+        {
+          id: modelA,
+          label: "Model A",
+          runtimeModel: modelA,
+          allowedReasoningEffort: [],
+          isDefault: true,
+        },
+        {
+          id: byokPrimary,
+          label: "Grok",
+          runtimeModel: byokPrimary,
+          allowedReasoningEffort: [],
+          isDefault: false,
+        },
+      ],
+    };
+    const concreteLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      modelA,
+      catalog,
+    );
+    const defaultLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "pi-default",
+      catalog,
+    );
+    const legacyLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-agent",
+      catalog,
+    );
+    const legacyByok = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-byok",
+      catalog,
+    );
+    const unmodeledPi: ModelEndpoint = {
+      computerId: "runner-1",
+      runtimeType: "pi",
+    };
+
+    expect(sameModelEndpoint(concreteLocal, defaultLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyByok)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, concreteLocal)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, legacyByok)).toBe(false);
+    expect(
+      sameModelEndpoint(
+        { computerId: "runner-1", runtimeType: "codex", model: "gpt-5" },
+        { computerId: "runner-1", runtimeType: "codex" },
+      ),
+    ).toBe(true);
   });
 });
