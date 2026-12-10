@@ -182,11 +182,7 @@ type memoryStaging struct {
 	objects map[string]string
 }
 
-func TestJoinSegmentsPrefetchesInOrderWithBoundedReaders(t *testing.T) {
-	command, err := exec.LookPath("true")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestWriteSegmentsPrefetchesInOrderWithBoundedReaders(t *testing.T) {
 	staging := &coordinatedStaging{ready: make(chan struct{})}
 	keys := make([]string, 41)
 	for index := range keys {
@@ -194,16 +190,12 @@ func TestJoinSegmentsPrefetchesInOrderWithBoundedReaders(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	temporary := t.TempDir()
-	m := &HLSMaterializer{staging: staging, ffmpeg: command}
-	if err := m.joinSegments(ctx, keys, temporary, filepath.Join(temporary, "output.m4a")); err != nil {
+	var joined strings.Builder
+	m := &HLSMaterializer{staging: staging}
+	if err := m.writeSegments(ctx, &joined, keys); err != nil {
 		t.Fatalf("a slow first segment must allow later downloads to proceed: %v", err)
 	}
-	joined, err := os.ReadFile(filepath.Join(temporary, "joined.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(joined) != strings.Join(keys, "") {
+	if joined.String() != strings.Join(keys, "") {
 		t.Fatal("concurrent segment downloads changed the media order")
 	}
 	if staging.maximum < 2 || staging.maximum > 16 || staging.active != 0 || staging.closed != len(keys) {

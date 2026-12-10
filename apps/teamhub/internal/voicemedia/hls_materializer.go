@@ -362,6 +362,28 @@ func (m *HLSMaterializer) joinSegments(
 			return ErrCaptureConflict
 		}
 	}
+	if err := m.writeSegments(ctx, transport, segmentKeys); err != nil {
+		return err
+	}
+	if err = transport.Close(); err != nil {
+		return err
+	}
+	ffmpeg, err := m.resolveFFmpeg()
+	if err != nil {
+		return err
+	}
+	command := exec.CommandContext(ctx, ffmpeg,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-thread_queue_size", voiceMediaPacketQueueSize, "-f", inputFormat, "-i", transportPath,
+		"-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", outputPath,
+	)
+	if output, commandErr := command.CombinedOutput(); commandErr != nil {
+		return fmt.Errorf("materialize LiveKit voice media: %w: %s", commandErr, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func (m *HLSMaterializer) writeSegments(ctx context.Context, transport io.Writer, segmentKeys []string) error {
 	// Bound requests and buffered bytes independently of recording length, then append in playlist order.
 	for start := 0; start < len(segmentKeys); start += maximumSegmentDownloads {
 		batch := segmentKeys[start:min(start+maximumSegmentDownloads, len(segmentKeys))]
@@ -395,21 +417,6 @@ func (m *HLSMaterializer) joinSegments(
 				return err
 			}
 		}
-	}
-	if err = transport.Close(); err != nil {
-		return err
-	}
-	ffmpeg, err := m.resolveFFmpeg()
-	if err != nil {
-		return err
-	}
-	command := exec.CommandContext(ctx, ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-y",
-		"-thread_queue_size", voiceMediaPacketQueueSize, "-f", inputFormat, "-i", transportPath,
-		"-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", outputPath,
-	)
-	if output, commandErr := command.CombinedOutput(); commandErr != nil {
-		return fmt.Errorf("materialize LiveKit voice media: %w: %s", commandErr, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
