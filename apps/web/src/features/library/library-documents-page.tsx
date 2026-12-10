@@ -26,6 +26,7 @@ import { DocumentDeleteDialog } from "./document-delete-dialog";
 import {
   LibraryGetStarted,
   LibraryGuideRecentCards,
+  LibraryGuideRows,
 } from "./guides/library-get-started";
 import { LibraryTabIntro } from "./guides/library-tab-intro";
 import { RecentDocumentCards } from "./library-document-results";
@@ -134,8 +135,8 @@ export function LibraryDocumentsPage() {
   });
   const createBusy =
     Boolean(treeModel.creating) || treeModel.pending || Boolean(tree.error);
-  // Nothing of one's own yet: the guides stand in as example pages in the
-  // My pages list. Recent always ends with them.
+  // My pages' top level always ends with the guides; with nothing of one's
+  // own yet they are all it lists. Recent always ends with them too.
   const nothingOwned =
     tree.isSuccess &&
     treeItems.length === 0 &&
@@ -264,6 +265,11 @@ export function LibraryDocumentsPage() {
                   examples={
                     ownedEmpty ? (
                       <LibraryGetStarted tenantId={tenantId} />
+                    ) : undefined
+                  }
+                  trailing={
+                    tab === "owned" && !folderId ? (
+                      <LibraryGuideRows tenantId={tenantId} />
                     ) : undefined
                   }
                   error={treeModel.error}

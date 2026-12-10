@@ -679,13 +679,18 @@ describe("Library Documents", () => {
     ).toBeVisible();
   });
 
-  it("lists My pages without the guides once it holds a Document", async () => {
+  it("keeps the guides below one's own pages in My pages", async () => {
     const runtime = await signedInRuntime();
     seedNativeDocument(runtime, "first-page");
     renderPage(runtime);
 
-    expect(await screen.findByLabelText("My pages documents")).toBeVisible();
-    expect(screen.queryByLabelText("Example pages")).toBeNull();
+    const list = await screen.findByLabelText("My pages documents");
+    const links = within(list).getAllByRole("link");
+    // Own pages push the guides down; they stay as the last rows.
+    expect(links.at(-2)).toHaveAccessibleName(/Getting started with Linger/);
+    expect(links.at(-1)).toHaveAccessibleName(/How your Wiki learns/);
+    expect(links.length).toBeGreaterThan(2);
+    expect(screen.queryByText("Add your first page")).toBeNull();
     // Recent keeps them after whatever was opened.
     expect(
       within(screen.getByRole("region", { name: "Recent" })).getByRole("link", {

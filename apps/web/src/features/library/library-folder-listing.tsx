@@ -63,6 +63,7 @@ export function LibraryFolderListing({
   tab,
   tenantId,
   trail,
+  trailing,
 }: {
   activeView: { empty: string; label: string };
   browsedError: Error | null;
@@ -74,6 +75,8 @@ export function LibraryFolderListing({
   error: string | null;
   /** Shown in place of the empty message when the level holds nothing. */
   examples?: ReactNode;
+  /** Rows after the level's own, kept below every Document. */
+  trailing?: ReactNode;
   folderId: string | undefined;
   folders: LibraryFolder[];
   onCopy: (document: LibraryRowDocument) => void;
@@ -130,6 +133,7 @@ export function LibraryFolderListing({
         documentActions={documentActions}
         error={browsedError}
         examples={examples}
+        trailing={trailing}
         folders={folders.sort((a, b) =>
           sortBy === "name"
             ? a.name.localeCompare(b.name)

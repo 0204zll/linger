@@ -4554,7 +4554,7 @@
     "exampleBadge": "示例",
     "guideMeta": "指南 · 约 {minutes} 分钟",
     "addFirstPage": "添加你的第一个页面",
-    "addFirstPageHint": "把文件或文件夹拖到这里，或使用上方的「新建」。有了你自己的页面后，示例就会隐藏。",
+    "addFirstPageHint": "把文件或文件夹拖到这里，或使用上方的「新建」。",
     "sharedEmptyTitle": "还没有人与你分享内容",
     "sharedEmptyBody": "Linger 分享给你的页面，或添加到你所在 Room 的页面，会出现在这里。",
     "meetingsEmptyTitle": "录制你的第一场会议",

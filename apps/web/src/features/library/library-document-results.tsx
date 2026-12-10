@@ -233,6 +233,7 @@ export function LibraryDocumentResults({
   examples,
   folders,
   onCopy,
+  trailing,
   onOpenFolder,
   documentActions,
   pending,
@@ -255,6 +256,8 @@ export function LibraryDocumentResults({
   pendingUploads: readonly PendingDocumentUpload[];
   section: LibrarySection;
   tenantId: string;
+  /** Rows after the listing, kept below every Document. */
+  trailing?: ReactNode;
 }) {
   const translation = useTranslation();
   const { t } = translation;
@@ -352,6 +355,7 @@ export function LibraryDocumentResults({
           tenantId={tenantId}
         />
       ))}
+      {trailing}
     </div>
   );
 }

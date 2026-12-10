@@ -5,8 +5,7 @@ export const libraryGuideMessages = defineMessages("libraryGuides", {
   exampleBadge: "Example",
   guideMeta: "Guide · {minutes} min read",
   addFirstPage: "Add your first page",
-  addFirstPageHint:
-    "Drop files or a folder here, or use New above. Examples step aside once you have your own.",
+  addFirstPageHint: "Drop files or a folder here, or use New above.",
   sharedEmptyTitle: "Nothing shared with you yet",
   sharedEmptyBody:
     "When Linger shares a page with you, or adds one to a Room you're in, it shows up here.",

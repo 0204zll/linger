@@ -9,34 +9,15 @@ import { libraryGuidePath, libraryGuides } from "./library-guides";
 import { libraryGuideMessages as m } from "./library-guides.messages";
 
 /**
- * An empty My pages: the built-in guides as example rows in the file list,
- * then how to add a page of one's own: New above, or a drop on the Library's
- * drop target around it.
+ * An empty My pages: the guides, then how to add a page of one's own: New
+ * above, or a drop on the Library's drop target around it.
  */
 export function LibraryGetStarted({ tenantId }: { tenantId: string }) {
   const t = useT();
   return (
     <>
       <div aria-label={t(m.examplePages)} className="workspace-file-list">
-        {libraryGuides.map((guide) => (
-          <div className="workspace-file-row" key={guide.id}>
-            <Link
-              className="workspace-file-name"
-              to={libraryGuidePath(tenantId, guide.id)}
-            >
-              <WorkspaceFileIcon filename={`${t(guide.title)}.md`} />
-              <span className="min-w-0">
-                <strong>{t(guide.title)}</strong>
-                <span className="workspace-file-context flex items-center gap-2">
-                  <span className="shrink-0 rounded-md bg-app-warning/10 px-1.5 text-app-warning">
-                    {t(m.exampleBadge)}
-                  </span>
-                  <span className="truncate">{t(guide.summary)}</span>
-                </span>
-              </span>
-            </Link>
-          </div>
-        ))}
+        <LibraryGuideRows tenantId={tenantId} />
       </div>
 
       <div className="mt-4 mb-16 flex flex-wrap items-center gap-5 rounded-xl border border-dashed border-app-border-strong bg-app-surface-soft/40 p-3">
@@ -54,6 +35,33 @@ export function LibraryGetStarted({ tenantId }: { tenantId: string }) {
       </div>
     </>
   );
+}
+
+/**
+ * The built-in guides as rows at the end of My pages' top level, below the
+ * reader's own pages, which push them down as they are added.
+ */
+export function LibraryGuideRows({ tenantId }: { tenantId: string }) {
+  const t = useT();
+  return libraryGuides.map((guide) => (
+    <div className="workspace-file-row" key={guide.id}>
+      <Link
+        className="workspace-file-name"
+        to={libraryGuidePath(tenantId, guide.id)}
+      >
+        <WorkspaceFileIcon filename={`${t(guide.title)}.md`} />
+        <span className="min-w-0">
+          <strong>{t(guide.title)}</strong>
+          <span className="workspace-file-context flex items-center gap-2">
+            <span className="shrink-0 rounded-md bg-app-warning/10 px-1.5 text-app-warning">
+              {t(m.exampleBadge)}
+            </span>
+            <span className="truncate">{t(guide.summary)}</span>
+          </span>
+        </span>
+      </Link>
+    </div>
+  ));
 }
 
 /**
