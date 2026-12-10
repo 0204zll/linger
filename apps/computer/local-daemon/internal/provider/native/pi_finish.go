@@ -92,6 +92,7 @@ func (t *piTurn) drive(prompt string) {
 			failure = streamFailure
 		}
 	}
+	t.recordTurnLink(true)
 	if status == statusCompleted && settled && t.park(began) {
 		return
 	}
@@ -126,6 +127,7 @@ func (t *piTurn) startup(prompt string) error {
 			return err
 		}
 	}
+	t.snapshotTranscriptOffset()
 	return t.sendPromptWithContext(ctx, prompt)
 }
 

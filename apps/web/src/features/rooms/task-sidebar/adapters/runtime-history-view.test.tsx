@@ -439,6 +439,86 @@ describe("RuntimeHistoryView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open task Ship" }));
     expect(openTask).toHaveBeenCalledWith(created, "Ship");
   });
+
+  it("assigns category-specific icons to native history tool calls across runtimes", () => {
+    render(
+      <RuntimeHistoryView
+        records={[
+          claudeRecord(0, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c1",
+            tool_name: "Read",
+            native_record: { type: "assistant" },
+          }),
+          claudeRecord(1, "tool_call", {
+            native_type: "response_item.function_call",
+            role: "assistant",
+            tool_call_id: "c2",
+            tool_name: "exec_command",
+            native_record: { type: "response_item" },
+          }),
+          claudeRecord(2, "tool_call", {
+            native_type: "PLANNER_RESPONSE",
+            role: "assistant",
+            tool_call_id: "c3",
+            tool_name: "replace_file_content",
+            native_record: { type: "GENERIC" },
+          }),
+          claudeRecord(3, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c4",
+            tool_name: "mcp__browser__navigate",
+            native_record: { type: "assistant" },
+          }),
+          claudeRecord(4, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c5",
+            tool_name: "Task",
+            native_record: { type: "assistant" },
+          }),
+        ]}
+      />,
+    );
+
+    const group = screen.getByRole("button", { name: "Read · 5 steps" });
+    fireEvent.click(group);
+    const list = group.closest("li")!;
+    expect(within(list).getByRole("img", { name: "Read file" })).toBeVisible();
+    expect(within(list).getByRole("img", { name: "Command" })).toBeVisible();
+    expect(within(list).getByRole("img", { name: "Edit files" })).toBeVisible();
+    expect(
+      within(list).getByRole("img", { name: "Web browsing" }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("img", { name: "Agent collaboration" }),
+    ).toBeVisible();
+  });
+
+  it("surfaces records omitted by page fitting", () => {
+    render(
+      <RuntimeHistoryView
+        records={[
+          {
+            category: "tool_result",
+            native_record: { byte_count: 120000, omitted_too_large: true },
+            native_type: "response_item.function_call_output",
+            ordinal: 0,
+            redacted_fields: [
+              { byte_count: 120000, path: "", reason: "omitted_too_large" },
+            ],
+            turn_id: "turn-codex",
+          },
+        ]}
+      />,
+    );
+
+    expect(
+      screen.getByText("An oversized record was omitted from this view."),
+    ).toBeVisible();
+  });
 });
 
 const claudeRecord = (

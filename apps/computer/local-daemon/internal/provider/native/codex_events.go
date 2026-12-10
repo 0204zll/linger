@@ -432,7 +432,14 @@ func (op *codexOperation) item(method string, item *codexItem) {
 			op.emit(Event{Kind: EventToolCall, ToolName: "web_search", InvocationID: item.ID, Input: input, ActivityKind: kind})
 			return
 		}
-		op.emit(Event{Kind: EventToolOutput, ToolName: "web_search", InvocationID: item.ID, Output: codexJSONString(item.Query),
+		output := codexJSONString(item.Query)
+		if output == "" {
+			output, _ = input["query"].(string)
+		}
+		if output == "" {
+			output, _ = input["url"].(string)
+		}
+		op.emit(Event{Kind: EventToolOutput, ToolName: "web_search", InvocationID: item.ID, Output: output,
 			Status: codexStatus(item.Status), ActivityKind: kind})
 	case "mcpToolCall", "dynamicToolCall":
 		name := item.Tool
@@ -473,10 +480,14 @@ func (op *codexOperation) item(method string, item *codexItem) {
 }
 
 func codexStatus(status string) string {
-	if status == "inProgress" {
+	switch status {
+	case "inProgress":
 		return "in_progress"
+	case "cancelled", "canceled":
+		return "canceled"
+	default:
+		return status
 	}
-	return status
 }
 
 // codexFileChangeArgs builds the redacted, size-capped patch preview.

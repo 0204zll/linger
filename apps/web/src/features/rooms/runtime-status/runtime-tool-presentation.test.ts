@@ -5,6 +5,7 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
   activityStatusLine,
+  nativeToolKind,
   recoveryRetryMessage,
   toolGroupPresentation,
   toolNameLabel,
@@ -150,7 +151,79 @@ describe("toolPresentation", () => {
         { active: false },
       ).summary,
     ).toBe("Read release-notes.md");
+    expect(
+      toolPresentation(
+        translate,
+        "file_change",
+        "NotebookEdit",
+        [
+          {
+            type: "content",
+            block: {
+              format: "json",
+              label: "Input",
+              content: JSON.stringify({
+                notebook_path: "/workspace/notebooks/eval.ipynb",
+              }),
+            },
+          },
+        ],
+        { active: false },
+      ).summary,
+    ).toBe("Updated eval.ipynb");
+    expect(
+      toolPresentation(
+        translate,
+        "file_change",
+        "replace_file_content",
+        [
+          {
+            type: "content",
+            block: {
+              format: "json",
+              label: "Input",
+              content: JSON.stringify({
+                TargetFile: "/workspace/src/main.go",
+              }),
+            },
+          },
+        ],
+        { active: false },
+      ).summary,
+    ).toBe("Updated main.go");
   });
+
+  it.each([
+    ["Read", undefined, "read"],
+    ["view_file_outline", undefined, "read"],
+    ["Edit", undefined, "file_change"],
+    ["replace_file_content", undefined, "file_change"],
+    ["multi_replace_file_content", undefined, "file_change"],
+    ["write_to_file", undefined, "file_change"],
+    ["patch_apply", undefined, "file_change"],
+    ["NotebookEdit", undefined, "file_change"],
+    ["exec_command", undefined, "command"],
+    ["shell_command", undefined, "command"],
+    ["run_command", undefined, "command"],
+    ["Bash", undefined, "command"],
+    ["powershell", undefined, "command"],
+    ["Grep", undefined, "search"],
+    ["grep_search", undefined, "search"],
+    ["search_web", undefined, "search"],
+    ["WebFetch", undefined, "browse"],
+    ["read_url_content", undefined, "browse"],
+    ["Task", undefined, "delegation"],
+    ["Agent", undefined, "delegation"],
+    ["mcp__browser__navigate", undefined, "browse"],
+    ["mcp__computer__click", undefined, "tool"],
+    ["navigate", "browser", "browse"],
+    ["custom_tool", undefined, "tool"],
+  ])(
+    "classifies native tool %s (server=%s) as %s",
+    (tool, server, expected) => {
+      expect(nativeToolKind(tool, server)).toBe(expected);
+    },
+  );
 
   it("ignores daemon-synthesized status_steps so read/edit targets and settled summaries stay localized", async () => {
     const inputEntry = (payload: Record<string, unknown>) => [

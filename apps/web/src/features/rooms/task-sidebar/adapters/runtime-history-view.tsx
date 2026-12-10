@@ -6,6 +6,7 @@ import { MessageMarkdown } from "@/features/rooms/chat/message-markdown";
 import { ActivityAccordion } from "@/features/rooms/runtime-status/runtime-activity-morph";
 import { runtimeStatusMessages } from "@/features/rooms/runtime-status/runtime-status.messages";
 import {
+  nativeToolKind,
   toolGroupPresentation,
   toolNameLabel,
   toolPresentation,
@@ -28,6 +29,7 @@ import {
   indexToolCalls,
   isAssistantMessage,
   isEventRecord,
+  isOmittedTooLarge,
   isUserMessage,
   nativeCommand,
   nativeOutput,
@@ -73,6 +75,10 @@ export function RuntimeHistoryView({
             key={item.key}
             taskId={item.taskId}
           />
+        ) : item.kind === "omitted" ? (
+          <li className="mb-5 text-xs text-app-muted last:mb-0" key={item.key}>
+            {t(m.recordOmittedTooLarge)}
+          </li>
         ) : (
           <RuntimeActivityRecord key={item.key} record={item.record} />
         ),
@@ -89,6 +95,7 @@ interface ActivityToolCall {
 type ActivityTimelineItem =
   | { calls: ActivityToolCall[]; key: string; kind: "tool_calls" }
   | { command: TaskCommand; key: string; kind: "task"; taskId?: string }
+  | { key: string; kind: "omitted" }
   | {
       kind: "record";
       key: string;
@@ -106,6 +113,13 @@ function activityTimelineItems(
   const taskNames = new Map<string, string>();
   for (const source of records) {
     let record = source;
+    if (isOmittedTooLarge(record)) {
+      items.push({
+        key: `omitted-${record.ordinal}-${items.length}`,
+        kind: "omitted",
+      });
+      continue;
+    }
     if (record.native_type === "event_msg.mcp_tool_call_end") {
       const invocation = asObject(nativePayload(record)?.invocation);
       record = {
@@ -189,12 +203,25 @@ function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
   const presentedCalls = calls.map(({ pair, record }) => {
     const name = record.tool_name ?? pair?.call?.tool_name ?? t(m.toolCall);
     const invocation = asObject(nativePayload(record)?.invocation);
-    // Native history carries tool names, not activity kinds: show the name.
+    // Native history carries tool names, not activity kinds: infer the icon
+    // kind from the tool name while keeping the formatted tool name as summary.
     const shownName = stringValue(invocation?.tool) ?? name;
+    const inferredKind = nativeToolKind(
+      shownName,
+      stringValue(invocation?.server),
+    );
+    const presentation = toolPresentation(
+      t,
+      inferredKind,
+      shownName,
+      undefined,
+      { active: false },
+    );
     return {
       record,
       name: shownName,
-      ...toolPresentation(t, "tool", shownName, undefined, { active: false }),
+      ...presentation,
+      summary: toolNameLabel(shownName),
     };
   });
   if (presentedCalls.length === 1) {

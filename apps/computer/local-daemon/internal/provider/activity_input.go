@@ -48,7 +48,7 @@ func activityInput(input map[string]any, status activityStatus) []map[string]any
 		}
 		summary["status_steps"] = steps
 	}
-	for _, key := range []string{"cmd", "command", "file_path", "path", "filename", "paths", "pattern", "query", "q", "url", "target", "recipient", "threadId", "thread_id", "room_id", "task_name", "agent_id", "duration_ms", "yield_time_ms", "plan", "steps", "bundle_id", "urls", "name", "role", "direction", "key", "keys", "actions", "script"} {
+	for _, key := range []string{"cmd", "command", "file_path", "notebook_path", "path", "filename", "paths", "pattern", "query", "q", "url", "target", "recipient", "threadId", "thread_id", "room_id", "task_name", "agent_id", "duration_ms", "yield_time_ms", "plan", "steps", "bundle_id", "urls", "name", "role", "direction", "key", "keys", "actions", "script"} {
 		value, ok := safe[key]
 		if !ok {
 			continue
@@ -60,6 +60,23 @@ func activityInput(input map[string]any, status activityStatus) []map[string]any
 			}
 		case float64, int, int64, json.Number:
 		case []any:
+			if key == "cmd" || key == "command" {
+				words := make([]string, 0, len(typed))
+				for _, entry := range typed {
+					if part, ok := entry.(string); ok {
+						words = append(words, part)
+					}
+				}
+				joined := commandWordsText(words)
+				if joined == "" {
+					continue
+				}
+				if utf8.RuneCountInString(joined) > 500 {
+					joined = string([]rune(joined)[:500]) + "…"
+				}
+				value = joined
+				break
+			}
 			// Keep public plan steps, file paths, and batch steps' tool names,
 			// without arbitrary nested data such as typed text.
 			values := make([]any, 0, len(typed))
@@ -86,6 +103,16 @@ func activityInput(input map[string]any, status activityStatus) []map[string]any
 			}
 			value = values
 		case []string:
+			if key == "cmd" || key == "command" {
+				joined := commandWordsText(typed)
+				if joined == "" {
+					continue
+				}
+				if utf8.RuneCountInString(joined) > 500 {
+					joined = string([]rune(joined)[:500]) + "…"
+				}
+				value = joined
+			}
 		default:
 			continue
 		}

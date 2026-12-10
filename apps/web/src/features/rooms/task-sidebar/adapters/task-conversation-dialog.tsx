@@ -31,7 +31,10 @@ import { PanelLoading } from "../panel-loading";
 import { RunningDots } from "../running-dots";
 import { sidePanelMessages } from "../side-panel.messages";
 import { activityPanelMessages as m } from "./activity-panel.messages";
-import { RuntimeTrajectoryView } from "./runtime-trajectory-view";
+import {
+  hasVisibleTrajectoryItems,
+  RuntimeTrajectoryView,
+} from "./runtime-trajectory-view";
 import { TaskInputBubble } from "./task-input-bubble";
 
 /** Lets the task blocks in an activity log open their Task's conversation. */
@@ -251,7 +254,8 @@ function TaskConversationRun({
   // or a live turn the Runtime has not written yet, has none; its published
   // steps stand in.
   const native =
-    history.data?.status === "available" && history.data.records.length > 0
+    history.data?.status === "available" &&
+    hasVisibleTrajectoryItems(t, history.data.records, active)
       ? history.data.records
       : undefined;
   const events = useTaskActivityEvents({

@@ -194,6 +194,17 @@ func inspectAntigravity(ctx context.Context, request Request) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
+	var turnLinks map[string]string
+	if root, openErr := os.OpenRoot(request.CodexHome); openErr == nil {
+		turnLinks = readTurnLinks(root, filepath.Join("brain", request.ThreadID, ".system_generated", "logs", turnLinksFileName))
+		_ = root.Close()
+	}
+	resolveTurn := func(nativeTurn string) string {
+		if mapped := turnLinks[nativeTurn]; mapped != "" {
+			return mapped
+		}
+		return nativeTurn
+	}
 	turn := ""
 	for i := range records {
 		if err := ctx.Err(); err != nil {
@@ -215,10 +226,10 @@ func inspectAntigravity(ctx context.Context, request Request) (Page, error) {
 			item.history.Category = "message"
 			item.history.Role = "user"
 			turn = stepTurn
-			item.history.TurnID = turn
+			item.history.TurnID = resolveTurn(turn)
 		case "PLANNER_RESPONSE":
 			item.history.Role = "assistant"
-			item.history.TurnID = first(turn, stepTurn)
+			item.history.TurnID = resolveTurn(first(turn, stepTurn))
 			rawContent, _ := item.original["content"].(string)
 			hasContent := strings.TrimSpace(rawContent) != ""
 			toolCalls, _ := item.original["tool_calls"].([]any)
@@ -242,19 +253,19 @@ func inspectAntigravity(ctx context.Context, request Request) (Page, error) {
 		case "GENERIC":
 			item.history.Category = "tool_result"
 			item.history.Role = ""
-			item.history.TurnID = first(turn, stepTurn)
+			item.history.TurnID = resolveTurn(first(turn, stepTurn))
 			item.history.ToolCallID = first(stringValue(item.original, "tool_call_id", 256), stringValue(item.original, "id", 256))
 		case "CHECKPOINT":
 			item.history.Category = "compaction"
 			item.history.Role = "system"
-			item.history.TurnID = first(turn, stepTurn)
+			item.history.TurnID = resolveTurn(first(turn, stepTurn))
 		case "SYSTEM_MESSAGE":
 			item.history.Category = "lifecycle"
 			item.history.Role = "system"
-			item.history.TurnID = first(turn, stepTurn)
+			item.history.TurnID = resolveTurn(first(turn, stepTurn))
 		default:
 			item.history.Category = "provider_event"
-			item.history.TurnID = first(turn, stepTurn)
+			item.history.TurnID = resolveTurn(first(turn, stepTurn))
 		}
 	}
 	instructions := Instructions{

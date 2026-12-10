@@ -573,3 +573,107 @@ func TestEventProjectionRetryLifecycleThrottlesRedactsAndCloses(t *testing.T) {
 		t.Fatalf("double close emitted %v", extra)
 	}
 }
+
+func TestCanceledActivityEndsCanceledWithoutErrorBlock(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		kind   string
+		tool   string
+	}{
+		{status: "cancelled", kind: native.ActivityCommand, tool: "run_command"},
+		{status: "canceled", kind: native.ActivityMessage, tool: "exec_command"},
+	} {
+		projection := eventProjection{operationID: "operation"}
+		projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "step", ToolName: tc.tool, ActivityKind: tc.kind})
+		events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "step", ToolName: tc.tool, Status: tc.status, Output: "interrupted"})
+		if len(events) != 2 {
+			t.Fatalf("status %q events = %v, want 2", tc.status, events)
+		}
+		returned := events[0].(map[string]any)
+		finished := events[1].(map[string]any)
+		if returned["type"] != "tool.returned" || returned["is_error"] != true {
+			t.Fatalf("status %q returned = %v, want is_error=true", tc.status, returned)
+		}
+		if finished["type"] != "activity.finished" || finished["outcome"] != "canceled" || finished["content"] != nil {
+			t.Fatalf("status %q finished = %v", tc.status, finished)
+		}
+	}
+}
+
+func TestWebSearchPublishesDeferredQueryAndURLOnFinish(t *testing.T) {
+	// Codex starts a web search before reporting its query, then sends the query on completion.
+	projection := eventProjection{operationID: "operation"}
+	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-1", ToolName: "web_search", ActivityKind: native.ActivitySearch, Input: map[string]any{}})
+	events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-1", ToolName: "web_search", Status: "completed", Output: "vitest docs Bearer secret-val"})
+	finished := events[len(events)-1].(map[string]any)
+	content, _ := finished["content"].([]map[string]any)
+	if len(content) != 1 || content[0]["label"] != "Query" || content[0]["format"] != "text" {
+		t.Fatalf("deferred web search content = %v", finished)
+	}
+	if text, _ := content[0]["content"].(string); !strings.Contains(text, "vitest docs") || strings.Contains(text, "secret-val") {
+		t.Fatalf("deferred web search query was not preserved and redacted: %q", text)
+	}
+
+	// Deferred openPage URL is published with label URL.
+	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-url", ToolName: "web_search", ActivityKind: native.ActivityBrowse, Input: map[string]any{}})
+	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-url", ToolName: "web_search", Status: "completed", Output: "https://example.com/guide"})
+	finished = events[len(events)-1].(map[string]any)
+	content, _ = finished["content"].([]map[string]any)
+	if len(content) != 1 || content[0]["label"] != "URL" || content[0]["content"] != "https://example.com/guide" {
+		t.Fatalf("deferred openPage URL content = %v", finished)
+	}
+
+	// When the query was already present at start, completion does not duplicate it.
+	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "ws-2", ToolName: "web_search", ActivityKind: native.ActivitySearch, Input: map[string]any{"query": "linger"}})
+	events = projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "ws-2", ToolName: "web_search", Status: "completed", Output: "linger"})
+	if finished := events[len(events)-1].(map[string]any); finished["content"] != nil {
+		t.Fatalf("web search with known query duplicated content: %v", finished)
+	}
+}
+
+func TestPiObjectShapedToolErrorExtractsCleanText(t *testing.T) {
+	projection := eventProjection{operationID: "operation"}
+	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "pi-1", ToolName: "bash", ActivityKind: native.ActivityCommand})
+	events := projection.project(native.Event{
+		Kind:         native.EventToolOutput,
+		InvocationID: "pi-1",
+		ToolName:     "bash",
+		Status:       "failed",
+		Output:       `{"content":[{"type":"text","text":"Command exited with code 1\npermission denied"}],"details":{"exitCode":1}}`,
+	})
+	finished := events[len(events)-1].(map[string]any)
+	content, _ := finished["content"].([]map[string]any)
+	if len(content) != 1 || content[0]["label"] != "Error" || content[0]["content"] != "Command exited with code 1\npermission denied" {
+		t.Fatalf("Pi object error content = %v", finished)
+	}
+}
+
+func TestUntitledReasoningPublishesThinkingStatusWithoutTitle(t *testing.T) {
+	projection := eventProjection{operationID: "operation"}
+	events := projection.project(native.Event{Kind: native.EventReasoning})
+	if len(events) != 1 {
+		t.Fatalf("events = %v, want 1", events)
+	}
+	wire := events[0].(map[string]any)
+	if wire["type"] != "status.changed" || wire["status"] != "thinking" || wire["title"] != nil {
+		t.Fatalf("untitled thinking wire = %v", wire)
+	}
+}
+
+func TestArrayCommandTaskCreationPublishesReceipt(t *testing.T) {
+	projection := eventProjection{operationID: "operation"}
+	projection.project(native.Event{
+		Kind:         native.EventToolCall,
+		InvocationID: "tool-arr",
+		ToolName:     "exec_command",
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": []any{"/bin/zsh", "-lc", `teamhub task create --name "Rivals" --requirement "Compare"`}},
+	})
+	receipt := "Task created and running\nTask ID: workitem_0123456789abcdef0123456789abcdef"
+	events := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: "tool-arr", Status: "completed", Output: receipt})
+	finished := events[len(events)-1].(map[string]any)
+	content, _ := finished["content"].([]map[string]any)
+	if len(content) != 1 || content[0]["label"] != "Output" || content[0]["content"] != "workitem_0123456789abcdef0123456789abcdef" {
+		t.Fatalf("array command task creation lost its receipt: %v", finished)
+	}
+}

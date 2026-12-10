@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
 
-import { RuntimeTrajectoryView } from "./runtime-trajectory-view";
+import {
+  hasVisibleTrajectoryItems,
+  RuntimeTrajectoryView,
+} from "./runtime-trajectory-view";
 
 describe("RuntimeTrajectoryView", () => {
   it("shows each Codex call with what it acted on and opens to its output", () => {
@@ -304,6 +307,213 @@ describe("RuntimeTrajectoryView", () => {
     fireEvent.click(screen.getByTitle("Wrote docs/new.md"));
     expect(screen.getByText("+hello world")).toHaveClass(
       "text-app-activity-diff-add",
+    );
+  });
+
+  it("recognizes extended Codex, Antigravity, and Claude tool shapes and diffs", () => {
+    const records: TeamHubMessageActivityRecord[] = [
+      codex(0, "tool_call", "response_item.function_call", {
+        arguments: JSON.stringify({ command: "pnpm check" }),
+        call_id: "c-shell",
+        name: "shell_command",
+        type: "function_call",
+      }),
+      codex(1, "tool_call", "response_item.function_call", {
+        arguments: JSON.stringify({
+          changes: [
+            {
+              diff: "-before\n+after",
+              kind: "update",
+              path: "src/index.ts",
+            },
+          ],
+        }),
+        call_id: "c-patch",
+        name: "patch_apply",
+        type: "function_call",
+      }),
+      claude(2, "assistant", [
+        {
+          id: "nb-1",
+          input: {
+            new_source: "print('updated')",
+            notebook_path: "notebooks/eval.ipynb",
+          },
+          name: "NotebookEdit",
+          type: "tool_use",
+        },
+      ]),
+      {
+        category: "tool_call",
+        native_record: {
+          step_index: 3,
+          tool_calls: [
+            {
+              args: {
+                CodeContent: JSON.stringify("export const ok = true;"),
+                TargetFile: JSON.stringify("src/new.ts"),
+              },
+              id: "agy-write",
+              name: "write_to_file",
+            },
+            {
+              args: {
+                ReplacementContent: JSON.stringify("const v = 2;"),
+                TargetContent: JSON.stringify("const v = 1;"),
+                TargetFile: JSON.stringify("src/app.ts"),
+              },
+              id: "agy-replace",
+              name: "replace_file_content",
+            },
+            {
+              args: {
+                ReplacementChunks: [
+                  {
+                    ReplacementContent: JSON.stringify("beta"),
+                    TargetContent: JSON.stringify("alpha"),
+                  },
+                ],
+                TargetFile: JSON.stringify("src/multi.ts"),
+              },
+              id: "agy-multi",
+              name: "multi_replace_file_content",
+            },
+            {
+              args: { AbsolutePath: JSON.stringify("src/outline.ts") },
+              id: "agy-outline",
+              name: "view_file_outline",
+            },
+            {
+              args: { Query: JSON.stringify("linger release") },
+              id: "agy-search",
+              name: "search_web",
+            },
+            {
+              args: { Url: JSON.stringify("https://example.com/spec") },
+              id: "agy-fetch",
+              name: "read_url_content",
+            },
+          ],
+          type: "PLANNER_RESPONSE",
+        },
+        native_type: "PLANNER_RESPONSE",
+        ordinal: 3,
+        redacted_fields: [],
+        role: "assistant",
+        tool_call_id: "agy-write",
+        tool_name: "write_to_file",
+        turn_id: "step-3",
+      },
+    ];
+
+    render(<RuntimeTrajectoryView live={false} records={records} />);
+
+    expect(screen.getByTitle("Ran pnpm check")).toBeVisible();
+    fireEvent.click(screen.getByTitle("Edited src/index.ts"));
+    expect(screen.getByText("-before")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(screen.getByText("+after")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    fireEvent.click(screen.getByTitle("Edited notebooks/eval.ipynb"));
+    expect(screen.getByText("+print('updated')")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    fireEvent.click(screen.getByTitle("Wrote src/new.ts"));
+    expect(screen.getByText("+export const ok = true;")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    fireEvent.click(screen.getByTitle("Edited src/app.ts"));
+    expect(screen.getByText("-const v = 1;")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(screen.getByText("+const v = 2;")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    fireEvent.click(screen.getByTitle("Edited src/multi.ts"));
+    expect(screen.getByText("-alpha")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(screen.getByText("+beta")).toHaveClass("text-app-activity-diff-add");
+    expect(screen.getByTitle("Read src/outline.ts")).toBeVisible();
+    expect(screen.getByTitle("Searched linger release")).toBeVisible();
+    expect(screen.getByTitle("Fetched https://example.com/spec")).toBeVisible();
+  });
+
+  it("shows failure status and error output instead of misleading diff stats on failed edits", () => {
+    const records: TeamHubMessageActivityRecord[] = [
+      claude(0, "assistant", [
+        {
+          id: "edit-fail",
+          input: {
+            file_path: "src/app.ts",
+            new_string: "const v = 2;",
+            old_string: "const v = 999;",
+          },
+          name: "Edit",
+          type: "tool_use",
+        },
+      ]),
+      claude(1, "user", [
+        {
+          content: "old_string not found in src/app.ts",
+          is_error: true,
+          tool_use_id: "edit-fail",
+          type: "tool_result",
+        },
+      ]),
+      codex(2, "message", "response_item.message", {
+        content: [{ text: "Checking one more file.", type: "output_text" }],
+        role: "assistant",
+      }),
+      {
+        category: "tool_result",
+        native_record: { byte_count: 250000, omitted_too_large: true },
+        native_type: "response_item.function_call_output",
+        ordinal: 3,
+        redacted_fields: [
+          { byte_count: 250000, path: "", reason: "omitted_too_large" },
+        ],
+      },
+    ];
+    records[2] = { ...records[2]!, phase: "commentary", role: "assistant" };
+
+    render(<RuntimeTrajectoryView live={false} records={records} />);
+
+    expect(screen.getByText("Failed")).toBeVisible();
+    fireEvent.click(screen.getByTitle("Edited src/app.ts"));
+    expect(
+      screen.getByText("old_string not found in src/app.ts"),
+    ).toBeVisible();
+    expect(screen.getByText("Attempted changes")).toBeVisible();
+    expect(screen.queryByText("+1")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Checking one more file.").closest("li"),
+    ).toHaveAttribute("data-phase", "commentary");
+    expect(
+      screen.getByText("An oversized record was omitted from this view."),
+    ).toBeVisible();
+  });
+
+  it("reports zero visible trajectory items for non-displayable native records", () => {
+    const identityTranslate = ((message: { defaultMessage: string }) =>
+      message.defaultMessage) as unknown as Parameters<
+      typeof hasVisibleTrajectoryItems
+    >[0];
+    const records: TeamHubMessageActivityRecord[] = [
+      {
+        category: "lifecycle",
+        native_record: { type: "session" },
+        native_type: "session",
+        ordinal: 0,
+        redacted_fields: [],
+      },
+      claude(1, "assistant", [{ content_present: true, type: "thinking" }]),
+    ];
+
+    expect(hasVisibleTrajectoryItems(identityTranslate, records, false)).toBe(
+      false,
     );
   });
 });

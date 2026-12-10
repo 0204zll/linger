@@ -161,12 +161,14 @@ func TestDebugInspectAntigravityIsolatedHomeAndLegacyFallback(t *testing.T) {
 	t.Setenv("USERPROFILE", userHome)
 
 	runtimeHomeRoot := filepath.Join(t.TempDir(), "runtime-homes")
+	legacyAppData := filepath.Join(userHome, ".gemini", "antigravity-cli")
 	stream := &fakeStream{}
 	d, err := newTestDaemon(t, Options{
 		ComputerID:        "computer-1",
 		ControlPlane:      fakeControlPlane{stream: stream},
 		IdentityStore:     fakeStore{},
 		RuntimeHomeRoot:   runtimeHomeRoot,
+		AntigravityHome:   legacyAppData,
 		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
 	})
 	if err != nil {
@@ -207,7 +209,6 @@ func TestDebugInspectAntigravityIsolatedHomeAndLegacyFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	isolatedAppData := localworkspace.AntigravityAppDataDir(isolatedHome)
-	legacyAppData := filepath.Join(userHome, ".gemini", "antigravity-cli")
 
 	writeTranscript := func(storeRoot, sessionID, text string) {
 		t.Helper()

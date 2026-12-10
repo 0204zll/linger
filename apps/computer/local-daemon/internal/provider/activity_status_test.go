@@ -149,6 +149,22 @@ func TestShellWrappersAreUnwrapped(t *testing.T) {
 	if input["command"] != "ls -la" {
 		t.Fatalf("a classified Codex command kept its shell wrapper: %v", input)
 	}
+	kind, input, status := activityPresentation(native.Event{
+		ToolName:     "exec_command",
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": []any{"/bin/zsh", "-lc", "cat notes.md && git status"}},
+	})
+	if kind != native.ActivityCommand || input["command"] != "cat notes.md && git status" || !slices.Equal(status.steps, []string{"Reading notes.md", "Checking changes"}) {
+		t.Fatalf("array shell wrapper = %q %v %+v", kind, input, status)
+	}
+	kind, input, status = activityPresentation(native.Event{
+		ToolName:     "exec_command",
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": []string{"teamhub", "task", "create", "--name", "Rivals"}},
+	})
+	if kind != native.ActivityDelegation || input["command"] != "teamhub task create --name Rivals" || !slices.Equal(status.steps, []string{"Assigning a task"}) {
+		t.Fatalf("array task create = %q %v %+v", kind, input, status)
+	}
 }
 
 func TestToolCallsAreNamedByWhatTheyWorkOn(t *testing.T) {
@@ -174,6 +190,11 @@ func TestToolCallsAreNamedByWhatTheyWorkOn(t *testing.T) {
 		{"Claude WebSearch without query", "WebSearch", native.ActivitySearch, map[string]any{}, []string{"Searching the web"}},
 		{"Pi read", "read", native.ActivityRead, map[string]any{"path": "README.md"}, []string{"Reading README.md"}},
 		{"Pi ls", "ls", native.ActivitySearch, map[string]any{"path": "."}, []string{"Looking through files"}},
+		{"Antigravity view_file", "view_file", native.ActivityRead, map[string]any{"file_path": "/work/guide.md"}, []string{"Reading guide.md"}},
+		{"Antigravity write_to_file", "write_to_file", native.ActivityFileChange, map[string]any{"file_path": "/work/out.ts"}, []string{"Writing out.ts"}},
+		{"Antigravity list_dir", "list_dir", native.ActivitySearch, map[string]any{"path": "/work/src"}, []string{"Looking through src"}},
+		{"Antigravity find_by_name", "find_by_name", native.ActivitySearch, map[string]any{"pattern": "*.go", "path": "/work/internal"}, []string{"Looking through internal"}},
+		{"Antigravity search_web without query", "search_web", native.ActivitySearch, map[string]any{}, []string{"Searching the web"}},
 		{"browser MCP", "mcp__browser__navigate", native.ActivityBrowse, map[string]any{"url": "https://example.com"}, nil},
 		{"Codex MCP", "lookup", native.ActivityTool, map[string]any{"server": "docs", "arguments": map[string]any{"q": "x"}}, nil},
 	} {

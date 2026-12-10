@@ -979,7 +979,11 @@ export async function reviewToolCall(event, ui, signal) {
   if (!reviewedTool(event.toolName)) return undefined;
   const answer = await ui.input(
     PERMISSION_REVIEW,
-    JSON.stringify({ toolName: event.toolName, input: event.input ?? {} }),
+    JSON.stringify({
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      input: event.input ?? {},
+    }),
     signal ? { signal } : undefined,
   );
   let verdict;

@@ -632,10 +632,98 @@ func TestAntigravityRunCommandMapsToSharedCommandShape(t *testing.T) {
 		{"completed", `{"output":"","exit_code":0}`, "completed"},
 		{"completed", ``, "completed"},
 		{"failed", `{"exit_code":0}`, "failed"},
+		{"cancelled", ``, "cancelled"},
+		{"canceled", ``, "cancelled"},
+		{"declined", ``, "declined"},
 	} {
 		if got := antigravityToolStatus(acpUpdate{Status: test.status, RawOutput: json.RawMessage(test.output)}); got != test.want {
 			t.Fatalf("status %s with %s = %s, want %s", test.status, test.output, got, test.want)
 		}
+	}
+}
+
+func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want map[string]string
+	}{
+		{`{"AbsolutePath":"/work/.agents/skills/ppt/SKILL.md"}`, map[string]string{"file_path": "/work/.agents/skills/ppt/SKILL.md"}},
+		{`{"TargetFile":"/work/app.go","ReplacementContent":"ok"}`, map[string]string{"file_path": "/work/app.go"}},
+		{`{"Path":"docs/notes.md"}`, map[string]string{"path": "docs/notes.md"}},
+		{`{"DirectoryPath":"apps/web"}`, map[string]string{"path": "apps/web"}},
+		{`{"Query":"TODO","SearchPath":"internal"}`, map[string]string{"query": "TODO", "path": "internal"}},
+		{`{"Pattern":"*.ts","SearchDirectory":"src"}`, map[string]string{"pattern": "*.ts", "path": "src"}},
+		{`{"Url":"https://example.com/guide"}`, map[string]string{"url": "https://example.com/guide"}},
+		{`{"file_path":"keep.go","AbsolutePath":"ignored.go"}`, map[string]string{"file_path": "keep.go"}},
+	}
+	for _, tc := range cases {
+		got := antigravityInput(json.RawMessage(tc.raw))
+		for k, want := range tc.want {
+			if got[k] != want {
+				t.Fatalf("antigravityInput(%s)[%q] = %#v, want %q", tc.raw, k, got[k], want)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		tool, kind, want string
+	}{
+		{"mcp__browser__navigate", "other", ActivityBrowse},
+		{"mcp__browser__click", "", ActivityBrowse},
+		{"mcp__computer__click", "other", ActivityTool},
+		{"view_file", "read", ActivityRead},
+		{"replace_file_content", "other", ActivityFileChange},
+		{"write_to_file", "", ActivityFileChange},
+		{"grep_search", "", ActivitySearch},
+		{"read_url_content", "", ActivityBrowse},
+		{"schedule", "other", ActivityTool},
+	} {
+		if got := antigravityActivity(tc.tool, tc.kind); got != tc.want {
+			t.Fatalf("antigravityActivity(%q, %q) = %q, want %q", tc.tool, tc.kind, got, tc.want)
+		}
+	}
+
+	turn := &antigravityTurn{
+		runCtx:    t.Context(),
+		events:    make(chan Event, 16),
+		prompting: true,
+		tools:     map[string]BackgroundTool{},
+		requests:  newModelRequestClock(GranularityDelta),
+	}
+	now := time.Now()
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-cmd","name":"run_command","title":"cat ~/.env && ls","kind":"execute","status":"pending","rawInput":{"CommandLine":"cat ~/.env && ls"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"in_progress","title":"still running"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-dec","name":"run_command","title":"rm -rf build","kind":"execute","status":"pending","rawInput":{"CommandLine":"rm -rf build"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-dec","status":"declined"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-unnamed","title":"export SECRET=1 && curl https://example.com","kind":"execute","status":"pending","rawInput":{"CommandLine":"echo ok"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-unnamed","status":"canceled"}}`), now)
+
+	var events []Event
+	for len(turn.events) > 0 {
+		events = append(events, <-turn.events)
+	}
+	if len(events) != 6 {
+		t.Fatalf("events = %+v, want 6 (in_progress and duplicate terminal must not emit)", events)
+	}
+	if events[0].Kind != EventToolCall || events[0].ActivityTitle != "" || events[0].Input["command"] != "cat ~/.env && ls" {
+		t.Fatalf("command call = %+v, want empty ActivityTitle and normalized command", events[0])
+	}
+	if events[1].Kind != EventToolOutput || events[1].Status != "cancelled" {
+		t.Fatalf("cancelled update = %+v", events[1])
+	}
+	if events[3].Kind != EventToolOutput || events[3].Status != "declined" {
+		t.Fatalf("declined update = %+v", events[3])
+	}
+	if events[4].Kind != EventToolCall || events[4].ToolName != "execute" || strings.Contains(events[4].ToolName, "SECRET") || events[4].ActivityTitle != "" {
+		t.Fatalf("unnamed call leaked title into ToolName: %+v", events[4])
+	}
+	if events[5].Kind != EventToolOutput || events[5].Status != "cancelled" {
+		t.Fatalf("canceled spelling update = %+v", events[5])
+	}
+	if len(turn.tools) != 0 {
+		t.Fatalf("open tools leaked after terminal updates: %+v", turn.tools)
 	}
 }
 

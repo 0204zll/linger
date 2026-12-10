@@ -377,8 +377,11 @@ type antigravityTurn struct {
 	wokenByUser     bool
 	steers          []*antigravitySteer
 	unregisterHook  func()
-	sessionID       string
-	preTokens       *int64
+	sessionID        string
+	appDataDir       string
+	transcriptOffset int64
+	turnLinked       bool
+	preTokens        *int64
 	textID          string
 	output          strings.Builder
 	tools           map[string]BackgroundTool
@@ -1034,7 +1037,13 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	hasNonzeroUsage := false
 	appDataDir := antigravityAppDataDir(spec.RuntimeHome, t.profile.Env)
 	transcriptOffset := antigravityTranscriptOffset(appDataDir, sessionID)
+	t.mu.Lock()
+	t.appDataDir = appDataDir
+	t.transcriptOffset = transcriptOffset
+	t.turnLinked = false
+	t.mu.Unlock()
 	promptFailed := func(code, message string, diagnostics RuntimeFailureDiagnostics) Outcome {
+		t.recordTurnLink(true)
 		outcome := failed(code, message)
 		outcome.Diagnostics = diagnostics
 		compactions := countAntigravityTurnCheckpoints(appDataDir, sessionID, transcriptOffset)
@@ -1177,6 +1186,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			break
 		}
 	}
+	t.recordTurnLink(true)
 	outcome := Outcome{ElapsedMs: time.Since(started).Milliseconds()}
 	compactions := countAntigravityTurnCheckpoints(appDataDir, sessionID, transcriptOffset)
 	outcome.CompactionCount = &compactions
@@ -1469,6 +1479,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	if !prompting {
 		return
 	}
+	t.recordTurnLink(false)
 	if resumedFromWait {
 		t.emit(Event{Kind: EventBackgroundResumed, ObservedAt: observed, BackgroundTrigger: "background_continuation"})
 	}
@@ -1509,7 +1520,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		t.mu.Unlock()
 		t.emit(Event{
 			Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: callID,
-			Input: antigravityInput(update.RawInput), ActivityKind: antigravityActivity(update.Kind), ActivityTitle: update.Title,
+			Input: antigravityInput(update.RawInput), ActivityKind: antigravityActivity(toolName, update.Kind),
 		})
 		t.toolResult(update, observed)
 	case "tool_call_update":
@@ -1545,7 +1556,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 // toolResult emits a tool call's result once, when it reaches a terminal
 // status.
 func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
-	if update.Status != "completed" && update.Status != "failed" {
+	if _, terminal := antigravityTerminalStatus(update.Status); !terminal {
 		return
 	}
 	t.mu.Lock()
@@ -1563,33 +1574,68 @@ func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
 	t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: antigravityToolStatus(update), InvocationID: antigravityInvocationID(update.ToolCallID), Output: output})
 }
 
-// antigravityInput is a tool call's input with its shell command under
-// "command", where every Runtime's command reads it; run_command names it
-// "CommandLine".
+// antigravityInput normalizes Antigravity's PascalCase tool parameters into the
+// canonical lowercase keys shared across runtimes while preserving the original
+// fields.
 func antigravityInput(raw json.RawMessage) map[string]any {
 	var input map[string]any
 	if json.Unmarshal(raw, &input) != nil {
 		return nil
 	}
-	if command, ok := input["CommandLine"].(string); ok {
-		if _, named := input["command"]; !named {
-			input["command"] = command
+	for _, alias := range []struct {
+		from string
+		to   string
+	}{
+		{"CommandLine", "command"},
+		{"AbsolutePath", "file_path"},
+		{"TargetFile", "file_path"},
+		{"Path", "path"},
+		{"DirectoryPath", "path"},
+		{"SearchPath", "path"},
+		{"SearchDirectory", "path"},
+		{"Query", "query"},
+		{"Pattern", "pattern"},
+		{"Url", "url"},
+	} {
+		value, ok := input[alias.from].(string)
+		if !ok || value == "" {
+			continue
+		}
+		if _, named := input[alias.to]; !named {
+			input[alias.to] = value
 		}
 	}
 	return input
+}
+
+// antigravityTerminalStatus recognizes every ACP tool-call terminal status and
+// normalizes cancellation spellings to "cancelled".
+func antigravityTerminalStatus(status string) (string, bool) {
+	switch status {
+	case "completed", "failed", "declined":
+		return status, true
+	case "cancelled", "canceled":
+		return "cancelled", true
+	default:
+		return "", false
+	}
 }
 
 // antigravityToolStatus is a tool call's terminal status. run_command reports
 // a command that exits non-zero as completed, with its exit code in the raw
 // output.
 func antigravityToolStatus(update acpUpdate) string {
+	status, ok := antigravityTerminalStatus(update.Status)
+	if !ok {
+		status = update.Status
+	}
 	var output struct {
 		ExitCode *int `json:"exit_code"`
 	}
-	if update.Status == "completed" && json.Unmarshal(update.RawOutput, &output) == nil && output.ExitCode != nil && *output.ExitCode != 0 {
+	if status == "completed" && json.Unmarshal(update.RawOutput, &output) == nil && output.ExitCode != nil && *output.ExitCode != 0 {
 		return "failed"
 	}
-	return update.Status
+	return status
 }
 
 // permission answers session/request_permission: through the Run's
@@ -1660,15 +1706,35 @@ func toolReview(runtime, tool string, isCommand bool, input map[string]any, work
 	return request
 }
 
-// antigravityToolName is the tool's own name, such as run_command. The
-// title is a fallback only: Antigravity titles a command with its whole,
-// unredacted command line, which the call's input already carries.
+// recordTurnLink persists the mapping from native Antigravity turn keys
+// written at or after this turn's transcript offset to t.turnID.
+func (t *antigravityTurn) recordTurnLink(force bool) {
+	t.mu.Lock()
+	if !force && t.turnLinked {
+		t.mu.Unlock()
+		return
+	}
+	appDataDir := t.appDataDir
+	sessionID := t.sessionID
+	offset := t.transcriptOffset
+	turnID := t.turnID
+	t.mu.Unlock()
+	if appDataDir == "" || sessionID == "" || turnID == "" {
+		return
+	}
+	if recorded, err := runtimehistory.RecordAntigravityTurn(appDataDir, sessionID, turnID, offset); err == nil && recorded {
+		t.mu.Lock()
+		t.turnLinked = true
+		t.mu.Unlock()
+	}
+}
+
+// antigravityToolName is the tool's own name, such as run_command, falling back
+// to the ACP kind rather than update.Title, which can contain unredacted raw
+// command lines or sensitive arguments.
 func antigravityToolName(update acpUpdate) string {
 	if update.Name != "" {
 		return update.Name
-	}
-	if update.Title != "" {
-		return update.Title
 	}
 	if update.Kind != "" {
 		return update.Kind
@@ -1676,8 +1742,34 @@ func antigravityToolName(update acpUpdate) string {
 	return "tool"
 }
 
-// antigravityActivity maps an ACP tool kind to the Runtime-neutral class.
-func antigravityActivity(kind string) string {
+// antigravityToolActivities classifies known Antigravity built-in tools when
+// ACP omits or generalizes the kind field.
+var antigravityToolActivities = map[string]string{
+	"view_file":                  ActivityRead,
+	"view_file_outline":          ActivityRead,
+	"view_code_item":             ActivityRead,
+	"read_file":                  ActivityRead,
+	"edit_file":                  ActivityFileChange,
+	"write_file":                 ActivityFileChange,
+	"write_to_file":              ActivityFileChange,
+	"replace_file_content":       ActivityFileChange,
+	"multi_replace_file_content": ActivityFileChange,
+	"grep_search":                ActivitySearch,
+	"find_by_name":               ActivitySearch,
+	"list_dir":                   ActivitySearch,
+	"search_web":                 ActivitySearch,
+	"read_url_content":           ActivityBrowse,
+	"browser_subagent":           ActivityBrowse,
+	"run_command":                ActivityCommand,
+}
+
+// antigravityActivity maps an ACP tool call to the Runtime-neutral class,
+// checking qualified MCP tool names first so browser MCP calls classify as
+// browse even when ACP reports a generic kind.
+func antigravityActivity(toolName, kind string) string {
+	if mcpKind, ok := activityForMCPToolName(toolName); ok {
+		return mcpKind
+	}
 	switch kind {
 	case "read":
 		return ActivityRead
@@ -1689,6 +1781,9 @@ func antigravityActivity(kind string) string {
 		return ActivityCommand
 	case "fetch":
 		return ActivityBrowse
+	}
+	if namedKind, ok := antigravityToolActivities[toolName]; ok {
+		return namedKind
 	}
 	return ActivityTool
 }

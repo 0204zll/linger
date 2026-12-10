@@ -26,7 +26,10 @@ type eventProjection struct {
 	quiet map[string]bool
 	// receipts holds the tool calls that create a Task; the Task ID in their
 	// output is published so the Room can link the step to that Task.
-	receipts      map[string]bool
+	receipts map[string]bool
+	// pendingWebQuery holds web search tool calls that started before the
+	// Runtime reported their query so completion can publish the final query.
+	pendingWebQuery map[string]bool
 	thinking      bool
 	thinkingTitle string
 	// reasoning collects thinking a Runtime streams without titles until a
@@ -440,11 +443,21 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 			projection.quiet[callID] = true
 			return []any{event}
 		}
-		if _, command := inputCommand(input); createsTaskFor(command, strings.EqualFold(message.ToolName, "powershell")) {
+		if _, command, _ := inputCommand(input); createsTaskFor(command, strings.EqualFold(message.ToolName, "powershell")) {
 			if projection.receipts == nil {
 				projection.receipts = make(map[string]bool)
 			}
 			projection.receipts[callID] = true
+		}
+		if webSearchTools[message.ToolName] {
+			query, _ := firstValue(input, "query", "q").(string)
+			address, _ := input["url"].(string)
+			if strings.TrimSpace(query) == "" && strings.TrimSpace(address) == "" {
+				if projection.pendingWebQuery == nil {
+					projection.pendingWebQuery = make(map[string]bool)
+				}
+				projection.pendingWebQuery[callID] = true
+			}
 		}
 		activity := map[string]any{"type": "activity.started", "activity_id": stableEventID("activity", projection.operationID+"\x00"+callID), "kind": kind, "title": event["tool_name"]}
 		if content := activityInput(input, status); len(content) > 0 {
@@ -457,28 +470,34 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 		if projection.quiet[callID] {
 			delete(projection.tools, callID)
 			delete(projection.quiet, callID)
+			delete(projection.pendingWebQuery, callID)
 			return []any{event}
 		}
 		if _, started := projection.tools[callID]; started {
 			delete(projection.tools, callID)
 			receipt := projection.receipts[callID]
 			delete(projection.receipts, callID)
+			pendingQuery := projection.pendingWebQuery[callID]
+			delete(projection.pendingWebQuery, callID)
 			outcome := "succeeded"
 			switch {
 			case message.Status == "declined":
 				// Codex refused the step, as when the permission review
 				// denies it.
 				outcome = "declined"
+			case message.Status == "cancelled" || message.Status == "canceled":
+				outcome = "canceled"
 			case event["is_error"] == true:
 				outcome = "failed"
 			}
 			finished := map[string]any{"type": "activity.finished", "activity_id": stableEventID("activity", projection.operationID+"\x00"+callID), "outcome": outcome}
-			// A failure's text tells the user why the step failed, and a Task's
-			// creation receipt names the Task the step links to. Of the receipt
-			// only the Task ID is published: createsTask can miss other commands
-			// in the script, and their output would come with it. Other
-			// successful outputs stay private: they can be whole files or
-			// accessibility trees.
+			// A failure's text tells the user why the step failed, a Task's
+			// creation receipt names the Task the step links to, and a web
+			// search that started before its query was known publishes that
+			// query on completion. Of a receipt only the Task ID is published:
+			// createsTask can miss other commands in the script, and their
+			// output would come with it. Other successful outputs stay private:
+			// they can be whole files or accessibility trees.
 			output, _ := event["output"].(string)
 			label, text := "", ""
 			switch {
@@ -486,6 +505,12 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 				label, text = "Error", strings.TrimSpace(toolResultText(output))
 			case receipt:
 				label, text = "Output", taskID.FindString(toolResultText(output))
+			case pendingQuery && outcome == "succeeded":
+				text = strings.TrimSpace(toolResultText(output))
+				label = "Query"
+				if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+					label = "URL"
+				}
 			}
 			if text != "" {
 				finished["content"] = []map[string]any{{"label": label, "format": "text", "content": clip(redact.Text(text), 500)}}
@@ -497,24 +522,42 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 }
 
 // toolResultText reads a tool output as text. Claude reports a tool result as
-// raw JSON, either a string or a list of content blocks; other Runtimes report
-// plain text, which is returned unchanged.
+// raw JSON (a string or a list of content blocks), Pi can report an object
+// containing content blocks and details, and other Runtimes report plain text.
 func toolResultText(output string) string {
 	var text string
 	if json.Unmarshal([]byte(output), &text) == nil {
 		return text
 	}
 	var blocks []struct{ Type, Text string }
-	if json.Unmarshal([]byte(output), &blocks) != nil {
-		return output
+	if json.Unmarshal([]byte(output), &blocks) == nil {
+		parts := make([]string, 0, len(blocks))
+		for _, block := range blocks {
+			if block.Type == "text" && block.Text != "" {
+				parts = append(parts, block.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
 	}
-	parts := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		if block.Type == "text" && block.Text != "" {
-			parts = append(parts, block.Text)
+	var object struct {
+		Content json.RawMessage `json:"content"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal([]byte(output), &object) == nil {
+		if len(object.Content) > 0 && string(object.Content) != "null" {
+			if extracted := toolResultText(string(object.Content)); extracted != "" {
+				return extracted
+			}
+		}
+		if object.Error != "" {
+			return object.Error
+		}
+		if object.Message != "" {
+			return object.Message
 		}
 	}
-	return strings.Join(parts, "\n")
+	return output
 }
 
 // taskID is TeamHub's Task ID format, by which the Web finds the Task a

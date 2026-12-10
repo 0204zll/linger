@@ -33,8 +33,8 @@ func activityPresentation(message native.Event) (string, map[string]any, activit
 	if kind == "" {
 		kind = native.ActivityTool
 	}
-	key, command := inputCommand(input)
-	if script := shellScript(command); script != command {
+	key, command, normalized := inputCommand(input)
+	if script := shellScript(command); script != command || normalized {
 		input = maps.Clone(input)
 		input[key], command = script, script
 	}
@@ -63,14 +63,42 @@ func activityPresentation(message native.Event) (string, map[string]any, activit
 }
 
 // inputCommand is the shell command a tool call's input runs, under the key
-// its Runtime uses.
-func inputCommand(input map[string]any) (key, command string) {
+// its Runtime uses. Array-shaped commands are unwrapped when they invoke a
+// shell wrapper (such as ["zsh", "-lc", script]) or joined into one string.
+func inputCommand(input map[string]any) (key, command string, normalized bool) {
 	for _, key := range []string{"command", "cmd"} {
-		if command, _ := input[key].(string); command != "" {
-			return key, command
+		switch typed := input[key].(type) {
+		case string:
+			if typed != "" {
+				return key, typed, false
+			}
+		case []string:
+			if command := commandWordsText(typed); command != "" {
+				return key, command, true
+			}
+		case []any:
+			words := make([]string, 0, len(typed))
+			for _, part := range typed {
+				if text, ok := part.(string); ok {
+					words = append(words, text)
+				}
+			}
+			if command := commandWordsText(words); command != "" {
+				return key, command, true
+			}
 		}
 	}
-	return "command", ""
+	return "command", "", false
+}
+
+func commandWordsText(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	if len(words) == 3 && slices.Contains([]string{"bash", "sh", "zsh"}, filepath.Base(words[0])) && (words[1] == "-c" || words[1] == "-lc") {
+		return words[2]
+	}
+	return strings.Join(words, " ")
 }
 
 // step is one thing a tool call does, as the Room status line names it.
@@ -132,10 +160,10 @@ func appendStep(steps []step, next step) []step {
 }
 
 // listingTools list files by name patterns rather than search contents.
-var listingTools = map[string]bool{"Glob": true, "find": true, "ls": true}
+var listingTools = map[string]bool{"Glob": true, "find": true, "ls": true, "list_dir": true, "find_by_name": true}
 
 // webSearchTools search the web, never the workspace.
-var webSearchTools = map[string]bool{"web_search": true, "WebSearch": true}
+var webSearchTools = map[string]bool{"web_search": true, "WebSearch": true, "search_web": true}
 
 // toolStep names a classified tool call that is not a shell command by what
 // it works on. MCP tools keep their kind's general phrase.
@@ -147,7 +175,7 @@ func toolStep(kind, tool string, input map[string]any) (step, bool) {
 	case native.ActivityRead:
 		return readStep(inputPaths(input)), true
 	case native.ActivityFileChange:
-		if tool == "Write" || tool == "write" {
+		if tool == "Write" || tool == "write" || tool == "write_file" || tool == "write_to_file" {
 			return writeStep(inputPaths(input)), true
 		}
 		return editStep(inputPaths(input)), true

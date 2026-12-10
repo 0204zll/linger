@@ -1263,3 +1263,64 @@ func TestPiEventsFailedMessageClearsOutputAndSuppressesBufferedTail(t *testing.T
 		})
 	}
 }
+
+func TestPiEventsToolSearchIsQuietActivity(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	turn := newTestPiTurn(t)
+	turn.apply(piEventFrame{
+		Type:       "tool_execution_start",
+		ToolCallID: "search-1",
+		ToolName:   "tool_search",
+		Args:       json.RawMessage(`{"query":"browser"}`),
+	}, now)
+	turn.apply(piEventFrame{
+		Type:       "tool_execution_end",
+		ToolCallID: "search-1",
+		ToolName:   "tool_search",
+		Result:     json.RawMessage(`{"content":[{"type":"text","text":"Loaded mcp__browser__navigate"}],"details":{"loaded":["mcp__browser__navigate"]}}`),
+	}, now)
+	events := piDrainEmitted(turn)
+	if len(events) != 2 || events[0].Kind != EventToolCall || events[0].ActivityKind != ActivityNone {
+		t.Fatalf("tool_search events = %+v, want quiet call and result", events)
+	}
+	if !turn.deferredToolsLoaded {
+		t.Fatal("tool_search completion must keep setting deferredToolsLoaded")
+	}
+}
+
+func TestPiEventsPermissionDenialNormalizesToolOutputToDeclined(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	turn := newTestPiTurn(t)
+	turn.recordDeniedCall("call-denied-id", "bash", "not approved by reviewer")
+	turn.recordDeniedCall("", "bash", "blocked by policy")
+
+	turn.apply(piEventFrame{
+		Type:       "tool_execution_end",
+		ToolCallID: "call-denied-id",
+		ToolName:   "bash",
+		IsError:    true,
+		Result:     json.RawMessage(`{"content":[{"type":"text","text":"not approved by reviewer"}]}`),
+	}, now)
+	turn.apply(piEventFrame{
+		Type:       "tool_execution_end",
+		ToolCallID: "call-denied-legacy",
+		ToolName:   "bash",
+		IsError:    true,
+		Result:     json.RawMessage(`{"content":[{"type":"text","text":"blocked by policy"}]}`),
+	}, now)
+	turn.apply(piEventFrame{
+		Type:       "tool_execution_end",
+		ToolCallID: "call-real-error",
+		ToolName:   "bash",
+		IsError:    true,
+		Result:     json.RawMessage(`{"content":[{"type":"text","text":"exit status 1"}]}`),
+	}, now)
+
+	events := piDrainEmitted(turn)
+	if len(events) != 3 {
+		t.Fatalf("events = %+v, want 3", events)
+	}
+	if events[0].Status != "declined" || events[1].Status != "declined" || events[2].Status != "failed" {
+		t.Fatalf("statuses = [%q, %q, %q], want [declined, declined, failed]", events[0].Status, events[1].Status, events[2].Status)
+	}
+}

@@ -1,6 +1,9 @@
 package native
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // claudeTodoTool is the built-in tool whose calls carry the model's plan.
 const claudeTodoTool = "TodoWrite"
@@ -16,20 +19,33 @@ var claudeActivityKinds = map[string]string{
 	"Grep":         ActivitySearch,
 	"Glob":         ActivitySearch,
 	"WebSearch":    ActivitySearch,
+	"web_search":   ActivitySearch,
 	"WebFetch":     ActivityBrowse,
+	"web_fetch":    ActivityBrowse,
 	"Bash":         ActivityCommand,
 	"Agent":        ActivityDelegation,
+	"Task":         ActivityDelegation,
+	"ToolSearch":   ActivityNone,
 	claudeTodoTool: ActivityNone,
 }
 
 // claudeActivityTitle is the description the model wrote for a Bash command
 // or a subagent, which already says what the call is for.
 func claudeActivityTitle(name string, input map[string]any) string {
-	if name != "Bash" && name != "Agent" {
+	if name != "Bash" && name != "Agent" && name != "Task" {
 		return ""
 	}
 	description, _ := input["description"].(string)
 	return strings.TrimSpace(description)
+}
+
+// claudeServerToolResultIsError reports whether a server-side tool result
+// payload encodes an error object (such as web_search_tool_result_error).
+func claudeServerToolResultIsError(raw json.RawMessage) bool {
+	var body struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(raw, &body) == nil && strings.HasSuffix(body.Type, "_error")
 }
 
 // claudeTodoSteps turns a TodoWrite input into plan steps. ok is false when

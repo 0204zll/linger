@@ -9,6 +9,7 @@ import {
 } from "@/features/rooms/runtime-status/runtime-activity-entries";
 import { ActivityAccordion } from "@/features/rooms/runtime-status/runtime-activity-morph";
 import {
+  nativeToolKind,
   toolAppearance,
   toolNameLabel,
 } from "@/features/rooms/runtime-status/runtime-tool-presentation";
@@ -27,10 +28,12 @@ import {
   indexToolCalls,
   isAssistantMessage,
   isEventRecord,
+  isOmittedTooLarge,
   nativeCommand,
   nativeContentBlock,
   nativeOutput,
   nativePayload,
+  nativeToolResultFailed,
   parseObject,
   reasoningText,
   stringValue,
@@ -53,14 +56,18 @@ type CallVerb = (typeof m)[
 
 type TrajectoryItem =
   | { key: string; kind: "reasoning"; text: string }
+  | { key: string; kind: "note"; text: string }
   | { key: string; kind: "reply"; text: string }
+  | { key: string; kind: "omitted" }
   | { key: string; kind: "call"; call: TrajectoryCall };
 
 interface TrajectoryCall {
   /** What the call acted on: a command, a path, a query. */
   detail: string;
-  /** Lines added and removed, shown as a diff in place of the output. */
+  /** Lines added and removed, shown as a diff on succeeded edits or as attempted changes on failed edits. */
   diff?: string;
+  /** Whether the native result reported failure, denial, or cancellation. */
+  failed: boolean;
   /** The full input, when it says more than the detail. */
   input?: string;
   /** The Runtime-neutral tool kind that picks the row's icon. */
@@ -68,6 +75,15 @@ interface TrajectoryCall {
   output?: string;
   pending: boolean;
   verb: CallVerb;
+}
+
+/** Reports whether native history records produce at least one visible trajectory row. */
+export function hasVisibleTrajectoryItems(
+  t: Translate,
+  records: TeamHubMessageActivityRecord[],
+  live: boolean,
+): boolean {
+  return trajectoryItems(t, records, live).length > 0;
 }
 
 /**
@@ -101,9 +117,21 @@ export function RuntimeTrajectoryView({
           >
             {item.text}
           </li>
+        ) : item.kind === "note" ? (
+          <li
+            className="py-1 text-[14px] leading-[1.6] text-app-activity-muted"
+            data-phase="commentary"
+            key={item.key}
+          >
+            <MessageMarkdown authorKind="agent" body={item.text} />
+          </li>
         ) : item.kind === "reply" ? (
           <li className="py-1.5 text-app-ink" key={item.key}>
             <MessageMarkdown authorKind="agent" body={item.text} />
+          </li>
+        ) : item.kind === "omitted" ? (
+          <li className="py-1 text-xs text-app-muted" key={item.key}>
+            {t(m.recordOmittedTooLarge)}
           </li>
         ) : (
           <TrajectoryCallRow call={item.call} key={item.key} />
@@ -118,7 +146,8 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const { glyph } = toolAppearance(call.kind);
-  const output = call.diff ?? call.output;
+  const output = call.failed ? call.output : (call.diff ?? call.output);
+  const hasBody = Boolean(call.input || call.output || call.diff);
   const values = { detail: call.detail };
   const titleText = formatMessageParts(call.verb, language, catalog, values)
     .map((part) => part.text)
@@ -145,22 +174,36 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
       />
     </span>
   );
+  const failedBadge = call.failed ? (
+    <span className="shrink-0 text-[12px] font-medium text-app-danger">
+      {t(runtimeStatusMessages.outcomeFailed)}
+    </span>
+  ) : null;
 
-  if (!output && !call.input) {
+  if (!hasBody) {
     return (
       <li className="min-w-0">
         <div className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted">
-          <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted">
+          <span
+            className={cn(
+              "inline-flex size-[15px] shrink-0 items-center justify-center",
+              call.failed ? "text-app-danger" : "text-app-activity-muted",
+            )}
+          >
             <Icon icon={glyph} size={14} />
           </span>
           {label}
+          {failedBadge}
         </div>
       </li>
     );
   }
 
-  const diffStats = call.diff ? countDiffLines(call.diff) : undefined;
-  const copyPayload = [call.input, output].filter(Boolean).join("\n\n");
+  const diffStats =
+    !call.failed && call.diff ? countDiffLines(call.diff) : undefined;
+  const copyPayload = call.failed
+    ? [call.input, call.output, call.diff].filter(Boolean).join("\n\n")
+    : [call.input, output].filter(Boolean).join("\n\n");
   const isSearchCard = call.kind === "search" || call.kind === "browse";
 
   return (
@@ -172,10 +215,18 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
-        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+        <span
+          className={cn(
+            "inline-flex size-[15px] shrink-0 items-center justify-center transition-colors duration-150",
+            call.failed
+              ? "text-app-danger"
+              : "text-app-activity-muted group-hover:text-app-activity-muted-hover",
+          )}
+        >
           <Icon icon={glyph} size={14} />
         </span>
         {label}
+        {failedBadge}
         <span
           aria-hidden="true"
           className={cn(
@@ -188,7 +239,15 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
       </button>
       <ActivityAccordion id={panelId} open={open}>
         <ActivityPureCard
-          ariaLabel={t(call.diff ? m.changes : output ? m.output : m.input)}
+          ariaLabel={t(
+            call.failed
+              ? runtimeStatusMessages.outcomeFailed
+              : call.diff
+                ? m.changes
+                : output
+                  ? m.output
+                  : m.input,
+          )}
           copyText={isSearchCard ? undefined : copyPayload || undefined}
           diffStats={diffStats}
           headerText={call.detail}
@@ -203,7 +262,23 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
               {call.input.replace(/\n+$/, "")}
             </div>
           ) : null}
-          {call.diff ? (
+          {call.failed ? (
+            <>
+              {call.output ? (
+                <pre className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-danger last:border-b-0">
+                  {call.output.replace(/\n+$/, "")}
+                </pre>
+              ) : null}
+              {call.diff ? (
+                <div>
+                  <p className="border-b border-app-activity-hairline-inner px-4 py-1.5 text-[11px] font-medium text-app-muted">
+                    {t(m.attemptedChanges)}
+                  </p>
+                  <DiffLinesBody diff={call.diff} />
+                </div>
+              ) : null}
+            </>
+          ) : call.diff ? (
             <DiffLinesBody diff={call.diff} />
           ) : output ? (
             <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
@@ -229,6 +304,10 @@ function trajectoryItems(
   const seenReasoning = new Set<string>();
   for (const record of ordered) {
     const key = `${record.ordinal}:${items.length}`;
+    if (isOmittedTooLarge(record)) {
+      items.push({ key, kind: "omitted" });
+      continue;
+    }
     if (record.category === "reasoning") {
       const text = reasoningSummary(t, record);
       if (!text || seenReasoning.has(text)) continue;
@@ -239,7 +318,11 @@ function trajectoryItems(
       isAssistantMessage(record) &&
       !isEventRecord(record)
     ) {
-      items.push({ key, kind: "reply", text: activityMessageText(t, record) });
+      items.push({
+        key,
+        kind: record.phase === "commentary" ? "note" : "reply",
+        text: activityMessageText(t, record),
+      });
     } else if (record.category === "tool_call") {
       const pair = record.tool_call_id
         ? pairs.get(record.tool_call_id)
@@ -292,8 +375,13 @@ function trajectoryCall(
     parseObject(payload?.arguments) ??
     asObject(payload?.action);
   // A hosted search reports its own completion and has no result record.
-  const settled = Boolean(pair?.result) || payload?.status === "completed";
+  const failed = pair?.result
+    ? nativeToolResultFailed(pair.result)
+    : nativeToolResultFailed(record);
+  const settled =
+    Boolean(pair?.result) || payload?.status === "completed" || failed;
   const base = {
+    failed,
     output: pair?.result ? nativeOutput(pair.result) : undefined,
     pending: live && !settled,
   };
@@ -304,6 +392,7 @@ function trajectoryCall(
     [
       "exec_command",
       "shell",
+      "shell_command",
       "local_shell",
       "local_shell_call",
       "bash",
@@ -313,20 +402,40 @@ function trajectoryCall(
   )
     return { ...base, detail: command, kind: "command", verb: m.ran };
   const path = stringValue(
-    args?.AbsolutePath ??
+    args?.TargetFile ??
+      args?.AbsolutePath ??
       args?.Path ??
       args?.path ??
       args?.file_path ??
+      args?.notebook_path ??
       args?.filePath,
   );
-  if (["read", "read_file", "view", "view_file"].includes(tool) && path)
+  if (
+    [
+      "read",
+      "read_file",
+      "view",
+      "view_file",
+      "view_file_outline",
+      "view_code_item",
+    ].includes(tool) &&
+    path
+  )
     return { ...base, detail: path, kind: "read", verb: m.read };
-  if (tool === "apply_patch") {
-    const patch = stringValue(args?.input) ?? rawInput ?? "";
+  if (tool === "apply_patch" || tool === "patch_apply") {
+    const patch = stringValue(args?.input) ?? (args ? "" : (rawInput ?? ""));
+    const changes = Array.isArray(args?.changes) ? args.changes : undefined;
+    const detail =
+      (patch ? patchFiles(patch) : "") ||
+      (changes ? changeListFiles(changes) : "") ||
+      t(m.files);
+    const diff =
+      (patch ? patchLines(patch) : "") ||
+      (changes ? changeListLines(changes) : "");
     return {
       ...base,
-      detail: patchFiles(patch) || t(m.files),
-      diff: patchLines(patch),
+      detail,
+      ...(diff ? { diff } : {}),
       kind: "file_change",
       verb: m.edited,
     };
@@ -338,6 +447,10 @@ function trajectoryCall(
       "multiedit",
       "write",
       "write_file",
+      "write_to_file",
+      "replace_file_content",
+      "multi_replace_file_content",
+      "notebookedit",
       "str_replace_based_edit_tool",
     ].includes(tool) &&
     path
@@ -347,7 +460,10 @@ function trajectoryCall(
       detail: path,
       diff: editLines(args) || undefined,
       kind: "file_change",
-      verb: tool === "write" || tool === "write_file" ? m.wrote : m.edited,
+      verb:
+        tool === "write" || tool === "write_file" || tool === "write_to_file"
+          ? m.wrote
+          : m.edited,
     };
   const query = stringValue(
     args?.Query ?? args?.Pattern ?? args?.query ?? args?.pattern,
@@ -357,6 +473,7 @@ function trajectoryCall(
       "web_search",
       "web_search_call",
       "websearch",
+      "search_web",
       "grep",
       "grep_search",
       "glob",
@@ -382,8 +499,8 @@ function trajectoryCall(
       kind: "read",
       verb: m.listed,
     };
-  const url = stringValue(args?.url);
-  if (["web_fetch", "webfetch"].includes(tool) && url)
+  const url = stringValue(args?.Url ?? args?.url);
+  if (["web_fetch", "webfetch", "read_url_content"].includes(tool) && url)
     return { ...base, detail: url, kind: "browse", verb: m.fetched };
   const task = stringValue(args?.description);
   if (["task", "agent"].includes(tool) && task)
@@ -393,9 +510,38 @@ function trajectoryCall(
     ...base,
     detail: toolNameLabel(name),
     ...(input ? { input } : {}),
-    kind: "tool",
+    kind: nativeToolKind(name),
     verb: m.called,
   };
+}
+
+function changeListFiles(changes: readonly unknown[]) {
+  return changes
+    .flatMap((entry) => {
+      const path = stringValue(asObject(entry)?.path);
+      return path ? [path] : [];
+    })
+    .join(", ");
+}
+
+function changeListLines(changes: readonly unknown[]) {
+  const prefix = (text: string, mark: string) =>
+    text
+      .split("\n")
+      .map((line) => mark + line)
+      .join("\n");
+  return changes
+    .flatMap((entry) => {
+      const change = asObject(entry);
+      if (!change) return [];
+      const diff = stringValue(change.diff);
+      if (diff) return [diff];
+      const content = stringValue(change.content);
+      if (!content) return [];
+      const mark = change.kind === "delete" ? "-" : "+";
+      return [prefix(content, mark)];
+    })
+    .join("\n\n");
 }
 
 function patchFiles(patch: string) {
@@ -419,22 +565,36 @@ function patchLines(patch: string) {
 
 /**
  * An edit tool's input as removed and added lines: Claude Code's
- * `old_string`/`new_string` (or `edits` of them, or `content` to write),
- * Pi's `oldText`/`newText`, and Antigravity's `Target`/`Replacement`/`Content`.
+ * `old_string`/`new_string` (or `edits` of them, or `content`/`new_source` to
+ * write), Pi's `oldText`/`newText`, and Antigravity's `Target`/`Replacement`/
+ * `Content`/`CodeContent`/`TargetContent`/`ReplacementContent`/`ReplacementChunks`.
  */
 function editLines(args: Record<string, unknown> | undefined) {
   const prefix = (text: unknown, mark: string) =>
     typeof text === "string" ? text.split("\n").map((line) => mark + line) : [];
-  const content = args?.content ?? args?.Content;
+  const content =
+    args?.content ?? args?.Content ?? args?.CodeContent ?? args?.new_source;
   if (typeof content === "string") return prefix(content, "+").join("\n");
-  const listed = args?.edits;
+  const listed = args?.edits ?? args?.ReplacementChunks;
   const edits = Array.isArray(listed) ? listed : [args];
   return edits
     .flatMap((value) => {
       const edit = asObject(value);
       const lines = [
-        ...prefix(edit?.old_string ?? edit?.oldText ?? edit?.Target, "-"),
-        ...prefix(edit?.new_string ?? edit?.newText ?? edit?.Replacement, "+"),
+        ...prefix(
+          edit?.old_string ??
+            edit?.oldText ??
+            edit?.Target ??
+            edit?.TargetContent,
+          "-",
+        ),
+        ...prefix(
+          edit?.new_string ??
+            edit?.newText ??
+            edit?.Replacement ??
+            edit?.ReplacementContent,
+          "+",
+        ),
       ];
       return lines.length ? [lines.join("\n")] : [];
     })

@@ -128,8 +128,10 @@ function readTargetFromEntries(
     : undefined;
   const rawPath = firstNonEmptyString(
     fields.file_path,
+    fields.notebook_path,
     fields.path,
     fields.filename,
+    fields.TargetFile,
     fields.Path,
     fields.AbsolutePath,
     fields.filePath,
@@ -221,6 +223,74 @@ export function toolPresentation(
     label: t(label),
     summary,
   };
+}
+
+const NATIVE_TOOL_KINDS: Readonly<Record<string, string>> = {
+  agent: "delegation",
+  apply_patch: "file_change",
+  bash: "command",
+  browser_subagent: "browse",
+  edit: "file_change",
+  edit_file: "file_change",
+  exec_command: "command",
+  find: "search",
+  find_by_name: "search",
+  glob: "search",
+  grep: "search",
+  grep_search: "search",
+  list_dir: "read",
+  local_shell: "command",
+  local_shell_call: "command",
+  ls: "read",
+  multi_replace_file_content: "file_change",
+  multiedit: "file_change",
+  notebookedit: "file_change",
+  open_url: "browse",
+  patch_apply: "file_change",
+  powershell: "command",
+  read: "read",
+  read_file: "read",
+  read_multiple_files: "read",
+  read_url_content: "browse",
+  replace_file_content: "file_change",
+  run_command: "command",
+  search: "search",
+  search_web: "search",
+  shell: "command",
+  shell_command: "command",
+  spawn_agent: "delegation",
+  str_replace_based_edit_tool: "file_change",
+  task: "delegation",
+  view: "read",
+  view_code_item: "read",
+  view_file: "read",
+  view_file_outline: "read",
+  web_fetch: "browse",
+  web_search: "search",
+  web_search_call: "search",
+  webfetch: "browse",
+  websearch: "search",
+  write: "file_change",
+  write_file: "file_change",
+  write_to_file: "file_change",
+};
+
+/**
+ * Infers the runtime-neutral activity kind of a native history tool call from
+ * its tool name (and optional MCP server) across Codex, Claude Code, Pi, and
+ * Antigravity.
+ */
+export function nativeToolKind(name: string, server?: string): string {
+  if (server === "browser") return "browse";
+  if (name.startsWith("mcp__")) {
+    const mcpServer = name.slice(5).split("__")[0];
+    return mcpServer === "browser" ? "browse" : "tool";
+  }
+  const normalized = name.trim().toLowerCase();
+  if (Object.hasOwn(NATIVE_TOOL_KINDS, normalized)) {
+    return NATIVE_TOOL_KINDS[normalized]!;
+  }
+  return "tool";
 }
 
 /** A tool call's kind and Hugeicons glyph, which read the same in every language. */

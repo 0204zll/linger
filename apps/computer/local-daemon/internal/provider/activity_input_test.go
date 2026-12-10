@@ -18,6 +18,7 @@ func TestToolActivityPublishesDisplayInput(t *testing.T) {
 		{"exec_command", "command", "git diff --stat"},
 		{"read_multiple_files", "paths", []any{"src/app.tsx", "src/main.tsx"}},
 		{"read_file", "path", "src/app.tsx"},
+		{"NotebookEdit", "notebook_path", "notebooks/analysis.ipynb"},
 		{"apply_patch", "path", "src/app.tsx"},
 		{"search", "query", "runtime status"},
 		{"open_url", "url", "https://example.com"},
@@ -137,5 +138,20 @@ func TestComputerActivityInputClipsScripts(t *testing.T) {
 	}
 	if got := []rune(input["script"]); len(got) != 501 || got[500] != '…' {
 		t.Fatalf("script was not clipped to 500 runes: %d", len(got))
+	}
+}
+
+func TestArrayCommandInputIsJoinedAndRedacted(t *testing.T) {
+	content := activityInput(map[string]any{"command": []any{"/bin/zsh", "-lc", "TOKEN=private-value git status"}}, activityStatus{})
+	if len(content) != 1 {
+		t.Fatalf("content = %v", content)
+	}
+	var input map[string]any
+	if err := json.Unmarshal([]byte(content[0]["content"].(string)), &input); err != nil {
+		t.Fatal(err)
+	}
+	cmd, _ := input["command"].(string)
+	if !strings.Contains(cmd, "git status") || strings.Contains(cmd, "private-value") {
+		t.Fatalf("array command = %q", cmd)
 	}
 }

@@ -935,7 +935,7 @@ func normalizeMessage(message native.Event, operationID string) any {
 		}
 		return event
 	case native.EventToolOutput:
-		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.Status == "failed" || message.Status == "error" || message.Status == "cancelled"}
+		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.Status == "failed" || message.Status == "error" || message.Status == "cancelled" || message.Status == "canceled"}
 		if !message.ObservedAt.IsZero() {
 			event["observed_at_unix_ms"] = message.ObservedAt.UnixMilli()
 		}
