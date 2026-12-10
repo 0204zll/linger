@@ -3,61 +3,116 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # >>> release pin
-$StackVersion = '0.1.0.dev116'
-$StackSourceCommit = '1189436d40ed6430e969c7896f64c91a30aeb838'
-$StackNpmVersion = '0.1.0-dev.116'
+$StackVersion = '0.2.0rc4'
+$StackSourceCommit = '076ffb2f65d1535587814ac7f4f30b366ac4f2f4'
+$StackNpmVersion = '0.2.0-rc.4'
 $StackKits = @{
-    'darwin-arm64' = 'ed55e2d7771cf1e8a6af23c532dc2dfac04069438403772df0a6b2ef25005a63'
-    'darwin-x64' = 'e0213a33a16e1c8fe94fff64dec8cd9560126900ba6a9aa3ef4545d7c3773602'
-    'linux-arm64' = 'f91ddedb1ed8fb4a2222f23310a89f40c0f19a105bf40686ab8cd31949ca53ea'
-    'linux-x64' = 'bad49692d279a0e72b3774dc641807cf695fa5d6d77f28a5be7992fc67d52282'
-    'win32-x64' = 'f0e2d035403976316954281792f57eaec2a941bfca40978bfd7fed877dcf51d5'
+    'darwin-arm64' = 'ac281e41226a1a6277e2042cc094f4cc689342c23f6717df809f03dbcadbb1ed'
+    'darwin-x64' = '873a00f767926e82aaf4b2b4fef8a3673273c67b476ef6e71bc969eb0be92b9b'
+    'linux-arm64' = '0eae7a742f7314f32918e4c2f4c51ae631ea2f9125020f204036f04ff469fd41'
+    'linux-x64' = '573045de70563467ef1fbe4c3ef85051dd49043e9a2b1110301c29050ac1b088'
+    'win32-x64' = '1675016275950522cb1f58b586d6d1a2b1dc95150812f343777329176117b53d'
 }
 $StackBootstrap = @{
     'darwin-arm64' = @{
-        manifest = 'e3445a63b95ab7991d29f54590fdca9e372f72e37deb9621b9b0ed5e7fff9bec'
-        inventory = 'f38a6fb12d43cb2987419c1226453ca5b0d719529a2246cdcc53b98421213f81'
-        bytes = '15518339'
-        files = '1427'
-        entries = '1569'
+        manifest = 'c898eb8d458e3c08d3a881b2ac46b560cc8513711382a5a0be2add2fa8e797d1'
+        inventory = '5c86a2852e1b78c009029bf7931e1f628b4190952e1cf5246d44b59dbc363e01'
+        bytes = '2189618'
+        files = '344'
+        entries = '357'
         python = 'python/bin/python3.12'
         modules = 'modules'
+        rt_package = '@simplexai/localmodels-python-darwin-arm64'
+        rt_version = '3.12.16-r20261026.h82f48b18154f'
+        rt_py_version = '3.12.16'
+        rt_py_release = '20261026'
+        rt_source_sha = '353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e'
+        rt_kit = 'cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7'
+        rt_manifest = '9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d'
+        rt_inventory = '5947a0bfd5b8e5afc508c3e36a554a067aeb3767bdfb36b9186210b2bdeb7f4e'
+        rt_bytes = '11374357'
+        rt_files = '1012'
+        rt_entries = '1135'
     }
     'darwin-x64' = @{
-        manifest = 'bc42c04d1501cea73ef4142187327e6a5899565a9d597e96ad3a53716dfc1fe2'
-        inventory = '4f7b2fdbf4dc3647f30ef58bbc915fb09587c437f159160c9b9d632c82227262'
-        bytes = '15346179'
-        files = '1424'
-        entries = '1565'
+        manifest = '02648e9e8fde7eb1c413e81568b6809b04281b4513fcbf571125d6c479c3eff9'
+        inventory = '2419822752c691c6fdf5d545eb38aeefe9e55b72c57eba881db82580a941a602'
+        bytes = '2189625'
+        files = '344'
+        entries = '357'
         python = 'python/bin/python3.12'
         modules = 'modules'
+        rt_package = '@simplexai/localmodels-python-darwin-x64'
+        rt_version = '3.12.16-r20261026.h32fd714fca58'
+        rt_py_version = '3.12.16'
+        rt_py_release = '20261026'
+        rt_source_sha = '37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734'
+        rt_kit = '649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae'
+        rt_manifest = '467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899'
+        rt_inventory = '78896fc4f45f5bc41e84b0bb541bd7555ec40845a7e02f1e090e32749078cb27'
+        rt_bytes = '11218377'
+        rt_files = '1012'
+        rt_entries = '1135'
     }
     'linux-arm64' = @{
-        manifest = 'ab8bf6bf7ae198edd20ae8297b8d9e0e1b9b97d262b4f0f05fa8aa5c9aee8b8b'
-        inventory = 'c5db94d49a79740548cb24e13338a31d5ab9fec0a1b4f463306fd5b7e0ebd273'
-        bytes = '18030927'
-        files = '4298'
-        entries = '4484'
+        manifest = '22e7c872f58c46661631dff4a724c475b42b2f066b4840367995f90b357a67c9'
+        inventory = '8b2a8c0a8c9012aecccf5da4976680fbadd81bf18279f8792a377f7c7596ab57'
+        bytes = '2189619'
+        files = '344'
+        entries = '357'
         python = 'python/bin/python3.12'
         modules = 'modules'
+        rt_package = '@simplexai/localmodels-python-linux-arm64'
+        rt_version = '3.12.16-r20261026.h28dca84b1a05'
+        rt_py_version = '3.12.16'
+        rt_py_release = '20261026'
+        rt_source_sha = 'bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d'
+        rt_kit = '82bd3cb6225f65c9481f4debfa5ca44d5835978ad409d6421d45729153285679'
+        rt_manifest = '78474c97a4e83631233ed02d58751eef912f46261a53289b38864eb8e9be19c0'
+        rt_inventory = '17c85514b241ff2681da86c1d91c7edafd7ab7bf17ff5c7463ea4a33b3157633'
+        rt_bytes = '12537685'
+        rt_files = '1206'
+        rt_entries = '1345'
     }
     'linux-x64' = @{
-        manifest = '10257b3bf0af80b68a0097e01d2e4c76917d54da24551a2d36062bfe54c3b671'
-        inventory = '78e23be0a6668227f8cb7b88a2ed7f48094b13155e126d59d5f8bfd2b32f4d72'
-        bytes = '21351474'
-        files = '4298'
-        entries = '4484'
+        manifest = 'eb47a2e5ea4670e235ff28f4eebe795082eaf695de6f116efba30fc6df8431dd'
+        inventory = 'c3d110e8e58be6a250837b7d0d09feab1d5eb15289e5d19bc4e65ed94e19ba49'
+        bytes = '2189613'
+        files = '344'
+        entries = '357'
         python = 'python/bin/python3.12'
         modules = 'modules'
+        rt_package = '@simplexai/localmodels-python-linux-x64'
+        rt_version = '3.12.16-r20261026.h95d6e95f601e'
+        rt_py_version = '3.12.16'
+        rt_py_release = '20261026'
+        rt_source_sha = 'ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20'
+        rt_kit = 'b60f6e3da0e78a5314a11a4f5f2081d407a07dae49da294b34ac2b33518edc0d'
+        rt_manifest = '3addfa618a2a791f5d18e77ba529d9cb08c891d49b89815e63f23f123846ad4c'
+        rt_inventory = '17855f39c8f82182e7b0c71631fe606a3999833e3100d327fb77d37ebc9aacc3'
+        rt_bytes = '15702527'
+        rt_files = '1206'
+        rt_entries = '1345'
     }
     'win32-x64' = @{
-        manifest = '426b96061a2f7bf00d9edc0464f054eb4602795ed22191740927da78475c8837'
-        inventory = 'b4eb8e0208dde8109b97644aea3fc8a8e4fecc90d7ecfe94b576d2319b91985d'
-        bytes = '23757298'
-        files = '3468'
-        entries = '3737'
+        manifest = '9900351b28c3e616b48c58279fbb2b8ec17b549091def938f18946e4308b9862'
+        inventory = 'ad2393bd9c551818ef7af6ba150b5141590750688880de55e950e9189be82c82'
+        bytes = '2189613'
+        files = '344'
+        entries = '357'
         python = 'python/python.exe'
         modules = 'modules'
+        rt_package = '@simplexai/localmodels-python-win32-x64'
+        rt_version = '3.12.16-r20261026.hd8863e436db8'
+        rt_py_version = '3.12.16'
+        rt_py_release = '20261026'
+        rt_source_sha = '1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149'
+        rt_kit = 'dca6c27739f09ecc32873c6931e6079d3481ff0aef2c1d384b918c5d1dbd50c4'
+        rt_manifest = '254b07445ced23c9ebea3f4777145ca3c47aa53ec900a4fdd3eeac93307dfbe8'
+        rt_inventory = '294152064283230e8325afcee949bcb3dc9c1174b1b568b2a76909a1f446dc65'
+        rt_bytes = '11460639'
+        rt_files = '1050'
+        rt_entries = '1174'
     }
 }
 # <<< release pin
@@ -196,6 +251,10 @@ function Assert-PosixMode([string]$Path, [string[]]$Modes = @()) {
     $parts = $info.Trim().Split(' ')
     if ($parts[0] -ne $script:Owner -or ($Modes.Count -gt 0 -and $parts[1] -notin $Modes)) { Stop-Stack 'kit must be private, owned and sealed' }
 }
+function Assert-PrivateDir([string]$Path) {
+    $null = Assert-Item $Path $true
+    if ($onWindows) { Assert-WindowsPrivate $Path $false } else { Assert-PosixMode $Path @('700', '500') }
+}
 function Assert-Root {
     $null = Assert-Item $root $true
     if ($onWindows) { Assert-WindowsPrivate $root $false } else {
@@ -214,7 +273,7 @@ function Assert-Root {
         }
     }
 }
-function Get-KitTree([string]$Directory) {
+function Get-KitTree([string]$Directory, [int]$MaxEntries) {
     $queue = New-Object 'Collections.Generic.Queue[IO.FileSystemInfo]'
     $queue.Enqueue((Assert-Item $Directory $true))
     $count = 0
@@ -222,50 +281,29 @@ function Get-KitTree([string]$Directory) {
         $item = $queue.Dequeue()
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Stack 'linked kit path' }
         $count++
-        if ($count -gt [int]$pin.entries) { Stop-Stack 'kit tree exceeds entry limit' }
+        if ($count -gt $MaxEntries) { Stop-Stack 'kit tree exceeds entry limit' }
         $item
         if (($item -is [IO.DirectoryInfo])) {
             foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force) { $queue.Enqueue($child) }
         }
     }
 }
-function Assert-Kit([string]$Directory) {
-    $tree = @(Get-KitTree $Directory)
-    $payload = @($tree | Where-Object { $_ -isnot [IO.DirectoryInfo] })
-    if ($tree.Count -ne [int]$pin.entries -or $payload.Count -ne [int]$pin.files) { Stop-Stack 'kit tree mismatch' }
-    if ($onWindows) { Assert-WindowsParents $Directory }
-    foreach ($item in $tree) {
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Stack 'linked kit path' }
-        if ($onWindows) {
-            # The tree walk checks every private ancestor once, before its descendants.
-            Assert-WindowsPrivate $item.FullName $false $false $true
-        } else {
-            $modes = if (($item -is [IO.DirectoryInfo])) { @('700') } else { @('600', '700') }
-            Assert-PosixMode $item.FullName $modes
-        }
-    }
-    if (-not $onWindows) { Assert-PosixMode (Join-Path $Directory $pin.python) @('700') }
-    $inventory = Join-Path $Directory 'bootstrap.sha256'
-    $manifest = Join-Path $Directory 'tool.json'
-    if ((Get-Digest $inventory) -ne $pin.inventory -or (Get-Digest $manifest) -ne $pin.manifest) { Stop-Stack 'kit metadata checksum mismatch' }
-    $identity = [IO.File]::ReadAllText((Join-Path $Directory 'bootstrap.identity')).TrimEnd("`n")
-    if ($identity -cne "$target $StackSourceCommit $StackVersion $($pin.python) $($pin.modules)") { Stop-Stack 'kit identity mismatch' }
-    $json = [IO.File]::ReadAllText($manifest)
-    $body = if ($PSVersionTable.PSVersion.Major -ge 6) { $json | ConvertFrom-Json -AsHashtable } else { $json | ConvertFrom-Json }
+function Read-JsonObject([string]$Path) {
+    $json = [IO.File]::ReadAllText($Path)
+    if ($PSVersionTable.PSVersion.Major -ge 6) { return ($json | ConvertFrom-Json -AsHashtable) }
+    return ($json | ConvertFrom-Json)
+}
+function Read-AssetsDict($RawAssets) {
     $assets = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    if ($body.assets -is [Collections.IDictionary]) {
-        foreach ($asset in $body.assets.GetEnumerator()) { $assets.Add($asset.Key, $asset.Value) }
-    } elseif ($body.assets -is [pscustomobject]) {
-        foreach ($asset in $body.assets.PSObject.Properties) { $assets.Add($asset.Name, $asset.Value) }
+    if ($RawAssets -is [Collections.IDictionary]) {
+        foreach ($asset in $RawAssets.GetEnumerator()) { $assets.Add($asset.Key, $asset.Value) }
+    } elseif ($RawAssets -is [pscustomobject]) {
+        foreach ($asset in $RawAssets.PSObject.Properties) { $assets.Add($asset.Name, $asset.Value) }
     } else { Stop-Stack 'invalid manifest assets type' }
-    foreach ($field in @('platform', 'arch', 'sourceCommit', 'python', 'moduleDir')) {
-        if ($body.$field -isnot [string]) { Stop-Stack 'invalid manifest identity type' }
-    }
-    if ($body.schemaVersion -isnot [ValueType] -or
-        $body.schemaVersion -is [bool] -or $body.schemaVersion -ne 1 -or "$($body.platform)-$($body.arch)" -cne $target -or
-        $body.sourceCommit -cne $StackSourceCommit -or $body.python -cne $pin.python -or $body.moduleDir -cne $pin.modules -or
-        ($null -ne $body.version -and $body.version -cne $StackVersion) -or
-        -not $assets.ContainsKey($pin.python)) { Stop-Stack 'manifest target or source mismatch' }
+    return $assets
+}
+function Assert-InventoryMatches([string]$Directory, [object[]]$Payload, [string]$ManifestName, [Collections.Generic.Dictionary[string,object]]$Assets) {
+    $inventory = Join-Path $Directory 'bootstrap.sha256'
     $lines = [IO.File]::ReadAllLines($inventory)
     $checks = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($line in $lines) {
@@ -278,16 +316,81 @@ function Assert-Kit([string]$Directory) {
         $null = Assert-Item $file $false
         if ((Get-Digest $file) -cne $expected) { Stop-Stack 'kit payload checksum mismatch' }
     }
-    if ($checks.Count -ne $payload.Count - 1 -or $assets.Count -ne $checks.Count - 2) { Stop-Stack 'manifest asset list mismatch' }
-    foreach ($asset in $assets.GetEnumerator()) {
-        if ($asset.Value -isnot [string] -or $asset.Key -in @('tool.json', 'bootstrap.identity', 'bootstrap.sha256') -or
+    if ($checks.Count -ne $Payload.Count - 1 -or $Assets.Count -ne $checks.Count - 2) { Stop-Stack 'manifest asset list mismatch' }
+    foreach ($asset in $Assets.GetEnumerator()) {
+        if ($asset.Value -isnot [string] -or $asset.Key -in @($ManifestName, 'bootstrap.identity', 'bootstrap.sha256') -or
             -not $checks.ContainsKey($asset.Key) -or $asset.Value -cne $checks[$asset.Key]) {
             Stop-Stack 'manifest asset checksum mismatch'
         }
     }
 }
-function Set-KitMode([string]$Directory) {
-    $tree = @(Get-KitTree $Directory)
+function Assert-TreePermissions([string]$Directory, [int]$ExpectedEntries, [int]$ExpectedFiles) {
+    $tree = @(Get-KitTree $Directory $ExpectedEntries)
+    $payload = @($tree | Where-Object { $_ -isnot [IO.DirectoryInfo] })
+    if ($tree.Count -ne $ExpectedEntries -or $payload.Count -ne $ExpectedFiles) { Stop-Stack 'kit tree mismatch' }
+    if ($onWindows) { Assert-WindowsParents $Directory }
+    foreach ($item in $tree) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Stack 'linked kit path' }
+        if ($onWindows) {
+            Assert-WindowsPrivate $item.FullName $false $false $true
+        } else {
+            $modes = if (($item -is [IO.DirectoryInfo])) { @('700') } else { @('600', '700') }
+            Assert-PosixMode $item.FullName $modes
+        }
+    }
+    return $payload
+}
+function Assert-Kit([string]$Directory) {
+    $payload = @(Assert-TreePermissions $Directory ([int]$pin.entries) ([int]$pin.files))
+    $inventory = Join-Path $Directory 'bootstrap.sha256'
+    $manifest = Join-Path $Directory 'tool.json'
+    if ((Get-Digest $inventory) -ne $pin.inventory -or (Get-Digest $manifest) -ne $pin.manifest) { Stop-Stack 'kit metadata checksum mismatch' }
+    $identity = [IO.File]::ReadAllText((Join-Path $Directory 'bootstrap.identity')).TrimEnd("`n")
+    if ($identity -cne "$target $StackSourceCommit $StackVersion $($pin.python) $($pin.modules) $($pin.rt_kit)") { Stop-Stack 'kit identity mismatch' }
+    $body = Read-JsonObject $manifest
+    $assets = Read-AssetsDict $body.assets
+    foreach ($field in @('archiveLayout', 'platform', 'arch', 'sourceCommit', 'python', 'moduleDir', 'version')) {
+        if ($body.$field -isnot [string]) { Stop-Stack 'invalid manifest identity type' }
+    }
+    $rtPin = $body.pythonRuntime
+    if ($null -eq $rtPin) { Stop-Stack 'missing manifest pythonRuntime' }
+    if ($body.schemaVersion -isnot [ValueType] -or $body.schemaVersion -is [bool] -or
+        $body.schemaVersion -ne 2 -or $body.archiveLayout -cne 'npm-package-v2' -or
+        "$($body.platform)-$($body.arch)" -cne $target -or
+        $body.sourceCommit -cne $StackSourceCommit -or $body.python -cne $pin.python -or
+        $body.moduleDir -cne $pin.modules -or $body.version -cne $StackVersion -or
+        $rtPin.package -cne $pin.rt_package -or $rtPin.version -cne $pin.rt_version -or
+        $rtPin.sha256 -cne $pin.rt_kit -or [long]$rtPin.bytes -ne [long]$pin.rt_bytes -or
+        $rtPin.manifestSha256 -cne $pin.rt_manifest -or $rtPin.python -cne $pin.python) {
+        Stop-Stack 'manifest target or source mismatch'
+    }
+    Assert-InventoryMatches $Directory $payload 'tool.json' $assets
+}
+function Assert-Runtime([string]$Directory) {
+    $payload = @(Assert-TreePermissions $Directory ([int]$pin.rt_entries) ([int]$pin.rt_files))
+    if (-not $onWindows) { Assert-PosixMode (Join-Path $Directory $pin.python) @('700') }
+    $inventory = Join-Path $Directory 'bootstrap.sha256'
+    $manifest = Join-Path $Directory 'runtime.json'
+    if ((Get-Digest $inventory) -ne $pin.rt_inventory -or (Get-Digest $manifest) -ne $pin.rt_manifest) { Stop-Stack 'runtime metadata checksum mismatch' }
+    $identity = [IO.File]::ReadAllText((Join-Path $Directory 'bootstrap.identity')).TrimEnd("`n")
+    if ($identity -cne "$target $($pin.rt_version) $($pin.python)") { Stop-Stack 'runtime identity mismatch' }
+    $body = Read-JsonObject $manifest
+    $assets = Read-AssetsDict $body.assets
+    foreach ($field in @('kind', 'platform', 'arch', 'pythonVersion', 'pythonRelease', 'sourceSha256', 'python')) {
+        if ($body.$field -isnot [string]) { Stop-Stack 'invalid runtime manifest identity type' }
+    }
+    if ($body.schemaVersion -isnot [ValueType] -or $body.schemaVersion -is [bool] -or
+        $body.schemaVersion -ne 1 -or $body.kind -cne 'python-runtime' -or
+        "$($body.platform)-$($body.arch)" -cne $target -or
+        $body.pythonVersion -cne $pin.rt_py_version -or $body.pythonRelease -cne $pin.rt_py_release -or
+        $body.sourceSha256 -cne $pin.rt_source_sha -or $body.python -cne $pin.python -or
+        -not $assets.ContainsKey($pin.python)) {
+        Stop-Stack 'runtime manifest target or source mismatch'
+    }
+    Assert-InventoryMatches $Directory $payload 'runtime.json' $assets
+}
+function Set-KitMode([string]$Directory, [int]$MaxEntries) {
+    $tree = @(Get-KitTree $Directory $MaxEntries)
     if ($onWindows) { Assert-WindowsParents $Directory }
     foreach ($item in $tree) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Stack 'linked kit path' }
@@ -306,7 +409,7 @@ function Assert-NpmUrl([string]$Url, [bool]$Redirect = $false) {
         throw [Net.WebException]::new('invalid npm URL')
     }
     $localFixture = -not $Redirect -and $uri.Scheme -eq 'http' -and $uri.IsLoopback -and
-        ($env:SIMPLEX_NPM_REGISTRY -or $env:LOCALMODELS_KIT_BASE_URL)
+        ($env:SIMPLEX_NPM_REGISTRY -or $env:LOCALMODELS_KIT_BASE_URL -or $env:LOCALMODELS_RUNTIME_BASE_URL)
     if (($uri.Scheme -ne 'https' -and -not $localFixture) -or $uri.UserInfo) {
         throw [Net.WebException]::new('npm URL must use HTTPS without credentials')
     }
@@ -336,11 +439,11 @@ function Get-RegistryResponse([string]$Url) {
         $Url = Get-RedirectUrl $Url $location $hops
     }
 }
-function Get-Archive([string]$Url, [string]$Destination) {
+function Get-Archive([string]$Url, [string]$Destination, [long]$MaxBytes) {
     $response = $null; $inputStream = $null; $outputStream = $null
     try {
         $response = Get-RegistryResponse $Url
-        if ($response.ContentLength -gt [long]$pin.bytes) { Stop-Stack 'archive size exceeds pin' }
+        if ($response.ContentLength -gt $MaxBytes) { Stop-Stack 'archive size exceeds pin' }
         $inputStream = $response.GetResponseStream()
         $outputStream = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
         if ($onWindows) { Assert-WindowsPrivate $Destination $true }
@@ -348,7 +451,7 @@ function Get-Archive([string]$Url, [string]$Destination) {
         $total = 0L
         while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
             $total += $count
-            if ($total -gt [long]$pin.bytes) { Stop-Stack 'archive size exceeds pin' }
+            if ($total -gt $MaxBytes) { Stop-Stack 'archive size exceeds pin' }
             $outputStream.Write($buffer, 0, $count)
         }
     } finally {
@@ -357,13 +460,13 @@ function Get-Archive([string]$Url, [string]$Destination) {
         if ($response) { $response.Dispose() }
     }
 }
-function Get-NpmUrl([string]$Region) {
+function Get-NpmUrl([string]$Region, [string]$PackageName, [string]$Version) {
     $base = if ($Region -eq 'cn') { 'https://registry.npmmirror.com' } else { 'https://registry.npmjs.org' }
     if ($env:SIMPLEX_NPM_REGISTRY) { $base = $env:SIMPLEX_NPM_REGISTRY }
-    $name = "localmodels-$target"
-    return "$($base.TrimEnd('/'))/@simplexai/$name/-/$name-$StackNpmVersion.tgz"
+    return "$($base.TrimEnd('/'))/@simplexai/$PackageName/-/$PackageName-$Version.tgz"
 }
 function Resolve-Region {
+    if ($script:regionResolved) { return }
     if ($script:region -eq 'auto' -and $env:LOCALMODELS_KIT_BASE_URL) { $script:region = 'global' }
     if ($script:region -eq 'auto') {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
@@ -379,7 +482,7 @@ function Resolve-Region {
         $tasks = @{}; $urls = @{}; $hops = @{}; $timeouts = @{}
         try {
             foreach ($candidate in @('global', 'cn')) {
-                $urls[$candidate] = Assert-NpmUrl (Get-NpmUrl $candidate)
+                $urls[$candidate] = Assert-NpmUrl (Get-NpmUrl $candidate "localmodels-$target" $StackNpmVersion)
                 $hops[$candidate] = 0
                 $timeouts[$candidate] = [Threading.CancellationTokenSource]::new(5000)
                 $tasks[$candidate] = $client.GetAsync($urls[$candidate], $timeouts[$candidate].Token)
@@ -411,7 +514,8 @@ function Resolve-Region {
             foreach ($timeout in $timeouts.Values) { $timeout.Cancel(); $timeout.Dispose() }
         }
     }
-    $hostName = ([uri](Get-NpmUrl $script:region)).Authority
+    $script:regionResolved = $true
+    $hostName = ([uri](Get-NpmUrl $script:region "localmodels-$target" $StackNpmVersion)).Authority
     [Console]::Error.WriteLine("stack.ps1: using npm mirror $hostName ($script:region)")
 }
 function Remove-KitStage([string]$Path, [bool]$AllowLinks = $false) {
@@ -454,8 +558,9 @@ function Remove-KitStage([string]$Path, [bool]$AllowLinks = $false) {
         }
     }
 }
-function Enter-KitLock([int]$Attempts, [int]$DelayMilliseconds) {
-    $lockPath = Join-Path $root ".lock-$kit"
+function Enter-KitLock([int]$Attempts, [int]$DelayMilliseconds, [string]$LockName = '') {
+    if (-not $LockName) { $LockName = ".lock-$kit" }
+    $lockPath = Join-Path $root $LockName
     for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {
         if ($onWindows) {
             try {
@@ -469,8 +574,9 @@ function Enter-KitLock([int]$Attempts, [int]$DelayMilliseconds) {
     }
     Stop-Stack 'cache lock timeout'
 }
-function Exit-KitLock($Handle) {
-    if ($onWindows) { $Handle.Dispose() } else { [IO.Directory]::Delete((Join-Path $root ".lock-$kit")) }
+function Exit-KitLock($Handle, [string]$LockName = '') {
+    if (-not $LockName) { $LockName = ".lock-$kit" }
+    if ($onWindows) { $Handle.Dispose() } else { [IO.Directory]::Delete((Join-Path $root $LockName)) }
 }
 function Remove-OperationStage {
     if (-not (Test-Path -LiteralPath $root)) { return }
@@ -481,24 +587,37 @@ function Remove-OperationStage {
         if (Test-Path -LiteralPath $stage) { Remove-KitStage $stage }
     } finally { Exit-KitLock $lockHandle }
 }
-function Install-Kit {
-    if (-not (Test-Path -LiteralPath $root)) { $null = [IO.Directory]::CreateDirectory($root) }
-    $null = Assert-Item $root $true
-    if ($onWindows) { Assert-WindowsPrivate $root $true } else {
-        Assert-PosixMode $root
-        & chmod 700 -- $root
+function Ensure-PrivateDirectory([string]$Directory) {
+    if (-not (Test-Path -LiteralPath $Directory)) { $null = [IO.Directory]::CreateDirectory($Directory) }
+    $null = Assert-Item $Directory $true
+    if ($onWindows) { Assert-WindowsPrivate $Directory $true } else {
+        Assert-PosixMode $Directory
+        & chmod 700 -- $Directory
         if ($LASTEXITCODE -ne 0) { Stop-Stack 'could not protect cache root' }
     }
-    Assert-Root
+}
+function Install-Archive(
+    [string]$Kind,
+    [string]$LockName,
+    [string]$DestDir,
+    [string]$ExpSha,
+    [long]$ExpBytes,
+    [int]$ExpEntries,
+    [string]$PackageName,
+    [string]$PackageVersion,
+    [string]$CustomUrl,
+    [string]$ExecRel
+) {
     $lockHandle = $null; $stage = $null
     try {
-        $lockHandle = Enter-KitLock 120 1000
-        try { Assert-Kit $final; return } catch { }
-        if (Test-Path -LiteralPath $final) {
-            $null = Assert-Item $final $true
-            if ($onWindows) { Assert-WindowsPrivate $final $true } else {
-                Assert-PosixMode $final
-            }
+        $lockHandle = Enter-KitLock 120 1000 $LockName
+        try {
+            if ($Kind -eq 'kit') { Assert-Kit $DestDir } else { Assert-Runtime $DestDir }
+            return
+        } catch { }
+        if (Test-Path -LiteralPath $DestDir) {
+            $null = Assert-Item $DestDir $true
+            if ($onWindows) { Assert-WindowsPrivate $DestDir $true } else { Assert-PosixMode $DestDir }
         }
         $stageId = if ($operationId) { $operationId } else { [Guid]::NewGuid().ToString('D') }
         $candidate = Join-Path $root ('.staging.' + $stageId)
@@ -506,21 +625,25 @@ function Install-Kit {
         $stage = $candidate
         $null = [IO.Directory]::CreateDirectory($stage)
         if ($onWindows) { Assert-WindowsPrivate $stage $true } else { & chmod 700 -- $stage }
-        [Console]::Error.WriteLine("stack.ps1: downloading localmodels $StackVersion")
+        if ($Kind -eq 'kit') {
+            [Console]::Error.WriteLine("stack.ps1: downloading localmodels $StackVersion")
+        } else {
+            [Console]::Error.WriteLine("stack.ps1: downloading python runtime $($pin.rt_py_version)")
+        }
         $archive = Join-Path $stage 'kit.tgz'
         Resolve-Region
-        if ($env:LOCALMODELS_KIT_BASE_URL) {
-            Get-Archive "$($env:LOCALMODELS_KIT_BASE_URL.TrimEnd('/'))/$target.tgz" $archive
+        if ($CustomUrl) {
+            Get-Archive $CustomUrl $archive $ExpBytes
         } else {
-            try { Get-Archive (Get-NpmUrl $script:region) $archive } catch [Net.WebException], [IO.IOException] {
+            try { Get-Archive (Get-NpmUrl $script:region $PackageName $PackageVersion) $archive $ExpBytes } catch [Net.WebException], [IO.IOException] {
                 if (Test-Path -LiteralPath $archive) { [IO.File]::Delete($archive) }
                 $script:region = if ($script:region -eq 'cn') { 'global' } else { 'cn' }
-                Get-Archive (Get-NpmUrl $script:region) $archive
+                Get-Archive (Get-NpmUrl $script:region $PackageName $PackageVersion) $archive $ExpBytes
             }
         }
-        if ((Get-Item -LiteralPath $archive).Length -ne [long]$pin.bytes -or (Get-Digest $archive) -cne $kit) { Stop-Stack 'archive SHA256 mismatch or size mismatch' }
+        if ((Get-Item -LiteralPath $archive).Length -ne $ExpBytes -or (Get-Digest $archive) -cne $ExpSha) { Stop-Stack 'archive SHA256 mismatch or size mismatch' }
         $members = @(& tar -tvzf $archive 2>$null)
-        if ($LASTEXITCODE -ne 0 -or $members.Count -gt [int]$pin.entries) { Stop-Stack 'invalid kit archive' }
+        if ($LASTEXITCODE -ne 0 -or $members.Count -gt $ExpEntries) { Stop-Stack 'invalid kit archive' }
         $sizeColumn = if ($onWindows -or $IsMacOS) { 4 } else { 2 }
         $expandedSize = 0L
         foreach ($member in $members) {
@@ -542,22 +665,34 @@ function Install-Kit {
         $null = [IO.Directory]::CreateDirectory($unpacked)
         if ((Invoke-Native 'tar' @('-xzf', $archive, '--strip-components=1', '-C', $unpacked)) -ne 0) { Stop-Stack 'could not unpack kit' }
         if (-not $onWindows) {
-            & chmod 700 -- (Join-Path $unpacked $pin.python) (Join-Path $unpacked 'kit.py')
+            & chmod 700 -- (Join-Path $unpacked $ExecRel)
             if ($LASTEXITCODE -ne 0) { Stop-Stack 'could not restore executables' }
         }
-        Set-KitMode $unpacked
-        Assert-Kit $unpacked
-        if (Test-Path -LiteralPath $final) {
-            if (-not $onWindows) { & chmod 700 -- $final }
-            [IO.Directory]::Move($final, (Join-Path $stage 'invalid'))
+        Set-KitMode $unpacked $ExpEntries
+        if ($Kind -eq 'kit') { Assert-Kit $unpacked } else { Assert-Runtime $unpacked }
+        if (Test-Path -LiteralPath $DestDir) {
+            if (-not $onWindows) { & chmod 700 -- $DestDir }
+            [IO.Directory]::Move($DestDir, (Join-Path $stage 'invalid'))
         }
-        [IO.Directory]::Move($unpacked, $final)
+        [IO.Directory]::Move($unpacked, $DestDir)
     } finally {
         if ($stage -and (Test-Path -LiteralPath $stage)) {
             try { Remove-KitStage $stage $true } catch { }
         }
-        if ($lockHandle) { Exit-KitLock $lockHandle }
+        if ($lockHandle) { Exit-KitLock $lockHandle $LockName }
     }
+}
+function Install-Kit {
+    $customUrl = if ($env:LOCALMODELS_KIT_BASE_URL) { "$($env:LOCALMODELS_KIT_BASE_URL.TrimEnd('/'))/$target.tgz" } else { '' }
+    Install-Archive 'kit' ".lock-$kit" $final $kit ([long]$pin.bytes) ([int]$pin.entries) "localmodels-$target" $StackNpmVersion $customUrl 'kit.py'
+}
+function Install-Runtime {
+    $customUrl = if ($env:LOCALMODELS_RUNTIME_BASE_URL) {
+        "$($env:LOCALMODELS_RUNTIME_BASE_URL.TrimEnd('/'))/$target.tgz"
+    } elseif ($env:LOCALMODELS_KIT_BASE_URL) {
+        "$($env:LOCALMODELS_KIT_BASE_URL.TrimEnd('/'))/runtimes/$target.tgz"
+    } else { '' }
+    Install-Archive 'runtime' ".lock-python-$($pin.rt_kit)" $runtimeFinal $pin.rt_kit ([long]$pin.rt_bytes) ([int]$pin.rt_entries) "localmodels-python-$target" $pin.rt_version $customUrl $pin.python
 }
 
 try {
@@ -565,6 +700,7 @@ try {
     $arguments = @($args)
     $script:region = if ($env:SIMPLEX_REGION) { $env:SIMPLEX_REGION } else { 'auto' }
     $script:forcedRegion = if ($script:region -cin @('cn', 'global')) { $script:region } else { '' }
+    $script:regionResolved = $false
     if ($arguments.Count -gt 0 -and $arguments[0] -in @('-Region', '--region')) {
         if ($arguments.Count -lt 2) { Stop-Stack 'Region requires auto, global or cn' }
         $script:region = $arguments[1]
@@ -602,12 +738,27 @@ try {
     $kit = $StackKits[$target]; $pin = $StackBootstrap[$target]
     $root = Get-KitRoot $onWindows $cacheBase
     $final = Join-Path $root $kit
+    $runtimeRoot = Join-Path $root 'python'
+    $runtimeFinal = Join-Path $runtimeRoot $pin.rt_kit
     if ($cleanup) { Remove-OperationStage; exit 0 }
-    $valid = $false
-    try { Assert-Root; Assert-Kit $final; $valid = $true } catch { }
-    if (-not $valid) {
+    $rootValid = $false
+    $kitValid = $false
+    $runtimeValid = $false
+    try { Assert-Root; $rootValid = $true } catch { }
+    if ($rootValid) {
+        try { Assert-Kit $final; $kitValid = $true } catch { }
+        try { Assert-PrivateDir $runtimeRoot; Assert-Runtime $runtimeFinal; $runtimeValid = $true } catch { }
+    }
+    if (-not ($kitValid -and $runtimeValid)) {
         if ($installedOnly) { Stop-Stack 'installed kit validation failed' }
-        Install-Kit
+        Ensure-PrivateDirectory $root
+        Assert-Root
+        if (-not $kitValid) { Install-Kit }
+        if (-not $runtimeValid) {
+            Ensure-PrivateDirectory $runtimeRoot
+            Assert-PrivateDir $runtimeRoot
+            Install-Runtime
+        }
     }
     # An auto npm race selects only this script's kit tarball. Do not force that result onto
     # the child: Python probes npm, PyPI and the model-hub data plane itself.
@@ -617,10 +768,10 @@ try {
         $env:SIMPLEX_REGION = 'auto'
     }
     if ($bootstrap) {
-        $exitCode = Invoke-Native (Join-Path $final $pin.python) @('-I', '-B', (Join-Path $final 'kit.py'), 'describe', $StackVersion, $target, $StackSourceCommit, $kit, $pin.manifest, $pin.python, $pin.modules)
+        $exitCode = Invoke-Native (Join-Path $runtimeFinal $pin.python) @('-I', '-B', (Join-Path $final 'kit.py'), 'describe', $StackVersion, $target, $StackSourceCommit, $kit, $pin.manifest, $pin.python, $pin.modules, $runtimeFinal, $pin.rt_kit, $pin.rt_manifest)
     } else {
         if ($arguments.Count -eq 0) { $arguments = @('--help') }
-        $exitCode = Invoke-Native (Join-Path $final $pin.python) (@('-I', '-B', (Join-Path $final 'kit.py'), 'run', 'stack') + $arguments)
+        $exitCode = Invoke-Native (Join-Path $runtimeFinal $pin.python) (@('-I', '-B', (Join-Path $final 'kit.py'), 'run', 'stack') + $arguments)
     }
     exit $exitCode
 } catch {

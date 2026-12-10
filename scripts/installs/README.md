@@ -48,9 +48,10 @@ diagnostics.
 
 `stack.sh` (Linux, macOS) and `stack.ps1` (Windows) run a pinned version of `localmodels stack`.
 Both scripts hold only the version pin, no source: the first run downloads that version's
-self-contained Python + localmodels kit from `@simplexai/localmodels-<target>` on npm, checks the archive SHA256
-pinned in the script and every file listed in the kit's `tool.json`, then caches it; later runs start
-offline and need no system Python.
+lightweight `localmodels` kit from `@simplexai/localmodels-<target>` and its paired shared Python
+runtime from `@simplexai/localmodels-python-<target>` on npm, checks both archive SHA256s pinned in
+the script and every file listed in `tool.json` and `runtime.json`, then caches them separately
+(reusing the shared Python runtime across releases); later runs start offline and need no system Python.
 
 ```sh
 scripts/installs/stack.sh --help
@@ -67,9 +68,11 @@ powershell -ExecutionPolicy Bypass -File scripts\installs\stack.ps1 --help
 The flag overrides `SIMPLEX_REGION`, which defaults to `auto`. Auto probes the first 256 KiB of
 the pinned tarball from both registries in parallel with a five second deadline. It chooses the
 faster success and defaults to global if both fail. A download error retries the other registry
-once. A SHA256 mismatch is fatal. The resolved region is passed to localmodels and its
-downloaders through `SIMPLEX_REGION`; a resolved parent value does not probe again.
-An untouched `auto` on a cached launch stays `auto`, so a later download probes its own source.
+once. A SHA256 mismatch is fatal. Only `SIMPLEX_REGION=cn|global` crosses into localmodels: an
+explicit `--region cn|global` or `SIMPLEX_REGION=cn|global` is passed as-is, while an `auto` npm
+race selects just this script's kit tarball and exports `SIMPLEX_REGION=auto`, so localmodels
+probes npm, PyPI, and the model-hub data plane itself and owns its own
+`$LOCALMODELS_STATE/region.json`. This script never sets `SIMPLEX_REGION_FILE`.
 Redirects stay on HTTPS and are limited to five hops.
 
 Other arguments pass unchanged to `localmodels stack`; with no arguments it shows the help. Where the CLI
@@ -82,7 +85,8 @@ Environment variables:
 - `SIMPLEX_NPM_REGISTRY`: replace both registry bases with a test registry or private mirror. Archive SHA256 and size pins still apply.
 - `SIMPLEX_REGION`: `global` uses `registry.npmjs.org`; `cn` uses `registry.npmmirror.com`; `auto` probes both.
 - `SIMPLEX_IMAGE_MIRROR`: used by the Simplex container installer for its cn image registry. It does not change localmodels kit downloads.
-- `LOCALMODELS_KIT_BASE_URL`: legacy mirror layout serving the same pinned npm archives as `<target>.tgz`.
+- `LOCALMODELS_KIT_BASE_URL`: legacy mirror layout serving the same pinned npm archives as `<target>.tgz` (with shared runtimes under `runtimes/<target>.tgz` unless `LOCALMODELS_RUNTIME_BASE_URL` overrides the runtime base URL).
+- `LOCALMODELS_RUNTIME_BASE_URL`: optional mirror base URL for the pinned shared Python runtime archive `<target>.tgz`. Archive SHA256 and size pins still apply.
 
 The Simplex installer does not go through `stack.sh`; it calls the same kind of localmodels kit
 directly and by convention pins the same version as here.
@@ -91,15 +95,15 @@ Run the pinned script without cloning the repository:
 
 ```sh
 # global
-curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.116/stack.sh | sh -s -- --region global --help
+curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.0-rc.4/stack.sh | sh -s -- --region global --help
 # cn
-curl -fsSL https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/stack.sh | sh -s -- --region cn --help
+curl -fsSL https://releases.heylinger.com/cli/localmodels/0.2.0rc4/stack.sh | sh -s -- --region cn --help
 ```
 
 ```powershell
-irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.116/stack.ps1 -OutFile stack.ps1
+irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.0-rc.4/stack.ps1 -OutFile stack.ps1
 powershell -ExecutionPolicy Bypass -File .\stack.ps1 -Region global --help
-# cn script URL: https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/stack.ps1
+# cn script URL: https://releases.heylinger.com/cli/localmodels/0.2.0rc4/stack.ps1
 ```
 
 The cn script comes from the release CDN, where the release job uploads it and reads it back by
