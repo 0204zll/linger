@@ -163,7 +163,11 @@ replaces a detail line:
 - Role: <supported value>
 - Aliases: <supported aliases>
 
-Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
+When the evidence explicitly supports additional identity or contact details
+(such as `Email`, `Work Email`, `Phone`, `Mobile`, `Office`, `Department`, or
+`Location`), include them with concise English labels matching the list above
+so the list never mixes English and non-English labels; keep the values in the
+evidence's language. Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
 Never derive a person's name, job title, or responsibilities from an email
 address prefix. Omit unsupported details rather than filling a profile template.
 
