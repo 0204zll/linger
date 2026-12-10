@@ -332,8 +332,7 @@ export interface ModelQueueWork {
   readonly kind: ModelCallKind;
   readonly key: string;
   readonly batchKey?: string;
-  /** Set on a chain's steps; it aborts when the chain ends. The queue keeps
-   * a one-place endpoint for the chain's next step ahead of its peers. */
+  /** The identity and lifetime of this chain's prompt locality across steps. */
   readonly chain?: AbortSignal;
 }
 

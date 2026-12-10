@@ -221,6 +221,13 @@ export class RunnerOperations {
           priority,
           kind: target.runKind ?? "chat",
           key: target.request.run_context.execution_run_ref,
+          affinity: JSON.stringify([
+            "run",
+            target.tenantId,
+            target.agentId,
+            target.executionContextKey,
+            target.request.session.sessionId ?? target.request.session.threadId,
+          ]),
         },
         waitSignal,
         target.onQueueWait,

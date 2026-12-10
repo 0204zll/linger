@@ -83,14 +83,20 @@ again for five minutes; if that retry fails as well, the wait doubles, up to
 half an hour. What it learns lasts until the service restarts or the runtime's
 models change.
 
-The current adaptive limit is the hard limit. Ordinary work can start while
-the total running count is below the soft limit, `max(1, hard - 1)`.
-Recording questions and notes, chat, the rest of a Room conversation's work
-and standalone approvals can use the last place. When the limit drops, new
-work respects the lower limit. Each Context runs one Operation at a time.
-Runs from different Contexts can wait for their model independently. Priority
-applies when work enters the endpoint queue. A Run being claimed in TeamHub
-does not hold back work already waiting there.
+The current confirmed concurrency is the hard limit. Recording questions and
+notes, conversation Runs and standalone approvals can use every confirmed
+place. A delegated Task can also use every place on a verified local model.
+Two Tasks, or a chat and a Task, can therefore run together on a two-slot
+local model. Other work uses the soft limit, `max(1, hard - 1)`, measured
+against the total active count. A subscription endpoint with ten places
+admits up to nine Tasks and keeps the tenth available for interactive work.
+Fixed and adaptive BYOK endpoints also keep this reserve.
+
+The queue considers waiters by priority and arrival order and admits the first
+one that can use an available place. A Document and a Task both have rank 12.
+On a verified local endpoint a Document waiting at its soft cap lets the Task
+behind it use the last place. Routines and follow-ups retain rank 11 and can
+ask an active Task to yield. Each Context runs one Operation at a time.
 
 | Work in priority order        | Unit                                                                                                       |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -102,12 +108,32 @@ does not hold back work already waiting there.
 | Compaction                    | An idle conversation's session compaction. New work for that conversation cancels it.                      |
 | Background                    | Agent memory, user memory, profile, insights and wiki refresh, in descending priority.                     |
 
-After an interactive lease releases on a Pi endpoint serving a loaded local
-library model in a memory pool of up to 16 GiB, the queue holds background
-maintenance and its concurrency probes for 20 seconds. This protects the
-model's cache for the next turn, even when the queue empties between turns.
-Runs, approvals, recording requests and compaction can still enter as soon as
-capacity is available. Each interactive release refreshes the window.
+Each confirmed place is free, active or warm. Only active leases count toward
+capacity and probe measurements. When a conversation turn completes cleanly
+on a local GPU with at most 16 GiB, its place stays warm for 20 seconds. The
+queue identifies a conversation by tenant, Agent and Context, including the
+native session ID when available. Compaction rewrites the prefix and has no chat
+affinity. Cloud and BYOK conversation turns have zero foreground hold time.
+
+A waiter first takes a warm place with matching affinity, then a free place.
+With only other owners' warm places available, higher-priority work and
+interactive peers take over immediately. Lower-priority switching work waits
+for a place's protection to expire. A chat warming one place on a two-slot
+model leaves the other place available immediately, subject to the waiter's
+capacity policy.
+
+Each acquire or resume fixes its locality deadline when it joins the queue.
+It can wait for cache locality for at most the longer of the endpoint's
+foreground hold and its one-second chain hold. Once that deadline passes, the
+waiter can take a warm place even if another chat or chain has refreshed it.
+Active leases, capacity caps, higher-ranked eligible waiters and BYOK cooldown
+still govern admission. One endpoint timer wakes the queue at the next expiry.
+
+A failed, unsent, yielded or suspended operation releases its place cold.
+Disconnects, model unloads, and BYOK cooldown invalidate cached places.
+Concurrent models sharing a lane keep their own warm-place affinity and hold
+times without invalidating each other. A smaller confirmed limit discards
+excess warmth while active leases finish normally.
 
 When conversation work or anything before it is first in line and cannot
 start, it swaps out the lowest-priority work below it on that endpoint, one
@@ -157,16 +183,11 @@ Wiki and Memory chains keep their steps in order on one endpoint. Each model
 attempt releases its place when the Runtime answers or the step is swapped
 out. A waiting chat can start before the next step, retry or correction, even
 at a hard limit of one. The chain then continues with the results of its
-completed steps. Where a background chain's priority has one place — a hard
-limit of one or two, outside background probing and BYOK cooldown gates —
-other work of that priority or below waits for the chain's next step, so the
-steps of several chains do not alternate and consecutive steps keep prompt
-cache locality. Higher-priority work still starts first; if it preempts the
-endpoint, a step already waiting behind it keeps its next-step turn ahead of
-peer background work even if the higher-priority call evicted the prompt
-cache. The place is kept only after a completed background step, is released
-at once when the chain ends or when probing or a cooldown gate takes over,
-and expires after one second if no next step has been asked for.
+completed steps. A successful background step keeps its own place warm for up
+to one second. The chain signal identifies its next step and releases protection
+when the chain ends. A peer can use another free place immediately. Once a
+higher-priority call takes over the warm place, the next step competes in its
+usual priority and arrival order.
 
 Time limits count running time. A model call's timeout starts when the
 Runtime starts the attempt, so waiting for a place, also while other work was

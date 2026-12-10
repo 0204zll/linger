@@ -106,8 +106,15 @@ export function softLimit(hard: number): number {
   return Math.max(1, hard - 1);
 }
 
-export function admissionLimit(hard: number, priority: number): number {
-  return priority <= INTERACTIVE_PRIORITY ? hard : softLimit(hard);
+export function admissionLimit(
+  hard: number,
+  priority: number,
+  kind?: string,
+  pinnedLocal = false,
+): number {
+  return priority <= INTERACTIVE_PRIORITY || (kind === "task" && pinnedLocal)
+    ? hard
+    : softLimit(hard);
 }
 
 export interface ModelCallPolicy {

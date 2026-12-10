@@ -107,7 +107,7 @@ import {
 import { RunnerOperations } from "./runner-operations.js";
 import {
   endpointConcurrency,
-  endpointForegroundQuietWindowMs,
+  endpointLocality,
   ModelQueue,
   resolveQueueEndpoint,
   type ModelEndpoint,
@@ -252,16 +252,12 @@ export class RunnerGateway
         );
       },
       ({ computerId, runtimeType, model }) => {
-        if (runtimeType !== "pi") return 0;
         const connection = this.#connections.getConnection(computerId);
-        if (
-          !connection?.connected ||
-          !connection.localModelsSnapshot?.available
-        )
-          return 0;
-        return endpointForegroundQuietWindowMs(
+        return endpointLocality(
           this.runtimeModels(computerId, runtimeType),
-          connection.localModelsSnapshot,
+          runtimeType === "pi" && connection?.connected
+            ? connection.localModelsSnapshot
+            : undefined,
           model,
         );
       },

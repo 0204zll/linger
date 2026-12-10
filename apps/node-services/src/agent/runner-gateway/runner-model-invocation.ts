@@ -190,7 +190,20 @@ export class RunnerModelInvocation {
       ? (queue.batchKey ??
         `${queue.kind}|${request.model ?? ""}|${request.reasoningEffort}`)
       : undefined;
-    const queueWork: ModelWork = batchKey ? { ...queue, batchKey } : queue;
+    const queueWork: ModelWork = {
+      ...queue,
+      batchKey,
+      ...(request.sessionKey
+        ? {
+            affinity: JSON.stringify([
+              "invoke",
+              request.tenantId,
+              request.agentId,
+              request.sessionKey,
+            ]),
+          }
+        : {}),
+    };
     const borrowed =
       request.callLease?.borrow() ??
       (queue.kind === "approval"
