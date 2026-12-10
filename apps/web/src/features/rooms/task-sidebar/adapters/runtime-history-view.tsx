@@ -64,7 +64,7 @@ export function RuntimeHistoryView({
   return (
     <ol
       aria-label={t(runtimeStatusMessages.activityLog)}
-      className="bg-white px-[26px] pt-2 pb-[76px] text-[13.5px] font-normal text-app-activity-muted"
+      className="bg-card px-[26px] pt-2 pb-[76px] text-[13.5px] font-normal text-app-activity-muted"
     >
       {items.map((item) =>
         item.kind === "tool_calls" ? (

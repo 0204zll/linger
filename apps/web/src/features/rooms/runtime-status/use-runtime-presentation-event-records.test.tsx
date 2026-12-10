@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import type { TestRouteHandler } from "@/test/teamhub-test-server";
-import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import {
+  TeamHubError,
+  TeamHubTransportError,
+} from "@/features/teamhub/teamhub-error";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubRunStatus,
@@ -182,7 +185,13 @@ function runWrapper(
     });
   }
   const subscribe = vi.spyOn(runtime.runStatuses, "subscribe");
-  return { wrapper, listEvents, queryClient, subscribe };
+  return {
+    wrapper,
+    listEvents,
+    queryClient,
+    subscribe,
+    events: fixture.events,
+  };
 }
 const runInput = {
   runStatusId: "previous-run-status",
@@ -300,6 +309,105 @@ it.each([404, 503])(
 describe("Run Status collection synchronization", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    "collection drop",
+    "status-only collection drop",
+    "stream resync",
+  ] as const)(
+    "reconciles the pinned Run after a %s and reads its missed stop event",
+    async (trigger) => {
+      const terminal: TeamHubRunStatus = {
+        ...runStatusQuery,
+        status: "completed",
+        revision: 2,
+      };
+      const listRunStatuses = vi.fn();
+      const live = trigger !== "stream resync";
+      if (!live)
+        listRunStatuses.mockResolvedValueOnce({ items: [runStatusQuery] });
+      listRunStatuses
+        .mockRejectedValueOnce(
+          new TeamHubTransportError("Connection interrupted"),
+        )
+        .mockResolvedValue({ items: [terminal] });
+      const { wrapper, queryClient, listEvents, subscribe, events } =
+        runWrapper(listRunStatuses, live ? [runStatusQuery] : []);
+      const stopped: TeamHubRuntimePresentationEventPage["items"][number] = {
+        event_ordinal: "2",
+        segment_id: "current-segment",
+        event: {
+          type: "status.changed",
+          status: "stopped",
+          outcome: "completed",
+        },
+      };
+      let ended = false;
+      listEvents.mockImplementation(({ query }) => {
+        if (query.get("after") === "0" && !ended) return runEvents;
+        return {
+          has_more: false,
+          published_through_ordinal: ended ? "2" : "1",
+          items: ended
+            ? query.get("after") === "0"
+              ? [...runEvents.items, stopped]
+              : [stopped]
+            : [],
+        };
+      });
+      const input =
+        trigger === "status-only collection drop"
+          ? { ...runInput, runStatusId: runStatusQuery.id, runId: undefined }
+          : runInput;
+      const { result, unmount } = renderHook(
+        () => useRuntimePresentationEventRecords(input),
+        { wrapper },
+      );
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(result.current.runStatus).toEqual(runStatusQuery);
+      expect(result.current.items).toEqual(runEvents.items);
+      const earlierReads = listRunStatuses.mock.calls.length;
+
+      ended = true;
+      act(() => {
+        if (live) {
+          queryClient.setQueryData(
+            roomRunStatusesQueryKey("tenant-1", "room-1"),
+            {
+              items: [
+                {
+                  ...runStatusQuery,
+                  id: "replacement-status",
+                  run_id: "replacement-run",
+                },
+              ],
+            },
+          );
+        } else {
+          events.emitSignal({ type: "stream.resync" });
+        }
+      });
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(listRunStatuses).toHaveBeenCalledTimes(earlierReads + 2);
+      expect(listRunStatuses).toHaveBeenLastCalledWith(
+        "room-1",
+        [],
+        "current-run",
+      );
+      expect(result.current.runStatus).toEqual(terminal);
+      expect(result.current.items).toEqual([...runEvents.items, stopped]);
+      expect(
+        listEvents.mock.calls.every(
+          ([request]) => request.params.runId === terminal.id,
+        ),
+      ).toBe(true);
+      act(() => events.emitSignal({ type: "stream.resync" }));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(listRunStatuses).toHaveBeenCalledTimes(earlierReads + 2);
+      expect(subscribe).not.toHaveBeenCalled();
+      unmount();
+    },
+  );
 
   it.each([403, 404, 503])(
     "does not poll or retry a Run Status lookup rejected with HTTP %s",

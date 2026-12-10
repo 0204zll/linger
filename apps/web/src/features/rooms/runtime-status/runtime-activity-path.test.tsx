@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -6,17 +7,28 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   TeamHubMessage,
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 
-import { projectRuntimeActivityPath } from "./runtime-activity-path";
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+
+import {
+  buildActivityDisplayBlocks,
+  projectRuntimeActivityPath,
+} from "./runtime-activity-path";
+import { RuntimeActivityEntries } from "./runtime-activity-entries";
 import { RuntimeActivityPath } from "./runtime-activity-path-view";
 
 describe("Runtime activity path", () => {
+  afterEach(resetLanguageForTest);
+
   it.each(["ended", "interrupted", "paused"] as const)(
     "stops unfinished tool and plan spinners when the Run Status is %s",
     (lifecycle) => {
@@ -249,6 +261,241 @@ describe("Runtime activity path", () => {
       { command: { operation: "check" }, kind: "task" },
     ]);
     expect(items[2]).not.toHaveProperty("taskId");
+  });
+
+  it.each(["canceled", "declined"] as const)(
+    "preserves a %s Task operation and message write in concise activity",
+    (outcome) => {
+      const records = [
+        record("1", {
+          type: "activity.started",
+          activity_id: "task",
+          kind: "command",
+          title: "Shell",
+          content: [
+            {
+              format: "code",
+              label: "Input",
+              content: "teamhub task stop workitem_1",
+            },
+          ],
+        }),
+        record("2", {
+          type: "activity.finished",
+          activity_id: "task",
+          outcome,
+        }),
+        record("3", {
+          type: "activity.started",
+          activity_id: "message",
+          kind: "message",
+          title: "Send",
+        }),
+        record("4", {
+          type: "activity.finished",
+          activity_id: "message",
+          outcome,
+        }),
+        record("5", {
+          type: "activity.started",
+          activity_id: "sent",
+          kind: "message",
+          title: "Send",
+        }),
+        record("6", {
+          type: "activity.finished",
+          activity_id: "sent",
+          outcome: "succeeded",
+        }),
+      ];
+      const items = projectRuntimeActivityPath(records);
+      expect(items[0]).toMatchObject({ kind: "task", outcome, active: false });
+      expect(
+        buildActivityDisplayBlocks(items, { isRunActive: false }),
+      ).toMatchObject([
+        { kind: "task", outcome },
+        { kind: "action_cluster", steps: [{ id: "message", outcome }] },
+      ]);
+      const runtime = createTestTeamHubRuntime();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <RuntimeActivityPath embedded lifecycle="ended" records={records} />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.getByText(outcome === "canceled" ? "Canceled" : "Declined", {
+          selector: "span",
+        }),
+      ).toBeVisible();
+    },
+  );
+
+  it("localizes standard block labels and the published Task progress note", async () => {
+    await setLanguage("zh-CN");
+    const m = zhCN.runtimeStatus;
+    const labels = [
+      ["iNpuT", m.blockInput],
+      ["OuTPut", m.blockOutput],
+      ["ERROR", m.blockError],
+      ["Command", m.toolCommand],
+      ["Path", m.blockPath],
+      ["File", m.blockFile],
+      ["Query", m.blockQuery],
+      ["URL", m.blockUrl],
+      ["Patch", m.blockPatch],
+      ["Diff", m.blockDiff],
+      ["Plan", m.blockPlan],
+      ["Result", m.blockResult],
+      ["Response", m.blockResponse],
+      ["Details", m.details],
+      ["Arguments", m.blockArguments],
+      ["Custom receipt", "Custom receipt"],
+    ];
+    render(
+      <RuntimeActivityEntries
+        title="Task step"
+        tool="Task step"
+        entries={[
+          ...labels.map(([label], index) => ({
+            type: "content" as const,
+            block: {
+              label,
+              format: "text" as const,
+              content: `payload ${index}`,
+            },
+          })),
+          { type: "progress", detail: "Working" },
+          { type: "progress", detail: "Custom progress" },
+        ]}
+      />,
+    );
+    for (const [, localized] of labels)
+      expect(screen.getByText(localized!)).toBeVisible();
+    expect(screen.getByText("payload 2")).toHaveClass("text-app-danger");
+    expect(screen.getByText(m.stateWorking)).toBeVisible();
+    expect(screen.getByText("Custom progress")).toBeVisible();
+    expect(screen.queryByText("Working")).toBeNull();
+  });
+
+  it.each(["card", "message"] as const)(
+    "retains the identity of a %s even when its message is outside the loaded pages",
+    async (outputKind) => {
+      await setLanguage("zh-CN");
+      const output = record("1", {
+        type: "presentation.output_created",
+        output_kind: outputKind,
+        output_id: "separate-output-id",
+        surface: "room_timeline",
+      });
+      const records = [
+        outputKind === "message"
+          ? { ...output, message_id: "unloaded-message" }
+          : output,
+      ];
+      expect(projectRuntimeActivityPath(records)).toEqual([
+        {
+          key: "reply:separate-output-id",
+          kind: "reply",
+          outputId: "separate-output-id",
+          outputKind,
+          messageId:
+            outputKind === "message"
+              ? "unloaded-message"
+              : "separate-output-id",
+        },
+      ]);
+      const label =
+        outputKind === "card"
+          ? zhCN.runtimeStatus.sentCard
+          : zhCN.runtimeStatus.preparedReply;
+      const onSelectMessage = vi.fn();
+      const view = render(<RuntimeActivityPath embedded records={records} />);
+      expect(screen.getByText(label)).toBeVisible();
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
+
+      view.rerender(
+        <RuntimeActivityPath
+          embedded
+          records={records}
+          onSelectMessage={onSelectMessage}
+        />,
+      );
+      const button = screen.getByRole("button", { name: label });
+      expect(button).not.toHaveAttribute("aria-expanded");
+      fireEvent.click(button);
+      expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+        outputKind === "message" ? "unloaded-message" : "separate-output-id",
+      );
+    },
+  );
+
+  it("shows an attachment-only output and can open a loaded reply from its preview", () => {
+    const records = [
+      {
+        ...record("1", {
+          type: "presentation.output_created",
+          output_kind: "message",
+          output_id: "output",
+          surface: "room_timeline",
+        }),
+        message_id: "file-message",
+      },
+    ];
+    const message: TeamHubMessage = {
+      id: "file-message",
+      tenant_id: "tenant-1",
+      room_id: "room-1",
+      author: {
+        id: "agent-1",
+        tenant_id: "tenant-1",
+        kind: "agent",
+        display_name: "Codex",
+      },
+      created_at: "2026-10-09T09:00:00Z",
+      message_kind: "conversation",
+      raw_message: " ",
+      segments: [],
+      attachments: [
+        {
+          id: "attachment",
+          document_id: "report",
+          document_version_id: "report-v1",
+          filename: "report_final.csv",
+          media_type: "text/csv",
+          size_bytes: 42,
+          sha256: "report-digest",
+          available: true,
+        },
+      ],
+    };
+    const onSelectMessage = vi.fn();
+    const { rerender } = render(
+      <RuntimeActivityPath embedded records={records} messages={[message]} />,
+    );
+    expect(screen.getByText("report_final.csv")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Prepared a reply" }),
+    ).toBeNull();
+
+    rerender(
+      <RuntimeActivityPath
+        embedded
+        records={records}
+        messages={[
+          {
+            ...message,
+            segments: [{ type: "text", content: "The report is ready." }],
+          },
+        ]}
+        onSelectMessage={onSelectMessage}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Prepared a reply" }));
+    expect(screen.getByText("The report is ready.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Open reply in chat" }));
+    expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith("file-message");
   });
 
   it("positions the viewport at the bottom of the latest activity without vertical guide lines", async () => {
@@ -1114,7 +1361,7 @@ describe("Runtime activity path", () => {
 
       // Search card omits copy button
       fireEvent.click(
-        within(groupPanel).getByRole("button", { name: /Searched web/ }),
+        within(groupPanel).getByRole("button", { name: /Searched/ }),
       );
       const searchSection = screen.getByLabelText("Search: web_search details");
       expect(searchSection).toHaveTextContent("Q3 report");
@@ -1371,7 +1618,7 @@ describe("Runtime activity path", () => {
     ).toEqual([
       "First look at the files",
       "The schema does not match the form",
-      "Waiting for the Room",
+      "status_notice",
     ]);
   });
 
@@ -1482,36 +1729,237 @@ describe("Runtime activity path", () => {
       {
         key: "reply:message-1",
         kind: "reply",
+        outputId: "message-1",
+        outputKind: "message",
+        messageId: "message-1",
         text: "The Room has two members.",
       },
     ]);
   });
 
-  it("marks an active thinking item inactive when entering waiting_background", () => {
-    const items = projectRuntimeActivityPath(
-      [
-        record("1", {
-          status: "thinking",
-          title: "Checking workspace",
-          type: "status.changed",
-        }),
-        record("2", {
-          status: "waiting_background",
-          type: "status.changed",
-        }),
-      ],
-      new Map(),
-      "active",
-    );
-    expect(items).toEqual([
-      {
-        active: false,
-        key: "thinking:1",
+  it.each(["en", "zh-CN"] as const)(
+    "renders only the current live notice in %s",
+    async (language) => {
+      await setLanguage(language);
+      const m = zhCN.runtimeStatus;
+      const localized = (en: string, zh: string) =>
+        language === "en" ? en : zh;
+      const cases = [
+        [
+          { type: "status.changed", status: "thinking", title: " " },
+          localized("Thinking", m.stateThinking),
+        ],
+        [
+          { type: "status.changed", status: "queued" },
+          localized("Queued · 3 ahead", m.queuedAhead.replace("{count}", "3")),
+        ],
+        [
+          { type: "status.changed", status: "queued", queue_ahead: 0 },
+          localized("Starting", m.starting),
+        ],
+        [
+          {
+            type: "status.changed",
+            status: "queued",
+            title: "Internal queue title",
+            queue_ahead: 2,
+          },
+          localized("Queued · 2 ahead", m.queuedAhead.replace("{count}", "2")),
+        ],
+        [
+          {
+            type: "status.changed",
+            status: "queued",
+            stage: "loading_local_model",
+            title: "Internal load title",
+          },
+          localized("Loading local model…", m.loadingLocalModel),
+        ],
+        [
+          { type: "status.changed", status: "waiting_background" },
+          localized("Waiting for background task", m.stateWaitingBackground),
+        ],
+      ] as const;
+      const { rerender } = render(
+        <RuntimeActivityPath records={[]} embedded />,
+      );
+      const records: TeamHubRuntimePresentationEventRecord[] = [];
+      for (const [index, [event, expected]] of cases.entries()) {
+        records.push(record(String(index + 1), event));
+        const snapshot = [...records];
+        rerender(
+          <RuntimeActivityPath records={snapshot} queueAhead={3} embedded />,
+        );
+        expect(screen.queryByText(/Internal (queue|load) title/)).toBeNull();
+        const log = screen.getByRole("list", {
+          name: localized("Activity log", m.activityLog),
+        });
+        expect(within(log).getAllByRole("listitem")).toHaveLength(1);
+        expect(within(log).getByText(expected)).toHaveClass("activity-shimmer");
+      }
+    },
+  );
+
+  it("keeps titled thinking when a titleless thinking update follows and settles it on a wait", () => {
+    const records = [
+      record("1", {
+        status: "thinking",
+        title: "Checking workspace",
+        type: "status.changed",
+      }),
+      record("2", { status: "thinking", type: "status.changed" }),
+    ];
+    expect(projectRuntimeActivityPath(records)).toEqual([
+      expect.objectContaining({
+        active: true,
         kind: "thinking",
         title: "Checking workspace",
-      },
+      }),
+    ]);
+    records.push(
+      record("3", { type: "status.changed", status: "waiting_background" }),
+    );
+    expect(projectRuntimeActivityPath(records)).toEqual([
+      expect.objectContaining({ active: false, kind: "thinking" }),
+      expect.objectContaining({
+        active: true,
+        kind: "status_notice",
+        stateKind: "waiting_background",
+      }),
     ]);
   });
+
+  it("keeps an explicitly titled queue status at the live frontier", () => {
+    const queued = record("1", {
+      type: "status.changed",
+      status: "queued",
+      title: "Queue explanation",
+      queue_ahead: 3,
+    });
+    expect(projectRuntimeActivityPath([queued])).toEqual([
+      {
+        active: true,
+        key: "notice:1",
+        kind: "status_notice",
+        stateKind: "queued",
+        queueAhead: 3,
+      },
+    ]);
+    expect(
+      projectRuntimeActivityPath([
+        queued,
+        record("2", {
+          type: "status.changed",
+          status: "stopped",
+          outcome: "completed",
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it.each([
+    { type: "status.changed", status: "thinking", title: "Checking files" },
+    {
+      type: "activity.started",
+      activity_id: "shell",
+      kind: "command",
+      title: "Shell",
+    },
+    { type: "plan.updated", steps: [{ content: "Check", status: "pending" }] },
+    {
+      type: "presentation.output_created",
+      output_kind: "message",
+      output_id: "reply",
+      surface: "room_timeline",
+    },
+    { type: "status.changed", status: "working" },
+    { type: "status.changed", status: "stopped", outcome: "completed" },
+  ] as const)(
+    "clears the live notice when a new frontier arrives ($type)",
+    (event) => {
+      expect(
+        projectRuntimeActivityPath([
+          record("1", { type: "status.changed", status: "queued" }),
+          record(
+            "2",
+            event.type === "plan.updated"
+              ? { ...event, steps: [...event.steps] }
+              : event,
+          ),
+        ]).some((item) => item.kind === "status_notice"),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["ended", "interrupted", "paused"] as const)(
+    "omits live-only notices in a %s run",
+    (lifecycle) => {
+      expect(
+        projectRuntimeActivityPath(
+          [
+            record("1", {
+              type: "status.changed",
+              status: "waiting_background",
+            }),
+          ],
+          new Map(),
+          lifecycle,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(["en", "zh-CN"] as const)(
+    "renders terminal follow-up warnings in %s",
+    async (language) => {
+      await setLanguage(language);
+      const m = zhCN.runtimeStatus;
+      const completed =
+        language === "en"
+          ? "Your follow-up may not have arrived"
+          : m.followUpUnconfirmed;
+      const canceled =
+        language === "en"
+          ? "Run canceled. Your follow-up may not have arrived."
+          : m.stoppedFollowUpUnconfirmedAfterLabel.replace(
+              "{reason}",
+              m.runCanceled,
+            );
+      const failed =
+        language === "en"
+          ? "It took too long. Try smaller steps. Your follow-up may not have arrived."
+          : m.stoppedFollowUpUnconfirmed.replace("{reason}", m.failureTimeout);
+      const { rerender } = render(
+        <RuntimeActivityPath records={[]} embedded />,
+      );
+      for (const [outcome, text] of [
+        ["completed", completed],
+        ["canceled", canceled],
+        ["failed", failed],
+      ] as const) {
+        rerender(
+          <RuntimeActivityPath
+            embedded
+            records={[
+              record("1", {
+                type: "status.changed",
+                status: "stopped",
+                outcome,
+                unconfirmed_input_ids: ["follow-up"],
+                ...(outcome === "failed"
+                  ? { failure: { code: "timeout" as const } }
+                  : {}),
+              }),
+            ]}
+          />,
+        );
+        const notice = screen.getByText(text);
+        expect(notice).toBeVisible();
+        if (outcome === "completed")
+          expect(notice.querySelector(".bg-app-warning")).toBeInTheDocument();
+      }
+    },
+  );
 });
 
 function record(

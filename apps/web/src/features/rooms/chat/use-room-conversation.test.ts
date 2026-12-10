@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
-import { pendingDecisionsByRequester } from "./use-room-conversation";
+import { pendingDecisionsByRequester } from "../cards/use-pending-decision-since";
 
 const NOW = Date.parse("2026-11-26T08:00:00Z");
 

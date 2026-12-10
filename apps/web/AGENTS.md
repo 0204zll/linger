@@ -24,6 +24,20 @@ build:assets` to check the initial JS budget.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb and centered luminous porcelain macOS-style single-version Software Update sheet (plus `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` bridge for `AccountMenu`). Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
+  The Dock and Activity Sidebar localize tool steps from the same action IDs,
+  with a compatibility parser for English steps from older Computers. The
+  Sidebar shows untitled thinking, queued and background waits only at the
+  live frontier, and preserves follow-up delivery warnings after a Run stops.
+  For an active Run with no activity rows, the Sidebar shows Starting before
+  the first event and Working after a working status event, with queue and
+  background labels taking precedence.
+  Dock text and controls follow the same Run. A stationary icon keeps live Dock
+  text aligned as it rolls between thinking and tool steps. Pending decision
+  cards rotate alongside working Agents and appear as a wait in the pinned
+  Activity view.
+  Published outputs stay visible with a summary when their Messages are
+  outside the loaded pages. Task activity and conversation views pause their
+  live indicators while the Task waits for approval.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list

@@ -2,6 +2,7 @@ import {
   ArrowDown01Icon,
   ArrowDown02Icon,
   BubbleChatIcon,
+  Clock01Icon,
   Loading03Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -41,6 +42,11 @@ import {
   runtimeFailureDiagnostic,
   runtimeFailureMessage,
 } from "./runtime-failure-message";
+import {
+  runtimeFollowUpWarning,
+  runtimeQueueLabel,
+} from "./runtime-live-status";
+import { runtimeStoppedEvent } from "./runtime-presentation-events";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import {
   toolGroupPresentation,
@@ -58,32 +64,46 @@ export function RuntimeActivityPath({
   records,
   lifecycle = "active",
   embedded = false,
+  emptyLiveStatus,
+  queueAhead,
   startedAt,
   updatedAt,
+  waitingForDecision = false,
+  onSelectMessage,
 }: {
   messages?: readonly TeamHubMessage[];
   lifecycle?: RuntimeActivityLifecycle;
   embedded?: boolean;
+  emptyLiveStatus?: string;
+  queueAhead?: number;
   records: readonly TeamHubRuntimePresentationEventRecord[];
   startedAt?: string;
   updatedAt?: string;
+  waitingForDecision?: boolean;
+  onSelectMessage?: (messageId: string) => void;
 }) {
   const t = useT();
-  const items = useMemo(
-    () =>
-      projectRuntimeActivityPath(records, replyTextById(messages), lifecycle),
-    [messages, records, lifecycle],
+  const messagesById = useMemo(
+    () => new Map(messages.map((message) => [message.id, message])),
+    [messages],
   );
-  const hasStoppedEvent = useMemo(
-    () =>
-      records.some(
-        (record) =>
-          record.event.type === "status.changed" &&
-          record.event.status === "stopped",
-      ),
-    [records],
-  );
-  const isRunActive = lifecycle === "active" && !hasStoppedEvent;
+  const items = useMemo(() => {
+    const path = projectRuntimeActivityPath(
+      records,
+      replyTextById(messages),
+      waitingForDecision ? "paused" : lifecycle,
+    );
+    if (!waitingForDecision) return path;
+    return path.flatMap((item): RuntimeActivityPathItem[] =>
+      item.kind !== "outcome" || item.tone === "attention"
+        ? [item]
+        : item.unconfirmedFollowUps
+          ? [{ key: item.key, kind: "outcome", tone: "attention" }]
+          : [],
+    );
+  }, [messages, records, lifecycle, waitingForDecision]);
+  const stopped = useMemo(() => runtimeStoppedEvent(records), [records]);
+  const isRunActive = lifecycle === "active" && !waitingForDecision && !stopped;
 
   const containerRef = useRef<HTMLOListElement>(null);
   const shouldFollowLatestRef = useRef(true);
@@ -201,7 +221,7 @@ export function RuntimeActivityPath({
       onScroll={updateScrollState}
       ref={containerRef}
     >
-      {!embedded && startedAt ? (
+      {startedAt ? (
         <ActivityElapsedBar
           isRunActive={isRunActive}
           startedAt={startedAt}
@@ -226,8 +246,30 @@ export function RuntimeActivityPath({
         </li>
       ) : null}
       {visibleBlocks.map((block) => (
-        <RuntimeActivityDisplayRow block={block} key={block.key} />
+        <RuntimeActivityDisplayRow
+          block={block}
+          key={block.key}
+          message={
+            block.kind === "reply"
+              ? messagesById.get(block.messageId)
+              : undefined
+          }
+          onSelectMessage={onSelectMessage}
+          queueAhead={queueAhead}
+        />
       ))}
+      {waitingForDecision ? (
+        <li className="flex items-center gap-2 text-app-muted">
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-app-warning motion-safe:animate-pulse"
+          />
+          {t(m.waitingForDecision)}
+        </li>
+      ) : null}
+      {isRunActive && blocks.length === 0 && emptyLiveStatus ? (
+        <ActivityStatusNotice text={emptyLiveStatus} />
+      ) : null}
     </ol>
   );
 
@@ -306,11 +348,49 @@ function ActivityElapsedBar({
   );
 }
 
+function ActivityStatusNotice({
+  text,
+  thinking = false,
+}: {
+  text: string;
+  thinking?: boolean;
+}) {
+  return (
+    <li className="mb-5 last:mb-0">
+      <ActivityMorphLine
+        icon={thinking ? Loading03Icon : Clock01Icon}
+        text={text}
+      />
+    </li>
+  );
+}
+
 function RuntimeActivityDisplayRow({
   block,
+  message,
+  onSelectMessage,
+  queueAhead,
 }: {
   block: RuntimeActivityDisplayBlock;
+  message?: TeamHubMessage;
+  onSelectMessage?: (messageId: string) => void;
+  queueAhead?: number;
 }) {
+  const t = useT();
+  if (block.kind === "status_notice") {
+    const state = block.stateKind;
+    const text =
+      state === "queued"
+        ? runtimeQueueLabel(t, block.queueAhead ?? queueAhead)
+        : t(
+            state === "thinking"
+              ? m.stateThinking
+              : state === "loading_local_model"
+                ? m.loadingLocalModel
+                : m.stateWaitingBackground,
+          );
+    return <ActivityStatusNotice text={text} thinking={state === "thinking"} />;
+  }
   if (block.kind === "thinking") {
     return (
       <li className="activity-stage-enter mb-3 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink last:mb-0">
@@ -326,7 +406,7 @@ function RuntimeActivityDisplayRow({
       <TaskActivityBlock
         active={block.active}
         command={block.command}
-        failed={block.failed}
+        outcome={block.outcome}
         taskId={block.taskId}
       />
     );
@@ -335,7 +415,13 @@ function RuntimeActivityDisplayRow({
     return <PlanRow item={block} />;
   }
   if (block.kind === "reply") {
-    return <ReplyRow text={block.text} />;
+    return (
+      <ReplyRow
+        item={block}
+        message={message}
+        onSelectMessage={onSelectMessage}
+      />
+    );
   }
   return <OutcomeRow item={block} />;
 }
@@ -562,24 +648,69 @@ function SettledStepRow({
   );
 }
 
-function ReplyRow({ text }: { text: string }) {
+function ReplyRow({
+  item,
+  message,
+  onSelectMessage,
+}: {
+  item: Extract<RuntimeActivityPathItem, { kind: "reply" }>;
+  message?: TeamHubMessage;
+  onSelectMessage?: (messageId: string) => void;
+}) {
   const t = useT();
   const panelId = useId();
   const [open, setOpen] = useState(false);
+  const { text, messageId, outputKind } = item;
+  const label = t(outputKind === "card" ? m.sentCard : m.preparedReply);
+  const filenames = !text && message ? replyFilenames(message) : "";
+  const selectMessage =
+    onSelectMessage && messageId ? () => onSelectMessage(messageId) : undefined;
+  const rowClass =
+    "-ml-0.5 inline-flex max-w-full items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted";
+  const interactiveClass =
+    "group cursor-pointer transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus";
+  const summary = (
+    <>
+      <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+        <Icon icon={BubbleChatIcon} size={14} />
+      </span>
+      <span className="min-w-0 truncate">{label}</span>
+      {filenames ? (
+        <span className="min-w-0 truncate text-app-subtle" title={filenames}>
+          {filenames}
+        </span>
+      ) : null}
+    </>
+  );
+
+  if (!text) {
+    return (
+      <li className="mb-5 last:mb-0">
+        {selectMessage ? (
+          <button
+            className={cn(rowClass, interactiveClass)}
+            onClick={selectMessage}
+            type="button"
+          >
+            {summary}
+          </button>
+        ) : (
+          <span className={rowClass}>{summary}</span>
+        )}
+      </li>
+    );
+  }
 
   return (
     <li className="mb-5 last:mb-0">
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        className={cn(rowClass, interactiveClass)}
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
-        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
-          <Icon icon={BubbleChatIcon} size={14} />
-        </span>
-        <span className="min-w-0 truncate">{t(m.preparedReply)}</span>
+        {summary}
         <span
           aria-hidden="true"
           className={cn(
@@ -594,6 +725,15 @@ function ReplyRow({ text }: { text: string }) {
         <ActivityPureCard>
           <div className="px-4 py-3 text-[13.5px] leading-[1.6] text-app-body">
             <MessageMarkdown authorKind="agent" body={text} />
+            {selectMessage ? (
+              <button
+                className="mt-2 rounded-sm text-xs text-app-muted underline underline-offset-2 hover:text-app-ink focus-visible:outline-2 focus-visible:outline-app-focus"
+                onClick={selectMessage}
+                type="button"
+              >
+                {t(m.openReplyMessage)}
+              </button>
+            ) : null}
           </div>
         </ActivityPureCard>
       </ActivityAccordion>
@@ -685,10 +825,16 @@ function OutcomeRow({
   const t = useT();
   const detail = item.failure?.detail?.trim();
   const diagnostic = runtimeFailureDiagnostic(item.failure);
-  const message =
+  const baseMessage =
     item.tone === "failed" || item.failure
       ? runtimeFailureMessage(t, item.failure)
       : t(m.runCanceled);
+  const message =
+    item.tone === "attention"
+      ? t(m.followUpUnconfirmed)
+      : item.unconfirmedFollowUps
+        ? runtimeFollowUpWarning(t, baseMessage)
+        : baseMessage;
 
   return (
     <li className="activity-stage-enter mb-5 last:mb-0">
@@ -699,9 +845,17 @@ function OutcomeRow({
               "text-[13px] leading-[1.5]",
               item.tone === "failed"
                 ? "text-app-danger"
-                : "text-app-activity-muted",
+                : item.tone === "attention"
+                  ? "flex items-center gap-2 text-app-ink"
+                  : "text-app-activity-muted",
             )}
           >
+            {item.tone === "attention" ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-app-warning"
+              />
+            ) : null}
             {message}
           </p>
           {diagnostic ? (
@@ -728,6 +882,33 @@ function OutcomeRow({
 
 function replyTextById(messages: readonly TeamHubMessage[]) {
   return new Map(
-    messages.map((message) => [message.id, message.raw_message.trim()]),
+    messages.map((message) => [
+      message.id,
+      message.raw_message.trim() ||
+        message.segments
+          .flatMap((segment) =>
+            segment.type === "text" ? [segment.content] : [],
+          )
+          .join("\n")
+          .trim(),
+    ]),
   );
+}
+
+function replyFilenames(message: TeamHubMessage) {
+  const names = [
+    ...message.attachments.map((attachment) => attachment.filename),
+    ...message.segments.flatMap((segment) =>
+      segment.type === "file"
+        ? [segment.filename ?? segment.content]
+        : segment.type === "document"
+          ? [segment.content]
+          : [],
+    ),
+  ];
+  const cleaned = names.flatMap((name) => {
+    const trimmed = name.trim();
+    return trimmed ? [trimmed] : [];
+  });
+  return [...new Set(cleaned)].join(", ");
 }

@@ -606,6 +606,7 @@ function MountedPanelTab({
       <AgentActivityTab
         actorId={actor?.id ?? tab.actorId ?? ""}
         actorName={actor?.display_name ?? t(m.agentFallbackName)}
+        currentActorId={currentActorId}
         hidden={hidden || !sidebarOpen}
         onChange={onAgentActivityChange}
         roomId={roomId}
@@ -639,6 +640,7 @@ function MountedPanelTab({
             activationKey={tab.lastActivatedAt}
             actorId={activityActorId}
             actorName={actorName}
+            currentActorId={currentActorId}
             runStatusId={tab.activityRunStatusId}
             runId={tab.activityRunId}
             hidden={hidden}
@@ -893,6 +895,7 @@ function TaskResolutionBody({
 function AgentActivityTab({
   actorId,
   actorName,
+  currentActorId,
   hidden,
   onChange,
   roomId,
@@ -902,6 +905,7 @@ function AgentActivityTab({
 }: {
   actorId: string;
   actorName: string;
+  currentActorId?: string;
   hidden: boolean;
   onChange: NonNullable<TaskSidebarProps["onAgentActivityChange"]>;
   roomId: string;
@@ -931,6 +935,7 @@ function AgentActivityTab({
         activationKey={tab.lastActivatedAt}
         actorId={actorId}
         actorName={actorName}
+        currentActorId={currentActorId}
         runStatusId={tab.activityRunStatusId}
         runId={tab.activityRunId}
         hidden={hidden}

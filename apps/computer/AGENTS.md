@@ -16,6 +16,11 @@
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.
+- Provider activity Input publishes up to three display steps. Each structured
+  `status_actions` entry identifies the action and optionally names a redacted
+  target or a count. The Daemon also publishes the English `status_steps`
+  used by older clients. These fields and explicit `status_title` are written
+  before other Input fields within the existing 4,000-rune limit.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup

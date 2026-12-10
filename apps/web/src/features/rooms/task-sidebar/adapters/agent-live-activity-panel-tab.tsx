@@ -7,9 +7,16 @@ import { useT } from "@/i18n/use-translation";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
+import { usePendingDecisionSince } from "../../cards/use-pending-decision-since";
 import { roomMessagesInfiniteQueryOptions } from "../../room-queries";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
 import type { RuntimeActivityLifecycle } from "../../runtime-status/runtime-activity-path";
+import {
+  isRunWaitingOnDecision,
+  runtimeBackgroundLabel,
+  runtimeQueueLabel,
+} from "../../runtime-status/runtime-live-status";
+import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messages";
 import { useRuntimePresentationEventRecords } from "../../runtime-status/use-runtime-presentation-event-records";
 import { PanelLoading } from "../panel-loading";
 import { sidePanelMessages } from "../side-panel.messages";
@@ -22,6 +29,7 @@ export function AgentLiveActivityPanelTab({
   activationKey,
   actorId,
   actorName,
+  currentActorId,
   runStatusId,
   runId,
   hidden,
@@ -35,6 +43,7 @@ export function AgentLiveActivityPanelTab({
   activationKey?: number;
   actorId: string;
   actorName: string;
+  currentActorId?: string;
   runStatusId?: string;
   runId?: string;
   hidden: boolean;
@@ -59,6 +68,10 @@ export function AgentLiveActivityPanelTab({
       ? messages
       : (targetMessages.data?.pages.flatMap((page) => page.items) ??
         EMPTY_MESSAGES);
+  const waitingDecisionSince = usePendingDecisionSince(
+    activityMessages,
+    currentActorId,
+  );
   const events = useRuntimePresentationEventRecords({
     runStatusId: runStatusId ?? "",
     runId,
@@ -70,6 +83,21 @@ export function AgentLiveActivityPanelTab({
   const hasEvents = events.items.length > 0;
   const pending = events.pending;
   const runStatus = events.runStatus;
+  const waitingForDecision =
+    runStatus !== undefined &&
+    isRunWaitingOnDecision(runStatus, events.items, waitingDecisionSince);
+  const emptyLiveStatus =
+    runStatus?.status === "active"
+      ? runStatus.visibility_kind?.startsWith("background_")
+        ? runtimeBackgroundLabel(t, runStatus)
+        : runStatus.queued ||
+            runStatus.visibility_kind === "starting" ||
+            (runStatus.queue_ahead ?? 0) > 0 ||
+            !hasEvents
+          ? runtimeQueueLabel(t, runStatus.queue_ahead)
+          : t(runtimeStatusMessages.stateWorking)
+      : undefined;
+  const emptyStopped = !hasEvents && runStatus?.status === "aborted";
   const lifecycle: RuntimeActivityLifecycle =
     !runStatus || runStatus.status === "active"
       ? "active"
@@ -110,26 +138,39 @@ export function AgentLiveActivityPanelTab({
               {t(m.agentActivity, { name: actorName })}
             </h2>
             <p className="truncate text-xs font-normal leading-4 text-app-muted">
-              {t(pending || hasEvents ? m.activity : m.waitingForActivity)}
+              {t(
+                pending ||
+                  hasEvents ||
+                  emptyLiveStatus ||
+                  emptyStopped ||
+                  waitingForDecision
+                  ? m.activity
+                  : m.waitingForActivity,
+              )}
             </p>
           </div>
         </header>
-        {events.error ? (
+        {events.error && !hasEvents && !waitingForDecision ? (
           <LiveActivityState
             detail={t(m.activityLoadFailedDetail)}
             title={t(m.activityLoadFailedTitle)}
           />
-        ) : pending ? (
+        ) : pending && !waitingForDecision ? (
           <PanelLoading label={t(sidePanelMessages.loadingActivity)} />
-        ) : hasEvents ? (
+        ) : hasEvents || emptyLiveStatus || waitingForDecision ? (
           <RuntimeActivityPath
             key={`${activationKey}:${hidden}:${runId ?? runStatusId}`}
+            emptyLiveStatus={emptyLiveStatus}
             lifecycle={lifecycle}
+            queueAhead={runStatus?.queue_ahead}
             messages={activityMessages}
             records={events.items}
             startedAt={runStatus?.created_at}
             updatedAt={runStatus?.updated_at}
+            waitingForDecision={waitingForDecision}
           />
+        ) : emptyStopped ? (
+          <LiveActivityState title={t(runtimeStatusMessages.runStopped)} />
         ) : (
           <LiveActivityState
             detail={t(m.noActivityDetail)}

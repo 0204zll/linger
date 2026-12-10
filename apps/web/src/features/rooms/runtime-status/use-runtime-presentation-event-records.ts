@@ -1,12 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef } from "react";
 
+import {
+  TeamHubError,
+  TeamHubTransportError,
+} from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type {
+  TeamHubRunStatus,
+  TeamHubRunStatusList,
+} from "@/features/teamhub/teamhub-types";
 
 import { roomRunStatusesQueryOptions } from "../room-queries";
 
 import { roomRuntimePresentationEventsQueryOptions } from "./runtime-presentation-events-query";
 import { createRuntimePresentationEventsSync } from "./runtime-presentation-events-sync";
+import { runtimeStoppedEvent } from "./runtime-presentation-events";
 
 export function useRuntimePresentationEventRecords({
   runStatusId: inputRunStatusId,
@@ -23,18 +32,17 @@ export function useRuntimePresentationEventRecords({
   roomId: string;
   tenantId: string;
 }) {
-  const { client } = useTeamHubRuntime();
+  const { client, events } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   // The conversation owns the Run Status stream; observing its Query adds no SSE.
   const collection = useQuery({
     ...roomRunStatusesQueryOptions(client, tenantId, roomId),
     enabled: false,
   });
-  const liveRunStatus = collection.data?.items.find(
-    (item) =>
-      (runId ? item.run_id === runId : item.id === inputRunStatusId) &&
-      (!actorId || item.agent.id === actorId),
-  );
+  const matchesRun = (item: TeamHubRunStatus) =>
+    (runId ? item.run_id === runId : item.id === inputRunStatusId) &&
+    (!actorId || item.agent.id === actorId);
+  const liveRunStatus = collection.data?.items.find(matchesRun);
   const runStatusQueryKey = useMemo(
     () => [
       "teamhub",
@@ -42,40 +50,59 @@ export function useRuntimePresentationEventRecords({
       "room",
       roomId,
       "activity-run-status",
-      runId,
+      runId ? ["run", runId] : ["status", inputRunStatusId],
       actorId,
     ],
-    [tenantId, roomId, runId, actorId],
+    [tenantId, roomId, runId, inputRunStatusId, actorId],
   );
   const runStatusQuery = useQuery({
     queryKey: runStatusQueryKey,
-    queryFn: () => client.listRoomRuntimePresentationRuns(roomId, [], runId),
-    enabled: enabled && Boolean(runId) && !liveRunStatus,
-    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async () => {
+      const previous = queryClient
+        .getQueryData<TeamHubRunStatusList>(runStatusQueryKey)
+        ?.items.find(matchesRun);
+      const exactRunId = runId ?? previous?.run_id;
+      if (!exactRunId) return { items: [] };
+      const snapshot = await client.listRoomRuntimePresentationRuns(
+        roomId,
+        [],
+        exactRunId,
+      );
+      const next = snapshot.items.find(matchesRun);
+      return previous && (!next || next.revision < previous.revision)
+        ? { items: [previous] }
+        : snapshot;
+    },
+    enabled: (query) =>
+      enabled &&
+      !liveRunStatus &&
+      Boolean(runId ?? query.state.data?.items.find(matchesRun)?.run_id),
+    // Losing a live Run can mean the reconnect snapshot omitted a success.
+    // Re-enable the exact lookup on that transition, even with cached active data.
+    staleTime: (query) => {
+      const cached = query.state.data?.items.find(matchesRun);
+      return cached && cached.status !== "active" ? Infinity : 0;
+    },
     refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    retry: false,
+    refetchOnReconnect: true,
+    retry: (count, error) =>
+      count < 2 &&
+      (error instanceof TeamHubTransportError ||
+        (error instanceof TeamHubError && error.retryable)),
   });
   useEffect(() => {
-    if (runId && liveRunStatus) {
+    if (liveRunStatus) {
       // Keep the latest observed Run Status when a later snapshot drops a terminal
-      // Run. The one fallback lookup may have preceded its first publication.
+      // Run. Cancel a read that may have preceded its latest publication.
       void queryClient.cancelQueries({
         queryKey: runStatusQueryKey,
         exact: true,
       });
       queryClient.setQueryData(runStatusQueryKey, { items: [liveRunStatus] });
     }
-  }, [queryClient, runStatusQueryKey, runId, liveRunStatus]);
-  // A completed Run may have left the live collection. Resolve it once.
+  }, [queryClient, runStatusQueryKey, liveRunStatus]);
   const runStatus =
-    liveRunStatus ??
-    (runId
-      ? runStatusQuery.data?.items.find(
-          (item) =>
-            item.run_id === runId && (!actorId || item.agent.id === actorId),
-        )
-      : undefined);
+    liveRunStatus ?? runStatusQuery.data?.items.find(matchesRun);
   const runStatusId = runId ? (runStatus?.id ?? "") : inputRunStatusId;
   const syncRef =
     useRef<ReturnType<typeof createRuntimePresentationEventsSync>>(undefined);
@@ -89,6 +116,22 @@ export function useRuntimePresentationEventRecords({
     enabled: enabled && Boolean(runStatusId),
     retry: false,
   });
+
+  const reconcileOnResync = useEffectEvent(() => {
+    if (liveRunStatus || runtimeStoppedEvent(query.data?.items)) return;
+    if (runStatus && runStatus.status !== "active") return;
+    if (runId || runStatus?.run_id) {
+      void runStatusQuery.refetch({ cancelRefetch: false });
+    } else if (runStatusId) {
+      void query.refetch({ cancelRefetch: false });
+    }
+  });
+  useEffect(() => {
+    if (!enabled || (!runId && !inputRunStatusId)) return;
+    return events.subscribeSignals((signal) => {
+      if (signal.type === "stream.resync") reconcileOnResync();
+    });
+  }, [enabled, events, roomId, tenantId, actorId, runId, inputRunStatusId]);
 
   useEffect(() => {
     if (!enabled || !runStatusId) return;

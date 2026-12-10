@@ -246,7 +246,7 @@ describe("TaskSidebar", () => {
     expect(
       screen.queryByText("Generating response text"),
     ).not.toBeInTheDocument();
-    const searchToggle = screen.getByRole("button", { name: /Searched web/ });
+    const searchToggle = screen.getByRole("button", { name: /Searched/ });
     expect(searchToggle).toBeVisible();
     expect(searchToggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(searchToggle);

@@ -18,7 +18,11 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
 import type { RuntimeActivityEntry } from "./runtime-presentation-events";
-import { runtimeStatusMessages as m } from "./runtime-status.messages";
+import {
+  runtimeStatusMessages as m,
+  statusActionDetailMessages,
+  statusActionMessages,
+} from "./runtime-status.messages";
 
 const presentations = {
   command: { glyph: CommandLineIcon, label: m.toolCommand },
@@ -116,16 +120,175 @@ const settledSummaries: Record<ToolCategory, Message<string>> = {
   tool: m.summaryToolDone,
 };
 
-function readTargetFromEntries(
-  entries: readonly RuntimeActivityEntry[] = [],
-): { skillName?: string; fileName?: string } | undefined {
-  const fields = inputFields(toolInputFromEntries(entries));
-  const firstListedPath = Array.isArray(fields.paths)
-    ? fields.paths.find(
-        (item): item is string =>
-          typeof item === "string" && item.trim() !== "",
+interface StatusAction {
+  id: string;
+  target?: string;
+  count?: number;
+}
+
+const fixedActions: Readonly<Partial<Record<string, Message<string>>>> = {
+  ...statusActionMessages,
+  read_files: m.summaryRead,
+  read_files_done: m.summaryReadDone,
+  teamhub_read_messages: m.readingMessages,
+  teamhub_read_messages_done: m.readingMessagesDone,
+};
+
+type DetailMessage = Message<`${string}{${"target" | "count"}}${string}`>;
+const actionDetails: Readonly<Partial<Record<string, DetailMessage>>> =
+  statusActionDetailMessages;
+
+const mediaActions = new Set([
+  "media_check_models",
+  "media_check_job",
+  "media_generate",
+]);
+
+export function formatStatusAction(
+  t: Translate,
+  { id, target, count }: StatusAction,
+  { active }: { active: boolean },
+): string | undefined {
+  const suffix = active ? "" : "_done";
+  if (id === "read_files" && target) {
+    return t(active ? m.readFileActive : m.readFileDone, { name: target });
+  }
+  const detailId = id === "search_web" && target ? "search_text" : id;
+  const detailKey = target
+    ? `${detailId}_target${suffix}`
+    : count !== undefined && count > 1
+      ? `${detailId}_count${suffix}`
+      : "";
+  if (Object.hasOwn(actionDetails, detailKey)) {
+    return t(actionDetails[detailKey]!, {
+      target: target ?? "",
+      count: count ?? 0,
+    });
+  }
+  if (mediaActions.has(id) && target !== "image" && target !== "video") {
+    return undefined;
+  }
+  const key = mediaActions.has(id)
+    ? `${id}_${target}${suffix}`
+    : `${id}${suffix}`;
+  return Object.hasOwn(fixedActions, key) ? t(fixedActions[key]!) : undefined;
+}
+
+// The active English sources also serve as the old Daemon's wire spellings.
+const legacyFixedActions = new Map(
+  Object.entries(fixedActions).flatMap(
+    ([id, message]): [string, StatusAction][] => {
+      if (!message || id.endsWith("_done")) return [];
+      const media = /^(media_.+)_(image|video)$/.exec(id);
+      return [
+        [message.source, media ? { id: media[1]!, target: media[2]! } : { id }],
+      ];
+    },
+  ),
+);
+
+const legacyConnectorTargets = new Set([
+  "Feishu Mail",
+  "Figma",
+  "Calendar",
+  "Google Drive",
+  "GitHub",
+  "Gmail",
+  "Notion",
+  "Outlook",
+  "Slack",
+]);
+
+const legacyDetails = [
+  [
+    m.readFileActive.source.replace("{name}", "{target}"),
+    "read_files",
+    "target",
+  ],
+  ...Object.entries(statusActionDetailMessages).flatMap(([key, message]) => {
+    const match = /^(.+)_(target|count)$/.exec(key);
+    return match ? [[message.source, match[1]!, match[2]!]] : [];
+  }),
+] as const;
+
+/** Compatibility for English steps emitted by Daemons without status_actions. */
+export function parseLegacyStatusStep(text: string): StatusAction | undefined {
+  text = text.trim();
+  const fixed = legacyFixedActions.get(text);
+  if (fixed) return fixed;
+
+  // Counts outrank single targets, and known Connector names disambiguate
+  // `Updating Slack` from the legacy named Agent operation.
+  let named: StatusAction | undefined;
+  for (const [template, id, parameter] of legacyDetails) {
+    const [prefix = "", suffix = ""] = template.split(`{${parameter}}`);
+    if (!text.startsWith(prefix) || !text.endsWith(suffix)) continue;
+    const value = text.slice(prefix.length, text.length - suffix.length).trim();
+    if (!value) continue;
+    if (parameter === "count") {
+      const count = Number(value);
+      if (/^[0-9]+$/.test(value) && Number.isSafeInteger(count) && count > 1) {
+        return { id, count };
+      }
+    } else if (id.startsWith("connector_")) {
+      if (legacyConnectorTargets.has(value)) return { id, target: value };
+    } else {
+      named ??= { id, target: value };
+    }
+  }
+  return named;
+}
+
+function activitySteps(
+  t: Translate,
+  fields: Record<string, unknown>,
+  active: boolean,
+) {
+  const legacy = Array.isArray(fields.status_steps) ? fields.status_steps : [];
+  const structured = Array.isArray(fields.status_actions)
+    ? fields.status_actions
+    : [];
+  return (structured.length > 0 ? structured : legacy).flatMap(
+    (value, index) => {
+      const raw = legacy[index];
+      const text = typeof raw === "string" && raw.trim() ? raw : "";
+      const action = inputFields(value);
+      const summary =
+        typeof action.id === "string"
+          ? formatStatusAction(
+              t,
+              {
+                id: action.id,
+                target: firstNonEmptyString(action.target),
+                count:
+                  typeof action.count === "number" &&
+                  Number.isSafeInteger(action.count)
+                    ? action.count
+                    : undefined,
+              },
+              { active },
+            )
+          : undefined;
+      if (summary) return [summary];
+      if (!text) return [];
+      const parsed = parseLegacyStatusStep(text);
+      return parsed
+        ? [formatStatusAction(t, parsed, { active }) ?? text]
+        : active
+          ? [text]
+          : [];
+    },
+  );
+}
+
+function readTarget(fields: Record<string, unknown>) {
+  const paths = Array.isArray(fields.paths)
+    ? fields.paths.filter(
+        (path): path is string =>
+          typeof path === "string" && path.trim() !== "",
       )
-    : undefined;
+    : [];
+  if (paths.length > 1) return undefined;
   const rawPath = firstNonEmptyString(
     fields.file_path,
     fields.notebook_path,
@@ -135,26 +298,46 @@ function readTargetFromEntries(
     fields.Path,
     fields.AbsolutePath,
     fields.filePath,
-    firstListedPath,
+    paths[0],
   );
   if (!rawPath) return undefined;
   const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
-  const skillMatch = /(?:^|\/)skills\/([^/]+)(?:\/|$)/i.exec(normalized);
-  if (skillMatch?.[1]) {
-    return { skillName: skillMatch[1] };
-  }
-  const base = normalized.split("/").pop()?.trim();
-  if (!base || base === "." || base === "..") return undefined;
-  return { fileName: base };
+  const skillName = /(?:^|\/)skills\/([^/]+)(?:\/|$)/i.exec(normalized)?.[1];
+  const fileName = normalized.split("/").pop()?.trim();
+  return {
+    skillName,
+    fileName:
+      fileName && fileName !== "." && fileName !== ".." ? fileName : undefined,
+  };
 }
 
-function statusTitleFromEntries(
-  entries: readonly RuntimeActivityEntry[] = [],
-): string | undefined {
-  const fields = inputFields(toolInputFromEntries(entries));
-  const title =
-    typeof fields.status_title === "string" ? fields.status_title.trim() : "";
-  return title || undefined;
+function inputTargetSummary(
+  t: Translate,
+  category: ToolCategory,
+  fields: Record<string, unknown>,
+  active: boolean,
+  steps: readonly string[],
+) {
+  if ((category !== "read" && category !== "edit") || steps.length > 1) {
+    return undefined;
+  }
+  const target = readTarget(fields);
+  if (category === "read" && target?.skillName) {
+    return t(active ? m.readSkillActive : m.readSkillDone, {
+      name: target.skillName,
+    });
+  }
+  if (steps.length > 0 || !target?.fileName) return undefined;
+  return t(
+    category === "read"
+      ? active
+        ? m.readFileActive
+        : m.readFileDone
+      : active
+        ? m.editFileActive
+        : m.editFileDone,
+    { name: target.fileName },
+  );
 }
 
 function firstNonEmptyString(...values: unknown[]): string | undefined {
@@ -166,12 +349,7 @@ function firstNonEmptyString(...values: unknown[]): string | undefined {
   return undefined;
 }
 
-/**
- * How a tool call is shown in the Activity log. Prefers structured localized
- * read/edit targets (skill name or file basename) and explicit Runtime
- * `status_title` descriptions over generic fallbacks, ignoring daemon-synthesized
- * English present-progressive `status_steps` meant for the live status line.
- */
+/** How a tool call is shown in the Activity log. */
 export function toolPresentation(
   t: Translate,
   kind: string,
@@ -180,49 +358,21 @@ export function toolPresentation(
   options?: { active?: boolean },
 ) {
   const active = options?.active ?? true;
-  const category = kinds[kind] ?? "tool";
-  const { glyph } = presentations[category];
+  const { category, glyph } = toolAppearance(kind);
   const label: Message<string> = presentations[category].label;
   const retryMessage =
     category === "recovery" ? recoveryRetryMessage(entries) : undefined;
-  const readTarget =
-    category === "read" || category === "edit"
-      ? readTargetFromEntries(entries)
-      : undefined;
-  const statusTitle = statusTitleFromEntries(entries);
-  const named = category === "tool" && name ? toolNameLabel(name) : "";
+  const fields = inputFields(toolInputFromEntries(entries));
+  const steps = activitySteps(t, fields, active);
+  const summary =
+    (retryMessage ? t(retryMessage) : undefined) ??
+    inputTargetSummary(t, category, fields, active, steps) ??
+    firstNonEmptyString(fields.status_title) ??
+    steps.at(-1) ??
+    (category === "tool" && name ? toolNameLabel(name) : undefined) ??
+    t(active ? activeSummaries[category] : settledSummaries[category]);
 
-  let summary: string;
-  if (retryMessage) {
-    summary = t(retryMessage);
-  } else if (category === "read" && readTarget?.skillName) {
-    summary = t(active ? m.readSkillActive : m.readSkillDone, {
-      name: readTarget.skillName,
-    });
-  } else if (category === "read" && readTarget?.fileName) {
-    summary = t(active ? m.readFileActive : m.readFileDone, {
-      name: readTarget.fileName,
-    });
-  } else if (category === "edit" && readTarget?.fileName) {
-    summary = t(active ? m.editFileActive : m.editFileDone, {
-      name: readTarget.fileName,
-    });
-  } else if (statusTitle) {
-    summary = statusTitle;
-  } else if (named) {
-    summary = named;
-  } else {
-    summary = t(
-      active ? activeSummaries[category] : settledSummaries[category],
-    );
-  }
-
-  return {
-    category,
-    glyph,
-    label: t(label),
-    summary,
-  };
+  return { category, glyph, label: t(label), summary };
 }
 
 const NATIVE_TOOL_KINDS: Readonly<Record<string, string>> = {
@@ -295,7 +445,7 @@ export function nativeToolKind(name: string, server?: string): string {
 
 /** A tool call's kind and Hugeicons glyph, which read the same in every language. */
 export function toolAppearance(kind: string) {
-  const category = kinds[kind] ?? "tool";
+  const category = Object.hasOwn(kinds, kind) ? kinds[kind]! : "tool";
   const { glyph } = presentations[category];
   return { category, glyph };
 }
@@ -362,26 +512,6 @@ export function toolInputFromEntries(
   return fields;
 }
 
-// Phrases for Activities the Computer does not name itself, such as an MCP
-// tool. An unnamed command has none: the status line keeps its last text.
-const statusPhrases: Record<
-  Exclude<ToolCategory, "command">,
-  Message<string>
-> = {
-  read: m.phraseRead,
-  edit: m.phraseEdit,
-  search: m.phraseSearch,
-  browser: m.phraseBrowser,
-  message: m.phraseMessage,
-  message_read: m.readingMessages,
-  delegation: m.phraseDelegation,
-  image: m.workingWithImages,
-  interaction: m.stateWaitingForInput,
-  recovery: m.recoveringTask,
-  review: m.reviewingResults,
-  tool: m.phraseTool,
-};
-
 /** How the Room status line names an Activity. */
 export interface ActivityStatusLine {
   /** The Runtime's own description, which starts a new group of the line. */
@@ -400,18 +530,16 @@ export function activityStatusLine(
   input?: unknown,
 ): ActivityStatusLine {
   const fields = inputFields(input);
-  const title =
-    typeof fields.status_title === "string" ? fields.status_title.trim() : "";
+  const title = firstNonEmptyString(fields.status_title);
   if (title) return { steps: [], title };
-  const steps = Array.isArray(fields.status_steps)
-    ? fields.status_steps.filter(
-        (step): step is string =>
-          typeof step === "string" && step.trim() !== "",
-      )
-    : [];
-  if (steps.length > 0) return { steps };
   const category = toolAppearance(kind).category;
-  return { steps: category === "command" ? [] : [t(statusPhrases[category])] };
+  const steps = activitySteps(t, fields, true);
+  const target = inputTargetSummary(t, category, fields, true, steps);
+  if (target) return { steps: [target] };
+  if (steps.length > 0) return { steps };
+  return {
+    steps: category === "command" ? [] : [t(activeSummaries[category])],
+  };
 }
 
 function inputFields(input: unknown): Record<string, unknown> {

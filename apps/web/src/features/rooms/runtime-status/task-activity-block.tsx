@@ -18,6 +18,8 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { ActivityPureCard } from "./runtime-activity-entries";
+import { runtimeActivityOutcomeLabel } from "./runtime-live-status";
+import type { RuntimeActivityPresentation } from "./runtime-presentation-events";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import type { TaskCommand } from "./task-command";
 
@@ -63,12 +65,12 @@ const GLYPHS = {
 export function TaskActivityBlock({
   active = false,
   command,
-  failed = false,
+  outcome,
   taskId,
 }: {
   active?: boolean;
   command: TaskCommand;
-  failed?: boolean;
+  outcome?: RuntimeActivityPresentation["outcome"];
   taskId?: string;
 }) {
   const t = useT();
@@ -111,15 +113,16 @@ export function TaskActivityBlock({
       ? `“${command.message}”`
       : undefined;
 
-  const stateLabel = failed
-    ? t(m.taskStatusFailed)
+  const unsuccessful = outcome && outcome !== "succeeded" ? outcome : undefined;
+  const stateLabel = unsuccessful
+    ? runtimeActivityOutcomeLabel(t, unsuccessful)
     : execution.data
       ? taskStateLabel(t, execution.data.status)
       : active
         ? t(m.taskStatusRunning)
         : undefined;
   const isRunningState =
-    !failed && (execution.data?.status === "running" || active);
+    !unsuccessful && (execution.data?.status === "running" || active);
 
   const row = (
     <div className="flex w-full items-center justify-between gap-2.5 px-4 py-3 text-left">
@@ -152,7 +155,8 @@ export function TaskActivityBlock({
         <span
           className={cn(
             "shrink-0 text-[12px] whitespace-nowrap",
-            failed || execution.data?.status === "failed"
+            unsuccessful === "failed" ||
+              (!unsuccessful && execution.data?.status === "failed")
               ? "text-app-danger"
               : isRunningState
                 ? "activity-shimmer"

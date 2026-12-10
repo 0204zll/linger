@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useReducer } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer } from "react";
 
 /** What one Agent's status line shows: dots while waiting, else a text. */
 export type AgentStatusLineContent =
@@ -26,6 +26,7 @@ export interface AgentStatusLineItem {
 
 export interface AgentStatusLineTarget {
   id: string;
+  runKey?: string;
   content: AgentStatusLineContent;
   /**
    * The entries of the Agent's current group in order, ending with
@@ -36,6 +37,7 @@ export interface AgentStatusLineTarget {
 
 export interface AgentStatusLineShown {
   id: string;
+  runKey?: string;
   content: AgentStatusLineContent;
   key: string;
   /** The queue entry shown. */
@@ -56,6 +58,7 @@ export interface AgentStatusLineState {
 
 /** What an Agent's line shows, since when, and since when its Activity runs. */
 interface AgentLine {
+  runKey?: string;
   shown: AgentStatusLineContent;
   shownAt: number;
   runningSince?: number;
@@ -65,6 +68,7 @@ interface AgentLine {
 
 interface EffectiveTarget {
   id: string;
+  runKey?: string;
   content: AgentStatusLineContent;
   itemKey?: string;
 }
@@ -86,9 +90,7 @@ const INITIAL_STATE: AgentStatusLineState = {
 };
 
 const ended = (content: AgentStatusLineContent) =>
-  content.tone === "danger" ||
-  content.tone === "warn" ||
-  content.tone === "waiting";
+  content.tone === "danger" || content.tone === "warn";
 
 const contentKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
@@ -113,10 +115,11 @@ function effectiveTarget(
   current: AgentStatusLineShown | undefined,
 ): EffectiveTarget {
   const queue = target.queue;
-  if (!queue?.length) return { id: target.id, content: target.content };
+  const identity = { id: target.id, runKey: target.runKey };
+  if (!queue?.length) return { ...identity, content: target.content };
   const last = queue.length - 1;
   let next = last;
-  if (current?.id === target.id) {
+  if (current?.id === target.id && current.runKey === target.runKey) {
     const shown = queue.findIndex((item) => item.key === current.itemKey);
     next = Math.min(
       last,
@@ -124,7 +127,7 @@ function effectiveTarget(
     );
   }
   const item = queue[next]!;
-  return { id: target.id, content: item.content, itemKey: item.key };
+  return { ...identity, content: item.content, itemKey: item.key };
 }
 
 function shownTarget(
@@ -133,6 +136,7 @@ function shownTarget(
 ): AgentStatusLineShown {
   return {
     id: target.id,
+    runKey: target.runKey,
     content: target.content,
     key: contentKey(target.content),
     ...(target.itemKey === undefined ? {} : { itemKey: target.itemKey }),
@@ -147,7 +151,7 @@ function shownTarget(
  * that the Agent holding the line plays its queued entries one by one. An
  * Agent whose text changed while another held the line takes it next, the
  * earliest change first, without waiting for the turn. A shown line stays at
- * least `minShowMs` unless its Agent has left or it is only dots.
+ * least `minShowMs` unless its Run has changed, its Agent has left, or it is only dots.
  */
 export function advanceAgentStatusLine(
   state: AgentStatusLineState,
@@ -169,15 +173,21 @@ export function advanceAgentStatusLine(
     const previous = state.lines[target.id];
     // An Activity that finishes changes its line's key, so the line counts
     // as new from when it finished, as grok-bot's does.
-    const same = previous && lineKey(previous.shown) === lineKey(shown);
+    const same =
+      previous &&
+      previous.runKey === target.runKey &&
+      lineKey(previous.shown) === lineKey(shown);
     const running = shown.tone === "wait" ? undefined : shown.runningActivityId;
     // Dots have nothing to read, and the lines already up when the Dock
     // first renders are not news.
     const fresh = previous
       ? shown.tone !== "wait" &&
-        (previous.fresh || contentKey(previous.shown) !== contentKey(shown))
+        (previous.fresh ||
+          previous.runKey !== target.runKey ||
+          contentKey(previous.shown) !== contentKey(shown))
       : state.current !== undefined && shown.tone !== "wait";
     lines[target.id] = {
+      runKey: target.runKey,
       shown,
       shownAt: same ? previous.shownAt : now,
       ...(running === undefined
@@ -187,10 +197,8 @@ export function advanceAgentStatusLine(
     };
     return next;
   });
-  const running = effective.filter((target) => !ended(target.content));
-  const pool = running.length
-    ? running
-    : effective.filter((target) => ended(target.content));
+  const pending = effective.filter((target) => !ended(target.content));
+  const pool = pending.length ? pending : effective;
   const previous =
     state.previous && now - state.changedAt < timing.rollMs
       ? state.previous
@@ -202,6 +210,15 @@ export function advanceAgentStatusLine(
 
   const shownId = state.current?.id;
   const current = pool.find((target) => target.id === shownId);
+  if (current && current.runKey !== state.current?.runKey) {
+    // The controls already belong to the new Run, so its old text cannot roll out.
+    return {
+      current: shownTarget(current, undefined),
+      changedAt: now,
+      lines: seen(lines, current.id),
+      turnAt: state.turnAt,
+    };
+  }
   const turnOver =
     !paused && pool.length > 1 && now - state.turnAt >= timing.turnMs;
   const changed =
@@ -229,7 +246,12 @@ export function advanceAgentStatusLine(
     return settle(state, seen(lines, current.id), previous);
   return {
     current: shownTarget(pick, minutes),
-    previous: state.current,
+    previous: targets.some(
+      (target) =>
+        target.id === shownId && target.runKey !== state.current?.runKey,
+    )
+      ? undefined
+      : state.current,
     changedAt: now,
     lines: seen(lines, pick.id),
     turnAt: pick.id === shownId ? state.turnAt : now,
@@ -287,6 +309,7 @@ function sameLines(
     ids.every(
       (id) =>
         current[id] !== undefined &&
+        next[id]!.runKey === current[id].runKey &&
         lineKey(next[id]!.shown) === lineKey(current[id].shown) &&
         next[id]!.shownAt === current[id].shownAt &&
         next[id]!.runningSince === current[id].runningSince &&
@@ -334,9 +357,9 @@ export function useAgentStatusLine(
   const targetsKey = targets
     .map(
       (target) =>
-        `${target.id}=${lineKey(target.content)}|${target.queue?.map((item) => item.key).join(",") ?? ""}`,
+        `${target.id}:${target.runKey ?? ""}=${lineKey(target.content)}|${target.queue?.map((item) => item.key).join(",") ?? ""}`,
     )
     .join("\n");
-  useEffect(() => tick(), [targetsKey, paused]);
+  useLayoutEffect(() => tick(), [targetsKey, paused]);
   return state;
 }

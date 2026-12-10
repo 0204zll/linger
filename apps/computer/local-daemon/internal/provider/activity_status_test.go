@@ -1,9 +1,7 @@
 package provider
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -80,6 +78,9 @@ func TestShellScriptsAreNamedByTheirSteps(t *testing.T) {
 		kind, _, status := activityPresentation(native.Event{Kind: native.EventToolCall, ToolName: "exec_command", ActivityKind: native.ActivityCommand, Input: map[string]any{"command": test.command}})
 		if kind != test.kind || !slices.Equal(status.steps, test.steps) || status.title != "" {
 			t.Errorf("%q: got %q %q, want %q %q", test.command, kind, status.steps, test.kind, test.steps)
+		}
+		if len(status.actions) != len(test.steps) || slices.ContainsFunc(status.actions, func(action statusAction) bool { return action.ID == "" }) {
+			t.Errorf("%q: missing structured actions: %+v", test.command, status.actions)
 		}
 	}
 }
@@ -216,18 +217,43 @@ func TestRuntimeDescriptionsHeadTheirCalls(t *testing.T) {
 	}
 }
 
-func TestPublishedInputCarriesTheStatusFirst(t *testing.T) {
-	content := activityInput(map[string]any{"command": strings.Repeat("x", 600)}, activityStatus{title: "Check the plan", steps: []string{"Reading plan.md"}})
-	var published map[string]any
-	if len(content) != 1 || json.Unmarshal([]byte(content[0]["content"].(string)), &published) != nil {
-		t.Fatalf("content = %v", content)
+func TestActivityStatusActions(t *testing.T) {
+	for _, test := range []struct {
+		command string
+		actions []statusAction
+	}{
+		{"cat a.md; rg needle; curl https://www.example.com/path; pytest; git status; git diff", []statusAction{
+			{ID: "fetch_web", Target: "example.com"}, {ID: "run_tests"}, {ID: "git_check_changes"},
+		}},
+		{"cat a.md b.md; ls a b; rg needle; rg matches", []statusAction{
+			{ID: "read_files", Count: 2}, {ID: "list_files", Count: 2}, {ID: "search_text", Count: 2},
+		}},
+		{"cat > out.md; sed -i 's/a/b/' notes.md; rg 'some words'", []statusAction{
+			{ID: "write_files", Target: "out.md"}, {ID: "edit_files", Target: "notes.md"}, {ID: "search_text", Target: "some words"},
+		}},
+		{"teamhub docs list; teamhub docs get doc_1; teamhub agent update --name Juno", []statusAction{
+			{ID: "teamhub_list_docs"}, {ID: "teamhub_read_doc"}, {ID: "teamhub_update_agent", Target: "Juno"},
+		}},
+		{"teamhub slack list; teamhub gmail draft; teamhub image-gen", []statusAction{
+			{ID: "connector_check", Target: "Slack"}, {ID: "connector_draft", Target: "Gmail"}, {ID: "media_generate", Target: "image"},
+		}},
+		{"pnpm build; teamhub video-gen --job job_1; teamhub image-gen --price", []statusAction{
+			{ID: "build_project"}, {ID: "media_check_job", Target: "video"}, {ID: "media_check_models", Target: "image"},
+		}},
+		{"sleep 30; teamhub message read", []statusAction{{ID: "wait_replies"}}},
+	} {
+		_, _, status := activityPresentation(native.Event{ActivityKind: native.ActivityCommand, Input: map[string]any{"command": test.command}})
+		if !slices.Equal(status.actions, test.actions) {
+			t.Errorf("%q: got actions %+v, want %+v", test.command, status.actions, test.actions)
+		}
 	}
-	if published["status_title"] != "Check the plan" || len(published["status_steps"].([]any)) != 1 || published["status_steps"].([]any)[0] != "Reading plan.md" {
-		t.Fatalf("status was not published: %v", published)
-	}
-	tool := map[string]any{"arguments": map[string]any{"status_steps": []any{"forged"}, "status_title": "forged"}}
-	if content := activityInput(tool, activityStatus{}); len(content) != 0 {
-		t.Fatalf("tool arguments named the status: %v", content)
+	_, _, webSearch := activityPresentation(native.Event{
+		ActivityKind: native.ActivitySearch,
+		ToolName:     "WebSearch",
+		Input:        map[string]any{"query": "train fares"},
+	})
+	if !slices.Equal(webSearch.actions, []statusAction{{ID: "search_web", Target: "train fares"}}) {
+		t.Errorf("web search actions = %+v", webSearch.actions)
 	}
 }
 

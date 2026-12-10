@@ -370,21 +370,21 @@ type antigravityTurn struct {
 	// sawActivity records whether the prompted turn observed any reasoning,
 	// tool call, or plan. Antigravity surfaces some upstream refusals as a
 	// plain agent_message_chunk followed by end_turn with no usage or activity.
-	sawActivity     bool
-	stopHookBlocked bool
-	phase           string
-	ended           bool
-	wokenByUser     bool
-	steers          []*antigravitySteer
-	unregisterHook  func()
+	sawActivity      bool
+	stopHookBlocked  bool
+	phase            string
+	ended            bool
+	wokenByUser      bool
+	steers           []*antigravitySteer
+	unregisterHook   func()
 	sessionID        string
 	appDataDir       string
 	transcriptOffset int64
 	turnLinked       bool
 	preTokens        *int64
-	textID          string
-	output          strings.Builder
-	tools           map[string]BackgroundTool
+	textID           string
+	output           strings.Builder
+	tools            map[string]BackgroundTool
 	// lastUpdate is when the prompted session last reported anything.
 	lastUpdate time.Time
 }

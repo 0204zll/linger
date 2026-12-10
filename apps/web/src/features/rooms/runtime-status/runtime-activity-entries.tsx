@@ -11,19 +11,28 @@ import type {
   RuntimeActivityEntry,
   RuntimeActivityPresentation,
 } from "./runtime-presentation-events";
+import { runtimeActivityOutcomeLabel } from "./runtime-live-status";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 
 const COPIED_RESET_MS = 1300;
 
-const outcomeLabels: Record<
-  NonNullable<RuntimeActivityPresentation["outcome"]>,
-  Message<string>
-> = {
-  canceled: m.outcomeCanceled,
-  declined: m.outcomeDeclined,
-  failed: m.outcomeFailed,
-  succeeded: m.outcomeSucceeded,
-};
+const blockLabels = new Map<string, Message<string>>([
+  ["input", m.blockInput],
+  ["output", m.blockOutput],
+  ["error", m.blockError],
+  ["command", m.toolCommand],
+  ["path", m.blockPath],
+  ["file", m.blockFile],
+  ["query", m.blockQuery],
+  ["url", m.blockUrl],
+  ["patch", m.blockPatch],
+  ["diff", m.blockDiff],
+  ["plan", m.blockPlan],
+  ["result", m.blockResult],
+  ["response", m.blockResponse],
+  ["details", m.details],
+  ["arguments", m.blockArguments],
+]);
 
 /**
  * Pure white hairline card shared across every Activity detail surface:
@@ -154,6 +163,10 @@ export function RuntimeActivityEntries({
   tool: string;
 }) {
   const t = useT();
+  const translateBlockLabel = (label: string) => {
+    const message = blockLabels.get(label.toLowerCase());
+    return message ? t(message) : label;
+  };
   const contentBlocks = entries.flatMap((entry) =>
     entry.type === "content" ? [entry.block] : [],
   );
@@ -182,7 +195,7 @@ export function RuntimeActivityEntries({
             >
               {block.label ? (
                 <p className="text-[11px] font-medium text-app-activity-muted">
-                  {block.label}
+                  {translateBlockLabel(block.label)}
                 </p>
               ) : null}
               {block.format === "text" ? (
@@ -208,7 +221,8 @@ export function RuntimeActivityEntries({
               className="text-[12px] text-app-activity-muted"
               key={`${note}:${index}`}
             >
-              {note}
+              {/* TeamHub's Task publication uses this fixed display text. */}
+              {note === "Working" ? t(m.stateWorking) : note}
             </p>
           ))}
           {outcome ? (
@@ -220,7 +234,7 @@ export function RuntimeActivityEntries({
                   : "text-app-activity-muted",
               )}
             >
-              {t(outcomeLabels[outcome])}
+              {runtimeActivityOutcomeLabel(t, outcome)}
             </p>
           ) : null}
         </div>

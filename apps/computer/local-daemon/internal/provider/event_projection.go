@@ -30,8 +30,8 @@ type eventProjection struct {
 	// pendingWebQuery holds web search tool calls that started before the
 	// Runtime reported their query so completion can publish the final query.
 	pendingWebQuery map[string]bool
-	thinking      bool
-	thinkingTitle string
+	thinking        bool
+	thinkingTitle   string
 	// reasoning collects thinking a Runtime streams without titles until a
 	// title can be read from it; titled marks that one was.
 	reasoning         string

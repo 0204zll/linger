@@ -3,9 +3,11 @@ import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/t
 import { isRunInterruption } from "./runtime-failure-message";
 import {
   projectRuntimeChatPresentation,
+  runtimeStoppedEvent,
   type RuntimeActivityEntry,
   type RuntimeActivityPresentation,
   type RuntimeExecutionFailure,
+  type RuntimeOutputPresentation,
   type RuntimePlanPresentation,
 } from "./runtime-presentation-events";
 import {
@@ -22,7 +24,20 @@ export type RuntimeActivityLifecycle =
 
 type ActivityOutcome = NonNullable<RuntimeActivityPresentation["outcome"]>;
 
+interface RuntimeActivityNotice {
+  active: true;
+  key: string;
+  kind: "status_notice";
+  stateKind:
+    | "thinking"
+    | "loading_local_model"
+    | "queued"
+    | "waiting_background";
+  queueAhead?: number;
+}
+
 export type RuntimeActivityPathItem =
+  | RuntimeActivityNotice
   | {
       active: boolean;
       kind: "thinking";
@@ -57,7 +72,7 @@ export type RuntimeActivityPathItem =
   | {
       active: boolean;
       command: TaskCommand;
-      failed: boolean;
+      outcome?: ActivityOutcome;
       key: string;
       kind: "task";
       taskId?: string;
@@ -71,14 +86,18 @@ export type RuntimeActivityPathItem =
   | {
       key: string;
       kind: "reply";
-      text: string;
+      outputId: string;
+      outputKind: RuntimeOutputPresentation["kind"];
+      messageId: string;
+      text?: string;
     }
   | {
       kind: "outcome";
       key: string;
       /** Why the Run failed, for the words the view shows. */
       failure?: RuntimeExecutionFailure;
-      tone: "canceled" | "failed";
+      tone: "canceled" | "failed" | "attention";
+      unconfirmedFollowUps?: true;
     };
 
 export interface RuntimeActivityPathToolCall {
@@ -112,6 +131,7 @@ export function projectRuntimeActivityPath(
 ): RuntimeActivityPathItem[] {
   const activities = indexActivities(records);
   const items: RuntimeActivityPathItem[] = [];
+  let notice: RuntimeActivityNotice | undefined;
 
   const markThinkingInactive = () => {
     const previous = items.at(-1);
@@ -139,67 +159,98 @@ export function projectRuntimeActivityPath(
   for (const record of records) {
     const event = record.event;
     if (event.type === "status.changed") {
-      if (event.status === "thinking" || event.status === "queued") {
-        const title = event.title?.trim();
+      if (
+        event.status === "thinking" ||
+        event.status === "queued" ||
+        event.status === "waiting_background"
+      ) {
+        const title =
+          event.status === "thinking" ? event.title?.trim() : undefined;
         if (title) {
+          notice = undefined;
           upsertThinking(record.event_ordinal, title);
-        } else if (event.status === "thinking") {
+        } else {
           const previous = items.at(-1);
-          if (previous?.kind === "thinking") {
-            items[items.length - 1] = { ...previous, active: true };
-          }
+          if (
+            event.status === "thinking" &&
+            previous?.kind === "thinking" &&
+            previous.active
+          )
+            continue;
+          markThinkingInactive();
+          notice = {
+            active: true,
+            key: notice?.key ?? `notice:${record.event_ordinal}`,
+            kind: "status_notice",
+            stateKind:
+              event.stage === "loading_local_model" && event.status === "queued"
+                ? "loading_local_model"
+                : event.status,
+            ...(event.status === "queued" && event.queue_ahead !== undefined
+              ? { queueAhead: event.queue_ahead }
+              : {}),
+          };
         }
         continue;
       }
+      notice = undefined;
       markThinkingInactive();
-      if (
-        event.status === "stopped" &&
-        (event.outcome === "failed" || event.outcome === "canceled")
-      ) {
-        items.push({
-          kind: "outcome",
-          key: `outcome:${record.segment_id}:${record.event_ordinal}`,
-          ...(event.outcome === "failed" && event.failure
-            ? { failure: event.failure }
-            : {}),
-          tone:
-            event.outcome === "failed" && !isRunInterruption(event.failure)
-              ? "failed"
-              : "canceled",
-        });
+      if (event.status === "stopped") {
+        const unconfirmedFollowUps = Boolean(
+          event.unconfirmed_input_ids?.length,
+        );
+        if (event.outcome !== "completed" || unconfirmedFollowUps) {
+          items.push({
+            kind: "outcome",
+            key: `outcome:${record.segment_id}:${record.event_ordinal}`,
+            ...(event.outcome === "failed" && event.failure
+              ? { failure: event.failure }
+              : {}),
+            ...(unconfirmedFollowUps ? { unconfirmedFollowUps: true } : {}),
+            tone:
+              event.outcome === "completed"
+                ? "attention"
+                : event.outcome === "failed" &&
+                    !isRunInterruption(event.failure)
+                  ? "failed"
+                  : "canceled",
+          });
+        }
       }
       continue;
     }
     if (event.type === "plan.updated") {
+      notice = undefined;
       upsertPlan(items, event);
       continue;
     }
-    if (
-      event.type === "presentation.output_created" &&
-      event.output_kind === "message"
-    ) {
-      const text = replies.get(record.message_id ?? event.output_id)?.trim();
-      if (text) {
-        items.push({
-          key: `reply:${event.output_id}`,
-          kind: "reply",
-          text,
-        });
-      }
+    if (event.type === "presentation.output_created") {
+      notice = undefined;
+      markThinkingInactive();
+      const messageId = record.message_id ?? event.output_id;
+      const text = replies.get(messageId)?.trim();
+      items.push({
+        key: `reply:${event.output_id}`,
+        kind: "reply",
+        outputId: event.output_id,
+        outputKind: event.output_kind,
+        messageId,
+        ...(text ? { text } : {}),
+      });
       continue;
     }
     if (event.type !== "activity.started") continue;
+    notice = undefined;
     const activity = activities.get(event.activity_id);
     if (!activity) continue;
     markThinkingInactive();
     pushActivity(items, activity);
   }
-  const stopped = records.some(
-    (record) =>
-      record.event.type === "status.changed" &&
-      record.event.status === "stopped",
-  );
-  if (lifecycle === "active" && !stopped) return items;
+  const stopped = runtimeStoppedEvent(records);
+  if (lifecycle === "active" && !stopped) {
+    if (notice) items.push(notice);
+    return items;
+  }
   return items.map((item) => {
     if (item.kind === "tool_calls")
       return {
@@ -287,7 +338,7 @@ function pushActivity(
     items.push({
       active,
       command: task,
-      failed: activity.outcome === "failed",
+      ...(activity.outcome === undefined ? {} : { outcome: activity.outcome }),
       key: activity.activityId,
       kind: "task",
       ...(taskId ? { taskId } : {}),
@@ -410,6 +461,12 @@ export interface ActivityClusterStep {
   unconfirmed?: boolean;
 }
 
+function isAdverseOutcome(outcome: ActivityOutcome | undefined) {
+  return (
+    outcome === "failed" || outcome === "canceled" || outcome === "declined"
+  );
+}
+
 export type RuntimeActivityDisplayBlock =
   | {
       active: boolean;
@@ -425,7 +482,7 @@ export type RuntimeActivityDisplayBlock =
     }
   | Extract<
       RuntimeActivityPathItem,
-      { kind: "task" | "plan" | "reply" | "outcome" }
+      { kind: "task" | "plan" | "reply" | "outcome" | "status_notice" }
     >;
 
 /**
@@ -453,7 +510,7 @@ export function buildActivityDisplayBlocks(
           (step) =>
             !(
               step.kind === "message" &&
-              step.outcome !== "failed" &&
+              !isAdverseOutcome(step.outcome) &&
               !step.unconfirmed
             ),
         );
@@ -544,11 +601,7 @@ export function buildActivityDisplayBlocks(
     let lastFailedIndex = -1;
     for (let i = 0; i < tail.steps.length; i += 1) {
       const outcome = tail.steps[i]!.outcome;
-      if (
-        outcome === "failed" ||
-        outcome === "canceled" ||
-        outcome === "declined"
-      ) {
+      if (isAdverseOutcome(outcome)) {
         lastFailedIndex = i;
       }
     }

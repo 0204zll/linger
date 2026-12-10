@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 )
 
 // commandBase returns the filename of a POSIX or Windows command path.
@@ -33,7 +34,7 @@ func isTeamHubProgram(word string) bool {
 func scriptStepsFor(script string, powerShell bool) []step {
 	commands := simpleCommandsFor(script, powerShell)
 	if waitsForReplies(commands) {
-		return []step{{kind: native.ActivityMessageRead, text: "Waiting for replies"}}
+		return []step{{kind: native.ActivityMessageRead, id: "wait_replies", text: "Waiting for replies"}}
 	}
 	var steps []step
 	for _, command := range commands {
@@ -88,28 +89,28 @@ var commandPhrases = func() map[string]step {
 		step     step
 		programs []string
 	}{
-		{step{kind: native.ActivityCommand, text: "Running a script"}, []string{"python", "python3", "node", "deno", "ruby", "perl", "php", "Rscript", "tsx", "ts-node"}},
-		{step{kind: native.ActivityCommand, text: "Running tests"}, []string{"pytest", "vitest", "jest", "mocha", "playwright", "phpunit"}},
-		{step{kind: native.ActivityCommand, text: "Checking code"}, []string{"tsc", "eslint", "prettier", "ruff", "black", "mypy", "pyright", "gofmt", "golangci-lint", "shellcheck"}},
-		{step{kind: native.ActivityCommand, text: "Installing dependencies"}, []string{"pip", "pip3", "brew", "apt", "apt-get", "conda"}},
-		{step{kind: native.ActivityCommand, text: "Managing containers"}, []string{"docker", "docker-compose", "podman", "kubectl", "helm"}},
-		{step{kind: native.ActivityCommand, text: "Querying a database"}, []string{"psql", "mysql", "sqlite3", "redis-cli", "mongosh", "duckdb"}},
-		{step{kind: native.ActivityCommand, text: "Working on a server"}, []string{"ssh"}},
-		{step{kind: native.ActivityCommand, text: "Copying files"}, []string{"scp", "rsync"}},
-		{step{kind: native.ActivityFileChange, text: "Organizing files"}, []string{"cp", "mv", "rm", "rmdir", "ln", "touch", "chmod", "chown"}},
-		{step{kind: native.ActivityCommand, text: "Converting files"}, []string{"pandoc", "soffice", "libreoffice", "iconv", "pdftotext", "textutil", "markitdown"}},
-		{step{kind: native.ActivityCommand, text: "Processing media"}, []string{"ffmpeg", "ffprobe", "convert", "magick", "sips", "exiftool"}},
-		{step{kind: native.ActivityCommand, text: "Processing data"}, []string{"jq", "yq", "awk", "gawk"}},
-		{step{kind: native.ActivityCommand, text: "Archiving files"}, []string{"tar", "zip", "gzip", "7z"}},
-		{step{kind: native.ActivityCommand, text: "Unpacking files"}, []string{"unzip", "gunzip"}},
-		{step{kind: native.ActivityCommand, text: "Using Lark"}, []string{"lark-cli"}},
-		{step{kind: native.ActivityCommand, text: "Using GitHub"}, []string{"gh"}},
-		{step{kind: native.ActivityCommand, text: "Using GitLab"}, []string{"glab"}},
-		{step{kind: native.ActivityCommand, text: "Using AWS"}, []string{"aws"}},
-		{step{kind: native.ActivityCommand, text: "Using Google Cloud"}, []string{"gcloud"}},
-		{step{kind: native.ActivityCommand, text: "Checking the time"}, []string{"date", "cal"}},
-		{step{kind: native.ActivityCommand, text: "Opening a file"}, []string{"open", "xdg-open"}},
-		{step{kind: native.ActivitySearch, text: "Searching the web"}, []string{"lev8"}},
+		{step{kind: native.ActivityCommand, id: "run_script", text: "Running a script"}, []string{"python", "python3", "node", "deno", "ruby", "perl", "php", "Rscript", "tsx", "ts-node"}},
+		{step{kind: native.ActivityCommand, id: "run_tests", text: "Running tests"}, []string{"pytest", "vitest", "jest", "mocha", "playwright", "phpunit"}},
+		{step{kind: native.ActivityCommand, id: "check_code", text: "Checking code"}, []string{"tsc", "eslint", "prettier", "ruff", "black", "mypy", "pyright", "gofmt", "golangci-lint", "shellcheck"}},
+		{step{kind: native.ActivityCommand, id: "install_deps", text: "Installing dependencies"}, []string{"pip", "pip3", "brew", "apt", "apt-get", "conda"}},
+		{step{kind: native.ActivityCommand, id: "manage_containers", text: "Managing containers"}, []string{"docker", "docker-compose", "podman", "kubectl", "helm"}},
+		{step{kind: native.ActivityCommand, id: "query_database", text: "Querying a database"}, []string{"psql", "mysql", "sqlite3", "redis-cli", "mongosh", "duckdb"}},
+		{step{kind: native.ActivityCommand, id: "work_on_server", text: "Working on a server"}, []string{"ssh"}},
+		{step{kind: native.ActivityCommand, id: "copy_files", text: "Copying files"}, []string{"scp", "rsync"}},
+		{step{kind: native.ActivityFileChange, id: "organize_files", text: "Organizing files"}, []string{"cp", "mv", "rm", "rmdir", "ln", "touch", "chmod", "chown"}},
+		{step{kind: native.ActivityCommand, id: "convert_files", text: "Converting files"}, []string{"pandoc", "soffice", "libreoffice", "iconv", "pdftotext", "textutil", "markitdown"}},
+		{step{kind: native.ActivityCommand, id: "process_media", text: "Processing media"}, []string{"ffmpeg", "ffprobe", "convert", "magick", "sips", "exiftool"}},
+		{step{kind: native.ActivityCommand, id: "process_data", text: "Processing data"}, []string{"jq", "yq", "awk", "gawk"}},
+		{step{kind: native.ActivityCommand, id: "archive_files", text: "Archiving files"}, []string{"tar", "zip", "gzip", "7z"}},
+		{step{kind: native.ActivityCommand, id: "unpack_files", text: "Unpacking files"}, []string{"unzip", "gunzip"}},
+		{step{kind: native.ActivityCommand, id: "use_lark", text: "Using Lark"}, []string{"lark-cli"}},
+		{step{kind: native.ActivityCommand, id: "use_github", text: "Using GitHub"}, []string{"gh"}},
+		{step{kind: native.ActivityCommand, id: "use_gitlab", text: "Using GitLab"}, []string{"glab"}},
+		{step{kind: native.ActivityCommand, id: "use_aws", text: "Using AWS"}, []string{"aws"}},
+		{step{kind: native.ActivityCommand, id: "use_gcloud", text: "Using Google Cloud"}, []string{"gcloud"}},
+		{step{kind: native.ActivityCommand, id: "check_time", text: "Checking the time"}, []string{"date", "cal"}},
+		{step{kind: native.ActivityCommand, id: "open_file", text: "Opening a file"}, []string{"open", "xdg-open"}},
+		{step{kind: native.ActivitySearch, id: "search_web", text: "Searching the web"}, []string{"lev8"}},
 	} {
 		for _, program := range group.programs {
 			phrases[program] = group.step
@@ -172,12 +173,12 @@ func commandStep(command shellCommand) (step, bool) {
 			return editStep(files[min(1, len(files)):]), true
 		}
 		if program == "sed" {
-			return step{kind: native.ActivityCommand, text: "Processing data"}, true
+			return step{kind: native.ActivityCommand, id: "process_data", text: "Processing data"}, true
 		}
-		return step{kind: native.ActivityCommand, text: "Running a script"}, true
+		return step{kind: native.ActivityCommand, id: "run_script", text: "Running a script"}, true
 	case "bash", "sh", "zsh":
 		if len(operands(args)) > 0 {
-			return step{kind: native.ActivityCommand, text: "Running a script"}, true
+			return step{kind: native.ActivityCommand, id: "run_script", text: "Running a script"}, true
 		}
 		return step{}, false
 	case "git":
@@ -190,17 +191,29 @@ func commandStep(command shellCommand) (step, bool) {
 		return sites, true
 	}
 	if strings.ContainsRune(words[0], '/') || strings.HasSuffix(program, ".sh") || strings.HasSuffix(program, ".py") {
-		return step{kind: native.ActivityCommand, text: "Running a script"}, true
+		return step{kind: native.ActivityCommand, id: "run_script", text: "Running a script"}, true
 	}
 	return step{}, false
 }
 
-var gitPhrases = map[string]string{
-	"status": "Checking changes", "diff": "Checking changes", "show": "Checking changes", "log": "Checking history",
-	"blame": "Checking history", "add": "Committing changes", "commit": "Committing changes", "push": "Pushing changes",
-	"pull": "Pulling changes", "fetch": "Pulling changes", "clone": "Cloning a repository", "checkout": "Switching branches",
-	"switch": "Switching branches", "branch": "Checking branches", "merge": "Merging changes", "rebase": "Rebasing changes",
-	"stash": "Stashing changes",
+var gitPhrases = map[string]step{
+	"status":   {kind: native.ActivityCommand, id: "git_check_changes", text: "Checking changes"},
+	"diff":     {kind: native.ActivityCommand, id: "git_check_changes", text: "Checking changes"},
+	"show":     {kind: native.ActivityCommand, id: "git_check_changes", text: "Checking changes"},
+	"log":      {kind: native.ActivityCommand, id: "git_check_history", text: "Checking history"},
+	"blame":    {kind: native.ActivityCommand, id: "git_check_history", text: "Checking history"},
+	"add":      {kind: native.ActivityCommand, id: "git_commit", text: "Committing changes"},
+	"commit":   {kind: native.ActivityCommand, id: "git_commit", text: "Committing changes"},
+	"push":     {kind: native.ActivityCommand, id: "git_push", text: "Pushing changes"},
+	"pull":     {kind: native.ActivityCommand, id: "git_pull", text: "Pulling changes"},
+	"fetch":    {kind: native.ActivityCommand, id: "git_pull", text: "Pulling changes"},
+	"clone":    {kind: native.ActivityCommand, id: "git_clone", text: "Cloning a repository"},
+	"checkout": {kind: native.ActivityCommand, id: "git_switch_branch", text: "Switching branches"},
+	"switch":   {kind: native.ActivityCommand, id: "git_switch_branch", text: "Switching branches"},
+	"branch":   {kind: native.ActivityCommand, id: "git_check_branches", text: "Checking branches"},
+	"merge":    {kind: native.ActivityCommand, id: "git_merge", text: "Merging changes"},
+	"rebase":   {kind: native.ActivityCommand, id: "git_rebase", text: "Rebasing changes"},
+	"stash":    {kind: native.ActivityCommand, id: "git_stash", text: "Stashing changes"},
 }
 
 func gitStep(args []string) step {
@@ -210,42 +223,36 @@ func gitStep(args []string) step {
 			continue
 		}
 		if phrase, ok := gitPhrases[args[index]]; ok {
-			return step{kind: native.ActivityCommand, text: phrase}
+			return phrase
 		}
 		if !strings.HasPrefix(args[index], "-") {
 			break
 		}
 	}
-	return step{kind: native.ActivityCommand, text: "Using git"}
+	return step{kind: native.ActivityCommand, id: "use_git", text: "Using git"}
 }
 
 // toolchainStep names a package manager or build tool run by what it does.
 func toolchainStep(program string, args []string) step {
-	purpose := func(words []string) string {
-		for _, word := range words {
-			word = strings.ToLower(word)
-			switch {
-			case strings.Contains(word, "test") || strings.Contains(word, "vitest") || strings.Contains(word, "jest") || strings.Contains(word, "playwright") || word == "e2e":
-				return "Running tests"
-			case word == "install" || word == "i" || word == "add" || word == "ci" || word == "sync" || word == "get" || word == "mod" || word == "remove" || word == "uninstall":
-				return "Installing dependencies"
-			case strings.Contains(word, "build"):
-				return "Building the project"
-			case strings.Contains(word, "lint") || strings.Contains(word, "typecheck") || strings.Contains(word, "check") || strings.Contains(word, "vet") || strings.Contains(word, "fmt") || strings.Contains(word, "format") || strings.Contains(word, "clippy") || word == "tsc" || word == "eslint":
-				return "Checking code"
-			case word == "dev" || word == "start" || word == "serve" || word == "preview":
-				return "Starting the app"
-			}
+	for _, word := range operands(args) {
+		word = strings.ToLower(word)
+		switch {
+		case strings.Contains(word, "test") || strings.Contains(word, "vitest") || strings.Contains(word, "jest") || strings.Contains(word, "playwright") || word == "e2e":
+			return step{kind: native.ActivityCommand, id: "run_tests", text: "Running tests"}
+		case word == "install" || word == "i" || word == "add" || word == "ci" || word == "sync" || word == "get" || word == "mod" || word == "remove" || word == "uninstall":
+			return step{kind: native.ActivityCommand, id: "install_deps", text: "Installing dependencies"}
+		case strings.Contains(word, "build"):
+			return step{kind: native.ActivityCommand, id: "build_project", text: "Building the project"}
+		case strings.Contains(word, "lint") || strings.Contains(word, "typecheck") || strings.Contains(word, "check") || strings.Contains(word, "vet") || strings.Contains(word, "fmt") || strings.Contains(word, "format") || strings.Contains(word, "clippy") || word == "tsc" || word == "eslint":
+			return step{kind: native.ActivityCommand, id: "check_code", text: "Checking code"}
+		case word == "dev" || word == "start" || word == "serve" || word == "preview":
+			return step{kind: native.ActivityCommand, id: "start_app", text: "Starting the app"}
 		}
-		return ""
-	}
-	if phrase := purpose(operands(args)); phrase != "" {
-		return step{kind: native.ActivityCommand, text: phrase}
 	}
 	if program == "make" || program == "just" {
-		return step{kind: native.ActivityCommand, text: "Building the project"}
+		return step{kind: native.ActivityCommand, id: "build_project", text: "Building the project"}
 	}
-	return step{kind: native.ActivityCommand, text: "Running a script"}
+	return step{kind: native.ActivityCommand, id: "run_script", text: "Running a script"}
 }
 
 // searchPattern is what grep-like programs search for: the first operand,
@@ -314,56 +321,56 @@ func teamhubPath(args []string) []string {
 
 // teamhubPhrases name TeamHub CLI commands; the longest matching prefix of a
 // call's command words wins.
-var teamhubPhrases = map[string]string{
-	"message read":             "Reading messages",
-	"message search":           "Searching messages",
-	"docs list":                "Looking through documents",
-	"docs get":                 "Reading a document",
-	"docs create":              "Creating a document",
-	"docs update":              "Editing a document",
-	"docs replace":             "Editing a document",
-	"docs request":             "Requesting document access",
-	"docs comment get":         "Reading comments",
-	"docs comment reply":       "Replying to a comment",
-	"docs comment replace":     "Editing a comment",
-	"docs image put":           "Adding an image to a document",
-	"docs image get":           "Viewing a document image",
-	"agent list":               "Checking agents",
-	"agent get":                "Checking an agent",
-	"agent create":             "Creating an agent",
-	"agent update":             "Updating an agent",
-	"apps list":                "Checking connected apps",
-	"apps search":              "Searching apps",
-	"apps connect":             "Connecting an app",
-	"apps execute":             "Using a connected app",
-	"apps auto-reminders list": "Checking reminders",
-	"apps auto-reminders set":  "Setting reminders",
-	"knowledge search":         "Searching knowledge",
-	"web search":               "Searching the web",
-	"web open":                 "Reading a page",
-	"web list":                 "Checking web search",
-	"web connect":              "Asking for a search key",
-	"knowledge read":           "Reading knowledge",
-	"tracking-items list":      "Checking tracking items",
-	"tracking-items add":       "Adding a tracking item",
-	"tracking-items update":    "Updating a tracking item",
-	"tracking-items done":      "Closing a tracking item",
-	"profile skill publish":    "Publishing a skill",
-	"room create":              "Creating a room",
-	"room collaborate":         "Writing the room protocol",
-	"room invite":              "Inviting an agent",
-	"room members":             "Checking room members",
-	"room protocol":            "Reading the room protocol",
-	"task list":                "Checking tasks",
-	"task members":             "Checking task members",
-	"task create":              "Assigning a task",
-	"task finish":              "Finishing a task",
-	"routine create":           "Scheduling a routine",
-	"routine list":             "Checking routines",
-	"routine pause":            "Pausing a routine",
-	"routine enable":           "Resuming a routine",
-	"routine run":              "Running a routine",
-	"routine delete":           "Deleting a routine",
+var teamhubPhrases = map[string]step{
+	"message read":             {id: "teamhub_read_messages", text: "Reading messages"},
+	"message search":           {id: "teamhub_search_messages", text: "Searching messages"},
+	"docs list":                {id: "teamhub_list_docs", text: "Looking through documents"},
+	"docs get":                 {id: "teamhub_read_doc", text: "Reading a document"},
+	"docs create":              {id: "teamhub_create_doc", text: "Creating a document"},
+	"docs update":              {id: "teamhub_edit_doc", text: "Editing a document"},
+	"docs replace":             {id: "teamhub_edit_doc", text: "Editing a document"},
+	"docs request":             {id: "teamhub_request_doc_access", text: "Requesting document access"},
+	"docs comment get":         {id: "teamhub_read_comments", text: "Reading comments"},
+	"docs comment reply":       {id: "teamhub_reply_comment", text: "Replying to a comment"},
+	"docs comment replace":     {id: "teamhub_edit_comment", text: "Editing a comment"},
+	"docs image put":           {id: "teamhub_add_doc_image", text: "Adding an image to a document"},
+	"docs image get":           {id: "teamhub_view_doc_image", text: "Viewing a document image"},
+	"agent list":               {id: "teamhub_list_agents", text: "Checking agents"},
+	"agent get":                {id: "teamhub_get_agent", text: "Checking an agent"},
+	"agent create":             {id: "teamhub_create_agent", text: "Creating an agent"},
+	"agent update":             {id: "teamhub_update_agent", text: "Updating an agent"},
+	"apps list":                {id: "teamhub_list_apps", text: "Checking connected apps"},
+	"apps search":              {id: "teamhub_search_apps", text: "Searching apps"},
+	"apps connect":             {id: "teamhub_connect_app", text: "Connecting an app"},
+	"apps execute":             {id: "teamhub_use_app", text: "Using a connected app"},
+	"apps auto-reminders list": {id: "teamhub_list_reminders", text: "Checking reminders"},
+	"apps auto-reminders set":  {id: "teamhub_set_reminders", text: "Setting reminders"},
+	"knowledge search":         {id: "teamhub_search_knowledge", text: "Searching knowledge"},
+	"web search":               {id: "search_web", text: "Searching the web"},
+	"web open":                 {id: "teamhub_open_web", text: "Reading a page"},
+	"web list":                 {id: "teamhub_list_web", text: "Checking web search"},
+	"web connect":              {id: "teamhub_connect_web", text: "Asking for a search key"},
+	"knowledge read":           {id: "teamhub_read_knowledge", text: "Reading knowledge"},
+	"tracking-items list":      {id: "teamhub_list_tracking", text: "Checking tracking items"},
+	"tracking-items add":       {id: "teamhub_add_tracking", text: "Adding a tracking item"},
+	"tracking-items update":    {id: "teamhub_update_tracking", text: "Updating a tracking item"},
+	"tracking-items done":      {id: "teamhub_close_tracking", text: "Closing a tracking item"},
+	"profile skill publish":    {id: "teamhub_publish_skill", text: "Publishing a skill"},
+	"room create":              {id: "teamhub_create_room", text: "Creating a room"},
+	"room collaborate":         {id: "teamhub_write_protocol", text: "Writing the room protocol"},
+	"room invite":              {id: "teamhub_invite_agent", text: "Inviting an agent"},
+	"room members":             {id: "teamhub_check_members", text: "Checking room members"},
+	"room protocol":            {id: "teamhub_read_protocol", text: "Reading the room protocol"},
+	"task list":                {id: "teamhub_list_tasks", text: "Checking tasks"},
+	"task members":             {id: "teamhub_check_task_members", text: "Checking task members"},
+	"task create":              {id: "teamhub_create_task", text: "Assigning a task"},
+	"task finish":              {id: "teamhub_finish_task", text: "Finishing a task"},
+	"routine create":           {id: "teamhub_create_routine", text: "Scheduling a routine"},
+	"routine list":             {id: "teamhub_list_routines", text: "Checking routines"},
+	"routine pause":            {id: "teamhub_pause_routine", text: "Pausing a routine"},
+	"routine enable":           {id: "teamhub_resume_routine", text: "Resuming a routine"},
+	"routine run":              {id: "teamhub_run_routine", text: "Running a routine"},
+	"routine delete":           {id: "teamhub_delete_routine", text: "Deleting a routine"},
 }
 
 // connectorApps are the Connectors the TeamHub CLI exposes as commands.
@@ -388,7 +395,7 @@ var connectorWrites = map[string]bool{
 func teamhubStep(args []string) step {
 	path := teamhubPath(args)
 	if len(path) == 0 || slices.ContainsFunc(args, isHelpFlag) {
-		return step{kind: native.ActivityTool, text: "Checking TeamHub commands"}
+		return step{kind: native.ActivityTool, id: "teamhub_check_commands", text: "Checking TeamHub commands"}
 	}
 	is := func(words ...string) bool {
 		return len(path) >= len(words) && slices.Equal(path[:len(words)], words)
@@ -410,47 +417,48 @@ func teamhubStep(args []string) step {
 	}
 	// An Agent's name is the one object kept, as grok-bot does.
 	if name := strings.TrimSpace(flagValue(args, "--name")); name != "" && (is("agent", "create") || is("agent", "update")) {
-		verb := "Creating"
+		name = clip(redact.Text(name), 48)
 		if path[1] == "update" {
-			verb = "Updating"
+			return step{kind: kind, id: "teamhub_update_agent", text: "Updating " + name, target: name}
 		}
-		return step{kind: kind, text: verb + " " + clip(name, 48)}
+		return step{kind: kind, id: "teamhub_create_agent", text: "Creating " + name, target: name}
 	}
 	// A generation command starts a job, checks one, or reads model prices,
 	// depending on its flags.
 	if media, ok := mediaCommands[path[0]]; ok {
 		switch {
 		case slices.Contains(args, "--price"):
-			return step{kind: kind, text: "Checking " + media.noun + " models"}
+			return step{kind: kind, id: "media_check_models", text: "Checking " + media.noun + " models", target: media.noun}
 		case flagValue(args, "--job") != "":
-			return step{kind: kind, text: "Checking on the " + media.noun}
+			return step{kind: kind, id: "media_check_job", text: "Checking on the " + media.noun, target: media.noun}
 		}
-		return step{kind: kind, text: "Generating " + media.one}
+		return step{kind: kind, id: "media_generate", text: "Generating " + media.one, target: media.noun}
 	}
 	for length := len(path); length > 0; length-- {
 		if phrase, ok := teamhubPhrases[strings.Join(path[:length], " ")]; ok {
-			return step{kind: kind, text: phrase}
+			phrase.kind = kind
+			return phrase
 		}
 	}
 	app, ok := connectorApps[path[0]]
 	if !ok {
-		return step{kind: kind, text: "Using TeamHub"}
+		return step{kind: kind, id: "teamhub_generic", text: "Using TeamHub"}
 	}
 	verbs := path[1:]
-	text := "Checking " + app
+	action := step{kind: kind, id: "connector_check", text: "Checking " + app, target: app}
 	switch {
 	case slices.Contains(verbs, "search"):
-		text = "Searching " + app
+		action.id, action.text = "connector_search", "Searching "+app
 	case slices.ContainsFunc(verbs, func(verb string) bool {
 		return verb == "send" || verb == "reply" || verb == "comment" || verb == "react"
 	}):
-		text = "Posting in " + app
+		action.id, action.text = "connector_post", "Posting in "+app
 	case slices.ContainsFunc(verbs, func(verb string) bool { return strings.HasSuffix(verb, "draft") }):
-		text = "Drafting in " + app
+		action.id, action.text = "connector_draft", "Drafting in "+app
 	case slices.ContainsFunc(verbs, func(verb string) bool { return connectorWrites[verb] }):
-		text = "Updating " + app
+		action.id, action.text = "connector_update", "Updating "+app
 	}
-	return step{kind: kind, text: text}
+	return action
 }
 
 // shellCommand is one simple command of a script, for display only.

@@ -107,6 +107,63 @@ describe("advanceAgentStatusLine", () => {
     ).toEqual(["mira:···", "mira:Searching “flights”"]);
   });
 
+  it("replaces the Run within 200ms and keeps the Agent's turn", () => {
+    const other = {
+      id: "orin",
+      runKey: "other-run",
+      content: live("Reviewing"),
+    };
+    const first = { ...queued("mira", "Reading", "Checking"), runKey: "run-1" };
+    const second = {
+      ...queued("mira", "Checking", "Editing"),
+      runKey: "run-2",
+    };
+    const before = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: [first, other],
+    });
+    const targets = [second, other];
+    const replaced = advanceAgentStatusLine(before, {
+      now: 200,
+      paused: true,
+      targets,
+    });
+    expect(replaced.current).toMatchObject({
+      id: "mira",
+      runKey: "run-2",
+      content: live("Editing"),
+    });
+    expect(replaced.previous).toBeUndefined();
+    expect(replaced.changedAt).toBe(200);
+    expect(replaced.turnAt).toBe(0);
+    expect(
+      advanceAgentStatusLine(replaced, {
+        now: timing.turnMs,
+        paused: false,
+        targets,
+      }).current,
+    ).toMatchObject({ id: "orin", runKey: "other-run" });
+  });
+
+  it("updates the Run binding and elapsed activity clock even when the words match", () => {
+    const content = tool("Reading", "shared-tool-id");
+    const first = [{ id: "mira", runKey: "run-1", content }];
+    const second = [{ id: "mira", runKey: "run-2", content }];
+    const before = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: first,
+    });
+    const replaced = advanceAgentStatusLine(before, {
+      now: 200,
+      paused: false,
+      targets: second,
+    });
+    expect(replaced.current?.runKey).toBe("run-2");
+    expect(replaced.lines.mira?.runningSince).toBe(200);
+  });
+
   it("keeps a finished Activity's line until the next status", () => {
     const running = [{ id: "orin", content: tool("Browsing the web", "a1") }];
     const finished = [{ id: "orin", content: tool("Browsing the web") }];
@@ -269,6 +326,29 @@ describe("advanceAgentStatusLine", () => {
       "mira:Running a command",
       "mira:Running a command",
       "orin:Run failed",
+    ]);
+  });
+
+  it("rotates through decision waits while suppressing failures and warnings", () => {
+    const targets = [
+      { id: "mira", content: live("Running a command") },
+      { id: "orin", content: failed },
+      {
+        id: "pax",
+        content: { tone: "waiting", text: "Awaiting approval" } as const,
+      },
+      { id: "sol", content: { tone: "warn", text: "Stopped" } as const },
+    ];
+    expect(
+      run([
+        [0, targets],
+        [timing.turnMs, targets],
+        [timing.turnMs * 2, targets],
+      ]),
+    ).toEqual([
+      "mira:Running a command",
+      "pax:Awaiting approval",
+      "mira:Running a command",
     ]);
   });
 

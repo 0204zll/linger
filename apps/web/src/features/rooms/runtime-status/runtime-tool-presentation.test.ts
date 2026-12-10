@@ -17,6 +17,60 @@ describe("toolPresentation", () => {
     resetLanguageForTest();
   });
 
+  it.each(["en", "zh-CN"] as const)(
+    "distinguishes generic search from a structured web search in %s",
+    async (language) => {
+      await setLanguage(language);
+      const catalog = zhCN.runtimeStatus;
+      const input = (metadata: object) => [
+        {
+          type: "content" as const,
+          block: {
+            label: "Input",
+            format: "json" as const,
+            content: JSON.stringify(metadata),
+          },
+        },
+      ];
+      for (const active of [true, false]) {
+        expect(
+          toolPresentation(
+            translate,
+            "search",
+            undefined,
+            input({ pattern: "activity" }),
+            { active },
+          ).summary,
+        ).toBe(
+          language === "en"
+            ? active
+              ? "Searching"
+              : "Searched"
+            : active
+              ? catalog.summarySearch
+              : catalog.summarySearchDone,
+        );
+        expect(
+          toolPresentation(
+            translate,
+            "search",
+            undefined,
+            input({ status_actions: [{ id: "search_web" }] }),
+            { active },
+          ).summary,
+        ).toBe(
+          language === "en"
+            ? active
+              ? "Searching the web"
+              : "Searched the web"
+            : active
+              ? catalog.search_web
+              : catalog.search_web_done,
+        );
+      }
+    },
+  );
+
   it.each([
     ["command", "command"],
     ["read", "read"],
@@ -225,141 +279,210 @@ describe("toolPresentation", () => {
     },
   );
 
-  it("ignores daemon-synthesized status_steps so read/edit targets and settled summaries stay localized", async () => {
-    const inputEntry = (payload: Record<string, unknown>) => [
-      {
-        type: "content" as const,
-        block: {
-          format: "json" as const,
-          label: "Input",
-          content: JSON.stringify(payload),
-        },
-      },
-    ];
+  it.each(["en", "zh-CN"] as const)(
+    "localizes structured and legacy action summaries in %s",
+    async (language) => {
+      await setLanguage(language);
+      const cases = [
+        [
+          "command",
+          { id: "run_tests" },
+          "Running tests",
+          "Ran tests",
+          "run_tests",
+        ],
+        [
+          "command",
+          { id: "git_check_changes" },
+          "Checking changes",
+          "Checked changes",
+          "git_check_changes",
+        ],
+        [
+          "command",
+          { id: "build_project" },
+          "Building the project",
+          "Built the project",
+          "build_project",
+        ],
+        [
+          "search",
+          { id: "search_text", target: "foo" },
+          'Searching for "foo"',
+          'Searched for "foo"',
+          "search_text_target",
+        ],
+        [
+          "browse",
+          { id: "fetch_web", target: "example.com" },
+          "Fetching example.com",
+          "Fetched example.com",
+          "fetch_web_target",
+        ],
+        [
+          "read",
+          { id: "teamhub_read_doc" },
+          "Reading a document",
+          "Read a document",
+          "teamhub_read_doc",
+        ],
+        [
+          "tool",
+          { id: "use_skill" },
+          "Using a skill",
+          "Used a skill",
+          "use_skill",
+        ],
+        [
+          "tool",
+          { id: "teamhub_create_agent", target: "Juno" },
+          "Creating Juno",
+          "Created Juno",
+          "teamhub_create_agent_target",
+        ],
+        [
+          "tool",
+          { id: "connector_check", target: "Slack" },
+          "Checking Slack",
+          "Checked Slack",
+          "connector_check_target",
+        ],
+        [
+          "tool",
+          { id: "connector_update", target: "GitHub" },
+          "Updating GitHub",
+          "Updated GitHub",
+          "connector_update_target",
+        ],
+        [
+          "tool",
+          { id: "media_generate", target: "image" },
+          "Generating an image",
+          "Generated an image",
+          "media_generate_image",
+        ],
+        [
+          "tool",
+          { id: "media_check_models", target: "video" },
+          "Checking video models",
+          "Checked video models",
+          "media_check_models_video",
+        ],
+        [
+          "file_change",
+          { id: "write_files", target: "notes.md" },
+          "Writing notes.md",
+          "Wrote notes.md",
+          "write_files_target",
+        ],
+        [
+          "file_change",
+          { id: "edit_files", count: 2 },
+          "Editing 2 files",
+          "Edited 2 files",
+          "edit_files_count",
+        ],
+        [
+          "search",
+          { id: "list_files", count: 3 },
+          "Looking through 3 folders",
+          "Looked through 3 folders",
+          "list_files_count",
+        ],
+      ] as const;
+      const copy: Partial<Record<string, unknown>> = zhCN.runtimeStatus;
+      for (const [kind, action, current, done, key] of cases) {
+        const localize = (id: string, text: string) =>
+          language === "en"
+            ? text
+            : String(copy[id])
+                .replace("{target}", "target" in action ? action.target : "")
+                .replace(
+                  "{count}",
+                  "count" in action ? String(action.count) : "",
+                );
+        for (const input of [
+          { status_actions: [action] },
+          { status_steps: [current] },
+        ]) {
+          const entries = inputEntries(input);
+          expect(activityStatusLine(translate, kind, input).steps).toEqual([
+            localize(key, current),
+          ]);
+          expect(
+            toolPresentation(translate, kind, "native_tool", entries).summary,
+          ).toBe(localize(key, current));
+          expect(
+            toolPresentation(translate, kind, "native_tool", entries, {
+              active: false,
+            }).summary,
+          ).toBe(localize(`${key}_done`, done));
+        }
+      }
 
+      const skill = {
+        file_path: "/workspace/skills/ppt/SKILL.md",
+        status_steps: ["Reading SKILL.md"],
+      };
+      const skillActive =
+        language === "en"
+          ? "Reading ppt skill"
+          : zhCN.runtimeStatus.readSkillActive.replace("{name}", "ppt");
+      const skillDone =
+        language === "en"
+          ? "Read ppt skill"
+          : zhCN.runtimeStatus.readSkillDone.replace("{name}", "ppt");
+      expect(activityStatusLine(translate, "read", skill).steps).toEqual([
+        skillActive,
+      ]);
+      expect(
+        toolPresentation(translate, "read", undefined, inputEntries(skill))
+          .summary,
+      ).toBe(skillActive);
+      expect(
+        toolPresentation(translate, "read", undefined, inputEntries(skill), {
+          active: false,
+        }).summary,
+      ).toBe(skillDone);
+    },
+  );
+
+  it("uses structured actions in order and falls back per step for newer action IDs", () => {
+    const input = {
+      path: "skills/ppt/SKILL.md",
+      status_actions: [
+        { id: "run_tests" },
+        { id: "unknown_action" },
+        { id: "read_files", target: "SKILL.md" },
+      ],
+      status_steps: [
+        "Old tests wording",
+        "Custom activity",
+        "Reading SKILL.md",
+      ],
+    };
+    expect(activityStatusLine(translate, "read", input).steps).toEqual([
+      "Running tests",
+      "Custom activity",
+      "Reading SKILL.md",
+    ]);
     expect(
-      toolPresentation(
-        translate,
-        "read",
-        "read_file",
-        inputEntry({
-          file_path: "/workspace/.agents/skills/ppt/SKILL.md",
-          status_steps: ["Reading SKILL.md"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe("Read ppt skill");
-    expect(
-      toolPresentation(
-        translate,
-        "file_change",
-        "apply_patch",
-        inputEntry({
-          paths: ["apps/web/src/app.tsx", "apps/web/src/main.tsx"],
-          status_steps: ["Editing 2 files"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe("Updated app.tsx");
-    expect(
-      toolPresentation(
-        translate,
-        "search",
-        "web_search",
-        inputEntry({
-          query: "linger activity",
-          status_steps: ["Searching the web"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe("Searched web");
-    expect(
-      toolPresentation(
-        translate,
-        "browse",
-        "web_fetch",
-        inputEntry({
-          url: "https://example.com/guide",
-          status_steps: ["Fetching example.com"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe("Browsed page");
+      toolPresentation(translate, "read", undefined, inputEntries(input))
+        .summary,
+    ).toBe("Reading SKILL.md");
+    const titled = {
+      status_title: "Run unit test suite",
+      status_steps: ["Running tests"],
+    };
     expect(
       toolPresentation(
         translate,
         "command",
         "exec_command",
-        inputEntry({
-          command: "pnpm test",
-          status_title: "Run unit test suite",
-          status_steps: ["Running tests"],
-        }),
+        inputEntries(titled),
         { active: false },
       ).summary,
     ).toBe("Run unit test suite");
-
-    await setLanguage("zh-CN");
-    expect(
-      toolPresentation(
-        translate,
-        "read",
-        "read_file",
-        inputEntry({
-          file_path: "/workspace/.agents/skills/ppt/SKILL.md",
-          status_steps: ["Reading SKILL.md"],
-        }),
-        { active: true },
-      ).summary,
-    ).toBe(zhCN.runtimeStatus.readSkillActive.replace("{name}", "ppt"));
-    expect(
-      toolPresentation(
-        translate,
-        "read",
-        "read_file",
-        inputEntry({
-          file_path: "/workspace/.agents/skills/ppt/SKILL.md",
-          status_steps: ["Reading SKILL.md"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe(zhCN.runtimeStatus.readSkillDone.replace("{name}", "ppt"));
-    expect(
-      toolPresentation(
-        translate,
-        "file_change",
-        "edit_file",
-        inputEntry({
-          filename: "apps/web/src/app.tsx",
-          status_steps: ["Editing app.tsx"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe(zhCN.runtimeStatus.editFileDone.replace("{name}", "app.tsx"));
-    expect(
-      toolPresentation(
-        translate,
-        "search",
-        "web_search",
-        inputEntry({
-          query: "linger activity",
-          status_steps: ["Searching the web"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe(zhCN.runtimeStatus.summarySearchDone);
-    expect(
-      toolPresentation(
-        translate,
-        "browse",
-        "web_fetch",
-        inputEntry({
-          url: "https://example.com/guide",
-          status_steps: ["Fetching example.com"],
-        }),
-        { active: false },
-      ).summary,
-    ).toBe(zhCN.runtimeStatus.summaryBrowserDone);
   });
 
   it("labels a generic tool call by its tool name", () => {
@@ -409,7 +532,7 @@ describe("toolPresentation", () => {
           active: false,
         }),
       ]).label,
-    ).toBe("Searched web");
+    ).toBe("Searched");
   });
 
   it("presents model retry recovery activities from structured retry_reason", () => {
@@ -505,15 +628,15 @@ describe("activityStatusLine", () => {
     [
       "read",
       { file_path: "/work/docs/travel-préférences.md" },
-      ["Reading files"],
+      ["Reading travel-préférences.md"],
     ],
-    ["file_change", { paths: ["src/app.tsx"] }, ["Editing files"]],
+    ["file_change", { paths: ["src/app.tsx"] }, ["Updating app.tsx"]],
     ["search", { query: "Tokyo flights Nov 7" }, ["Searching"]],
-    ["browse", { url: "https://www.ceair.com/flights" }, ["Browsing the web"]],
+    ["browse", { url: "https://www.ceair.com/flights" }, ["Browsing page"]],
     ["message_read", {}, ["Reading messages"]],
     ["recovery", {}, ["Recovering the task"]],
-    ["tool", { server: "computer", arguments: {} }, ["Using tools"]],
-    ["unknown", "{invalid", ["Using tools"]],
+    ["tool", { server: "computer", arguments: {} }, ["Running step"]],
+    ["unknown", "{invalid", ["Running step"]],
     ["command", { command: "python3 compare_fares.py" }, []],
   ])("names an unnamed %s call by its kind", (kind, input, steps) => {
     expect(
@@ -525,3 +648,16 @@ describe("activityStatusLine", () => {
     ).toEqual({ steps });
   });
 });
+
+function inputEntries(payload: Record<string, unknown>) {
+  return [
+    {
+      type: "content" as const,
+      block: {
+        format: "json" as const,
+        label: "Input",
+        content: JSON.stringify(payload),
+      },
+    },
+  ];
+}

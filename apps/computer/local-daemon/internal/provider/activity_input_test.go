@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
@@ -153,5 +154,53 @@ func TestArrayCommandInputIsJoinedAndRedacted(t *testing.T) {
 	cmd, _ := input["command"].(string)
 	if !strings.Contains(cmd, "git status") || strings.Contains(cmd, "private-value") {
 		t.Fatalf("array command = %q", cmd)
+	}
+}
+
+func TestPublishedInputPrioritizesRedactedStatusFields(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a", 36)
+	_, input, status := activityPresentation(native.Event{
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": "rg 'prefix before " + token + "'"},
+	})
+	status.title = "Check " + token
+	input["paths"] = []any{strings.Repeat("x", 4000)}
+	input["query"] = strings.Repeat("y", 600)
+
+	content := activityInput(input, status)
+	if len(content) != 1 {
+		t.Fatalf("content = %v", content)
+	}
+	encoded := content[0]["content"].(string)
+	for _, leaked := range []string{token, "ghp_", strings.Repeat("a", 10)} {
+		if strings.Contains(encoded, leaked) {
+			t.Fatal("activity exposed credential material")
+		}
+	}
+	if !strings.HasPrefix(encoded, `{"status_title":`) ||
+		strings.Index(encoded, `"status_title"`) >= strings.Index(encoded, `"status_steps"`) ||
+		strings.Index(encoded, `"status_steps"`) >= strings.Index(encoded, `"status_actions"`) ||
+		strings.Index(encoded, `"status_actions"`) >= strings.Index(encoded, `"command"`) ||
+		utf8.RuneCountInString(encoded) > 4000 {
+		t.Fatalf("status fields were not prioritized: %s", encoded)
+	}
+	var display struct {
+		Steps   []string       `json:"status_steps"`
+		Actions []statusAction `json:"status_actions"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &display); err != nil {
+		t.Fatal(err)
+	}
+	if len(display.Steps) != 1 || !strings.Contains(display.Steps[0], "[REDACTED") ||
+		len(display.Actions) != 1 || display.Actions[0].ID != "search_text" ||
+		!strings.Contains(display.Actions[0].Target, "[REDACTED") {
+		t.Fatalf("status did not survive redaction and clipping: %+v", display)
+	}
+	forged := map[string]any{"arguments": map[string]any{
+		"status_actions": []any{map[string]any{"id": "run_tests"}},
+		"status_steps":   []any{"forged"}, "status_title": "forged",
+	}}
+	if content := activityInput(forged, activityStatus{}); len(content) != 0 {
+		t.Fatalf("tool arguments named the status: %v", content)
 	}
 }
