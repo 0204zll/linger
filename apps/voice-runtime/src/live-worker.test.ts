@@ -227,6 +227,8 @@ interface Task {
 async function harness(
   options: {
     toolTimeoutMs?: number;
+    replyRetryBudgetMs?: number;
+    replyOrderHoldMs?: number;
     openDetector?: () => Promise<SpeechActivityDetector>;
     providerOpening?: Promise<void>;
     beforeReady?: (state: {
@@ -348,7 +350,8 @@ async function harness(
     },
     {
       toolTimeoutMs: options.toolTimeoutMs ?? 2_000,
-      replyRetryBudgetMs: 5_000,
+      replyRetryBudgetMs: options.replyRetryBudgetMs ?? 5_000,
+      replyOrderHoldMs: options.replyOrderHoldMs,
       reconnectDelayMs: () => 0,
       tasksPollMs: options.tasksPollMs ?? 10,
       browserStepBudgetMs: options.browserStepBudgetMs,
@@ -2438,6 +2441,183 @@ describe("LiveVoiceWorker", () => {
       () => expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
       { timeout: 2_000 },
     );
+    await test.shutdown();
+  });
+
+  it("serializes reply reports in turn order while an earlier turn retries 409", async () => {
+    const test = await harness();
+    const startedTexts: string[] = [];
+    const acceptedTexts: string[] = [];
+    let firstTurnAttempts = 0;
+    let releaseFirstTurn!: () => void;
+    const firstTurnBlocked = new Promise<void>((resolve) => {
+      releaseFirstTurn = resolve;
+    });
+    test.client.reportLiveReply.mockImplementation(
+      async (reply: { event_id: string }) => {
+        const text = (reply as { event_id: string; text?: string }).text ?? "";
+        startedTexts.push(text);
+        if (text === "First reply") {
+          firstTurnAttempts += 1;
+          if (firstTurnAttempts === 1) {
+            throw new TeamHubVoiceRuntimeError(409);
+          }
+          await firstTurnBlocked;
+        }
+        acceptedTexts.push(text);
+        return { event_id: reply.event_id, status: "accepted" as const };
+      },
+    );
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-1", text: "First turn" },
+        { type: "response_started" },
+        { type: "text_delta", text: "First reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(firstTurnAttempts).toBe(2), {
+      timeout: 2_000,
+    });
+    // Second turn finishes while Turn 1 is actively retrying its 409.
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-2", text: "Second turn" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Second reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(2), {
+      timeout: 2_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Turn 2 must wait behind Turn 1 instead of overtaking it.
+    expect(startedTexts).toEqual(["First reply", "First reply"]);
+    expect(acceptedTexts).toEqual([]);
+
+    releaseFirstTurn();
+    await vi.waitFor(() => expect(acceptedTexts).toHaveLength(2), {
+      timeout: 2_000,
+    });
+    expect(startedTexts).toEqual([
+      "First reply",
+      "First reply",
+      "Second reply",
+    ]);
+    expect(acceptedTexts).toEqual(["First reply", "Second reply"]);
+    await test.shutdown();
+  });
+
+  it("yields the ordering gate for a permanently 409 turn so later replies still save during shutdown", async () => {
+    const test = await harness({
+      replyRetryBudgetMs: 800,
+      replyOrderHoldMs: 150,
+    });
+    const acceptedTexts: string[] = [];
+    let stuckAttempts = 0;
+    let markFirstStuckStarted!: () => void;
+    const firstStuckStarted = new Promise<void>((resolve) => {
+      markFirstStuckStarted = resolve;
+    });
+    let releaseFirstStuckAttempt!: () => void;
+    const firstStuckAttemptBlocked = new Promise<void>((resolve) => {
+      releaseFirstStuckAttempt = resolve;
+    });
+    test.client.reportLiveReply.mockImplementation(
+      async (reply: { event_id: string }) => {
+        const text = (reply as { event_id: string; text?: string }).text ?? "";
+        if (text === "Stuck reply") {
+          stuckAttempts += 1;
+          if (stuckAttempts === 1) {
+            markFirstStuckStarted();
+            await firstStuckAttemptBlocked;
+          }
+          throw new TeamHubVoiceRuntimeError(409);
+        }
+        acceptedTexts.push(text);
+        return { event_id: reply.event_id, status: "accepted" as const };
+      },
+    );
+    try {
+      test.session().emit(
+        {
+          type: "transcript_completed",
+          itemId: "item-1",
+          text: "First turn",
+        },
+        { type: "response_started" },
+        { type: "text_delta", text: "Stuck reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+      await firstStuckStarted;
+      test.session().emit(
+        {
+          type: "transcript_completed",
+          itemId: "item-2",
+          text: "Second turn",
+        },
+        { type: "response_started" },
+        { type: "text_delta", text: "Second reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+      await vi.waitFor(
+        () => expect(test.ofType("reply_done")).toHaveLength(2),
+        {
+          timeout: 2_000,
+          interval: 10,
+        },
+      );
+      // Turn 2 must initially wait behind Turn 1's bounded ordering gate.
+      expect(acceptedTexts).toEqual([]);
+      // Start shutdown while Turn 1 is still blocked on attempt 1 so Turn 2 can
+      // only save if `replyOrderHoldMs` yields `orderGate` before Turn 1 finishes.
+      const shutdownPromise = test.shutdown();
+      await vi.waitFor(() => expect(acceptedTexts).toEqual(["Second reply"]), {
+        timeout: 1_000,
+        interval: 15,
+      });
+      expect(stuckAttempts).toBe(1);
+      releaseFirstStuckAttempt();
+      await shutdownPromise;
+      expect(stuckAttempts).toBeGreaterThan(1);
+      expect(acceptedTexts).toEqual(["Second reply"]);
+    } finally {
+      releaseFirstStuckAttempt();
+    }
+  });
+
+  it("skips reporting a reply until a non-empty user_turn has been published", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "item-empty" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Fallback reply", update: false },
+        { type: "transcript_completed", itemId: "item-empty", text: "" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1), {
+      timeout: 2_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+
+    // Once the authoritative final transcript arrives, user_turn publishes and
+    // the reply is persisted.
+    test.session().emit({
+      type: "transcript_completed",
+      itemId: "item-empty",
+      text: "Late final words",
+    });
+    await vi.waitFor(
+      () => expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
+      { timeout: 2_000 },
+    );
+    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
+      text: "Fallback reply",
+    });
     await test.shutdown();
   });
 

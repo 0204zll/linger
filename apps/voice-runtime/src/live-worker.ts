@@ -231,7 +231,8 @@ function speechLevelEstimate(samples: readonly number[]) {
   return sorted[Math.floor((sorted.length - 1) * levelEstimatePercentile)]!;
 }
 const tasksRetryMs = 3_000;
-const replyRetryDelaysMs = [250, 500, 1_000, 2_000, 4_000, 8_000] as const;
+const replyRetryDelaysMs = [100, 150, 250, 400, 750, 1_500] as const;
+const defaultReplyOrderHoldMs = 4_000;
 
 export type { LiveSession } from "./live-session.js";
 
@@ -757,6 +758,8 @@ export class LiveVoiceWorker {
   private readonly pageAsks = new Map<string, { turnId: string; at: number }>();
   private readonly background = new Set<Promise<unknown>>();
   private publishTail: Promise<void> = Promise.resolve();
+  /** Serializes reportLiveReply so a later turn cannot overtake an earlier 409 retry. */
+  private replyReportTail: Promise<void> = Promise.resolve();
   private currentTrack?: { track: RemoteAudioTrack; abort: AbortController };
   private nextEpoch = 0;
   private readonly tasks = new TaskTracker();
@@ -776,6 +779,8 @@ export class LiveVoiceWorker {
     private readonly options: {
       toolTimeoutMs?: number;
       replyRetryBudgetMs?: number;
+      /** Max time a retrying reply holds the FIFO order gate before yielding. */
+      replyOrderHoldMs?: number;
       reconnectDelayMs?: () => number;
       openDetector?: () => Promise<SpeechActivityDetector>;
       /** When the job entry began, for the connect timing log. */
@@ -1426,6 +1431,7 @@ export class LiveVoiceWorker {
       turn.heard = normalized;
       turn.publishedUserTurn = true;
       this.publish({ type: "user_turn", turn_id: turn.id, text: normalized });
+      this.maybeReport(turn);
       return;
     }
     turn.completedAt = Date.now();
@@ -2131,6 +2137,7 @@ export class LiveVoiceWorker {
     // turn either way.
     if (
       turn.completedAt === undefined ||
+      !turn.publishedUserTurn ||
       turn.reported ||
       !(turn.replyDone || turn.interrupted)
     )
@@ -2148,24 +2155,44 @@ export class LiveVoiceWorker {
     this.logMetrics(turn);
     const text = turn.text.trim();
     if (!text) return;
+    const reply = {
+      event_id: liveReplyEventId(this.voiceSessionId, turn.id),
+      voice_session_id: this.voiceSessionId,
+      turn_id: turn.id,
+      text,
+      ...(turn.interrupted ? { interrupted: true } : {}),
+    };
+    const budgetMs = this.options.replyRetryBudgetMs ?? 30_000;
+    const holdMs = Math.min(
+      this.options.replyOrderHoldMs ?? defaultReplyOrderHoldMs,
+      budgetMs,
+    );
+    let releaseOrder!: () => void;
+    const orderGate = new Promise<void>((resolve) => {
+      releaseOrder = resolve;
+    });
+    const previousGate = this.replyReportTail;
+    this.replyReportTail = orderGate;
     this.track(
-      this.reportReply({
-        event_id: liveReplyEventId(this.voiceSessionId, turn.id),
-        voice_session_id: this.voiceSessionId,
-        turn_id: turn.id,
-        text,
-        ...(turn.interrupted ? { interrupted: true } : {}),
-      }),
+      (async () => {
+        await previousGate;
+        const holdTimer = setTimeout(releaseOrder, holdMs);
+        try {
+          await this.reportReply(reply, budgetMs);
+        } finally {
+          clearTimeout(holdTimer);
+          releaseOrder();
+        }
+      })(),
     );
   }
 
   // 409 means the Human's turn message has not reached TeamHub yet.
   private async reportReply(
     reply: Parameters<LiveClient["reportLiveReply"]>[0],
+    budgetMs = this.options.replyRetryBudgetMs ?? 30_000,
   ) {
-    const budget = AbortSignal.timeout(
-      this.options.replyRetryBudgetMs ?? 30_000,
-    );
+    const budget = AbortSignal.timeout(budgetMs);
     for (let attempt = 0; ; attempt += 1) {
       try {
         await this.client.reportLiveReply(
