@@ -4977,5 +4977,21 @@ describe("clientTools", () => {
     ]) {
       expect(cascadedPageAction.description).toContain(contract);
     }
+
+    // Cascaded client tools omit verbose parameter prose while keeping all
+    // schema properties, enums, and required keys intact.
+    const cascadedProps = cascadedPageAction.parameters.properties as Record<
+      string,
+      { type?: string; enum?: string[]; description?: string }
+    >;
+    expect(Object.keys(cascadedProps).sort()).toEqual(
+      Object.keys(
+        pageActionTool.parameters.properties as Record<string, unknown>,
+      ).sort(),
+    );
+    expect(cascadedProps.action?.enum).toEqual(actionProp.enum);
+    for (const prop of Object.values(cascadedProps)) {
+      expect(prop.description).toBeUndefined();
+    }
   });
 });

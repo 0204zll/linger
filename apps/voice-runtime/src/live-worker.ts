@@ -453,30 +453,79 @@ export const pageActionTool: LiveTool = {
   },
 };
 
+const cascadedBrowserTools: LiveTool[] = [
+  {
+    name: "end_voice_mode",
+    description:
+      "End this voice call and leave voice mode when the user says goodbye or asks to hang up/quit voice (not for closing a panel/dialog or past chat goodbyes); say a brief goodbye in the same reply.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "read_page",
+    description:
+      "Read visible text and actionable targets in this product's window (optional focus prioritizes related targets; cannot see other sites/apps—use start_task).",
+    parameters: {
+      type: "object",
+      properties: {
+        focus: { type: "string" },
+      },
+    },
+  },
+];
+
 const cascadedPageActionTool: LiveTool = {
-  ...pageActionTool,
+  name: "page_action",
   description:
     "Operate this product's own window only (never external sites, apps, browser, or desktop; use start_task for those). " +
-    "Actions: open_room (room name), return_room (back to call's room), click (target button/link/nav/switch/checkbox), type (fills text only, never sends; omit target for chat input or use t-number/name; mode=append appends), scroll (target=up/down/top/bottom/left/right, optional text=g-number/region), back, close (dialog/panel/search), search (page search box), open_result (s-number from read_page, never document_id), open_document (document_id from search_documents or message with matching title, never Attach file; verify opened file), jump_section (h-number or heading), voice_window (target=mute/unmute/expand/shrink/move_left/move_right), react (emoji like +1/heart/ok_hand). " +
-    "Prefer clickable numbers from read_page; call read_page first if unsure; use only when asked to operate the page. " +
+    "Actions: open_room (room name), return_room (back to call's room), click (target button/link/nav/switch/checkbox), type (fills text only, never sends; omit target for chat input or use t-number/name; mode=replace|append), scroll (target=up/down/top/bottom/left/right, optional text=g-number/region), back, close (dialog/panel/search), search (page search box), open_result (s-number from read_page, never document_id), open_document (document_id from search_documents or message with matching title, never Attach file; verify opened file), jump_section (h-number or heading), voice_window (target=mute/unmute/expand/shrink/move_left/move_right), react (emoji like +1/heart/ok_hand). " +
+    "Prefer clickable numbers from read_page (e/r/s/h/g); call read_page first if unsure; use only when asked to operate the page. " +
     "Results: only done succeeded; report no_effect and not_found honestly as not done; ambiguous: ask user or read_page for a number, never guess; needs_confirmation: ask user first and retry with confirmed=true only after clear agreement.",
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "open_room",
+          "return_room",
+          "click",
+          "type",
+          "scroll",
+          "back",
+          "close",
+          "search",
+          "open_result",
+          "open_document",
+          "jump_section",
+          "voice_window",
+          "react",
+        ],
+      },
+      target: { type: "string" },
+      text: { type: "string" },
+      mode: { type: "string", enum: ["replace", "append"] },
+      confirmed: { type: "boolean" },
+    },
+    required: ["action"],
+  },
 };
 
 /**
  * The tools the client performs. A phone has no page to read or operate, so
  * it only leaves Voice Mode; an absent client is a browser. Cascaded Live
- * receives a compact, contract-preserving page_action description while xAI
- * Realtime keeps the full prose description.
+ * receives compact, contract-preserving client tool descriptions and parameter
+ * schemas while xAI Realtime keeps the full prose descriptions.
  */
 export function clientTools(
   client: "web" | "mobile" | undefined,
   liveEngine?: "xai" | "cascaded",
 ) {
+  const base = liveEngine === "cascaded" ? cascadedBrowserTools : browserTools;
   if (client === "mobile") {
-    return browserTools.filter((tool) => tool.name === "end_voice_mode");
+    return base.filter((tool) => tool.name === "end_voice_mode");
   }
   return [
-    ...browserTools,
+    ...base,
     liveEngine === "cascaded" ? cascadedPageActionTool : pageActionTool,
   ];
 }

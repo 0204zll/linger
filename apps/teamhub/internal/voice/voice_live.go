@@ -1102,11 +1102,13 @@ func voiceLiveToolsForEngine(tools []voicelive.Tool, liveEngine string) []teamhu
 	out := make([]teamhubinternal.VoiceLiveTool, 0, len(tools))
 	for _, tool := range tools {
 		description := tool.Description
+		parameters := tool.Parameters
 		if cascaded {
 			description = voicelive.CascadedDescription(tool)
+			parameters = voicelive.CascadedParameters(tool)
 		}
 		out = append(out, teamhubinternal.VoiceLiveTool{
-			Name: tool.Name, Description: description, Parameters: tool.Parameters,
+			Name: tool.Name, Description: description, Parameters: parameters,
 		})
 	}
 	return out
