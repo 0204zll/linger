@@ -1,17 +1,17 @@
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findBrokenLinks, headingAnchors } from "./check-doc-links.mjs";
 
-const root = "/repo";
-const present = new Set([
-  "/repo/docs/a.md",
-  "/repo/docs/with space.md",
-  "/repo/docs/café.md",
-  "/repo/README.md",
-]);
+const root = resolve("repo");
+const present = new Set(
+  ["docs/a.md", "docs/with space.md", "docs/café.md", "README.md"].map((file) =>
+    join(root, file),
+  ),
+);
 const headings: Record<string, string> = {
-  "/repo/docs/with space.md": "# H",
-  "/repo/README.md": "# Read me\n## Set-up `make` (v2)",
+  [join(root, "docs", "with space.md")]: "# H",
+  [join(root, "README.md")]: "# Read me\n## Set-up `make` (v2)",
 };
 const options = {
   root,
