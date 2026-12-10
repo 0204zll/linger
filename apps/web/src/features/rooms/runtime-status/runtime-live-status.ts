@@ -14,12 +14,19 @@ const activityOutcomeMessages = {
   canceled: m.outcomeCanceled,
   declined: m.outcomeDeclined,
   failed: m.outcomeFailed,
-  succeeded: m.outcomeSucceeded,
 };
+
+export function isAbnormalActivityOutcome(
+  outcome: RuntimeActivityPresentation["outcome"],
+): outcome is keyof typeof activityOutcomeMessages {
+  return (
+    outcome !== undefined && Object.hasOwn(activityOutcomeMessages, outcome)
+  );
+}
 
 export function runtimeActivityOutcomeLabel(
   t: Translate,
-  outcome: NonNullable<RuntimeActivityPresentation["outcome"]>,
+  outcome: keyof typeof activityOutcomeMessages,
 ) {
   return t(activityOutcomeMessages[outcome]);
 }

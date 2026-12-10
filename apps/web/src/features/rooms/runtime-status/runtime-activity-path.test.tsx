@@ -23,7 +23,10 @@ import {
   buildActivityDisplayBlocks,
   projectRuntimeActivityPath,
 } from "./runtime-activity-path";
-import { RuntimeActivityEntries } from "./runtime-activity-entries";
+import {
+  hasActivityDetails,
+  RuntimeActivityEntries,
+} from "./runtime-activity-entries";
 import { RuntimeActivityPath } from "./runtime-activity-path-view";
 
 describe("Runtime activity path", () => {
@@ -324,11 +327,10 @@ describe("Runtime activity path", () => {
           </TeamHubRuntimeProvider>
         </QueryClientProvider>,
       );
+      const send = screen.getByTitle("Message: Send");
       expect(
-        screen.getByText(outcome === "canceled" ? "Canceled" : "Declined", {
-          selector: "span",
-        }),
-      ).toBeVisible();
+        within(send).getByText("Sent update").nextElementSibling,
+      ).toHaveTextContent(outcome === "canceled" ? "Canceled" : "Declined");
     },
   );
 
@@ -762,7 +764,12 @@ describe("Runtime activity path", () => {
       fireEvent.click(toggle);
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       expect(panel).toHaveAttribute("data-open", "true");
-      expect(screen.getByText(/git status --short/)).toBeVisible();
+      expect(within(panel).getByTitle("git status --short")).toHaveClass(
+        "font-mono",
+      );
+      expect(
+        within(panel).getByText("git status --short", { selector: "code" }),
+      ).toBeVisible();
     },
   );
 
@@ -957,7 +964,22 @@ describe("Runtime activity path", () => {
     expect(screen.getByText("List members")).toBeVisible();
   });
 
-  it("opens a failed step without content to show its tool and outcome, and keeps empty succeeded steps static", () => {
+  it("shows a header-only failure and keeps protocol-only completed steps static", () => {
+    const privateInput = {
+      content: JSON.stringify({
+        status_steps: ["Looking at a window"],
+        status_actions: [{ id: "read_file" }],
+      }),
+      format: "json" as const,
+      label: "iNpUt",
+    };
+    expect(
+      hasActivityDetails(
+        [{ type: "content", block: privateInput }],
+        "succeeded",
+      ),
+    ).toBe(false);
+
     render(
       <RuntimeActivityPath
         lifecycle="ended"
@@ -978,6 +1000,7 @@ describe("Runtime activity path", () => {
             activity_id: "read",
             kind: "tool",
             title: "mcp__computer__get_window_state",
+            content: [privateInput],
           }),
           record("4", {
             type: "activity.finished",
@@ -1001,14 +1024,21 @@ describe("Runtime activity path", () => {
     expect(launchBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(launchBtn);
     expect(launchBtn).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("mcp__computer__launch_app")).toBeVisible();
-    expect(screen.getByText("Failed")).toBeVisible();
+    const card = within(groupPanel).getByRole("region", {
+      name: "Tool: mcp__computer__launch_app details",
+    });
+    expect(card.children).toHaveLength(1);
+    expect(
+      within(card).getByTitle("Launch app").nextElementSibling,
+    ).toHaveTextContent("Failed");
 
-    // Succeeded step with zero detail entries stays a clean static row.
     expect(
       within(groupPanel).queryByRole("button", { name: /Get window state/ }),
     ).toBeNull();
     expect(screen.getByText("Get window state")).toBeVisible();
+    expect(groupPanel).not.toHaveTextContent(
+      /status_steps|status_actions|Succeeded/,
+    );
   });
 
   it("shows a failed step's error inside its pure white card after its input", () => {
@@ -1051,8 +1081,111 @@ describe("Runtime activity path", () => {
     );
     expect(details).toBeVisible();
     expect(details.textContent).toMatch(
-      /mcp__computer__press_key.*Input.*return.*Error.*COMPUTER_KEYS_REFUSED: no focused window.*Failed/,
+      /Press key.*Failed.*Key.*return.*Error.*COMPUTER_KEYS_REFUSED: no focused window/,
     );
+    expect(within(details).getByText("Failed")).toBe(
+      within(details).getByTitle("Press key").nextElementSibling,
+    );
+    expect(details).not.toHaveTextContent(/mcp__|Input/);
+  });
+
+  it.each([
+    [{ file_path: "docs/guide.md" }, "docs/guide.md", "docs/guide.md"],
+    [
+      { paths: ["apps/web/package.json", "docs/guide.md"] },
+      "apps/web/package.json",
+      "apps/web/package.json\ndocs/guide.md",
+    ],
+    [
+      { cmd: "cat apps/web/package.json" },
+      "apps/web/package.json",
+      "cat apps/web/package.json",
+    ],
+    [
+      { command: "sed -n '1,20p' docs/guide.md" },
+      "sed -n '1,20p' docs/guide.md",
+      "sed -n '1,20p' docs/guide.md",
+    ],
+  ])("formats a read's %j as selectable source", (input, header, body) => {
+    const { container } = render(
+      <RuntimeActivityEntries
+        entries={[
+          {
+            type: "content",
+            block: {
+              content: JSON.stringify(input),
+              format: "json",
+              label: "Input",
+            },
+          },
+        ]}
+        kind="read"
+        outcome="succeeded"
+        title="Read file"
+        tool="read_file"
+      />,
+    );
+    expect(screen.getByTitle(header)).toHaveClass("font-mono");
+    expect(container.querySelector("pre code")?.textContent).toBe(body);
+    expect(container).not.toHaveTextContent(/Input|Succeeded|\{/);
+  });
+
+  it("shows patch colors and counts beside the path and keeps malformed public details readable", () => {
+    render(
+      <RuntimeActivityEntries
+        entries={[
+          {
+            type: "content",
+            block: {
+              content: '{"TargetFile":"docs/guide.md"}',
+              format: "json",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: "-old line\n+new line",
+              format: "code",
+              label: "Patch",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: "Truncated output:",
+              format: "json",
+              label: "Output",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: '{"status_actions":[',
+              format: "json",
+              label: "Input",
+            },
+          },
+        ]}
+        kind="file_change"
+        outcome="succeeded"
+        title="Edit file"
+        tool="apply_patch"
+      />,
+    );
+    const card = screen.getByRole("region");
+    expect(
+      within(card).getByTitle("docs/guide.md").nextElementSibling,
+    ).toHaveTextContent("+1-1");
+    expect(within(card).getByText("-old line")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(within(card).getByText("+new line")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    expect(
+      within(card).getByText("Truncated output:", { selector: "code" }),
+    ).toBeVisible();
+    expect(card).not.toHaveTextContent(/TargetFile|status_actions|Succeeded/);
   });
 
   it("renders long and multiline stage narratives in full without Spoiler truncation and keeps replies collapsed until selected", async () => {
@@ -1224,7 +1357,8 @@ describe("Runtime activity path", () => {
     }
   });
 
-  it("preserves full command blocks, surfaces failed read/delegation errors, and reports copy only on success", async () => {
+  it("copies clean input and output and keeps search details read-only", async () => {
+    const command = "\npnpm test\npnpm typecheck";
     const originalClipboard = Object.getOwnPropertyDescriptor(
       navigator,
       "clipboard",
@@ -1310,26 +1444,54 @@ describe("Runtime activity path", () => {
               activity_id: "search-1",
               outcome: "succeeded",
             }),
+            record("4", {
+              type: "activity.started",
+              activity_id: "cmd-1",
+              kind: "command",
+              title: "exec_command",
+              content: [
+                {
+                  format: "json",
+                  label: "iNpUt",
+                  content: JSON.stringify({
+                    command,
+                    duration_ms: 42,
+                    status_title: "Private command title",
+                    status_steps: ["Private step"],
+                    status_actions: [{ id: "git_check_changes" }],
+                  }),
+                },
+              ],
+            }),
+            record("4b", {
+              type: "activity.finished",
+              activity_id: "cmd-1",
+              outcome: "succeeded",
+            }),
           ]}
         />,
       );
 
       const groupBtn = screen.getByRole("button", {
-        name: "Read strategy-and-analysis.md · 3 steps",
+        name: "Read strategy-and-analysis.md · 4 steps",
       });
       fireEvent.click(groupBtn);
       const groupPanel = document.getElementById(
         groupBtn.getAttribute("aria-controls")!,
       )!;
 
-      // Failed read preserves Input, Error in danger tone, and Failed outcome
       fireEvent.click(
         within(groupPanel).getByRole("button", {
           name: /Read strategy-and-analysis\.md/,
         }),
       );
       const readSection = screen.getByLabelText("Read file: read_file details");
-      expect(readSection).toHaveTextContent("strategy-and-analysis.md");
+      const filePath = "/workspace/docs/strategy-and-analysis.md";
+      const readHeader = within(readSection).getByTitle(filePath);
+      expect(readHeader).toHaveClass("font-mono");
+      expect(readHeader.nextElementSibling).toHaveTextContent("Failed");
+      expect(readSection.querySelector("pre code")?.textContent).toBe(filePath);
+      expect(readSection).not.toHaveTextContent(/Input|file_path|\{/);
       expect(
         within(readSection).getByText("ENOENT: file not found"),
       ).toHaveClass("text-app-danger");
@@ -1347,6 +1509,9 @@ describe("Runtime activity path", () => {
         ).toBeVisible(),
       );
       expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenLastCalledWith(
+        filePath + "\n\nENOENT: file not found",
+      );
 
       // Failed delegation surfaces Error block rather than hiding it
       fireEvent.click(
@@ -1364,10 +1529,39 @@ describe("Runtime activity path", () => {
         within(groupPanel).getByRole("button", { name: /Searched/ }),
       );
       const searchSection = screen.getByLabelText("Search: web_search details");
-      expect(searchSection).toHaveTextContent("Q3 report");
+      expect(within(searchSection).getByTitle("Q3 report")).not.toHaveClass(
+        "font-mono",
+      );
+      expect(within(searchSection).getByText("Query")).toBeVisible();
       expect(
-        searchSection.querySelector('button[aria-label="Copy"]'),
+        within(searchSection).queryByRole("button", { name: "Copy" }),
       ).toBeNull();
+
+      fireEvent.click(
+        within(groupPanel).getByRole("button", {
+          name: /Private command title/,
+        }),
+      );
+      const commandSection = screen.getByRole("region", {
+        name: "Command: exec_command details",
+      });
+      expect(within(commandSection).getByTitle("pnpm test")).toHaveClass(
+        "font-mono",
+      );
+      const commandBody = commandSection.querySelector("pre code");
+      expect(commandBody?.textContent).toBe(command);
+      expect(commandBody?.parentElement).toHaveClass(
+        "font-mono",
+        "whitespace-pre-wrap",
+      );
+      expect(within(commandSection).getByText("Duration (ms)")).toBeVisible();
+      expect(commandSection).not.toHaveTextContent(
+        /Input|status_title|status_steps|status_actions|Private|Succeeded|\u6210\u529f|\u5df2\u5b8c\u6210/,
+      );
+      fireEvent.click(
+        within(commandSection).getByRole("button", { name: "Copy" }),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(command));
     } finally {
       if (originalClipboard) {
         Object.defineProperty(navigator, "clipboard", originalClipboard);

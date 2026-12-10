@@ -26,6 +26,7 @@ import { cn } from "@/lib/cn";
 import { MessageMarkdown } from "../chat/message-markdown";
 import {
   ActivityPureCard,
+  ActivityStatusBadge,
   hasActivityDetails,
   RuntimeActivityEntries,
 } from "./runtime-activity-entries";
@@ -43,6 +44,8 @@ import {
   runtimeFailureMessage,
 } from "./runtime-failure-message";
 import {
+  isAbnormalActivityOutcome,
+  runtimeActivityOutcomeLabel,
   runtimeFollowUpWarning,
   runtimeQueueLabel,
 } from "./runtime-live-status";
@@ -614,12 +617,23 @@ function SettledStepRow({
       >
         <span
           aria-label={presentation.label}
-          className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover"
+          className={cn(
+            "inline-flex size-[15px] shrink-0 items-center justify-center transition-colors duration-150",
+            step.outcome === "failed"
+              ? "text-app-danger"
+              : "text-app-activity-muted group-hover:text-app-activity-muted-hover",
+          )}
           role="img"
         >
           <Icon icon={presentation.glyph} size={14} />
         </span>
         <span className="min-w-0 truncate">{presentation.summary}</span>
+        {isAbnormalActivityOutcome(step.outcome) ? (
+          <ActivityStatusBadge
+            label={runtimeActivityOutcomeLabel(t, step.outcome)}
+            tone={step.outcome === "failed" ? "danger" : "muted"}
+          />
+        ) : null}
         {step.unconfirmed ? (
           <span className="shrink-0 text-[11px] text-app-activity-muted">
             {t(m.unconfirmed)}

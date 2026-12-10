@@ -38,6 +38,11 @@ build:assets` to check the initial JS budget.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Task activity and conversation views pause their
   live indicators while the Task waits for approval.
+  Expanded Activity cards show commands, file paths, queries, or named fields
+  with protocol metadata stripped from display and copy. Failed, canceled, and
+  declined steps show their outcome beside the step and card titles. Native
+  Markdown reads preserve the source and highlight headings, list markers,
+  and bold spans.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list

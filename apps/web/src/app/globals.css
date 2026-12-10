@@ -48,6 +48,8 @@
   --color-app-activity-dashed: var(--app-activity-dashed);
   --color-app-activity-hover: var(--app-activity-hover);
   --color-app-activity-dot-pending: var(--app-activity-dot-pending);
+  --color-app-activity-md-heading: var(--app-activity-md-heading);
+  --color-app-activity-md-bold: var(--app-activity-md-bold);
   --color-app-activity-diff-add: var(--app-activity-diff-add);
   --color-app-activity-diff-add-surface: var(--app-activity-diff-add-surface);
   --color-app-activity-diff-del: var(--app-activity-diff-del);

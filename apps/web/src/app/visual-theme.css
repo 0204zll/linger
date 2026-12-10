@@ -199,6 +199,8 @@
   --app-activity-hover: rgba(26, 26, 24, 0.036);
   --app-activity-shimmer-peak: #d0d0ca;
   --app-activity-dot-pending: #d2d2cc;
+  --app-activity-md-heading: light-dark(#96509a, #d39ad6);
+  --app-activity-md-bold: light-dark(#825c28, #d8b27c);
   --app-activity-diff-add: #267a47;
   --app-activity-diff-add-surface: #f3fbf6;
   --app-activity-diff-del: #b53d34;

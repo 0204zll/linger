@@ -1,6 +1,7 @@
 import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/teamhub-types";
 
 import { isRunInterruption } from "./runtime-failure-message";
+import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import {
   projectRuntimeChatPresentation,
   runtimeStoppedEvent,
@@ -461,12 +462,6 @@ export interface ActivityClusterStep {
   unconfirmed?: boolean;
 }
 
-function isAdverseOutcome(outcome: ActivityOutcome | undefined) {
-  return (
-    outcome === "failed" || outcome === "canceled" || outcome === "declined"
-  );
-}
-
 export type RuntimeActivityDisplayBlock =
   | {
       active: boolean;
@@ -510,7 +505,7 @@ export function buildActivityDisplayBlocks(
           (step) =>
             !(
               step.kind === "message" &&
-              !isAdverseOutcome(step.outcome) &&
+              !isAbnormalActivityOutcome(step.outcome) &&
               !step.unconfirmed
             ),
         );
@@ -601,7 +596,7 @@ export function buildActivityDisplayBlocks(
     let lastFailedIndex = -1;
     for (let i = 0; i < tail.steps.length; i += 1) {
       const outcome = tail.steps[i]!.outcome;
-      if (isAdverseOutcome(outcome)) {
+      if (isAbnormalActivityOutcome(outcome)) {
         lastFailedIndex = i;
       }
     }

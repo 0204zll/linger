@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
@@ -171,6 +171,87 @@ describe("RuntimeTrajectoryView", () => {
     rerender(<RuntimeTrajectoryView live={false} records={records} />);
     expect(screen.getByTitle("Edited notes.md")).not.toHaveClass(
       "activity-shimmer",
+    );
+  });
+
+  it.each([
+    ["README.md", "# Details\n"],
+    ["guide.MDX", ""],
+    ["notes.markdown", ""],
+    ["notes.txt", "Preamble\n###### Details\n"],
+  ])("highlights Markdown source from %s", (path, intro) => {
+    const source = intro + "1. Open **Settings**\n2. Read <details>";
+    const records = [
+      claude(0, "assistant", [
+        {
+          id: "read",
+          input: { file_path: path },
+          name: "Read",
+          type: "tool_use",
+        },
+      ]),
+      claude(1, "user", [
+        { content: source, tool_use_id: "read", type: "tool_result" },
+      ]),
+    ];
+
+    render(<RuntimeTrajectoryView live={false} records={records} />);
+
+    fireEvent.click(screen.getByTitle("Read " + path));
+    const card = screen.getByRole("region", { name: "Output" });
+    expect(within(card).getByText("1.")).toHaveClass(
+      "text-app-activity-md-heading",
+    );
+    expect(within(card).getByText("**Settings**")).toHaveClass(
+      "text-app-activity-md-bold",
+    );
+    if (intro) {
+      expect(within(card).getByText(/#+ Details/)).toHaveClass(
+        "text-app-activity-md-heading",
+        "font-medium",
+      );
+    }
+    expect(card.querySelector("pre")?.textContent).toBe(source);
+    expect(card.querySelector("details")).toBeNull();
+    expect(card).not.toHaveTextContent("Succeeded");
+  });
+
+  it("keeps protocol fields out of native tool details and shows failure beside both titles", () => {
+    const records = [
+      codex(0, "tool_call", "response_item.function_call", {
+        arguments: JSON.stringify({
+          role: "button",
+          name: "Save",
+          status_title: "Clicking Save",
+          status_steps: ["Clicking"],
+          status_actions: [{ id: "click" }],
+        }),
+        call_id: "click",
+        name: "mcp__computer__click",
+        type: "function_call",
+      }),
+      codex(1, "tool_result", "response_item.function_call_output", {
+        call_id: "click",
+        is_error: true,
+        output: "Target unavailable",
+        type: "function_call_output",
+      }),
+    ];
+
+    render(<RuntimeTrajectoryView live={false} records={records} />);
+
+    const summary = screen.getByTitle("Called Click");
+    expect(summary.nextElementSibling).toHaveTextContent("Failed");
+    fireEvent.click(summary);
+    const card = screen.getByRole("region", { name: "Failed" });
+    expect(
+      within(card).getByTitle("Click").nextElementSibling,
+    ).toHaveTextContent("Failed");
+    expect(within(card).getByText("Role").nextElementSibling).toHaveTextContent(
+      "button",
+    );
+    expect(card).not.toHaveTextContent(
+      /status_title|status_steps|status_actions|\{/,
     );
   });
 
@@ -481,8 +562,13 @@ describe("RuntimeTrajectoryView", () => {
 
     render(<RuntimeTrajectoryView live={false} records={records} />);
 
-    expect(screen.getByText("Failed")).toBeVisible();
-    fireEvent.click(screen.getByTitle("Edited src/app.ts"));
+    const summary = screen.getByTitle("Edited src/app.ts");
+    expect(summary.nextElementSibling).toHaveTextContent("Failed");
+    fireEvent.click(summary);
+    const card = screen.getByRole("region", { name: "Failed" });
+    expect(
+      within(card).getByTitle("src/app.ts").nextElementSibling,
+    ).toHaveClass("text-app-danger");
     expect(
       screen.getByText("old_string not found in src/app.ts"),
     ).toBeVisible();

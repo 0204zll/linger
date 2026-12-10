@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { roomRunStatusesQueryKey } from "@/features/rooms/room-queries";
 import { AgentLiveActivities } from "@/features/rooms/members/agent-live-activities";
+import { RuntimeActivityPath } from "@/features/rooms/runtime-status/runtime-activity-path-view";
 import type { RunStatusSubscription } from "@/features/teamhub/run-status-transport";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -210,6 +211,97 @@ describe("activity panels in the language on screen", () => {
   afterEach(() => {
     resetLanguageForTest();
   });
+
+  it.each(["en", "zh-CN"] as const)(
+    "places abnormal outcomes beside the step and heading and localizes input fields in %s",
+    async (language) => {
+      await setLanguage(language);
+      const zh = language === "zh-CN";
+      const m = zhCN.runtimeStatus;
+      for (const [outcome, label, tone] of [
+        ["failed", zh ? m.outcomeFailed : "Failed", "text-app-danger"],
+        [
+          "canceled",
+          zh ? m.outcomeCanceled : "Canceled",
+          "text-app-activity-muted",
+        ],
+        [
+          "declined",
+          zh ? m.outcomeDeclined : "Declined",
+          "text-app-activity-muted",
+        ],
+        ["succeeded", undefined, undefined],
+      ] as const) {
+        const { unmount } = render(
+          <RuntimeActivityPath
+            embedded
+            lifecycle="ended"
+            records={[
+              {
+                event_ordinal: "1",
+                segment_id: "click",
+                event: {
+                  type: "activity.started",
+                  activity_id: "click",
+                  kind: "tool",
+                  title: "mcp__computer__click",
+                  content: [
+                    {
+                      content: JSON.stringify({ role: "button", name: "Save" }),
+                      format: "json",
+                      label: "Input",
+                    },
+                  ],
+                },
+              },
+              {
+                event_ordinal: "2",
+                segment_id: "click",
+                event: {
+                  type: "activity.finished",
+                  activity_id: "click",
+                  outcome,
+                },
+              },
+            ]}
+          />,
+        );
+        const row = screen.getByRole("button", { name: /Click/ });
+        const summary = within(row).getByText("Click");
+        fireEvent.click(row);
+        const card = screen.getByRole("region");
+        const header = within(card).getByTitle("Click");
+        expect(header).not.toHaveClass("font-mono");
+        if (label && tone) {
+          const rowStatus = within(row).getByText(label);
+          const cardStatus = within(card).getByText(label);
+          expect(summary.nextElementSibling).toBe(rowStatus);
+          expect(header.nextElementSibling).toBe(cardStatus);
+          expect(rowStatus).toHaveClass(tone);
+          expect(cardStatus).toHaveClass(tone);
+          if (outcome === "failed") {
+            expect(within(row).getByRole("img")).toHaveClass("text-app-danger");
+          }
+        } else {
+          expect(header.nextElementSibling).toBeNull();
+          expect(summary.nextElementSibling).toHaveAttribute(
+            "aria-hidden",
+            "true",
+          );
+        }
+        expect(
+          within(card).getByText(zh ? m.fieldRole : "Role").nextElementSibling,
+        ).toHaveTextContent("button");
+        expect(
+          within(card).getByText(zh ? m.fieldName : "Name").nextElementSibling,
+        ).toHaveTextContent("Save");
+        expect(card).not.toHaveTextContent(
+          /mcp__|Input|\{|Succeeded|\u6210\u529f|\u5df2\u5b8c\u6210/,
+        );
+        unmount();
+      }
+    },
+  );
 
   it.each([
     [

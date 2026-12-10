@@ -1,8 +1,15 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useId, useMemo, useState } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
 import {
+  activityDetailFields,
+  activityDetailText,
+  copyActivityFields,
+  type ActivityDetailField,
+} from "@/features/rooms/runtime-status/runtime-activity-details";
+import {
+  ActivityFieldRows,
   ActivityPureCard,
   countDiffLines,
   DiffLinesBody,
@@ -70,6 +77,7 @@ interface TrajectoryCall {
   failed: boolean;
   /** The full input, when it says more than the detail. */
   input?: string;
+  fields?: ActivityDetailField[];
   /** The Runtime-neutral tool kind that picks the row's icon. */
   kind: string;
   output?: string;
@@ -147,7 +155,13 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const [open, setOpen] = useState(false);
   const { glyph } = toolAppearance(call.kind);
   const output = call.failed ? call.output : (call.diff ?? call.output);
-  const hasBody = Boolean(call.input || call.output || call.diff);
+  const hasDetails = Boolean(
+    call.failed ||
+    call.input ||
+    call.fields?.length ||
+    call.output ||
+    call.diff,
+  );
   const values = { detail: call.detail };
   const titleText = formatMessageParts(call.verb, language, catalog, values)
     .map((part) => part.text)
@@ -180,7 +194,7 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
     </span>
   ) : null;
 
-  if (!hasBody) {
+  if (!hasDetails) {
     return (
       <li className="min-w-0">
         <div className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted">
@@ -201,9 +215,10 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
 
   const diffStats =
     !call.failed && call.diff ? countDiffLines(call.diff) : undefined;
+  const input = call.fields ? copyActivityFields(call.fields) : call.input;
   const copyPayload = call.failed
-    ? [call.input, call.output, call.diff].filter(Boolean).join("\n\n")
-    : [call.input, output].filter(Boolean).join("\n\n");
+    ? [input, call.output, call.diff].filter(Boolean).join("\n\n")
+    : [input, output].filter(Boolean).join("\n\n");
   const isSearchCard = call.kind === "search" || call.kind === "browse";
 
   return (
@@ -256,7 +271,20 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
             call.kind === "file_change" ||
             call.kind === "read"
           }
+          statusBadge={
+            call.failed
+              ? {
+                  label: t(runtimeStatusMessages.outcomeFailed),
+                  tone: "danger",
+                }
+              : undefined
+          }
         >
+          {call.fields?.length ? (
+            <div className="workspace-scrollbar max-h-[248px] overflow-y-auto border-b border-app-activity-hairline-inner px-4 py-[14px] text-[12px] leading-[1.7] text-app-body last:border-b-0">
+              <ActivityFieldRows fields={call.fields} />
+            </div>
+          ) : null}
           {call.input ? (
             <div className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body last:border-b-0">
               {call.input.replace(/\n+$/, "")}
@@ -281,13 +309,58 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
           ) : call.diff ? (
             <DiffLinesBody diff={call.diff} />
           ) : output ? (
-            <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
-              {output.replace(/\n+$/, "")}
-            </pre>
+            call.kind === "read" &&
+            (/\.(?:md|mdx|markdown)$/i.test(call.detail) ||
+              markdownHeading.test(output)) ? (
+              <MarkdownSourceBody content={output} />
+            ) : (
+              <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
+                {output.replace(/\n+$/, "")}
+              </pre>
+            )
           ) : null}
         </ActivityPureCard>
       </ActivityAccordion>
     </li>
+  );
+}
+
+const markdownHeading = /^ {0,3}#{1,6}(?:[ \t]|$)/m;
+
+function MarkdownSourceBody({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  return (
+    <pre className="workspace-scrollbar max-h-[248px] overflow-y-auto px-4 py-4 font-mono text-[12.5px] leading-[1.85] whitespace-pre-wrap break-words text-app-body">
+      {lines.map((line, index) => {
+        const marker = /^([ \t]*\d+\.)(?=[ \t])/.exec(line)?.[1] ?? "";
+        const text = line.slice(marker.length);
+        return (
+          <Fragment key={index}>
+            {marker ? (
+              <span className="text-app-activity-md-heading">{marker}</span>
+            ) : null}
+            <span
+              className={
+                markdownHeading.test(line)
+                  ? "font-medium text-app-activity-md-heading"
+                  : undefined
+              }
+            >
+              {text.split(/(\*\*.+?\*\*)/).map((part, partIndex) =>
+                partIndex % 2 ? (
+                  <span className="text-app-activity-md-bold" key={partIndex}>
+                    {part}
+                  </span>
+                ) : (
+                  part
+                ),
+              )}
+            </span>
+            {index < lines.length - 1 ? "\n" : null}
+          </Fragment>
+        );
+      })}
+    </pre>
   );
 }
 
@@ -373,7 +446,8 @@ function trajectoryCall(
     asObject(block?.arguments) ??
     asObject(payload?.args) ??
     parseObject(payload?.arguments) ??
-    asObject(payload?.action);
+    asObject(payload?.action) ??
+    parseObject(rawInput);
   // A hosted search reports its own completion and has no result record.
   const failed = pair?.result
     ? nativeToolResultFailed(pair.result)
@@ -505,10 +579,12 @@ function trajectoryCall(
   const task = stringValue(args?.description);
   if (["task", "agent"].includes(tool) && task)
     return { ...base, detail: task, kind: "delegation", verb: m.delegated };
-  const input = args ? JSON.stringify(args, null, 2) : rawInput;
+  const fields = args ? activityDetailFields(t, args) : undefined;
+  const input = !args && rawInput ? activityDetailText(rawInput) : undefined;
   return {
     ...base,
     detail: toolNameLabel(name),
+    ...(fields?.length ? { fields } : {}),
     ...(input ? { input } : {}),
     kind: nativeToolKind(name),
     verb: m.called,

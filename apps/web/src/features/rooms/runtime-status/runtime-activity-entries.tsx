@@ -2,37 +2,49 @@ import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 
+import {
+  activityBlockDetail,
+  activityDetailText,
+  type ActivityDetailField,
+} from "./runtime-activity-details";
 import type {
   RuntimeActivityEntry,
   RuntimeActivityPresentation,
 } from "./runtime-presentation-events";
-import { runtimeActivityOutcomeLabel } from "./runtime-live-status";
+import {
+  isAbnormalActivityOutcome,
+  runtimeActivityOutcomeLabel,
+} from "./runtime-live-status";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
+import { toolNameLabel } from "./runtime-tool-presentation";
+
+export { hasActivityDetails } from "./runtime-activity-details";
 
 const COPIED_RESET_MS = 1300;
 
-const blockLabels = new Map<string, Message<string>>([
-  ["input", m.blockInput],
-  ["output", m.blockOutput],
-  ["error", m.blockError],
-  ["command", m.toolCommand],
-  ["path", m.blockPath],
-  ["file", m.blockFile],
-  ["query", m.blockQuery],
-  ["url", m.blockUrl],
-  ["patch", m.blockPatch],
-  ["diff", m.blockDiff],
-  ["plan", m.blockPlan],
-  ["result", m.blockResult],
-  ["response", m.blockResponse],
-  ["details", m.details],
-  ["arguments", m.blockArguments],
-]);
+interface ActivityStatusBadgeProps {
+  label: string;
+  tone: "danger" | "muted";
+}
+
+export function ActivityStatusBadge({ label, tone }: ActivityStatusBadgeProps) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 text-[11.5px] whitespace-nowrap",
+        tone === "danger"
+          ? "font-medium text-app-danger"
+          : "text-app-activity-muted",
+      )}
+    >
+      {label}
+    </span>
+  );
+}
 
 /**
  * Pure white hairline card shared across every Activity detail surface:
@@ -46,6 +58,7 @@ export function ActivityPureCard({
   diffStats,
   headerText,
   monoHeader = false,
+  statusBadge,
 }: {
   ariaLabel?: string;
   children: ReactNode;
@@ -53,6 +66,7 @@ export function ActivityPureCard({
   diffStats?: { added: number; removed: number };
   headerText?: string;
   monoHeader?: boolean;
+  statusBadge?: ActivityStatusBadgeProps;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
@@ -88,7 +102,7 @@ export function ActivityPureCard({
       className="activity-doc-card mt-[10px] mb-[6px] overflow-hidden rounded-[10px] border border-app-activity-hairline bg-card"
     >
       {headerText ? (
-        <div className="flex h-10 items-center justify-between gap-2.5 border-b border-app-activity-hairline-inner bg-card pr-3 pl-4">
+        <div className="flex h-10 items-center justify-between gap-2.5 border-b border-app-activity-hairline-inner bg-card pr-3 pl-4 last:border-b-0">
           <div className="flex min-w-0 items-baseline gap-2">
             <span
               className={cn(
@@ -99,6 +113,7 @@ export function ActivityPureCard({
             >
               {headerText}
             </span>
+            {statusBadge ? <ActivityStatusBadge {...statusBadge} /> : null}
             {diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? (
               <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap">
                 <span className="mr-1 text-app-activity-diff-add">
@@ -133,22 +148,33 @@ export function ActivityPureCard({
   );
 }
 
-/** Reports whether a step carries detail payload worth expanding into a card. */
-export function hasActivityDetails(
-  entries: readonly RuntimeActivityEntry[],
-  outcome?: RuntimeActivityPresentation["outcome"],
-): boolean {
-  if (entries.length > 0) return true;
+export function ActivityFieldRows({
+  fields,
+}: {
+  fields: readonly ActivityDetailField[];
+}) {
   return (
-    outcome === "failed" || outcome === "canceled" || outcome === "declined"
+    <dl className="space-y-1">
+      {fields.map(({ key, label, text }) => (
+        <div className="flex items-baseline gap-3" key={key}>
+          <dt className="max-w-[40%] shrink-0 break-words text-app-activity-muted">
+            {label}
+          </dt>
+          <dd
+            className={cn(
+              "min-w-0 whitespace-pre-wrap break-words",
+              key === "script" && "font-mono",
+            )}
+          >
+            {text}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
-/**
- * Renders one Activity step's daemon-published entries inside the unified pure
- * white hairline card, preserving full wrapped commands, allowlisted input
- * metadata, progress notes, error blocks, and outcome labels.
- */
+/** Renders published tool details and progress in the shared Activity card. */
 export function RuntimeActivityEntries({
   entries,
   kind = "tool",
@@ -163,82 +189,98 @@ export function RuntimeActivityEntries({
   tool: string;
 }) {
   const t = useT();
-  const translateBlockLabel = (label: string) => {
-    const message = blockLabels.get(label.toLowerCase());
-    return message ? t(message) : label;
-  };
-  const contentBlocks = entries.flatMap((entry) =>
-    entry.type === "content" ? [entry.block] : [],
-  );
-  const progressNotes = entries.flatMap((entry) =>
-    entry.type === "progress" ? [entry.detail] : [],
-  );
+  const contentBlocks = entries.flatMap((entry) => {
+    if (entry.type !== "content") return [];
+    const block = activityBlockDetail(t, kind, entry.block);
+    return block ? [block] : [];
+  });
+  const progressNotes = entries.flatMap((entry) => {
+    const note = entry.type === "progress" && activityDetailText(entry.detail);
+    return note ? [note] : [];
+  });
   const copyPayload = contentBlocks
-    .map((block) => block.content)
-    .filter(Boolean)
+    .flatMap((block) => (block.copyText ? [block.copyText] : []))
     .join("\n\n");
   const isSearchLike = kind === "search" || kind === "browse";
+  const heading = contentBlocks.find((block) => block.headerText);
+  const statusBadge: ActivityStatusBadgeProps | undefined =
+    isAbnormalActivityOutcome(outcome)
+      ? {
+          label: runtimeActivityOutcomeLabel(t, outcome),
+          tone: outcome === "failed" ? "danger" : "muted",
+        }
+      : undefined;
+  const diff = contentBlocks
+    .flatMap((block) => (block.isDiff ? [block.text] : []))
+    .join("\n");
 
   return (
     <ActivityPureCard
       ariaLabel={t(m.stepDetails, { title })}
       copyText={isSearchLike ? undefined : copyPayload || undefined}
-      headerText={tool || title}
-      monoHeader={Boolean(tool)}
+      diffStats={diff && !statusBadge ? countDiffLines(diff) : undefined}
+      headerText={heading?.headerText ?? (tool ? toolNameLabel(tool) : title)}
+      monoHeader={heading?.monoHeader}
+      statusBadge={statusBadge}
     >
-      <div className="workspace-scrollbar max-h-[248px] overflow-y-auto px-4 py-[14px]">
-        <div className="space-y-2.5 text-[12px] leading-[1.7] text-app-body">
+      {contentBlocks.length || progressNotes.length ? (
+        <div className="workspace-scrollbar max-h-[248px] overflow-y-auto text-[12px] leading-[1.7] text-app-body">
           {contentBlocks.map((block, index) => (
             <div
-              className="space-y-1"
-              key={`${block.format}:${block.label ?? ""}:${index}`}
+              className={cn(
+                "space-y-1 border-b border-app-activity-hairline-inner last:border-b-0",
+                !block.isDiff &&
+                  (isSearchLike ? "px-4 pt-2.5 pb-3" : "px-4 py-[14px]"),
+                block.danger && "text-app-danger",
+              )}
+              key={index}
             >
               {block.label ? (
-                <p className="text-[11px] font-medium text-app-activity-muted">
-                  {translateBlockLabel(block.label)}
-                </p>
-              ) : null}
-              {block.format === "text" ? (
                 <p
                   className={cn(
-                    "whitespace-pre-wrap break-words",
-                    block.label?.toLowerCase() === "error"
-                      ? "text-app-danger"
-                      : "text-app-body",
+                    "text-[11px] font-medium text-app-activity-muted",
+                    block.isDiff && "px-4 pt-2",
                   )}
                 >
-                  {block.content}
+                  {block.label}
                 </p>
-              ) : (
-                <pre className="workspace-scrollbar max-w-full overflow-x-auto font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
-                  <code>{block.content}</code>
-                </pre>
-              )}
+              ) : null}
+              {block.text ? (
+                block.isDiff ? (
+                  <DiffLinesBody diff={block.text} />
+                ) : block.monoBody ? (
+                  <pre
+                    className={cn(
+                      "font-mono whitespace-pre-wrap break-words select-text",
+                      block.danger ? "text-app-danger" : "text-app-body",
+                    )}
+                  >
+                    <code>{block.text}</code>
+                  </pre>
+                ) : (
+                  <p
+                    className={cn(
+                      "whitespace-pre-wrap break-words",
+                      block.danger ? "text-app-danger" : "text-app-body",
+                    )}
+                  >
+                    {block.text}
+                  </p>
+                )
+              ) : null}
+              {block.fields.length ? (
+                <ActivityFieldRows fields={block.fields} />
+              ) : null}
             </div>
           ))}
           {progressNotes.map((note, index) => (
-            <p
-              className="text-[12px] text-app-activity-muted"
-              key={`${note}:${index}`}
-            >
+            <p className="px-4 py-2 text-app-activity-muted" key={index}>
               {/* TeamHub's Task publication uses this fixed display text. */}
               {note === "Working" ? t(m.stateWorking) : note}
             </p>
           ))}
-          {outcome ? (
-            <p
-              className={cn(
-                "text-[12px]",
-                outcome === "failed"
-                  ? "text-app-danger"
-                  : "text-app-activity-muted",
-              )}
-            >
-              {runtimeActivityOutcomeLabel(t, outcome)}
-            </p>
-          ) : null}
         </div>
-      </div>
+      ) : null}
     </ActivityPureCard>
   );
 }
