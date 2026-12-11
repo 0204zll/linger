@@ -3094,6 +3094,7 @@ export class LocalServerModule implements Module {
       this.#home = home;
       this.#location = undefined;
       await this.#applyProfile(job.origin, plan.profile, signal);
+      signal.throwIfAborted();
       this.#ready(
         job.origin,
         previous?.home === home ? previous.origin : undefined,
@@ -5407,7 +5408,7 @@ export class LocalServerModule implements Module {
         has_avatar: Boolean(avatarImage),
       });
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) throw error;
       this.#ctx?.log.warn("local_server.profile_apply_failed", {
         error: String(error),
       });
