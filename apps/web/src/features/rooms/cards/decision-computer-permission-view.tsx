@@ -1,6 +1,8 @@
 import {
   Cancel01Icon,
   Clock01Icon,
+  ComputerIcon,
+  Cursor01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,19 +22,16 @@ import {
   type DesktopPermissionStep,
   useDesktopComputer,
 } from "@/features/local-computer/desktop-computer";
-import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
-import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError } from "./approval-card-parts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import { CardError } from "./approval-card-parts";
+import { receiptToneClass, type ReceiptTone } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
 
 type Subject = ComputerPermissionAction["subject"];
 type PermissionId = NonNullable<ComputerPermissionAction["permission"]>;
@@ -41,20 +40,31 @@ type Entry =
 type CardState = "waiting" | "relaunch" | "granted" | "declined" | "expired";
 type FinishedState = Extract<CardState, "granted" | "declined" | "expired">;
 
-// "Linger" is the product's name; the other subject is described.
-const subjectLabels: Record<Subject, Message<string> | string> = {
+// The app's name as System Settings lists it, so the owner finds its switch.
+const subjectNames: Record<Subject, string> = {
   linger: "Linger",
-  computer_use: cardsMessages.subjectComputerUse,
+  computer_use: "CuaDriver",
 };
-const permissionLabels: Record<PermissionId, Message<string>> = {
-  accessibility: cardsMessages.permissionAccessibility,
-  screen_recording: cardsMessages.permissionScreenRecording,
-};
-const stateLabels: Record<Entry["state"], Message<string>> = {
-  denied: cardsMessages.notAllowed,
-  granted: cardsMessages.granted,
-  not_determined: cardsMessages.stateNotRequested,
-  unknown: cardsMessages.stateUnknown,
+const permissionCopy: Record<
+  PermissionId,
+  {
+    icon: IconSvgElement;
+    label: Message<string>;
+    purpose: (typeof cardsMessages)[
+      | "permissionAccessibilityPurpose"
+      | "permissionScreenRecordingPurpose"];
+  }
+> = {
+  accessibility: {
+    icon: Cursor01Icon,
+    label: cardsMessages.permissionAccessibility,
+    purpose: cardsMessages.permissionAccessibilityPurpose,
+  },
+  screen_recording: {
+    icon: ComputerIcon,
+    label: cardsMessages.permissionScreenRecording,
+    purpose: cardsMessages.permissionScreenRecordingPurpose,
+  },
 };
 const finishedCopy: Record<
   FinishedState,
@@ -110,7 +120,7 @@ function nextAction(
   if (entry.prompt === "available" && entry.state === "not_determined")
     return {
       action: { action: "prompt", subject, permission: entry.id },
-      label: cardsMessages.request,
+      label: cardsMessages.allow,
     };
   return {
     action: { action: "open_settings", subject, permission: entry.id },
@@ -137,23 +147,20 @@ function desktopStep(
 
 /**
  * Asks the owner of an Agent's Local Computer to grant macOS privacy
- * permissions. The steps run on that Mac wherever the owner clicks: the
- * desktop app running the Computer takes its own steps over IPC, and every
- * other page sends them through TeamHub to the Computer's daemon. Nothing
- * here answers the card: TeamHub answers it once a permission read sees
- * everything granted, which wakes the Agent.
+ * permissions, one small card per permission with the one step that moves it
+ * forward. The steps run on that Mac wherever the owner clicks: the desktop
+ * app running the Computer takes its own steps over IPC, and every other page
+ * sends them through TeamHub to the Computer's daemon. Nothing here answers
+ * the card: TeamHub answers it once a permission read sees everything
+ * granted, which wakes the Agent.
  */
 export function ComputerPermissionDecision({
   card,
   currentActorId,
-  messageId,
-  onDecision,
   tenantId,
 }: {
   card: DecisionMessageCard;
   currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
   tenantId: string;
 }) {
   const view = card.computer_permission;
@@ -165,7 +172,6 @@ export function ComputerPermissionDecision({
   const queryClient = useQueryClient();
   const desktop = useDesktopComputer();
   const [now] = useState(Date.now);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Opening CuaDriver's Settings pane only makes sense once; after it, the
   // useful step is the relaunch that sees the grant the owner made.
@@ -181,13 +187,6 @@ export function ComputerPermissionDecision({
     ...computerPermissionsQueryOptions(client, tenantId, computerId, true),
     enabled: interactive,
   });
-  const inventory = useQuery({
-    ...localComputersQueryOptions(client, tenantId),
-    enabled: interactive && !local,
-  });
-  const computerName = inventory.data?.items.find(
-    (item) => item.computer_id === computerId,
-  )?.display_name;
   const act = useMutation({
     mutationFn: async (action: ComputerPermissionAction) => {
       const ipc = local ? desktopPermissions() : undefined;
@@ -243,124 +242,79 @@ export function ComputerPermissionDecision({
     rows.flatMap(({ entry }) => (entry ? [entry] : [])),
     now,
   );
-  async function decline() {
-    setBusy(true);
-    setError("");
-    try {
-      await onDecision({
-        decision: "deny",
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
-      });
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : translate(cardsMessages.cardUpdateFailed),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const finished =
     state === "granted" || state === "declined" || state === "expired"
       ? finishedCopy[state]
       : null;
-  const subjectName = subjectLabels[subject];
-  const subjectLabel =
-    typeof subjectName === "string" ? subjectName : t(subjectName);
+  const name = subjectNames[subject];
 
   return (
     <>
-      <CardBox
-        heading={decisionCardHeading(card, t)}
-        label={t(cardsMessages.labelSystemPermission)}
+      <div
+        aria-label={t(cardsMessages.labelSystemPermission)}
+        className="mt-1.5 flex flex-wrap gap-2 [--chat-card-width:360px]"
+        role="group"
       >
-        <ul className="flex flex-col">
-          {rows.map(({ id, entry }) => {
-            const step =
-              entry && interactive
-                ? nextAction(subject, entry, settingsOpened)
-                : undefined;
-            const granted = state === "granted" || entry?.state === "granted";
-            return (
-              <li
-                className="flex min-w-0 items-center gap-2.5 rounded-lg p-2"
-                key={id}
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm text-app-ink">
-                    {subjectLabel} · {t(permissionLabels[id])}
+        {rows.map(({ id, entry }) => {
+          const copy = permissionCopy[id];
+          const step =
+            entry && interactive
+              ? nextAction(subject, entry, settingsOpened)
+              : undefined;
+          const receipt =
+            finished ??
+            (entry?.state === "granted" ? finishedCopy.granted : null);
+          return (
+            <section
+              aria-label={t(copy.label)}
+              className="card-box flex flex-col gap-4"
+              key={id}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex size-11 shrink-0 items-center justify-center rounded-[10px] bg-secondary text-app-ink">
+                  <Icon icon={copy.icon} size={22} />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="truncate text-sm font-semibold text-app-ink">
+                    {t(copy.label)}
+                  </h3>
+                  <p className="[overflow-wrap:anywhere] text-xs text-app-muted">
+                    {t(copy.purpose, { name })}
                   </p>
-                  {entry && !granted ? (
-                    <p className="truncate text-xs text-app-muted">
-                      {t(
-                        entry.relaunch_required
-                          ? cardsMessages.relaunchToApply
-                          : stateLabels[entry.state],
-                      )}
-                    </p>
-                  ) : null}
                 </div>
-                {granted ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-app-success">
-                    <Icon icon={Tick02Icon} size={14} />
-                    {t(cardsMessages.granted)}
-                  </span>
-                ) : step ? (
-                  <Button
-                    disabled={busy || act.isPending}
-                    onClick={() => act.mutate(step.action)}
-                    size="large"
-                    tone="subtle"
-                  >
-                    {t(step.label)}
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-        {finished ? (
-          <CardDone
-            icon={finished.icon}
-            text={t(finished.text)}
-            tone={finished.tone}
-          />
-        ) : (
-          <>
-            {interactive && offline ? (
-              <p className="pb-1 text-xs text-app-muted">
-                {t(cardsMessages.openLingerOnThatMac)}
-              </p>
-            ) : null}
-            {interactive && status.data && !local ? (
-              <p className="pb-1 [overflow-wrap:anywhere] text-xs text-app-muted">
-                {computerName
-                  ? t(cardsMessages.opensOn, { name: computerName })
-                  : t(cardsMessages.opensOnThatMac)}
-              </p>
-            ) : null}
-            {owner && pending ? (
-              <CardActions>
+              </div>
+              {receipt ? (
+                <p
+                  className={`flex h-9 items-center justify-center gap-1.5 text-sm font-medium ${receiptToneClass[receipt.tone]}`}
+                >
+                  <Icon className="shrink-0" icon={receipt.icon} size={14} />
+                  {t(receipt.text)}
+                </p>
+              ) : step ? (
                 <Button
-                  disabled={busy}
-                  onClick={() => void decline()}
+                  className="w-full"
+                  disabled={act.isPending}
+                  onClick={() => act.mutate(step.action)}
                   size="large"
                   tone="subtle"
                 >
-                  {t(cardsMessages.dontAllow)}
+                  {t(step.label)}
                 </Button>
-              </CardActions>
-            ) : null}
-          </>
-        )}
-        {error || statusError ? (
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+      {interactive && offline ? (
+        <p className="mt-1.5 text-xs text-app-muted">
+          {t(cardsMessages.openLingerOnThatMac)}
+        </p>
+      ) : null}
+      {error || statusError ? (
+        <div className="mt-1.5">
           <CardError>{error || statusError}</CardError>
-        ) : null}
-      </CardBox>
+        </div>
+      ) : null}
     </>
   );
 }

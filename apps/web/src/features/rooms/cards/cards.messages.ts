@@ -19,7 +19,7 @@ export const cardsMessages = defineMessages("cards", {
   notNow: "Not now",
   none: "None",
   listSeparator: ", ",
-  granted: "Granted",
+  granted: "Allowed",
   dontAllow: "Don't allow",
   notAllowed: "Not allowed",
   instructions: "Instructions",
@@ -234,22 +234,18 @@ export const cardsMessages = defineMessages("cards", {
 
   // A system permission of a Computer.
   labelSystemPermission: "System permission requested",
-  subjectComputerUse: "Computer use (CuaDriver)",
   permissionAccessibility: "Accessibility",
   permissionScreenRecording: "Screen Recording",
-  stateNotRequested: "Not requested yet",
-  stateUnknown: "Unknown",
+  // `{name}` is the app System Settings lists: Linger or CuaDriver.
+  permissionScreenRecordingPurpose: "Let {name} see your screen",
+  permissionAccessibilityPurpose: "Let {name} control your computer",
   declined: "Declined",
   relaunchLinger: "Relaunch Linger",
   relaunchCuaDriver: "Relaunch CuaDriver",
-  request: "Request",
   openSettings: "Open Settings",
   stepDidNotRun: "The step did not run.",
   permissionsUnreadable: "The Mac's permissions could not be read.",
-  relaunchToApply: "Relaunch Linger to apply",
   openLingerOnThatMac: "Open Linger on that Mac to grant these permissions.",
-  opensOn: "Opens on {name}",
-  opensOnThatMac: "Opens on that Mac",
 
   // The system line of a settled card. `{who}` is "You", "Someone" or
   // `noticeActor`; a translation that needs a space after a name puts it in

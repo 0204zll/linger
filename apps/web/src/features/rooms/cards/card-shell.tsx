@@ -4,7 +4,8 @@ import { Icon, type IconSvgElement } from "@/components/ui/icon";
 
 export type ReceiptTone = "danger" | "muted" | "success" | "warning";
 
-const toneClass: Record<ReceiptTone, string> = {
+/** The text color of each receipt tone. */
+export const receiptToneClass: Record<ReceiptTone, string> = {
   danger: "text-app-danger",
   muted: "text-app-muted",
   success: "text-app-success",
@@ -67,7 +68,11 @@ export function CardDone({
 }) {
   return (
     <p className="flex items-center gap-1.5 pt-1 pb-1.5 text-xs text-app-muted">
-      <Icon className={`shrink-0 ${toneClass[tone]}`} icon={icon} size={14} />
+      <Icon
+        className={`shrink-0 ${receiptToneClass[tone]}`}
+        icon={icon}
+        size={14}
+      />
       <span className={tone === "success" ? "text-app-success" : undefined}>
         {text}
       </span>

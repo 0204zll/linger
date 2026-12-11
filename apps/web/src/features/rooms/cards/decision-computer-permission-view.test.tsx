@@ -121,7 +121,6 @@ function setup({
     }),
     onAuthenticationRequired: vi.fn(),
   });
-  const decision = vi.fn().mockResolvedValue(undefined);
   render(
     <QueryClientProvider
       client={
@@ -131,14 +130,7 @@ function setup({
       <TeamHubRuntimeProvider
         runtime={
           {
-            client: {
-              api,
-              listTenantLocalComputers: vi.fn().mockResolvedValue({
-                items: [
-                  { computer_id: "computer-mac", display_name: "Alice's Mac" },
-                ],
-              }),
-            },
+            client: { api },
           } as never
         }
       >
@@ -146,38 +138,50 @@ function setup({
           card={next}
           currentActorId={actorId}
           messageId="message-1"
-          onDecision={decision}
+          onDecision={vi.fn()}
           roomId="room-1"
           tenantId="tenant_one"
         />
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  return { decision, requests };
+  return { requests };
 }
 
 describe("Computer permission card", () => {
-  it("shows the owner on that Mac one step per permission", async () => {
+  it("shows the owner on that Mac one card and one step per permission", async () => {
     desktopOn("computer-mac");
     const { requests } = setup();
-    // The title heads the box once.
-    const box = await screen.findByRole("region", {
+    const group = await screen.findByRole("group", {
       name: "System permission requested",
     });
+    const screenCard = within(group).getByRole("region", {
+      name: "Screen Recording",
+    });
+    const accessCard = within(group).getByRole("region", {
+      name: "Accessibility",
+    });
     expect(
-      within(box).getByRole("heading", {
+      within(screenCard).getByRole("heading", {
         level: 3,
-        name: "System permission needed on your Mac",
+        name: "Screen Recording",
       }),
     ).toBeVisible();
     expect(
-      screen.getAllByText("System permission needed on your Mac"),
-    ).toHaveLength(1);
+      within(screenCard).getByText("Let Linger see your screen"),
+    ).toBeVisible();
+    expect(
+      within(accessCard).getByText("Let Linger control your computer"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("System permission needed on your Mac"),
+    ).not.toBeInTheDocument();
     expect(document.querySelector(".card-prompt")).toBeNull();
-    expect(screen.queryByText(/Asks you|wants to use/)).not.toBeInTheDocument();
-    expect(screen.getByText("Linger · Screen Recording")).toBeVisible();
-    expect(screen.getByText("Linger · Accessibility")).toBeVisible();
-    fireEvent.click(await screen.findByRole("button", { name: "Request" }));
+    const allow = await within(screenCard).findByRole("button", {
+      name: "Allow",
+    });
+    expect(allow).toHaveClass("w-full", "bg-secondary");
+    fireEvent.click(allow);
     // One step runs at a time; the next button returns once it answered.
     const settings = screen.getByRole("button", { name: "Open Settings" });
     await waitFor(() => expect(settings).toBeEnabled());
@@ -204,32 +208,9 @@ describe("Computer permission card", () => {
         },
       ]),
     );
-    expect(screen.getByRole("button", { name: "Don't allow" })).toHaveClass(
-      "bg-secondary",
-    );
-  });
-
-  it("shows only the title as the heading when there is no reason", async () => {
-    desktopOn("computer-mac");
-    setup({
-      next: {
-        ...card,
-        computer_permission: { ...card.computer_permission!, reason: "" },
-      },
-    });
-    const box = await screen.findByRole("region", {
-      name: "System permission requested",
-    });
     expect(
-      within(box).getByRole("heading", {
-        level: 3,
-        name: "System permission needed on your Mac",
-      }),
-    ).toBeVisible();
-    expect(
-      screen.getAllByText("System permission needed on your Mac"),
-    ).toHaveLength(1);
-    expect(document.querySelector(".card-prompt")).toBeNull();
+      screen.queryByRole("button", { name: "Don't allow" }),
+    ).not.toBeInTheDocument();
   });
 
   it("offers a relaunch and marks granted permissions", async () => {
@@ -243,8 +224,7 @@ describe("Computer permission card", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Relaunch Linger" }),
     );
-    expect(screen.getByText("Relaunch Linger to apply")).toBeVisible();
-    expect(screen.getByText("Granted")).toBeVisible();
+    expect(screen.getByText("Allowed")).toBeVisible();
     await waitFor(() =>
       expect(requests.at(-1)).toEqual({
         method: "POST",
@@ -281,6 +261,8 @@ describe("Computer permission card", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open Settings" }),
     );
+    // System Settings lists the app as CuaDriver, so the card names it.
+    expect(screen.getByText("Let CuaDriver see your screen")).toBeVisible();
     await waitFor(() =>
       expect(requests.at(-1)).toEqual({
         method: "POST",
@@ -320,7 +302,7 @@ describe("Computer permission card", () => {
       await screen.findByRole("button", { name: "Open Settings" }),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "Request" }),
+      screen.queryByRole("button", { name: "Allow" }),
     ).not.toBeInTheDocument();
   });
 
@@ -328,7 +310,7 @@ describe("Computer permission card", () => {
     const act = vi.fn().mockResolvedValue(undefined);
     desktopOn("computer-mac", act);
     const { requests } = setup();
-    fireEvent.click(await screen.findByRole("button", { name: "Request" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await waitFor(() =>
       expect(act).toHaveBeenCalledWith({
         action: "prompt",
@@ -337,7 +319,6 @@ describe("Computer permission card", () => {
       }),
     );
     expect(requests.filter(({ method }) => method === "POST")).toEqual([]);
-    expect(screen.queryByText(/^Opens on/)).not.toBeInTheDocument();
   });
 
   it("sends CuaDriver's prompt to the daemon even in the desktop app", async () => {
@@ -363,7 +344,7 @@ describe("Computer permission card", () => {
         ],
       },
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Request" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await waitFor(() =>
       expect(requests.filter(({ method }) => method === "POST")).toEqual([
         {
@@ -380,10 +361,9 @@ describe("Computer permission card", () => {
     expect(act).not.toHaveBeenCalled();
   });
 
-  it("lets the owner act from a browser and names the Mac", async () => {
+  it("lets the owner act from a browser", async () => {
     const { requests } = setup();
-    expect(await screen.findByText("Opens on Alice's Mac")).toBeVisible();
-    fireEvent.click(await screen.findByRole("button", { name: "Request" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await waitFor(() =>
       expect(requests.filter(({ method }) => method === "POST")).toEqual([
         {
@@ -413,27 +393,14 @@ describe("Computer permission card", () => {
       ),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "Request" }),
+      screen.queryByRole("button", { name: "Allow" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("declines with a deny decision", async () => {
-    const { decision } = setup();
-    fireEvent.click(await screen.findByRole("button", { name: "Don't allow" }));
-    await waitFor(() =>
-      expect(decision).toHaveBeenCalledWith({
-        decision: "deny",
-        expectedVersion: 1,
-        messageId: "message-1",
-        requestId: "permission-1",
-      }),
-    );
   });
 
   it("gives other members no buttons", async () => {
     desktopOn("computer-mac");
     const { requests } = setup({ actorId: "bob" });
-    expect(await screen.findByText("Linger · Screen Recording")).toBeVisible();
+    expect(await screen.findByText("Let Linger see your screen")).toBeVisible();
     expect(screen.queryByText(/Waiting for Alice/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(requests).toEqual([]);
@@ -442,7 +409,7 @@ describe("Computer permission card", () => {
   it.each([
     [
       { status: "answered", answer: { decision: "granted" } },
-      "Granted",
+      "Allowed",
       "text-app-success",
     ],
     [
@@ -456,19 +423,15 @@ describe("Computer permission card", () => {
     ],
     [{ status: "expired" }, "Expired", "text-app-muted"],
   ] as const)(
-    "puts a done line in place of the actions for %j",
+    "puts a done line in place of each card's step for %j",
     async (settled, done, tone) => {
       desktopOn("computer-mac");
       const { requests } = setup({ next: { ...card, ...settled } });
-      // A granted card marks each row Granted too; the done line is last.
-      const line = (await screen.findAllByText(done)).at(-1)!;
-      expect(line.closest("p")?.querySelector("svg")).toHaveClass(tone);
-      expect(screen.getByText("Linger · Screen Recording")).toBeVisible();
+      const lines = await screen.findAllByText(done);
+      expect(lines).toHaveLength(2);
+      for (const line of lines) expect(line).toHaveClass(tone);
       expect(
-        screen.getByRole("heading", {
-          level: 3,
-          name: "System permission needed on your Mac",
-        }),
+        screen.getByRole("heading", { level: 3, name: "Screen Recording" }),
       ).toBeVisible();
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
       expect(requests).toEqual([]);
