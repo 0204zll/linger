@@ -312,6 +312,8 @@ interface Reply {
   speechStarted?: boolean;
   /** The words of an update as actually spoken. */
   spokenText?: string;
+  /** Spoken task report update was already queued for TeamHub persistence. */
+  speechReported?: boolean;
   finished?: boolean;
   /** Forced termination ends the reply without completing its report. */
   generationCompleted?: boolean;
@@ -1699,6 +1701,7 @@ export class LiveVoiceWorker {
         speech_id: reply.speech.speechId,
         text: reply.spokenText ?? "",
       });
+      this.maybeReportUpdateSpeech(reply);
     }
   }
 
@@ -1829,8 +1832,11 @@ export class LiveVoiceWorker {
         }
         const sameReply = this.playingReply === next.reply;
         if (!sameReply) {
+          const previousReply = this.playingReply;
           this.playingReply = next.reply;
           this.playedSamples = 0;
+          if (previousReply?.speech)
+            this.maybeReportUpdateSpeech(previousReply);
         }
         const turn = next.reply.turn;
         const pauses = this.pauses;
@@ -1913,6 +1919,7 @@ export class LiveVoiceWorker {
           this.publish({ type: "playout_done", turn_id: reply.turn.id });
         }
         if (reply && !reply.speech) this.maybeReport(reply.turn);
+        else if (reply?.speech) this.maybeReportUpdateSpeech(reply);
         this.flushNotes();
         this.flushUpdates();
       }
@@ -2184,6 +2191,7 @@ export class LiveVoiceWorker {
           turn_id: playingReply.speech.turnId,
           speech_id: playingReply.speech.speechId,
         });
+      this.maybeReportUpdateSpeech(playingReply);
     }
     this.playingReply = undefined;
     for (const turn of turns) {
@@ -2221,13 +2229,56 @@ export class LiveVoiceWorker {
     this.logMetrics(turn);
     const text = turn.text.trim();
     if (!text) return;
-    const reply = {
+    this.enqueueReplyReport({
       event_id: liveReplyEventId(this.voiceSessionId, turn.id),
       voice_session_id: this.voiceSessionId,
       turn_id: turn.id,
       text,
       ...(turn.interrupted ? { interrupted: true } : {}),
-    };
+    });
+  }
+
+  private latestPublishedUserTurn(preferred: Turn): Turn | undefined {
+    if (preferred.completedAt !== undefined && preferred.publishedUserTurn)
+      return preferred;
+    let latest: Turn | undefined;
+    for (const candidate of this.turns.values()) {
+      if (candidate.completedAt !== undefined && candidate.publishedUserTurn)
+        latest = candidate;
+    }
+    return latest;
+  }
+
+  private maybeReportUpdateSpeech(reply: Reply) {
+    const speech = reply.speech;
+    if (!speech || !reply.speechStarted || reply.speechReported) return;
+    if (
+      !speech.updates.some(
+        (update) => update.kind === "report" || update.kind === "failed",
+      )
+    )
+      return;
+    const turn = this.latestPublishedUserTurn(reply.turn);
+    if (!turn) return;
+    if (!reply.finished && !reply.interrupted) return;
+    // Saved once local playback drains, so a late barge-in still counts.
+    if (this.playingReply === reply && this.isPlaying() && !reply.interrupted)
+      return;
+    const text = (reply.spokenText ?? "").trim();
+    if (!text) return;
+    reply.speechReported = true;
+    this.enqueueReplyReport({
+      event_id: liveReplyEventId(this.voiceSessionId, speech.speechId),
+      voice_session_id: this.voiceSessionId,
+      turn_id: turn.id,
+      text,
+      ...(reply.interrupted ? { interrupted: true } : {}),
+    });
+  }
+
+  private enqueueReplyReport(
+    reply: Parameters<LiveClient["reportLiveReply"]>[0],
+  ) {
     const budgetMs = this.options.replyRetryBudgetMs ?? 30_000;
     const holdMs = Math.min(
       this.options.replyOrderHoldMs ?? defaultReplyOrderHoldMs,
@@ -3692,8 +3743,10 @@ export class LiveVoiceWorker {
     this.playQueue = [];
     this.clearTrack();
     this.loopDelay.disable();
+    const playingReply = this.playingReply;
     this.playingReply = undefined;
     for (const turn of this.turns.values()) this.maybeReport(turn);
+    if (playingReply?.speech) this.maybeReportUpdateSpeech(playingReply);
     // Closing the provider ends its event loop; session.close has a deadline.
     await this.session?.close().catch(() => undefined);
     // Pending replies keep their bounded 409 retry; the stop grace covers it.

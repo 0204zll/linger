@@ -2970,6 +2970,267 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("persists spoken task report and failed updates to Room chat while keeping alert speeches overlay-only", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 0 });
+    await handedOff(test);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1),
+    );
+
+    // 1) A spoken task report persists via reportLiveReply under the turn with a
+    // distinct speech-scoped event_id so it appears in the Room chat page too.
+    test.setTasks([done()]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(1),
+    );
+    test.session().emit(
+      { type: "response_started" },
+      { type: "audio_started", update: true },
+      {
+        type: "text_delta",
+        text: "Pricing is in: Notion is 10, Linear is 8.",
+        update: true,
+      },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
+    );
+    const reportCall = test.client.reportLiveReply.mock.calls[1]![0];
+    const doneSpeechEvent = test
+      .ofType("reply_done")
+      .find((event) => typeof event.speech_id === "string");
+    const speechId = doneSpeechEvent?.speech_id;
+    expect(typeof speechId).toBe("string");
+    expect(reportCall).toEqual({
+      event_id: liveReplyEventId(sessionId, String(speechId)),
+      voice_session_id: sessionId,
+      turn_id: doneSpeechEvent!.turn_id,
+      text: "Pricing is in: Notion is 10, Linear is 8.",
+    });
+
+    // 2) A spoken task failure update also persists to Room chat.
+    test.setTasks([
+      {
+        ...done("The site blocked automated access."),
+        state: "failed",
+        replies: [
+          { message_id: "m2", text: "The site blocked automated access." },
+        ],
+      },
+    ]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(2),
+    );
+    test.session().emit(
+      { type: "response_started" },
+      { type: "audio_started", update: true },
+      {
+        type: "text_delta",
+        text: "That search ran into a block on the site.",
+        update: true,
+      },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(3),
+    );
+    const speechDoneEvents = test
+      .ofType("reply_done")
+      .filter((event) => typeof event.speech_id === "string");
+    const failedSpeechEvent = speechDoneEvents[1];
+    expect(test.client.reportLiveReply.mock.calls[2]![0]).toEqual({
+      event_id: liveReplyEventId(
+        sessionId,
+        String(failedSpeechEvent!.speech_id),
+      ),
+      voice_session_id: sessionId,
+      turn_id: failedSpeechEvent!.turn_id,
+      text: "That search ran into a block on the site.",
+    });
+
+    // 3) An alert-only update stays overlay-only and does not call reportLiveReply.
+    test.setAlerts([{ alert_id: "alert_1", text: "New email arrived" }]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(3),
+    );
+    test
+      .session()
+      .emit(
+        { type: "response_started" },
+        { type: "audio_started", update: true },
+        { type: "text_delta", text: "You just got a new email.", update: true },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() =>
+      expect(
+        test
+          .ofType("reply_done")
+          .filter((e) => typeof e.speech_id === "string"),
+      ).toHaveLength(3),
+    );
+    expect(test.client.reportLiveReply).toHaveBeenCalledTimes(3);
+    await test.shutdown();
+  });
+
+  it("persists an interrupted spoken task report once without duplicating on canceled finish", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 0 });
+    await handedOff(test);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1),
+    );
+
+    test.source().queueFrames = true;
+    test.setTasks([done()]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(1),
+    );
+    test.session().emit(
+      { type: "response_started" },
+      { type: "audio_started", update: true },
+      {
+        type: "text_delta",
+        text: "Pricing is ready: Notion is 10.",
+        update: true,
+      },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "audio_delta", pcm: pcm(480) },
+    );
+    await vi.waitFor(() =>
+      expect(
+        test
+          .ofType("speech_started")
+          .some((event) => typeof event.speech_id === "string"),
+      ).toBe(true),
+    );
+    expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1);
+
+    const startedEvent = test
+      .ofType("speech_started")
+      .find((event) => typeof event.speech_id === "string");
+    const speechId = String(startedEvent!.speech_id);
+
+    // Local speech opens the barge-in gate and pauses playout, then server VAD
+    // confirms the interruption.
+    for (let index = 0; index < 8; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBeGreaterThan(0));
+    test.session().emit({ type: "speech_started", itemId: "item-barge-in" });
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
+    );
+    expect(test.client.reportLiveReply.mock.calls[1]![0]).toEqual({
+      event_id: liveReplyEventId(sessionId, speechId),
+      voice_session_id: sessionId,
+      turn_id: startedEvent!.turn_id,
+      text: "Pricing is ready: Notion is 10.",
+      interrupted: true,
+    });
+
+    test.session().emit({ type: "response_finished", canceled: true });
+    test.source().queueFrames = false;
+    await test.shutdown();
+    expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2);
+  });
+
+  it("persists a finished spoken task report when stop() runs before playout drains", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 0 });
+    await handedOff(test);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1),
+    );
+
+    test.source().queueFrames = true;
+    test.setTasks([done()]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(1),
+    );
+    test.session().emit(
+      { type: "response_started" },
+      { type: "audio_started", update: true },
+      {
+        type: "text_delta",
+        text: "Done: Notion is 10.",
+        update: true,
+      },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(
+        test
+          .ofType("reply_done")
+          .some((event) => typeof event.speech_id === "string"),
+      ).toBe(true),
+    );
+    // Deferred until playout drains.
+    expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1);
+
+    const doneEvent = test
+      .ofType("reply_done")
+      .find((event) => typeof event.speech_id === "string");
+    await test.shutdown();
+    expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2);
+    expect(test.client.reportLiveReply.mock.calls[1]![0]).toEqual({
+      event_id: liveReplyEventId(sessionId, String(doneEvent!.speech_id)),
+      voice_session_id: sessionId,
+      turn_id: doneEvent!.turn_id,
+      text: "Done: Notion is 10.",
+    });
+  });
+
+  it("persists a spoken task report under the latest published user turn when a later turn is unpublished", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 0 });
+    await handedOff(test);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(1),
+    );
+    const publishedTurnId = test.ofType("user_turn")[0]!.turn_id;
+
+    // A noise turn answered by the provider with an empty transcript leaves
+    // latestTurn pointing to an unpublished turn.
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "noise-item" },
+        { type: "response_started" },
+        { type: "transcript_completed", itemId: "noise-item", text: "" },
+        { type: "response_finished", canceled: false },
+      );
+
+    test.setTasks([done()]);
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(1),
+    );
+    test.session().emit(
+      { type: "response_started" },
+      { type: "audio_started", update: true },
+      {
+        type: "text_delta",
+        text: "Pricing finished after noise.",
+        update: true,
+      },
+      { type: "audio_delta", pcm: pcm(480) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
+    );
+    const doneEvent = test
+      .ofType("reply_done")
+      .find((event) => typeof event.speech_id === "string");
+    expect(test.client.reportLiveReply.mock.calls[1]![0]).toEqual({
+      event_id: liveReplyEventId(sessionId, String(doneEvent!.speech_id)),
+      voice_session_id: sessionId,
+      turn_id: publishedTurnId,
+      text: "Pricing finished after noise.",
+    });
+    await test.shutdown();
+  });
+
   it("gives urgent alerts brief turn-taking room and yields when the user begins speaking", async () => {
     const test = await harness({ toolOutput: started, updateGapMs: 60_000 });
     await handedOff(test);
@@ -3504,7 +3765,13 @@ describe("LiveVoiceWorker background work", () => {
         text: "By the way, the pricing is ready.",
       }),
     );
-    expect(test.client.reportLiveReply).toHaveBeenCalledOnce();
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
+    );
+    expect(test.client.reportLiveReply.mock.calls[1]![0]).toMatchObject({
+      voice_session_id: sessionId,
+      text: "By the way, the pricing is ready.",
+    });
     await test.shutdown();
   });
 
