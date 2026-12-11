@@ -63,6 +63,9 @@ const ownerPassword = z
   .regex(/^\P{Cc}*$/u, "Invalid password");
 
 const MAX_PROFILE_NAME_BYTES = 120;
+const MAX_PROFILE_AVATAR_LENGTH = 524288;
+const PROFILE_AVATAR_PATTERN =
+  /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
 const setupProfile = z
   .object({
@@ -74,6 +77,11 @@ const setupProfile = z
         (value) => Buffer.byteLength(value, "utf8") <= MAX_PROFILE_NAME_BYTES,
         "Name is too long",
       )
+      .optional(),
+    avatarImage: z
+      .string()
+      .max(MAX_PROFILE_AVATAR_LENGTH)
+      .regex(PROFILE_AVATAR_PATTERN, "Invalid avatar image")
       .optional(),
   })
   .strict();

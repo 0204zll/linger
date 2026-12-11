@@ -24,7 +24,12 @@ export const setupMessages = defineMessages("setup", {
   profileNameLabel: "Your name",
   profileNamePlaceholder: "Enter your name",
   profileNameTooLong: "Keep your name under 120 bytes.",
-  profileAvatarPreview: "Avatar preview",
+  profileUploadAvatar: "Upload profile photo",
+  profileAvatarTypeUnsupported: "Choose a JPEG, PNG, or WebP image.",
+  profileAvatarTooLarge: "Choose an image under 5 MB.",
+  profileAvatarUnreadable: "Could not read that image.",
+  profileAvatarTooDetailed:
+    "That image is too large after compression. Try a smaller one.",
   onHold: "Temporarily unavailable",
   localMetaBehind: "Downloading · {percent}%",
   localMetaBehindResume: "Downloading on",

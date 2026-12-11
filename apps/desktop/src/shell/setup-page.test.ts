@@ -4567,6 +4567,134 @@ describe("setup page intent-triggered Pi prewarm", () => {
     expect(nameInput.getAttribute("aria-invalid")).toBe("true");
   });
 
+  it("uploads a custom avatar on step 3, preserves it across navigation, and validates invalid files", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    $("source-continue").click();
+    $("settings-continue").click();
+    expect(stage()).toBe("profile");
+
+    const avatarBtn = button("profile-avatar-btn");
+    const avatarInput = $("profile-avatar-input") as HTMLInputElement;
+    const avatarImg = $("profile-avatar-img") as HTMLImageElement;
+    const avatarPreview = $("profile-avatar-preview");
+    const avatarError = $("profile-avatar-error");
+
+    expect(avatarBtn.getAttribute("aria-label")).toBe("Upload profile photo");
+    expect(avatarImg.hidden).toBe(true);
+    expect(avatarPreview.hidden).toBe(false);
+    expect(avatarError.hidden).toBe(true);
+
+    const inputClick = vi
+      .spyOn(avatarInput, "click")
+      .mockImplementation(() => {});
+    avatarBtn.click();
+    expect(inputClick).toHaveBeenCalledTimes(1);
+    inputClick.mockRestore();
+
+    const selectFile = (file: File) => {
+      Object.defineProperty(avatarInput, "files", {
+        configurable: true,
+        value: [file],
+      });
+      avatarInput.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    // Unsupported MIME type shows error and keeps letter preview usable.
+    selectFile(new File(["gif"], "avatar.gif", { type: "image/gif" }));
+    await vi.waitFor(() => expect(avatarError.hidden).toBe(false));
+    expect(avatarError.textContent).toBe("Choose a JPEG, PNG, or WebP image.");
+    expect(avatarImg.hidden).toBe(true);
+    expect(avatarPreview.hidden).toBe(false);
+
+    // Oversized file (> 5 MB) shows size error.
+    const huge = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "huge.png", {
+      type: "image/png",
+    });
+    selectFile(huge);
+    await vi.waitFor(() =>
+      expect(avatarError.textContent).toBe("Choose an image under 5 MB."),
+    );
+    expect(avatarImg.hidden).toBe(true);
+
+    // Valid image is scaled to <= 512px, encoded as JPEG, and shown in preview.
+    const sampleDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    const closeBitmap = vi.fn();
+    const fillRect = vi.fn();
+    const drawImage = vi.fn();
+    const origCreateImageBitmap = (
+      globalThis as { createImageBitmap?: unknown }
+    ).createImageBitmap;
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = vi
+      .fn()
+      .mockResolvedValue({
+        width: 1024,
+        height: 512,
+        close: closeBitmap,
+      });
+    let drawnWidth = 0;
+    let drawnHeight = 0;
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation(function (this: HTMLCanvasElement) {
+        drawnWidth = this.width;
+        drawnHeight = this.height;
+        return {
+          fillStyle: "",
+          fillRect,
+          drawImage,
+        } as unknown as CanvasRenderingContext2D;
+      });
+    const toDataUrlSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+      .mockReturnValue(sampleDataUrl);
+
+    try {
+      selectFile(new File(["png"], "photo.png", { type: "image/png" }));
+      await vi.waitFor(() => expect(avatarImg.hidden).toBe(false));
+      expect(avatarImg.getAttribute("src")).toBe(sampleDataUrl);
+      expect(avatarPreview.hidden).toBe(true);
+      expect(avatarError.hidden).toBe(true);
+      expect(avatarInput.value).toBe("");
+      expect(drawnWidth).toBe(512);
+      expect(drawnHeight).toBe(256);
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+
+      // Preserved across Step 3 -> Step 2 -> Step 3 navigation.
+      $("source-back").click();
+      expect(stage()).toBe("settings");
+      $("settings-continue").click();
+      expect(stage()).toBe("profile");
+      expect(avatarImg.hidden).toBe(false);
+      expect(avatarImg.getAttribute("src")).toBe(sampleDataUrl);
+
+      // Submitting local.start carries both name and avatarImage.
+      const nameInput = $("profile-name") as HTMLInputElement;
+      nameInput.value = "Alex Rivera";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      button("local-install").click();
+      await vi.waitFor(() => expect(installed(run)).toHaveLength(1));
+      expect(installed(run)[0]).toMatchObject({
+        op: "local.start",
+        runtime: "local",
+        profile: {
+          name: "Alex Rivera",
+          avatarImage: sampleDataUrl,
+        },
+      });
+    } finally {
+      getContextSpy.mockRestore();
+      toDataUrlSpy.mockRestore();
+      if (origCreateImageBitmap === undefined) {
+        delete (globalThis as { createImageBitmap?: unknown })
+          .createImageBitmap;
+      } else {
+        (globalThis as { createImageBitmap?: unknown }).createImageBitmap =
+          origCreateImageBitmap;
+      }
+    }
+  });
+
   it("blocks advancing from BYOK settings to profile when endpoint check fails, then advances without a second probe on install", async () => {
     const base = welcome(capable);
     const { run } = await openPage(base, "welcome");

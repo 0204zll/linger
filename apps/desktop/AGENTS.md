@@ -321,11 +321,13 @@ Gateway and runs Agents. The daemon exits with the app.
   never wait for the check or use its answer. Step 2 (`settings`) shows the
   chosen source's settings with a one-line context lead, Workspace folder,
   Back (or Escape) and Continue. Step 3 (`profile`) collects a required
-  display name (UTF-8 `<= 120` bytes, with a live letter-avatar preview), Back
-  (or Escape), and Set up workspace before entering Step 4 (`installing`).
-  `LocalServerModule.#applyProfile` applies the chosen name best-effort via
-  `PATCH /v0/tenants/{tenant}/account-profile` (sending only `name`, UTF-8
-  `<= 120` bytes) before the workspace opens. The install location shows only
+  display name (UTF-8 `<= 120` bytes) and an optional custom avatar via the
+  clickable letter-avatar preview (aligning with Settings: JPEG/PNG/WebP
+  client-side scaled to `<= 512px` and encoded to `<= 512 KiB` JPEG), with Back
+  (or Escape) and Set up workspace before entering Step 4 (`installing`).
+  `LocalServerModule.#applyProfile` applies the chosen profile best-effort via
+  `PATCH /v0/tenants/{tenant}/account-profile` (sending `name`, UTF-8
+  `<= 120` bytes, and optional `avatar_image`) before the workspace opens. The install location shows only
   when the default one fails its check, with the error and Change inline;
   setup takes no app keys. The Local model installs Pi with the planned
   model (`runtime: "local"`). Step 1 previews the eligible local model name and

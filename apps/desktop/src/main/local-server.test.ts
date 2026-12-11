@@ -13277,9 +13277,10 @@ describe("LocalServerModule setup sources", () => {
 
     await f.host.start();
     try {
+      const sampleAvatar = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
       await f.module.beginSetup({
         runtime: "recommended",
-        profile: { name: "  Ada Lovelace  " },
+        profile: { name: "  Ada Lovelace  ", avatarImage: sampleAvatar },
       });
       expect(patchRequest).toEqual({
         method: "PATCH",
@@ -13291,6 +13292,7 @@ describe("LocalServerModule setup sources", () => {
         },
         body: {
           name: "Ada Lovelace",
+          avatar_image: sampleAvatar,
         },
       });
       expect(order.indexOf("patch_profile")).toBeGreaterThanOrEqual(0);

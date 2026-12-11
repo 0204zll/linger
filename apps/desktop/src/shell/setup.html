@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+      content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
     />
     <title data-t="pageTitle"></title>
     <style>
@@ -1688,10 +1688,36 @@
         gap: 22px;
         padding: 32px 28px 28px;
       }
-      .profile-preview {
+      .profile-avatar-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+      .profile-avatar-btn {
+        position: relative;
+        display: block;
         flex: none;
         width: 72px;
         height: 72px;
+        padding: 0;
+        border: 0;
+        border-radius: 20%;
+        background: none;
+        outline: none;
+        cursor: pointer;
+      }
+      .profile-avatar-btn:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+      }
+      .profile-avatar-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .profile-preview {
+        width: 100%;
+        height: 100%;
         border-radius: 20%;
         display: flex;
         align-items: center;
@@ -1707,6 +1733,51 @@
         transition:
           background 0.16s ease,
           color 0.16s ease;
+      }
+      .profile-avatar-btn:hover:not(:disabled) .profile-preview,
+      .profile-avatar-btn:focus-visible:not(:disabled) .profile-preview {
+        color: transparent;
+      }
+      .profile-avatar-img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border-radius: 20%;
+        object-fit: cover;
+        box-shadow: 0 0 0 1px rgba(26, 25, 26, 0.06);
+      }
+      .profile-avatar-veil {
+        pointer-events: none;
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 20%;
+        background: rgba(0, 0, 0, 0.45);
+        color: #fff;
+        opacity: 0;
+        transition: opacity 150ms ease;
+      }
+      .profile-avatar-veil svg {
+        width: 18px;
+        height: 18px;
+      }
+      .profile-avatar-btn:hover:not(:disabled) .profile-avatar-veil,
+      .profile-avatar-btn:focus-visible:not(:disabled) .profile-avatar-veil {
+        opacity: 1;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .profile-avatar-veil {
+          transition: none;
+        }
+      }
+      .profile-avatar-error {
+        margin: 0;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--error);
+        text-align: center;
       }
       .profile-preview[data-tint="0"] {
         background: hsl(60 16% 95%);
@@ -1781,9 +1852,11 @@
           padding: 24px 20px 22px;
           gap: 18px;
         }
-        .profile-preview {
+        .profile-avatar-btn {
           width: 64px;
           height: 64px;
+        }
+        .profile-preview {
           font-size: 16px;
         }
       }
@@ -4333,14 +4406,62 @@
             <div class="profile-panel" id="profile-panel" hidden>
               <div class="profile-card" data-in>
                 <div class="profile-top">
-                  <div
-                    class="profile-preview"
-                    id="profile-avatar-preview"
-                    role="img"
-                    data-tint="0"
-                    data-t-aria-label="profileAvatarPreview"
-                  >
-                    ?
+                  <div class="profile-avatar-wrap">
+                    <button
+                      type="button"
+                      class="profile-avatar-btn"
+                      id="profile-avatar-btn"
+                      data-t-aria-label="profileUploadAvatar"
+                      data-t-title="profileUploadAvatar"
+                    >
+                      <span
+                        class="profile-preview"
+                        id="profile-avatar-preview"
+                        aria-hidden="true"
+                        data-tint="0"
+                      >
+                        ?
+                      </span>
+                      <img
+                        class="profile-avatar-img"
+                        id="profile-avatar-img"
+                        alt=""
+                        hidden
+                      />
+                      <span
+                        class="profile-avatar-veil"
+                        aria-hidden="true"
+                        data-avatar-edit-badge
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            d="M16.4249 4.60509L17.4149 3.6151C18.2351 2.79497 19.5648 2.79497 20.3849 3.6151C21.205 4.43524 21.205 5.76493 20.3849 6.58507L19.3949 7.57506M16.4249 4.60509L9.76558 11.2644C9.25807 11.772 8.89804 12.4078 8.72397 13.1041L8 16L10.8959 15.276C11.5922 15.102 12.228 14.7419 12.7356 14.2344L19.3949 7.57506M16.4249 4.60509L19.3949 7.57506"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            stroke-linejoin="round"
+                          />
+                          <path
+                            d="M18.9999 13.5C18.9999 16.7875 18.9999 18.4312 18.092 19.5376C17.9258 19.7401 17.7401 19.9258 17.5375 20.092C16.4312 21 14.7874 21 11.4999 21H11C7.22876 21 5.34316 21 4.17159 19.8284C3.00003 18.6569 3 16.7712 3 13V12.5C3 9.21252 3 7.56879 3.90794 6.46244C4.07417 6.2599 4.2599 6.07417 4.46244 5.90794C5.56879 5 7.21252 5 10.5 5"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                    <input
+                      id="profile-avatar-input"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      hidden
+                    />
+                    <p
+                      class="profile-avatar-error"
+                      id="profile-avatar-error"
+                      role="alert"
+                      hidden
+                    ></p>
                   </div>
                   <div class="profile-name-field">
                     <label
@@ -8291,10 +8412,94 @@
       };
 
       const MAX_PROFILE_NAME_BYTES = 120;
+      const ALLOWED_AVATAR_TYPES = new Set([
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+      ]);
+      const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
+      const MAX_AVATAR_DIMENSION = 512;
+      const MAX_AVATAR_DATA_URL_LENGTH = 524288;
       const utf8Encoder = new TextEncoder();
       const utf8ByteLength = (value) => utf8Encoder.encode(value).length;
 
       let profileName = "";
+      let profileAvatarImage = "";
+      let profileAvatarError = "";
+      let profileAvatarProcessing = false;
+
+      const decodeProfileImage = async (file) => {
+        if (typeof createImageBitmap === "function") {
+          const bitmap = await createImageBitmap(file);
+          return {
+            source: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            close: () => bitmap.close?.(),
+          };
+        }
+        const url = URL.createObjectURL(file);
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () =>
+              reject(new Error(t("profileAvatarUnreadable")));
+            image.src = url;
+          });
+          return {
+            source: img,
+            width: img.naturalWidth || img.width,
+            height: img.naturalHeight || img.height,
+            close: () => URL.revokeObjectURL(url),
+          };
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          throw error;
+        }
+      };
+
+      // Matches apps/web/src/features/settings/profile-image.ts prepareProfileImage(file, true).
+      const prepareProfileAvatar = async (file) => {
+        if (!ALLOWED_AVATAR_TYPES.has(file.type)) {
+          throw new Error(t("profileAvatarTypeUnsupported"));
+        }
+        if (file.size > MAX_AVATAR_FILE_BYTES) {
+          throw new Error(t("profileAvatarTooLarge"));
+        }
+        let decoded;
+        try {
+          decoded = await decodeProfileImage(file);
+        } catch {
+          throw new Error(t("profileAvatarUnreadable"));
+        }
+        try {
+          if (!decoded.width || !decoded.height) {
+            throw new Error(t("profileAvatarUnreadable"));
+          }
+          const canvas = document.createElement("canvas");
+          const ratio = Math.min(
+            1,
+            MAX_AVATAR_DIMENSION / Math.max(decoded.width, decoded.height),
+          );
+          canvas.width = Math.max(1, Math.round(decoded.width * ratio));
+          canvas.height = Math.max(1, Math.round(decoded.height * ratio));
+          const context = canvas.getContext("2d");
+          if (!context) {
+            throw new Error(t("profileAvatarUnreadable"));
+          }
+          context.fillStyle = "#fff";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+          for (const quality of [0.85, 0.7, 0.5]) {
+            const image = canvas.toDataURL("image/jpeg", quality);
+            if (image.length <= MAX_AVATAR_DATA_URL_LENGTH) return image;
+          }
+          throw new Error(t("profileAvatarTooDetailed"));
+        } finally {
+          decoded.close();
+        }
+      };
 
       const renderProfile = (busy) => {
         const nameInput = $("profile-name");
@@ -8315,11 +8520,30 @@
           nameError.textContent = "";
         }
 
+        const avatarBtn = $("profile-avatar-btn");
+        avatarBtn.disabled = busy || profileAvatarProcessing;
+
         const preview = $("profile-avatar-preview");
         const initials = actorInitials(trimmed);
         const tint = String(humanAvatarTintIndex(trimmed || "Unknown Actor"));
         if (preview.textContent !== initials) preview.textContent = initials;
         if (preview.dataset.tint !== tint) preview.dataset.tint = tint;
+
+        const avatarImg = $("profile-avatar-img");
+        if (profileAvatarImage) {
+          if (avatarImg.getAttribute("src") !== profileAvatarImage)
+            avatarImg.src = profileAvatarImage;
+          avatarImg.hidden = false;
+          preview.hidden = true;
+        } else {
+          avatarImg.hidden = true;
+          if (avatarImg.hasAttribute("src")) avatarImg.removeAttribute("src");
+          preview.hidden = false;
+        }
+
+        const avatarError = $("profile-avatar-error");
+        avatarError.hidden = !profileAvatarError;
+        avatarError.textContent = profileAvatarError;
       };
 
       // The welcome view: the intro, the three sources, the chosen source's
@@ -8624,7 +8848,8 @@
           trimmedProfileName.length > 0 &&
           utf8ByteLength(trimmedProfileName) <= MAX_PROFILE_NAME_BYTES;
         $("local-install").disabled =
-          !canProceed || (profile && !hasValidProfileName);
+          !canProceed ||
+          (profile && (!hasValidProfileName || profileAvatarProcessing));
         const label = byokTesting
           ? '<span class="spinner"></span>' + esc(t("checkingByok"))
           : esc(t(behind ? "continueSetup" : "install"));
@@ -9306,9 +9531,17 @@
             }
           }
         }
+        if (profileAvatarProcessing) return;
         const trimmedName = profileName.trim();
         if (utf8ByteLength(trimmedName) > MAX_PROFILE_NAME_BYTES) return;
-        const profilePayload = trimmedName ? { name: trimmedName } : undefined;
+        const profilePayload = trimmedName
+          ? {
+              name: trimmedName,
+              ...(profileAvatarImage
+                ? { avatarImage: profileAvatarImage }
+                : {}),
+            }
+          : undefined;
         const ok = await run(
           {
             op: "local.start",
@@ -9535,7 +9768,31 @@
         if (byokTesting) return;
         setStage(stage === "profile" ? "settings" : "choose", "back");
       });
-      // Profile step: required display name input with live letter-avatar preview.
+      // Profile step: required display name input and clickable avatar upload.
+      $("profile-avatar-btn").addEventListener("click", () => {
+        if (profileAvatarProcessing || pending !== null) return;
+        $("profile-avatar-input").click();
+      });
+      $("profile-avatar-input").addEventListener("change", async (event) => {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        input.value = "";
+        if (!file || profileAvatarProcessing) return;
+        profileAvatarError = "";
+        profileAvatarProcessing = true;
+        render();
+        try {
+          profileAvatarImage = await prepareProfileAvatar(file);
+        } catch (error) {
+          profileAvatarError =
+            error instanceof Error && error.message
+              ? error.message
+              : t("profileAvatarUnreadable");
+        } finally {
+          profileAvatarProcessing = false;
+          render();
+        }
+      });
       $("profile-name").addEventListener("input", () => {
         profileName = $("profile-name").value;
         render();

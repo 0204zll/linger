@@ -441,9 +441,10 @@ export interface SetupProviderKeys {
   readonly composio?: string;
 }
 
-// Optional user profile (display name) chosen during setup.
+// Optional user profile (display name and avatar image) chosen during setup.
 export interface SetupProfile {
   readonly name?: string;
+  readonly avatarImage?: string;
 }
 
 // Send Diagnostics: the zip is built (preparing), shown for consent with

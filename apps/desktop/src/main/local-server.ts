@@ -5341,7 +5341,8 @@ export class LocalServerModule implements Module {
   ): Promise<void> {
     if (!profile) return;
     const name = profile.name?.trim();
-    if (!name) return;
+    const avatarImage = profile.avatarImage;
+    if (!name && !avatarImage) return;
     try {
       const cookie = await this.#options.sessionCookie?.(origin);
       if (!cookie) {
@@ -5369,7 +5370,9 @@ export class LocalServerModule implements Module {
         });
         return;
       }
-      const body: Record<string, string> = { name };
+      const body: Record<string, string> = {};
+      if (name) body.name = name;
+      if (avatarImage) body.avatar_image = avatarImage;
       const patchResponse = await request(
         new URL(
           `/v0/tenants/${encodeURIComponent(tenant)}/account-profile`,
@@ -5401,6 +5404,7 @@ export class LocalServerModule implements Module {
       }
       this.#ctx?.log.info("local_server.profile_applied", {
         has_name: Boolean(name),
+        has_avatar: Boolean(avatarImage),
       });
     } catch (error) {
       if (signal.aborted) return;

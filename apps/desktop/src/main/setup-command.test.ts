@@ -464,11 +464,38 @@ describe("parseSetupCommand", () => {
       profile: { name: fortyThreeByteChars },
     });
 
+    const validJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    const validPng = "data:image/png;base64,iVBORw0KGgo=";
+    expect(
+      parseSetupCommand({
+        op: "local.start",
+        profile: { name: "Alex", avatarImage: validJpeg },
+      }),
+    ).toEqual({
+      op: "local.start",
+      profile: { name: "Alex", avatarImage: validJpeg },
+    });
+    expect(
+      parseSetupCommand({
+        op: "local.start",
+        profile: { name: "Alex", avatarImage: validPng },
+      }),
+    ).toEqual({
+      op: "local.start",
+      profile: { name: "Alex", avatarImage: validPng },
+    });
+
+    const maxPrefix = "data:image/jpeg;base64,";
+    const oversizedAvatar =
+      maxPrefix + "A".repeat(524288 - maxPrefix.length + 1);
+
     for (const profile of [
       { name: "   " },
       { name: "a".repeat(121) },
       { name: fortyOneThreeByteChars },
-      { name: "Alex", avatarImage: "data:image/png;base64,iVBORw0KGgo=" },
+      { name: "Alex", avatarImage: "data:image/webp;base64,UklGRh4=" },
+      { name: "Alex", avatarImage: "https://example.com/avatar.png" },
+      { name: "Alex", avatarImage: oversizedAvatar },
       { name: "Alex", extra: true },
     ]) {
       expect(() => parseSetupCommand({ op: "local.start", profile })).toThrow();

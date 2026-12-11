@@ -381,7 +381,11 @@
     "profileNameLabel": "你的名字",
     "profileNamePlaceholder": "输入你的名字",
     "profileNameTooLong": "名字不能超过 120 字节。",
-    "profileAvatarPreview": "字母头像预览"
+    "profileUploadAvatar": "上传头像",
+    "profileAvatarTypeUnsupported": "请选择 JPEG、PNG 或 WebP 图片。",
+    "profileAvatarTooLarge": "请选择 5 MB 以内的图片。",
+    "profileAvatarUnreadable": "无法读取该图片。",
+    "profileAvatarTooDetailed": "图片压缩后仍过大，请换一张较小的图片。"
   },
   "status": {
     "notConnected": "未连接",
