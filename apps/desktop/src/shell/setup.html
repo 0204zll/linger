@@ -7338,20 +7338,7 @@
             const okShown = Boolean(check?.state === "ready" && !failure);
             checkOk.hidden = !okShown;
             if (okShown) {
-              const meta = [
-                check.modelId,
-                check.contextWindow
-                  ? t("contextSize", {
-                      size: contextLabel(check.contextWindow),
-                    })
-                  : "",
-                BYOK_FORMATS[check.protocol]?.label || "",
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              const okHtml = `${ICONS.ok}<strong>${esc(t("connected"))}</strong>${
-                meta ? `<span>${esc(meta)}</span>` : ""
-              }`;
+              const okHtml = `${ICONS.ok}<strong>${esc(t("connected"))}</strong>`;
               if (checkOk.dataset.html !== okHtml) {
                 checkOk.dataset.html = okHtml;
                 checkOk.innerHTML = okHtml;

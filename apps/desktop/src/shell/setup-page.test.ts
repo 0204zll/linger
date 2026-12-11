@@ -4361,9 +4361,7 @@ describe("setup page intent-triggered Pi prewarm", () => {
     });
 
     await vi.waitFor(() => expect($("byok-check-ok").hidden).toBe(false));
-    expect($("byok-check-ok").textContent).toContain("Connected");
-    expect($("byok-check-ok").textContent).toContain("gpt-5.4");
-    expect($("byok-check-ok").textContent).toContain("128k context");
+    expect($("byok-check-ok").textContent?.trim()).toBe("Connected");
     expect($("byok-status").hidden).toBe(true);
     expect(button("byok-test").disabled).toBe(false);
     expect(button("byok-test").textContent).toBe("Test");
