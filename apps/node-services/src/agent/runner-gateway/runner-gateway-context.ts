@@ -266,6 +266,8 @@ export interface ConnectedRunner {
   readonly capabilities: ReadonlySet<RunnerCapability>;
   readonly connectionEpoch: number;
   readonly pendingOperations: readonly RunnerOperationState[];
+  /** Keeps the registry online across a live handoff while Agent Runners reconcile. */
+  readonly replacedServingConnection: boolean;
   readonly reportedActiveOperations: RunnerHello["active_operations"];
   readonly retiredOperationPreparations: Map<
     string,

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunnerHello } from "@linger/wire-contracts/runner-gateway/types";
-import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
+import {
+  createTestRunnerGateway,
+  testRegistryOf,
+} from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
 
 import {
@@ -218,6 +221,66 @@ describe("RunnerGateway", () => {
     await acknowledgeEnsuredAgent(connection, peer);
     expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
   });
+
+  it.each([
+    ["cold connection", "offline"],
+    ["live handoff", "online"],
+    ["disconnect during handoff", "offline"],
+  ])(
+    "records diagnostics during a %s without changing Computer liveness",
+    async (scenario, expectedStatus) => {
+      const gateway = createTestRunnerGateway();
+      const registry = testRegistryOf(gateway);
+      placeAgent(gateway);
+      if (scenario !== "cold connection") {
+        const old = await acceptReadyConnection(gateway, new RecordingPeer());
+        if (scenario === "disconnect during handoff") {
+          const connect = registry.connect.bind(registry);
+          vi.spyOn(registry, "connect").mockImplementationOnce(
+            async (options) => {
+              const result = await connect(options);
+              old.disconnect();
+              return result;
+            },
+          );
+        }
+      }
+      const peer = new RecordingPeer();
+      const connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        hello(),
+        peer,
+      );
+      const observed = () => registry.list(ownerPlacement)[0];
+      try {
+        expect(observed()?.status).toBe(expectedStatus);
+        const diagnostics = runtimeDiagnostics({ ready: ["codex", "claude"] });
+        await connection.receive({
+          type: "runner.runtime_diagnostics",
+          protocol_version: "2",
+          runner_id: "runner-local",
+          revision: 1,
+          sent_at: hello().sent_at,
+          runtime_diagnostics: diagnostics,
+        });
+        expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(
+          false,
+        );
+        expect(observed()).toMatchObject({
+          status: expectedStatus,
+          runtimes: ["codex", "claude"],
+          runtimeDiagnostics: diagnostics,
+        });
+        await acknowledgeEnsuredAgent(connection, peer);
+        expect(observed()?.status).toBe("online");
+        expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(
+          true,
+        );
+      } finally {
+        connection.disconnect();
+      }
+    },
+  );
 
   it("keeps a ready Agent available while another Agent Runner reconciles", async () => {
     const gateway = createTestRunnerGateway({

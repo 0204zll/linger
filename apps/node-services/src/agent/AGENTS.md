@@ -65,6 +65,9 @@ take precedence.
   only in the Runner Gateway's memory. Agent
   Service accesses it only through generated domain APIs and must not create a
   second production persistence authority.
+- The Gateway records Runtime diagnostics while a Computer's Agent Runners
+  reconcile. TeamHub shows the Computer offline until reconciliation finishes,
+  except when the new connection takes over directly from a serving connection.
 - Persisted Agent configuration contains canonical serializable JSON only.
   Never persist archives, secrets, live clients, callbacks, or caller-owned host
   paths. Existing inline tools remain a process-local test seam and are not

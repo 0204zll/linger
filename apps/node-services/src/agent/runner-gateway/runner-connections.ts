@@ -463,6 +463,7 @@ export class RunnerConnections {
       capabilities: new Set(hello.capabilities),
       connectionEpoch,
       pendingOperations,
+      replacedServingConnection: isServingConnection(previous),
       reportedActiveOperations: hello.active_operations,
       agentRunnerReconciliation,
       connected: true,
@@ -735,7 +736,10 @@ export class RunnerConnections {
         this.notifyLocalComputerReady(connection.runnerId);
       }
       await this.context.computerRegistry?.touch(connection.runnerId, {
-        status: "online",
+        status:
+          connection.operationReconciled || connection.replacedServingConnection
+            ? "online"
+            : "offline",
         // The Gateway's clock, as for heartbeats: TeamHub ignores a write
         // that is not newer than the last one, so a Computer clock behind
         // the Gateway's would drop this change for good, and one ahead would
