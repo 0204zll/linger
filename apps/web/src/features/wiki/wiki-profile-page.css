@@ -111,9 +111,8 @@
   z-index: 20;
   padding: 4px 8px;
   border-radius: 6px;
-  background: hsl(var(--town-popover));
-  color: hsl(var(--town-foreground));
-  box-shadow: var(--town-shadow-md);
+  background: var(--app-ink);
+  color: var(--app-surface);
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0;

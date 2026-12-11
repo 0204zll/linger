@@ -4724,9 +4724,8 @@ button.question-choice:focus-visible {
   max-width: 16rem;
   padding: 4px 8px;
   border-radius: 6px;
-  background: hsl(var(--town-popover));
-  color: hsl(var(--town-foreground));
-  box-shadow: var(--town-shadow-md);
+  background: hsl(var(--town-primary));
+  color: hsl(var(--town-primary-foreground));
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 18px;
@@ -5551,8 +5550,8 @@ button.question-choice:focus-visible {
 .app-navigation[data-expanded="false"] .room-rail-link:focus-visible {
   width: max-content;
   padding-right: 10px;
-  background: hsl(var(--town-popover));
-  color: hsl(var(--town-foreground));
+  background: hsl(var(--town-primary));
+  color: hsl(var(--town-primary-foreground));
   font-size: 12px;
   font-weight: 400;
   box-shadow:
@@ -5576,8 +5575,8 @@ button.question-choice:focus-visible {
   .app-navigation[data-expanded="false"] .room-rail-link:hover {
     width: max-content;
     padding-right: 10px;
-    background: hsl(var(--town-popover));
-    color: hsl(var(--town-foreground));
+    background: hsl(var(--town-primary));
+    color: hsl(var(--town-primary-foreground));
     font-size: 12px;
     font-weight: 400;
     box-shadow: var(--town-shadow-md);
@@ -6379,9 +6378,8 @@ button.question-choice:focus-visible {
   z-index: 50;
   padding: 5px 9px;
   border-radius: var(--radius-md);
-  background: hsl(var(--town-popover));
-  color: hsl(var(--town-foreground));
-  box-shadow: var(--town-shadow-md);
+  background: var(--app-ink);
+  color: #fdfdfc;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
