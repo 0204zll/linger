@@ -27,9 +27,11 @@ const DefaultTimeout = 20 * time.Second
 // Reviewer judges the calls a Runtime adapter hands it. One Reviewer serves
 // one Run, so the navigation verdicts it reuses never outlive the Run.
 type Reviewer struct {
-	Requester   Requester
-	Timeout     time.Duration
-	Environment Environment
+	// ObserveReview receives the request ID at remote review start and its outcome at completion.
+	ObserveReview func(id, outcome string)
+	Requester     Requester
+	Timeout       time.Duration
+	Environment   Environment
 	// TeamHubCommands are the TeamHub CLI commands that run without review.
 	TeamHubCommands []TeamHubCommand
 	// LocalEvidence collects the page or window a browser or desktop action
@@ -229,9 +231,17 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 		return unavailable()
 	}
 	payload["kind"] = "permission_review"
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	id, err := reviewID()
 	if err != nil {
 		return unavailable()
+	}
+	outcome := "canceled"
+	if observe := r.ObserveReview; observe != nil {
+		observe(id, "")
+		defer func() { observe(id, outcome) }()
 	}
 	answered := make(chan Verdict, 1)
 	if err := r.Requester.Request(id, payload, func(raw json.RawMessage) error {
@@ -255,6 +265,12 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 	defer timer.Stop()
 	select {
 	case verdict := <-answered:
+		switch verdict.Decision {
+		case Allow:
+			outcome = "succeeded"
+		case Deny, NeedsApproval:
+			outcome = "declined"
+		}
 		if verdict.Decision != Allow && verdict.Message == "" {
 			verdict.Message = UnavailableMessage
 		}

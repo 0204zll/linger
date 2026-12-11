@@ -154,6 +154,8 @@ const legacyLocalModelsSnapshotMaxItems = 256
 // stage loading_local_model while EnsureLoaded wakes a standby model.
 const serviceFeatureLocalModelLoadingStatus = "local_model_loading_status"
 
+const serviceFeaturePrestartRuntimeStages = "prestart_runtime_stages"
+
 // serviceFeatureWindowsGitBash in runner.welcome's service_features says the
 // Agent Service accepts windows_git_bash on post-welcome
 // runner.runtime_diagnostics frames and serves POSIX-dialect prompts for

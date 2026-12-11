@@ -129,7 +129,10 @@ info:
     unknown action and fields and closes the connection.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
-    local_model_loading_status.
+    local_model_loading_status. A queued retrying_model or compacting_context
+    stage requires prestart_runtime_stages. These stages are startup observations
+    and do not establish native work. Retained events replay to services without
+    the feature as working status at their original sequence numbers.
     execute with kind download_source reads or sets the Computer's model
     download source. It is sent only to Computer 0.75.0 and later; an older
     Computer closes the connection on a command kind it cannot decode.

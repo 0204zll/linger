@@ -3,6 +3,7 @@ package provider
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
@@ -352,11 +353,11 @@ func TestThinkingCompletionAndToolCallStart(t *testing.T) {
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Building SVG"})
 	started := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand})
-	if len(started) != 2 || started[0].(map[string]any)["title"] != "Building SVG" || started[1].(map[string]any)["status"] != "working" {
+	if len(started) != 3 || started[2].(map[string]any)["title"] != "compose_command" || started[0].(map[string]any)["title"] != "Building SVG" || started[1].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start did not flush thinking and switch to working: %v", started)
 	}
 	called := projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand, Input: map[string]any{"command": "ls"}})
-	if len(called) != 2 || called[0].(map[string]any)["type"] != "tool.called" || called[1].(map[string]any)["type"] != "activity.started" {
+	if len(called) != 3 || called[0].(map[string]any)["type"] != "activity.finished" || called[1].(map[string]any)["type"] != "tool.called" || called[2].(map[string]any)["type"] != "activity.started" {
 		t.Fatalf("subsequent tool call re-emitted thinking/working: %v", called)
 	}
 
@@ -364,13 +365,13 @@ func TestThinkingCompletionAndToolCallStart(t *testing.T) {
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Planning\nstep"})
 	transitioned := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-2", ToolName: "bash"})
-	if len(transitioned) != 1 || transitioned[0].(map[string]any)["status"] != "working" {
+	if len(transitioned) != 2 || transitioned[0].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start did not transition titled thinking to working: %v", transitioned)
 	}
 
-	// EventToolCallStart emits nothing when not thinking.
+	// An idle start has only the composition activity.
 	projection = eventProjection{operationID: "operation"}
-	if idle := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"}); len(idle) != 0 {
+	if idle := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"}); len(idle) != 1 || idle[0].(map[string]any)["title"] != "compose_tool" {
 		t.Fatalf("tool call start emitted events while idle: %v", idle)
 	}
 }
@@ -379,17 +380,17 @@ func TestThinkingIdleFlush(t *testing.T) {
 	// Pending single-line thinking flushes once with redaction and does not repeat on EventToolCall.
 	projection := eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Use Bearer fixture-token here"})
-	if !projection.hasPendingReasoning() {
+	if projection.nextReasoningDeadline().IsZero() {
 		t.Fatal("expected pending reasoning before flush")
 	}
-	flushed := projection.flushReasoning()
+	flushed := projection.flushReasoningUntil(time.Time{})
 	if len(flushed) != 1 || flushed[0].(map[string]any)["title"] != "Use Bearer [REDACTED] here" {
 		t.Fatalf("idle flush did not publish redacted title: %v", flushed)
 	}
-	if projection.hasPendingReasoning() {
+	if !projection.nextReasoningDeadline().IsZero() {
 		t.Fatal("pending reasoning remained after flush")
 	}
-	if again := projection.flushReasoning(); len(again) != 0 {
+	if again := projection.flushReasoningUntil(time.Time{}); len(again) != 0 {
 		t.Fatalf("idle flush repeated title: %v", again)
 	}
 	called := projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand})
@@ -400,18 +401,18 @@ func TestThinkingIdleFlush(t *testing.T) {
 	// EventToolCallStart after idle flush also avoids duplicating thinking title.
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Drafting reply"})
-	if got := projection.flushReasoning(); len(got) != 1 || got[0].(map[string]any)["title"] != "Drafting reply" {
+	if got := projection.flushReasoningUntil(time.Time{}); len(got) != 1 || got[0].(map[string]any)["title"] != "Drafting reply" {
 		t.Fatalf("flush = %v", got)
 	}
 	started := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-2", ToolName: "bash"})
-	if len(started) != 1 || started[0].(map[string]any)["status"] != "working" {
+	if len(started) != 2 || started[0].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start after idle flush = %v", started)
 	}
 
 	// Whitespace-only flush does not lock out subsequent thinking text.
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "   "})
-	if blank := projection.flushReasoning(); len(blank) != 0 {
+	if blank := projection.flushReasoningUntil(time.Time{}); len(blank) != 0 {
 		t.Fatalf("whitespace flush emitted %v", blank)
 	}
 	if next := projection.project(native.Event{Kind: native.EventReasoning, Body: "Actual plan\n"}); len(next) != 1 || next[0].(map[string]any)["title"] != "Actual plan" {

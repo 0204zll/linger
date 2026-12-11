@@ -14,19 +14,20 @@ const (
 )
 
 // frameScanner reads one JSONL frame per line from a protocol stream. Its
-// buffer starts small and grows only for large frames. An oversized frame or
-// a read error ends the scan for good without exposing partial bytes.
+// buffer grows on demand. An oversized frame ends the scan unless the
+// protocol supplies a compact replacement.
 type frameScanner struct {
-	reader  io.Reader
-	limit   int
-	buf     []byte
-	start   int
-	end     int
-	frame   []byte
-	err     error
-	readErr error
-	eof     bool
-	done    bool
+	oversized func(prefix []byte) []byte
+	reader    io.Reader
+	limit     int
+	buf       []byte
+	start     int
+	end       int
+	frame     []byte
+	err       error
+	readErr   error
+	eof       bool
+	done      bool
 }
 
 func newFrameScanner(reader io.Reader) *frameScanner {
@@ -40,18 +41,27 @@ func (s *frameScanner) Scan() bool {
 	if s.done {
 		return false
 	}
+	scanned := 0
 	for {
-		if newline := bytes.IndexByte(s.buf[s.start:s.end], '\n'); newline >= 0 {
-			if newline+1 > s.limit {
-				return s.fail(fmt.Errorf("protocol frame exceeds %d bytes: %w", s.limit, bufio.ErrTooLong))
+		line := s.buf[s.start:s.end]
+		newline := bytes.IndexByte(line[scanned:], '\n')
+		if newline >= 0 {
+			newline += scanned
+			if newline+1 <= s.limit {
+				s.frame = trimFrame(line[:newline])
+				s.start += newline + 1
+				return true
 			}
-			s.frame = trimFrame(s.buf[s.start : s.start+newline])
-			s.start += newline + 1
-			return true
 		}
-		if s.end-s.start >= s.limit {
+		if len(line) >= s.limit {
+			if s.oversized != nil {
+				if replacement := s.oversized(line[:s.limit]); replacement != nil {
+					return s.discardLine(newline, replacement)
+				}
+			}
 			return s.fail(fmt.Errorf("protocol frame exceeds %d bytes: %w", s.limit, bufio.ErrTooLong))
 		}
+		scanned = len(line)
 		if s.readErr != nil {
 			return s.fail(s.readErr)
 		}
@@ -66,6 +76,25 @@ func (s *frameScanner) Scan() bool {
 		}
 		s.fill()
 	}
+}
+
+// discardLine keeps any bytes after the delimiter for the next Scan.
+func (s *frameScanner) discardLine(newline int, replacement []byte) bool {
+	for newline < 0 {
+		s.start, s.end = 0, 0
+		if s.readErr != nil {
+			return s.fail(s.readErr)
+		}
+		if s.eof {
+			break
+		}
+		s.buf = s.buf[:min(len(s.buf), frameInitialBuffer)]
+		s.fill()
+		newline = bytes.IndexByte(s.buf[:s.end], '\n')
+	}
+	s.start += newline + 1
+	s.frame = replacement
+	return true
 }
 
 func (s *frameScanner) fill() {

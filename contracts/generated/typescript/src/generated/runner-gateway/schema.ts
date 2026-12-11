@@ -319,6 +319,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_storage",
         "local_models_admission_v2",
         "local_model_loading_status",
+        "prestart_runtime_stages",
         "browser_pairing",
         "direct_pi_model_source",
         "local_models_catalog_v2",
@@ -8296,7 +8297,11 @@ export const runnerGatewayEnvelopeSchema = {
               const: "queued",
             },
             stage: {
-              enum: ["loading_local_model"],
+              enum: [
+                "loading_local_model",
+                "retrying_model",
+                "compacting_context",
+              ],
             },
           },
         },

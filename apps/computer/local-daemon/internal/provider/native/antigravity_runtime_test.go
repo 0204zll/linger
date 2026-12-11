@@ -2552,3 +2552,23 @@ func TestAntigravityTokensCountPreservesUncachedWhenCacheDominates(t *testing.T)
 		t.Fatalf("count() = %+v, want %+v", got, want)
 	}
 }
+
+func TestAntigravityRespondingUsesOnlyVisibleSessionChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	turn := newAntigravityTurn(ctx, cancel, Profile{}, RunSpec{}, &acpProcess{}, false, false, releaseFence{}, nil)
+	turn.prompting, turn.sessionID = true, "session"
+	for _, frame := range []string{
+		`{"sessionId":"child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private"}}}`,
+		`{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private","annotations":{"audience":["assistant"]}}}}`,
+		`{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"visible"}}}`,
+	} {
+		turn.update(json.RawMessage(frame), time.Now())
+	}
+	if len(turn.events) != 1 || turn.output.String() != "visible" {
+		t.Fatal(len(turn.events), turn.output.String())
+	}
+	if got := <-turn.events; got.Kind != EventText || !got.StreamingText || got.Body != "visible" {
+		t.Fatal(got)
+	}
+}

@@ -209,16 +209,6 @@ func TestCodexMemoryPolicy(t *testing.T) {
 }
 
 func TestCodexReasoningTitles(t *testing.T) {
-	var titles codexReasoningTitles
-	if _, ok := titles.feed("r", 0, "**Inspecting"); ok {
-		t.Fatal("incomplete title resolved")
-	}
-	if title, ok := titles.feed("r", 0, " runtime status**\n\nPRIVATE body"); !ok || title != "Inspecting runtime status" {
-		t.Fatalf("title = %q", title)
-	}
-	if _, ok := titles.feed("r", 0, " more"); ok {
-		t.Fatal("resolved part emitted again")
-	}
 	long := strings.Repeat("x", 250)
 	for text, want := range map[string]string{
 		"Reviewing the request\nDetails":      "Reviewing the request",
@@ -817,25 +807,28 @@ func TestCodexEffectiveAndDeclaredModelProvider(t *testing.T) {
 	}
 }
 
+// TestCodexUnhandledItemAfterRetryEmitsWorking checks the status transition on model progress.
 func TestCodexUnhandledItemAfterRetryEmitsWorking(t *testing.T) {
 	proc := &codexProcess{home: "/home"}
 	op := newCodexOperation(proc, Profile{}, RunSpec{}, "hi", 1, true, false, slog.New(slog.DiscardHandler))
-	op.noteRetry(time.Now(), "reconnecting", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, Event{Kind: EventRetry})
+	op.startStream(t.Context())
+	defer op.cancelStream(nil)
+	op.noteRetry(time.Now(), "reconnecting", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"})
 	op.item("item/started", &codexItem{ID: "plan-1", Type: "plan"})
-	select {
-	case ev := <-op.events:
+	op.closeStream()
+	for ev := range op.events {
 		if ev.Kind != EventStatus || ev.Status != "working" || ev.TurnID != "" {
 			t.Fatalf("unexpected event after plan item: %+v", ev)
 		}
-	default:
-		t.Fatal("expected working status event when an unhandled non-input item ends a retry")
+		return
 	}
+	t.Fatal("expected working status event when an unhandled non-input item ends a retry")
 }
 
 func TestCodexCompletedTurnWinsOverTimeoutFailure(t *testing.T) {
 	proc := &codexProcess{home: "/home"}
 	op := newCodexOperation(proc, Profile{}, RunSpec{}, "hi", 1, true, false, slog.New(slog.DiscardHandler))
-	op.noteRetry(time.Now(), "rate limited", RuntimeFailureDiagnostics{Code: "rateLimitExceeded"}, Event{Kind: EventRetry})
+	op.noteRetry(time.Now(), "rate limited", RuntimeFailureDiagnostics{Code: "rateLimitExceeded"})
 	op.turnFinished(&codexNotification{
 		Turn: struct {
 			ID     string `json:"id"`
@@ -868,7 +861,7 @@ func TestCodexWaitTurnRetryNeverResetsTimers(t *testing.T) {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
-				op.noteRetry(time.Now(), "retrying", diag, Event{Kind: EventRetry, Diagnostics: diag.Sanitized()})
+				op.noteRetry(time.Now(), "retrying", diag)
 				select {
 				case <-stop:
 					return
@@ -979,13 +972,13 @@ func TestCodexWaitTurnRetryNeverResetsTimers(t *testing.T) {
 			driverDone := make(chan struct{})
 			go func() {
 				defer close(driverDone)
-				op.noteRetry(time.Now(), "network blip", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, Event{Kind: EventRetry})
+				op.noteRetry(time.Now(), "network blip", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"})
 				time.Sleep(40 * time.Millisecond)
 				op.noteProgress(time.Now())
 				time.Sleep(70 * time.Millisecond)
 				// Past the original 90ms window; must still be running and start a fresh 90ms episode.
 				status429 := 429
-				op.noteRetry(time.Now(), "rate limit", RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status429}, Event{Kind: EventRetry})
+				op.noteRetry(time.Now(), "rate limit", RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status429})
 			}()
 			start := time.Now()
 			failure := op.waitTurn(ctx)
@@ -1005,4 +998,181 @@ func TestCodexWaitTurnRetryNeverResetsTimers(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestCodexActiveToolNoticesRefreshSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		proc := &codexProcess{threadID: "thread", transport: &codexTransport{dead: make(chan struct{})}}
+		op := newCodexOperation(proc, Profile{}, RunSpec{SilenceBudget: 2 * time.Second}, "", 1, true, false, slog.New(slog.DiscardHandler))
+		proc.op = op
+		op.gateArmed, op.gateTurn, op.turnID = true, "turn", "turn"
+		op.startStream(t.Context())
+		defer op.cancelStream(nil)
+		for _, item := range []codexItem{{ID: "cmd", Type: "commandExecution"}, {ID: "patch", Type: "fileChange"}, {ID: "mcp", Type: "mcpToolCall"}} {
+			op.item("item/started", &item)
+		}
+		publish := func(method, turn, id string) {
+			proc.dispatchNotice(method, json.RawMessage(fmt.Sprintf(`{"threadId":"thread","turnId":%q,"itemId":%q,"delta":"private stdout","message":"private prose","diff":"private patch"}`, turn, id)))
+		}
+		wait := make(chan codexFailure, 1)
+		go func() { wait <- op.waitTurn(t.Context()) }()
+		synctest.Wait()
+		for i := range 7 {
+			time.Sleep(time.Second)
+			if i == 0 {
+				op.noteRetry(time.Now(), "retry", RuntimeFailureDiagnostics{})
+			}
+			publish("item/commandExecution/outputDelta", "turn", "cmd")
+			publish("item/fileChange/patchUpdated", "turn", "patch")
+			publish("item/mcpToolCall/progress", "turn", "mcp")
+			publish("turn/diff/updated", "turn", "cmd")
+			publish("item/mcpToolCall/progress", "turn", "unknown")
+		}
+		op.item("item/completed", &codexItem{ID: "cmd", Type: "commandExecution"})
+		publish("item/commandExecution/outputDelta", "turn", "cmd")
+		last := op.lastProgressAt
+		time.Sleep(time.Second)
+		publish("item/commandExecution/outputDelta", "stale", "cmd")
+		op.item("item/started", &codexItem{Type: "userMessage"})
+		op.item("item/completed", &codexItem{Type: "hookPrompt"})
+		if !op.lastProgressAt.Equal(last) {
+			t.Fatal("foreign or input notice refreshed liveness")
+		}
+		select {
+		case early := <-wait:
+			t.Fatalf("turn ended despite active output: %+v", early)
+		default:
+		}
+		if failure := <-wait; failure.status != statusTimeout || !strings.Contains(failure.err, CodexSemanticInactivityMarker) || time.Since(last) != 2*time.Second {
+			t.Fatalf("silence after command: %+v after %v", failure, time.Since(last))
+		}
+		op.closeStream()
+		details := map[string]string{"cmd": "Receiving output", "patch": "Applying patch", "mcp": "Running tool"}
+		counts := map[string]int{}
+		working := 0
+		for event := range op.events {
+			switch event.Kind {
+			case EventToolProgress:
+				if want, ok := details[event.InvocationID]; !ok || event.Body != want {
+					t.Fatalf("unsafe or unowned progress: %+v", event)
+				}
+				counts[event.InvocationID]++
+			case EventStatus:
+				if event.Status == "working" {
+					working++
+				}
+			}
+		}
+		if working != 1 || counts["cmd"] != 2 || counts["patch"] != 2 || counts["mcp"] != 2 {
+			t.Fatalf("working=%d, progress=%v", working, counts)
+		}
+	})
+}
+
+// TestCodexEventStreamOverflowAndConcurrentClose checks count limits and safe producer shutdown.
+func TestCodexEventStreamOverflowAndConcurrentClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		op := newCodexOperation(&codexProcess{}, Profile{}, RunSpec{}, "", 1, true, false, slog.New(slog.DiscardHandler))
+		op.startStream(t.Context())
+		for range codexEventQueueLimit + 1 {
+			op.emit(Event{Kind: EventToolProgress})
+		}
+		if op.streamCtx.Err() != nil {
+			t.Fatal("advisory backlog failed the turn")
+		}
+		for range codexEventQueueLimit + 1 {
+			op.emit(Event{Kind: EventText, Body: "critical"})
+		}
+		if !errors.Is(context.Cause(op.streamCtx), errCodexEventOverflow) || op.terminalFailure().err != errCodexEventOverflow.Error() {
+			t.Fatal("critical queue overflow did not fail the operation")
+		}
+		go op.closeStream()
+		go op.emit(Event{Kind: EventStatus})
+		go op.cancelStream(nil)
+		op.closeStream()
+		synctest.Wait()
+	})
+}
+
+// TestCodexEventStreamByteBudget checks credit release on delivery and failure on overflow.
+func TestCodexEventStreamByteBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		op := newCodexOperation(&codexProcess{}, Profile{}, RunSpec{}, "", 1, true, false, slog.New(slog.DiscardHandler))
+		op.startStream(t.Context())
+		output := strings.Repeat("x", codexEventMaxBytes/2)
+		op.emit(Event{Kind: EventToolOutput, Output: output})
+		for event := range op.events {
+			if event.Output != output {
+				t.Fatal("missing tool output")
+			}
+			break
+		}
+		op.emit(Event{Kind: EventToolOutput, Output: output})
+		if op.streamCtx.Err() != nil {
+			t.Fatal("delivered output still consumed the byte budget")
+		}
+		op.emit(Event{Kind: EventToolCall, Input: map[string]any{"command": []any{output}}})
+		if !errors.Is(context.Cause(op.streamCtx), errCodexEventOverflow) || op.terminalFailure().err != errCodexEventOverflow.Error() {
+			t.Fatal("oversized backlog did not fail the operation")
+		}
+		op.closeStream()
+	})
+}
+
+// TestCodexCompletedToolProgressKeepsRetryDeadline checks open and closed items during a retry.
+func TestCodexCompletedToolProgressKeepsRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		op := newCodexOperation(&codexProcess{}, Profile{}, RunSpec{}, "", 1, true, false, slog.New(slog.DiscardHandler))
+		item := codexItem{ID: "command", Type: "commandExecution"}
+		op.item("item/started", &item)
+		op.project("item/commandExecution/outputDelta", &codexNotification{ItemID: item.ID})
+		reported := op.toolProgress[item.ID]
+		op.noteRetry(time.Now(), "retrying", RuntimeFailureDiagnostics{})
+		time.Sleep(time.Second)
+		op.project("item/commandExecution/outputDelta", &codexNotification{ItemID: item.ID})
+		if op.inRetry || !op.lastProgressAt.Equal(time.Now()) || !op.toolProgress[item.ID].Equal(reported) {
+			t.Fatal("throttled output for an open command must refresh liveness")
+		}
+		op.item("item/completed", &item)
+		last := op.lastProgressAt
+		retry := time.Now()
+		op.noteRetry(retry, "retrying", RuntimeFailureDiagnostics{})
+		time.Sleep(time.Second)
+		op.project("item/commandExecution/outputDelta", &codexNotification{ItemID: item.ID})
+		if !op.inRetry || !op.retrySince.Equal(retry) || !op.lastProgressAt.Equal(last) {
+			t.Fatal("late output refreshed progress during retry")
+		}
+	})
+}
+
+func TestCodexDelegationCompactionAndAnswerPhases(t *testing.T) {
+	op := newCodexOperation(&codexProcess{}, Profile{}, RunSpec{}, "", 1, true, false, slog.New(slog.DiscardHandler))
+	op.startStream(t.Context())
+	defer op.cancelStream(nil)
+	commentary := "commentary"
+	for _, item := range []codexItem{{ID: "c", Type: "agentMessage", Phase: &commentary}, {ID: "f", Type: "agentMessage"}} {
+		op.item("item/started", &item)
+		for range 2 {
+			op.project("item/agentMessage/delta", &codexNotification{ItemID: item.ID, Delta: "visible"})
+		}
+		item.Text = "published"
+		op.item("item/completed", &item)
+	}
+	item := codexItem{ID: "d", Type: "collabAgentToolCall", Tool: "spawnAgent", ReceiverThreadIDs: []string{"private-thread"}}
+	op.item("item/started", &item)
+	item.Status = "declined"
+	op.item("item/completed", &item)
+	item = codexItem{ID: "compact", Type: "contextCompaction", Status: "cancelled"}
+	op.item("item/started", &item)
+	op.item("item/completed", &item)
+	op.closeStream()
+	var got []Event
+	for event := range op.events {
+		got = append(got, event)
+	}
+	if len(got) != 7 || got[0].Kind != EventText || got[1].Kind != EventResponding || got[2].Kind != EventText ||
+		got[3].Kind != EventToolCall || got[3].InvocationID != "d" || got[3].ActivityKind != ActivityDelegation || len(got[3].Input) != 1 || got[3].Input["receiver_count"] != 1 ||
+		got[4].Kind != EventToolOutput || got[4].Status != "declined" || got[5].Kind != EventCompaction || got[5].Status != "" || got[6].Status != "canceled" || op.compactions != 1 {
+		t.Fatal(got)
+	}
 }

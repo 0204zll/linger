@@ -730,3 +730,160 @@ func TestClaudePrimaryModelAndMultiModelCompactSummaryPreserveSessionModel(t *te
 		t.Fatalf("aux-only summary = (%q, %+v), want model %q", modelOnlyAux, byModelAux, mainModel)
 	}
 }
+
+func TestClaudePartialFramesUnderToolAndPermissionLoad(t *testing.T) {
+	turn, wire := claudeHarness(t, RunSpec{})
+	stream := func(event string) {
+		claudeFeed(turn, `{"type":"stream_event","user_message_uuid":"turn-1","event":`+event+`}`)
+	}
+	stream(`{"type":"message_start","message":{"id":"m"}}`)
+	for _, envelope := range []string{`"parent_tool_use_id":"child"`, `"isReplay":true`, `"user_message_uuid":"old-turn"`} {
+		claudeFeed(turn, `{"type":"stream_event",`+envelope+`,"event":{"type":"content_block_start","index":1,"content_block":{"type":"text"}}}`,
+			`{"type":"stream_event",`+envelope+`,"event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"child"}}}`,
+			`{"type":"stream_event",`+envelope+`,"event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking"}}}`)
+	}
+	stream(`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"web_search"}}`)
+	for range 2 * claudeEventBuffer {
+		stream(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"private arguments"}}`)
+	}
+	stream(`{"type":"content_block_stop","index":0}`)
+	claudeFeed(turn, `{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"r","input":{}}}`)
+	if reply := wire.await(t, 1)[0]; !strings.Contains(reply, `"behavior":"allow"`) {
+		t.Fatal(reply)
+	}
+	if len(turn.events) != 1 {
+		t.Fatalf("partial backlog = %d", len(turn.events))
+	}
+	start := <-turn.events
+	if start.Kind != EventToolCallStart || start.ActivityKind != ActivitySearch || start.CompositionKey == "" || start.Input != nil {
+		t.Fatal(start)
+	}
+	stream(`{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"private"}}`)
+	stream(`{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"private"}}`)
+	stream(`{"type":"content_block_start","index":3,"content_block":{"type":"text"}}`)
+	for _, delta := range []string{"", "answer", " once"} {
+		stream(`{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"` + delta + `"}}`)
+	}
+	claudeFeed(turn, `{"type":"assistant","message":{"id":"m","model":"model","usage":{"input_tokens":7,"output_tokens":4},"content":[{"type":"server_tool_use","name":"web_search","id":"s","input":{"query":"example"}},{"type":"web_search_tool_result","tool_use_id":"s","content":[]},{"type":"text","text":"answer once"}]}}`)
+	stream(`{"type":"message_stop"}`)
+	claudeFeed(turn, `{"type":"result","terminal_reason":"completed"}`)
+	for _, kind := range []EventKind{EventReasoning, EventResponding, EventToolCall, EventToolOutput, EventText, EventModelResponse} {
+		select {
+		case event := <-turn.events:
+			if event.Kind != kind {
+				t.Fatalf("wanted %v, got %+v", kind, event)
+			}
+			switch kind {
+			case EventReasoning, EventResponding:
+				if event.Body != "" || event.Title != "" {
+					t.Fatal(event)
+				}
+			case EventToolCall:
+				if event.CompositionKey != start.CompositionKey || event.InvocationID != "s" {
+					t.Fatal(event)
+				}
+			case EventText:
+				if event.Body != "answer once" {
+					t.Fatal(event)
+				}
+			case EventModelResponse:
+				if event.Response.Usage != (TokenCount{Input: 7, Output: 4}) {
+					t.Fatal(event.Response)
+				}
+			}
+		default:
+			t.Fatalf("missing %s", kind)
+		}
+	}
+	if turn.counts.toolCalls != 1 || turn.counts.assistant != 1 || len(turn.events) != 0 || turn.usage["model"] != (TokenCount{Input: 7, Output: 4}) {
+		t.Fatal(turn.counts, turn.usage)
+	}
+}
+
+// TestClaudeSingleBlockFramesConsumeOnlyTheirOwnCompositions checks split assistant frames in reverse block order.
+func TestClaudeSingleBlockFramesConsumeOnlyTheirOwnCompositions(t *testing.T) {
+	turn, _ := claudeHarness(t, RunSpec{})
+	claudeFeed(turn,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"Read","id":"a"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"Read","id":"b"}}}`,
+		`{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","name":"Read","id":"b"}]}}`,
+		`{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","name":"Read","id":"a"}]}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`)
+	if len(turn.events) != 4 {
+		t.Fatalf("expected two starts and two calls, got %d events", len(turn.events))
+	}
+	first, second := <-turn.events, <-turn.events
+	for _, start := range []Event{second, first} {
+		call := <-turn.events
+		if start.Kind != EventToolCallStart || call.Kind != EventToolCall || call.InvocationID != start.InvocationID || call.CompositionKey == "" || call.CompositionKey != start.CompositionKey {
+			t.Fatalf("start %+v, call %+v", start, call)
+		}
+	}
+}
+
+// TestClaudePartialAbandonmentAndResidentRebind covers terminal and replacement boundaries.
+func TestClaudePartialAbandonmentAndResidentRebind(t *testing.T) {
+	for _, tc := range []struct{ end, outcome string }{
+		{`{"type":"stream_event","event":{"type":"message_stop"}}`, "canceled"},
+		{`{"type":"stream_event","event":{"type":"error"}}`, "failed"},
+		{`{"type":"error"}`, "failed"},
+		{`{"type":"assistant","message":{"id":"replacement","content":[]}}`, "canceled"},
+		{`{"type":"result","is_error":true}`, "failed"},
+	} {
+		turn, _ := claudeHarness(t, RunSpec{})
+		claudeFeed(turn, `{"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash","id":"x"}}}`, tc.end)
+		if len(turn.events) != 2 {
+			t.Fatal(len(turn.events))
+		}
+		start, end := <-turn.events, <-turn.events
+		if end.Kind != EventToolCallAbandoned || end.Status != tc.outcome || start.CompositionKey != end.CompositionKey {
+			t.Fatal(start, end)
+		}
+		next := claudeNewTurn(turn.callerCtx, turn.runCtx, turn.proc, turn.runCancel, "next", turn.spec, Profile{Logger: turn.logger}, true)
+		if !turn.proc.bind(next) {
+			t.Fatal("resident rebind failed")
+		}
+		next.proc.conv.reset(next, "turn-2")
+		claudeFeed(next, `{"type":"stream_event","user_message_uuid":"turn-1","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"late"}}}`,
+			`{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"fallback"}]}}`,
+			`{"type":"result","terminal_reason":"completed"}`)
+		if len(next.events) != 2 || next.fallback != "fallback" {
+			t.Fatal(next.fallback, len(next.events))
+		}
+	}
+}
+
+func TestClaudeSystemRecoveryAndDelegation(t *testing.T) {
+	turn, _ := claudeHarness(t, RunSpec{})
+	claudeFeed(turn, `{"type":"system","subtype":"api_retry","error_status":429,"error":"private prose"}`,
+		`{"type":"system","subtype":"status","status":"compacting"}`,
+		`{"type":"system","subtype":"status","status":null}`,
+		`{"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":320}}`,
+		`{"type":"system","subtype":"api_retry","isReplay":true}`,
+		`{"type":"assistant","message":{"id":"parent","content":[{"type":"tool_use","id":"agent","name":"Agent"}]}}`,
+		`{"type":"assistant","parent_tool_use_id":"agent","message":{"id":"child","content":[{"type":"text","text":"child reply"}]}}`)
+	now := time.Now()
+	for i, raw := range []string{
+		`{"type":"system","subtype":"task_progress","tool_use_id":"unknown"}`,
+		`{"type":"system","subtype":"task_progress","tool_use_id":"agent","description":"private"}`,
+		`{"type":"tool_progress","parent_tool_use_id":"agent","tool_use_id":"child"}`,
+		`{"type":"tool_progress","parent_tool_use_id":"agent","tool_use_id":"child"}`,
+	} {
+		turn.dispatchFrame([]byte(raw), now.Add(time.Duration(i)*3*time.Second))
+	}
+	if len(turn.events) != 6 || turn.compactions != 1 || turn.preTokens == nil || *turn.preTokens != 320 || turn.fallback != "" {
+		t.Fatal(len(turn.events), turn.compactions, turn.fallback)
+	}
+	retry, start, end, call := <-turn.events, <-turn.events, <-turn.events, <-turn.events
+	if retry.Kind != EventRetry || retry.Diagnostics.Code != "" || *retry.Diagnostics.StatusCode != 429 || start.Kind != EventCompaction || start.Status != "" || end.Status != "succeeded" || call.ActivityKind != ActivityDelegation {
+		t.Fatal(retry, start, end, call)
+	}
+	for range 2 {
+		e := <-turn.events
+		if e.Kind != EventToolProgress || e.InvocationID != "agent" || e.Body != "Running delegated task" {
+			t.Fatal(e)
+		}
+	}
+}

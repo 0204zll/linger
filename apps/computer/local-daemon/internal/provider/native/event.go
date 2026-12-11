@@ -2,6 +2,7 @@ package native
 
 import "time"
 
+// EventKind identifies a native provider observation.
 type EventKind string
 
 const (
@@ -11,14 +12,24 @@ const (
 	// EventToolCallStart marks that the model started composing a tool call
 	// before execution arguments are complete.
 	EventToolCallStart EventKind = "tool-use-start"
-	EventToolOutput    EventKind = "tool-result"
-	EventToolProgress  EventKind = "tool-progress"
-	EventStatus        EventKind = "status"
-	EventRetry         EventKind = "retry"
-	EventError         EventKind = "error"
-	EventLog           EventKind = "log"
-	EventPlan          EventKind = "plan"
-	EventHumanPrompt   EventKind = "human-interaction"
+	// EventToolCallAbandoned closes an unexecuted composition with Status as its outcome.
+	EventToolCallAbandoned EventKind = "tool-use-abandoned"
+	// EventResponding signals visible answer text that a full message will publish.
+	EventResponding EventKind = "responding"
+	// EventAwaitingModel marks an outgoing provider request.
+	EventAwaitingModel EventKind = "awaiting-model"
+	// EventReview identifies a remote review by ID and Title. Status closes it.
+	EventReview EventKind = "review"
+	// EventCompaction opens native context compaction or closes it with Status.
+	EventCompaction   EventKind = "compaction"
+	EventToolOutput   EventKind = "tool-result"
+	EventToolProgress EventKind = "tool-progress"
+	EventStatus       EventKind = "status"
+	EventRetry        EventKind = "retry"
+	EventError        EventKind = "error"
+	EventLog          EventKind = "log"
+	EventPlan         EventKind = "plan"
+	EventHumanPrompt  EventKind = "human-interaction"
 	// EventBackgroundWaiting reports that a Turn went idle on model output while
 	// one or more native background tools remain open.
 	EventBackgroundWaiting EventKind = "background-waiting"
@@ -51,14 +62,24 @@ type Event struct {
 	Title          string
 	// Complete marks that a reasoning block has ended, so buffered text
 	// without a newline or closing bold heading becomes its title.
-	Complete     bool
-	ToolName     string
-	InvocationID string
-	Input        map[string]any
-	Output       string
-	Status       string
-	Level        string
-	SessionID    string
+	Complete bool
+	// SummaryIndex identifies a public reasoning summary fragment within ID.
+	SummaryIndex *int
+	// Summary contains the final public parts on completion of a keyed reasoning item.
+	Summary []string
+	// CompositionKey correlates a streaming block before the invocation ID is known.
+	CompositionKey string
+	ToolName       string
+	InvocationID   string
+	Input          map[string]any
+	// StreamingText distinguishes an incremental reply chunk from a published answer.
+	StreamingText bool
+	// IsError preserves a native tool error independently of the activity outcome.
+	IsError   bool
+	Output    string
+	Status    string
+	Level     string
+	SessionID string
 	// TurnID on a status event means the turn started.
 	TurnID        string
 	ProcessReused *bool

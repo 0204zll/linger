@@ -23,6 +23,29 @@
   before other Input fields within the existing 4,000-rune limit.
   A web search that learns its query or URL at completion publishes it from
   structured tool input. Successful search results stay out of public Activity.
+- The provider projection owns the 1.5-second deadline for each unresolved
+  reasoning title, including individual Codex summary parts. Only a redacted,
+  capped title enters Room status. A streamed tool block opens a separate
+  `phase-` activity until execution or abandonment. Only execution emits
+  `tool.called` and classifies Room message delivery from complete arguments.
+  Pi can bind a finalized tool call to a single unindexed, unidentified block
+  when their known tool names agree.
+- Visible answer chunks start a cancellable 400 ms Typing delay. Claude assistant frames own
+  reply text and token accounting. Codex publishes text when its message item
+  completes. Claude child streams can update their parent delegation and report
+  separate usage.
+  A Pi steer remains admissible until prompt settlement and requires its input echo.
+- The operation projects provider waits, compaction, and remote permission and
+  stop checks as paired activities. Local permission decisions skip review
+  activities. A stopped Pi response closes its wait or typing phase with the
+  response outcome and still reports usage. Pi tool progress leaves model
+  timing anchored to the last tool result and first assistant delta.
+  Run teardown closes phases with a delivered start and retries their undelivered finishes.
+- A Run admitted with `prestart_runtime_stages` can publish queued model retry
+  and context compaction stages before its native turn starts. Delivery to a
+  connection without the feature uses working status at the retained sequence.
+  An unsuccessful startup compaction retains its verdict until native handoff,
+  where the Daemon publishes its recovery activity and outcome.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup
@@ -371,7 +394,9 @@
   fingerprints. Retryable `error` notifications (`willRetry: true`) and input
   echoes (`userMessage`, `hookPrompt`) never reset the silence timer or disarm
   first-progress timeout; progress and retry timestamps are tracked
-  synchronously in notification order, retry streaks after first progress are
+  synchronously in notification order. Item progress refreshes liveness only
+  while that tool is open. The event backlog is limited to 8,192 queued events
+  and 64 MiB of payload. Retry streaks after first progress are
   bounded by a dedicated retry timeout, structured `network_error` /
   `rate_limited` / `model_service_error` diagnostics carry through to timeouts
   and generic turn failures, and `recovery` activities (`model_retry`) carry

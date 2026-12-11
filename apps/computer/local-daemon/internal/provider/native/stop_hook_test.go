@@ -16,7 +16,18 @@ import (
 
 func TestBridgeStopHookAllowBlockCapAndFailOpen(t *testing.T) {
 	bridge, requests := claudeReviewBridge()
-	hook := NewBridgeStopHook(bridge, "codex", nil)
+	type observation struct{ id, outcome string }
+	seen := make(chan observation, 2)
+	hook := NewBridgeStopHook(bridge, "codex", nil, func(id, outcome string) { seen <- observation{id, outcome} })
+	check := func(id, outcome string) {
+		t.Helper()
+		if got := <-seen; got != (observation{id, ""}) {
+			t.Fatal(got)
+		}
+		if got := <-seen; got != (observation{id, outcome}) {
+			t.Fatal(got)
+		}
+	}
 
 	// Block once, verify payload fields and attempt progression.
 	done := make(chan StopHookDecision, 1)
@@ -32,6 +43,7 @@ func TestBridgeStopHookAllowBlockCapAndFailOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision := <-done
+	check(req.InvocationID, "declined")
 	if decision.Action != "block" || decision.Reason != "send reply" {
 		t.Fatalf("decision = %+v", decision)
 	}
@@ -49,6 +61,8 @@ func TestBridgeStopHookAllowBlockCapAndFailOpen(t *testing.T) {
 		t.Fatalf("allow decision = %+v", got)
 	}
 
+	check(req.InvocationID, "succeeded")
+
 	// Malformed response fails open as allow.
 	go func() {
 		done <- hook(context.Background(), StopHookRequest{Runtime: "codex"})
@@ -58,6 +72,8 @@ func TestBridgeStopHookAllowBlockCapAndFailOpen(t *testing.T) {
 	if got := <-done; got.Action != "allow" {
 		t.Fatalf("malformed decision = %+v", got)
 	}
+
+	check(req.InvocationID, "canceled")
 
 	// Hitting maxStopHookBlocks stops calling the bridge completely.
 	for range maxStopHookBlocks - 1 {
@@ -69,8 +85,9 @@ func TestBridgeStopHookAllowBlockCapAndFailOpen(t *testing.T) {
 		if got := <-done; got.Action != "block" {
 			t.Fatalf("expected block before cap, got %+v", got)
 		}
+		check(req.InvocationID, "declined")
 	}
-	if got := hook(context.Background(), StopHookRequest{Runtime: "codex"}); got.Action != "allow" || len(requests) != 0 {
+	if got := hook(context.Background(), StopHookRequest{Runtime: "codex"}); got.Action != "allow" || len(requests) != 0 || len(seen) != 0 {
 		t.Fatalf("expected cap to allow without bridge request, got %+v pending=%d", got, len(requests))
 	}
 }

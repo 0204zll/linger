@@ -3488,7 +3488,6 @@ it("extracts request max tokens and emits non-mutating provider request telemetr
     },
   ]);
 
-  // Emits nothing when neither payload nor model exposes positive integer bounds.
   statuses.length = 0;
   expect(
     handler!(
@@ -3503,7 +3502,7 @@ it("extracts request max tokens and emits non-mutating provider request telemetr
       },
     ),
   ).toBeUndefined();
-  expect(statuses).toEqual([]);
+  expect(statuses).toEqual([{ key: PROVIDER_REQUEST_STATUS_KEY, text: "{}" }]);
 });
 
 it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferred tool load, Turn 2+, and strata_pin", async () => {

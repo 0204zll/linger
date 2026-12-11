@@ -437,6 +437,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsForwardCompat))
 	d.localModelsEngineUpgrade.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineUpgrade))
 	d.localSpeechForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalSpeechForwardCompat))
+	d.prestartRuntimeStages.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePrestartRuntimeStages))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
@@ -653,6 +654,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.modelInvokeUsageDetails.Store(false)
 		d.modelInvokeDelta.Store(false)
 		d.sessionCompactUsage.Store(false)
+		d.prestartRuntimeStages.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
 	}
@@ -778,6 +780,19 @@ func defaultRetryDelay(override func(int) time.Duration) func(int) time.Duration
 	}
 }
 
+// The ledger keeps the original payload so a later compatible peer can replay it.
+func (d *Daemon) negotiatedPrestartStatus(event protocol.Event) protocol.Event {
+	if d.prestartRuntimeStages.Load() || event.Type != protocol.EventOperationEvent || !bytes.Contains(event.Payload, []byte(`"stage"`)) {
+		return event
+	}
+	var status struct{ Type, Status, Stage string }
+	if json.Unmarshal(event.Payload, &status) == nil && status.Type == "status.changed" && status.Status == "queued" &&
+		(status.Stage == "retrying_model" || status.Stage == "compacting_context") {
+		event.Payload = json.RawMessage(`{"type":"status.changed","status":"working"}`)
+	}
+	return event
+}
+
 func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stream, operationIDs []string) error {
 	events, err := d.ledger.Replay(ctx, operationIDs)
 	if err != nil {
@@ -786,8 +801,13 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 	usageFeatures := d.usageProviderFeatures()
 	allowByokAuthFailed := d.byokAuthenticationFailed.Load()
 	for _, event := range events {
+		event, err = transport.BoundToolOutput(event)
+		if err != nil {
+			return err
+		}
 		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
 		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed)
+		event = d.negotiatedPrestartStatus(event)
 		if err := stream.Send(ctx, event); err != nil {
 			return err
 		}
@@ -950,6 +970,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 	}
 	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
 	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load())
+	event = d.negotiatedPrestartStatus(event)
 	sendStartedAt := time.Now()
 	_ = d.operationStream.Send(ctx, event)
 	return connectionLockWait, time.Since(sendStartedAt)

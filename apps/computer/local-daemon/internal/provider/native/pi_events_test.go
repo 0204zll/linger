@@ -3,9 +3,12 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -71,6 +74,9 @@ func TestPiEventsThinkingOrdersAndBoundaries(t *testing.T) {
 	t.Run("anthropic_order", func(t *testing.T) {
 		turn := newTestPiTurn(t)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_start"}), now)
+		if events := piDrainEmitted(turn); len(events) != 1 || events[0].Kind != EventReasoning || events[0].Body != "" || events[0].ObservedAt != now {
+			t.Fatalf("thinking start = %+v", events)
+		}
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_delta", "delta": "Checking"}), now)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_delta", "delta": " files"}), now)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_end", "content": "Checking files"}), now)
@@ -91,6 +97,9 @@ func TestPiEventsThinkingOrdersAndBoundaries(t *testing.T) {
 	t.Run("openai_completions_late_thinking_end", func(t *testing.T) {
 		turn := newTestPiTurn(t)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_start"}), now)
+		if events := piDrainEmitted(turn); len(events) != 1 || events[0].Kind != EventReasoning || events[0].Body != "" || events[0].ObservedAt != now {
+			t.Fatalf("thinking start = %+v", events)
+		}
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_delta", "delta": "Creating SVG"}), now)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "toolcall_start", "id": "call-2", "toolName": "write"}), now)
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "toolcall_delta", "delta": "{}"}), now)
@@ -128,10 +137,10 @@ func TestPiEventsThinkingOrdersAndBoundaries(t *testing.T) {
 		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_end", "content": "Block two"}), now)
 
 		events := piDrainEmitted(turn)
-		if len(events) != 4 ||
-			!events[1].Complete || events[1].Body != "" ||
-			events[2].Body != "Block two" ||
-			!events[3].Complete || events[3].Body != "" {
+		if len(events) != 6 ||
+			!events[2].Complete || events[2].Body != "" ||
+			events[4].Body != "Block two" ||
+			!events[5].Complete || events[5].Body != "" {
 			t.Fatalf("events = %+v, want two complete thinking blocks", events)
 		}
 	})
@@ -1291,8 +1300,10 @@ func TestPiEventsToolSearchIsQuietActivity(t *testing.T) {
 func TestPiEventsPermissionDenialNormalizesToolOutputToDeclined(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	turn := newTestPiTurn(t)
-	turn.recordDeniedCall("call-denied-id", "bash", "not approved by reviewer")
-	turn.recordDeniedCall("", "bash", "blocked by policy")
+	turn.apply(piEventFrame{Type: "tool_execution_start", ToolCallID: "call-denied-legacy", ToolName: "bash"}, now)
+	turn.recordDeniedCall("", "bash")
+	turn.recordDeniedCall("call-denied-id", "bash")
+	piDrainEmitted(turn)
 
 	turn.apply(piEventFrame{
 		Type:       "tool_execution_end",
@@ -1322,5 +1333,363 @@ func TestPiEventsPermissionDenialNormalizesToolOutputToDeclined(t *testing.T) {
 	}
 	if events[0].Status != "declined" || events[1].Status != "declined" || events[2].Status != "failed" {
 		t.Fatalf("statuses = [%q, %q, %q], want [declined, declined, failed]", events[0].Status, events[1].Status, events[2].Status)
+	}
+}
+
+func TestPiPromptDispositionWatchdog(t *testing.T) {
+	// The process-wide timing worker must outlive each simulated clock.
+	FlushTimings()
+	const startup, ceiling = 3 * time.Second, 30 * time.Second
+	for _, tc := range []struct {
+		name, start, end string
+		wait             time.Duration
+		want             error
+	}{
+		{"slow healthy compaction", "compaction_start", "compaction_end", 4 * startup, nil},
+		{"steady compaction", "auto_compaction_start", "auto_compaction_end", 2 * startup, nil},
+		{"no acknowledgement", "", "", startup, context.DeadlineExceeded},
+		{"compaction ceiling", "auto_compaction_start", "", ceiling, context.DeadlineExceeded},
+		{"no acknowledgement after compaction", "compaction_start", "compaction_end", 2 * startup, context.DeadlineExceeded},
+		{"cancel while compacting", "compaction_start", "", 2 * startup, context.Canceled},
+		{"exit while compacting", "compaction_start", "", 2 * startup, errPiRPCClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				turn := newTestPiTurn(t)
+				proc := turn.proc
+				stdin, err := os.CreateTemp(t.TempDir(), "prompt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stdin.Close()
+				proc.stdin, proc.closed, proc.pending = stdin, make(chan struct{}), make(map[string]chan piReply)
+				result := make(chan error, 1)
+				go func() { result <- turn.sendPromptWithBudgets("once", startup, ceiling) }()
+				synctest.Wait()
+				checkPending := func() {
+					t.Helper()
+					select {
+					case err := <-result:
+						t.Fatalf("watchdog ended early: %v", err)
+					default:
+					}
+				}
+				checkPending()
+				if tc.start != "" {
+					turn.apply(piEventFrame{Type: tc.start}, time.Now())
+				}
+				time.Sleep(tc.wait - time.Millisecond)
+				synctest.Wait()
+				checkPending()
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if tc.end != "" {
+					checkPending()
+					turn.apply(piEventFrame{Type: tc.end}, time.Now())
+					time.Sleep(startup - time.Millisecond)
+					synctest.Wait()
+					checkPending()
+				}
+				written, err := os.ReadFile(stdin.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var prompt struct{ ID, Type, Message string }
+				if err := json.Unmarshal(written, &prompt); err != nil || prompt.Type != "prompt" || prompt.Message != "once" || prompt.ID == "" {
+					t.Fatalf("expected one prompt write: %q, %v", written, err)
+				}
+				switch {
+				case tc.want == nil:
+					proc.route([]byte(`{"type":"response","command":"prompt","success":true,"id":"` + prompt.ID + `","data":{"disposition":"started"}}`))
+				case errors.Is(tc.want, context.Canceled):
+					checkPending()
+					turn.cancel()
+				case errors.Is(tc.want, errPiRPCClosed):
+					checkPending()
+					close(proc.closed)
+				case errors.Is(tc.want, context.DeadlineExceeded):
+					if tc.end != "" {
+						time.Sleep(time.Millisecond)
+					}
+				}
+				synctest.Wait()
+				select {
+				case err := <-result:
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("prompt error = %v, want %v", err, tc.want)
+					}
+				default:
+					t.Fatal("prompt waiter missed its deadline or reply")
+				}
+				written, err = os.ReadFile(stdin.Name())
+				if err != nil || strings.Count(string(written), "\n") != 1 {
+					t.Fatal("the prompt was resubmitted")
+				}
+			})
+		})
+	}
+}
+
+func TestPiToolCompositionAndExecution(t *testing.T) {
+	turn := newTestPiTurn(t)
+	now := time.Now()
+	start := func() {
+		turn.apply(piEventFrame{Type: "message_start", Message: json.RawMessage(`{"role":"assistant"}`)}, now)
+	}
+	update := func(v map[string]any) { turn.apply(piAssistantUpdateFrame(t, v), now) }
+	start()
+	update(map[string]any{"type": "toolcall_start", "contentIndex": 0})
+	update(map[string]any{"type": "toolcall_start", "contentIndex": 1, "partial": map[string]any{"content": []any{map[string]string{}, map[string]string{"type": "toolCall", "name": "read", "id": "r"}}}})
+	update(map[string]any{"type": "toolcall_delta", "contentIndex": 0, "delta": `{"id":"invalid","name":"read"}`})
+	update(map[string]any{"type": "toolcall_delta", "contentIndex": 0, "toolName": "bash", "id": "early-b"})
+	update(map[string]any{"type": "toolcall_delta", "contentIndex": 0, "toolName": "bash"})
+	update(map[string]any{"type": "toolcall_end", "contentIndex": 0, "toolCall": map[string]string{"id": "b", "name": "bash"}})
+	events := piDrainEmitted(turn)
+	if len(events) != 4 {
+		t.Fatal(events)
+	}
+	first, second := events[0].CompositionKey, events[1].CompositionKey
+	if first == "" || first == second || events[0].InvocationID != "" || events[1].ToolName != "read" || events[2].ToolName != "bash" || events[3].CompositionKey != first || events[3].InvocationID != piInvocationID("b") {
+		t.Fatal(events)
+	}
+	turn.apply(piEventFrame{Type: "message_end", Message: json.RawMessage(`{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","name":"bash","id":"b"},{"type":"toolCall","name":"read","id":"r"}]}`)}, now)
+	if got := piDrainEmitted(turn); len(got) != 1 || got[0].Kind != EventModelResponse {
+		t.Fatal(got)
+	}
+	for _, id := range []string{"r", "nested", "early-b"} {
+		turn.apply(piEventFrame{Type: "tool_execution_start", ToolCallID: id, ToolName: "bash"}, now)
+	}
+	events = piDrainEmitted(turn)
+	if len(events) != 3 || events[0].CompositionKey != second || events[1].CompositionKey != "" || events[2].CompositionKey != first {
+		t.Fatal(events)
+	}
+	start()
+	update(map[string]any{"type": "toolcall_start", "contentIndex": 0})
+	events = piDrainEmitted(turn)
+	if len(events) != 1 || events[0].CompositionKey == first {
+		t.Fatal(events)
+	}
+	turn.apply(piEventFrame{Type: "message_end", Message: json.RawMessage(`{"role":"assistant","stopReason":"length"}`)}, now)
+	turn.apply(piEventFrame{Type: "tool_execution_start", ToolCallID: "truncated", ToolName: "read"}, now)
+	turn.apply(piEventFrame{Type: "tool_execution_end", ToolCallID: "truncated", ToolName: "read", IsError: true}, now)
+	events = piDrainEmitted(turn)
+	if len(events) != 4 || events[0].Kind != EventToolCallAbandoned || events[0].Status != "failed" || events[2].Kind != EventToolCall || events[3].Status != "failed" {
+		t.Fatal(events)
+	}
+}
+
+func TestPiMessageEndBindsUniqueAnonymousComposition(t *testing.T) {
+	now := time.Now()
+	end := piEventFrame{Type: "message_end", Message: json.RawMessage(`{"role":"assistant","stopReason":"toolUse","content":[{"type":"text"},{"type":"toolCall","name":"read","id":"r"}]}`)}
+	for _, tc := range []struct {
+		name       string
+		startNames []string
+		wantBound  bool
+	}{
+		{"anonymous", []string{""}, true},
+		{"name mismatch", []string{"bash"}, false},
+		{"ambiguous", []string{"", "read"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := newTestPiTurn(t)
+			for _, name := range tc.startNames {
+				turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "toolcall_start", "toolName": name}), now)
+			}
+			starts := piDrainEmitted(turn)
+			if len(starts) != len(tc.startNames) {
+				t.Fatal(starts)
+			}
+			turn.apply(end, now)
+			events := piDrainEmitted(turn)
+			if len(events) != len(starts)+1 || events[len(starts)].Kind != EventModelResponse {
+				t.Fatal(events)
+			}
+			wantKey := ""
+			for i, start := range starts {
+				if start.Kind != EventToolCallStart || start.CompositionKey == "" || events[i].CompositionKey != start.CompositionKey {
+					t.Fatal(start, events[i])
+				}
+				if tc.wantBound {
+					wantKey = start.CompositionKey
+					if events[i].Kind != EventToolCallStart || events[i].InvocationID != piInvocationID("r") || len(turn.compositions) != 1 || turn.compositions[0].index == nil || *turn.compositions[0].index != 1 {
+						t.Fatal(events[i], turn.compositions)
+					}
+				} else if events[i].Kind != EventToolCallAbandoned || events[i].Status != "canceled" {
+					t.Fatal(events[i])
+				}
+			}
+			turn.apply(piEventFrame{Type: "tool_execution_start", ToolCallID: "r", ToolName: "read"}, now)
+			if got := piDrainEmitted(turn); len(got) != 1 || got[0].Kind != EventToolCall || got[0].CompositionKey != wantKey {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestPiCompositionAbandonment(t *testing.T) {
+	for _, tc := range []struct {
+		label   string
+		frame   piEventFrame
+		outcome string
+	}{
+		{"error", piEventFrame{Type: "message_end", Message: json.RawMessage(`{"role":"assistant","stopReason":"error"}`)}, "failed"},
+		{"aborted", piEventFrame{Type: "message_end", Message: json.RawMessage(`{"role":"assistant","stopReason":"aborted"}`)}, "canceled"},
+		{"no calls", piMessageEndFrame(t, "assistant"), "canceled"},
+		{"retry", piEventFrame{Type: "auto_retry_start"}, "canceled"},
+		{"settled", piEventFrame{Type: "agent_settled"}, "canceled"},
+		{"replaced", piEventFrame{Type: "message_start", Message: json.RawMessage(`{"role":"assistant"}`)}, "canceled"},
+		{"continuation", piEventFrame{}, "canceled"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			turn := newTestPiTurn(t)
+			turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "toolcall_start", "contentIndex": 0}), time.Now())
+			if tc.frame.Type == "" {
+				turn.resetForContinuation()
+			} else {
+				turn.apply(tc.frame, time.Now())
+			}
+			events := piDrainEmitted(turn)
+			if len(events) < 2 || events[1].Kind != EventToolCallAbandoned || events[1].Status != tc.outcome || events[1].CompositionKey != events[0].CompositionKey || len(turn.compositions) != 0 {
+				t.Fatal(events)
+			}
+		})
+	}
+}
+
+// TestPiToolProgressUsesOnlyPublicLabels checks output privacy and per-execution throttling.
+func TestPiToolProgressUsesOnlyPublicLabels(t *testing.T) {
+	turn := newTestPiTurn(t)
+	now := time.Now()
+	var update piEventFrame
+	if err := json.Unmarshal([]byte(`{"type":"tool_execution_update","partialResult":{"content":[{"type":"text","text":"private command stdout"}]},"update":"private update","delta":"private delta"}`), &update); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(id string, at time.Time) {
+		update.ToolCallID = id
+		turn.apply(update, at)
+	}
+	tools := []struct{ name, label string }{
+		{"bash", "Receiving output"}, {"edit", "Applying patch"}, {"read", "Running tool"}, {"tool_search", ""},
+	}
+	for _, tool := range tools {
+		turn.apply(piEventFrame{Type: "tool_execution_start", ToolName: tool.name, ToolCallID: tool.name}, now)
+	}
+	piDrainEmitted(turn)
+	for _, elapsed := range []time.Duration{0, 4 * time.Second, 5 * time.Second} {
+		for _, tool := range tools {
+			apply(tool.name, now.Add(elapsed))
+			got := piDrainEmitted(turn)
+			if elapsed == 4*time.Second || tool.label == "" {
+				if len(got) != 0 {
+					t.Fatalf("%s at %s: %v", tool.name, elapsed, got)
+				}
+				continue
+			}
+			if len(got) != 1 || got[0].Kind != EventToolProgress || got[0].InvocationID != piInvocationID(tool.name) || got[0].Body != tool.label {
+				t.Fatalf("%s at %s: %v", tool.name, elapsed, got)
+			}
+		}
+	}
+	turn.apply(piEventFrame{Type: "tool_execution_end", ToolCallID: "bash"}, now)
+	piDrainEmitted(turn)
+	for _, id := range []string{"bash", "unknown", ""} {
+		apply(id, now.Add(10*time.Second))
+	}
+	if got := piDrainEmitted(turn); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+// TestPiModelTimingAcrossToolExecution checks the input and output boundaries of the next request.
+func TestPiModelTimingAcrossToolExecution(t *testing.T) {
+	turn := newTestPiTurn(t)
+	start := time.Now()
+	turn.apply(piAssistantEndFrameWithUsage(t, "toolUse", "", nil, 10, 2, 0, 0), start)
+	turn.apply(piEventFrame{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "cmd"}, start)
+	progressAt := start.Add(time.Second)
+	turn.apply(piEventFrame{Type: "tool_execution_update", ToolCallID: "cmd"}, progressAt)
+	got := piDrainEmitted(turn)
+	if len(got) != 3 || got[0].Kind != EventModelResponse || got[1].Kind != EventToolCall ||
+		got[2].Kind != EventToolProgress || !got[2].ObservedAt.Equal(progressAt) {
+		t.Fatal(got)
+	}
+	readyAt, firstAt := start.Add(2*time.Second), start.Add(3*time.Second)
+	turn.apply(piEventFrame{Type: "tool_execution_end", ToolCallID: "cmd"}, readyAt)
+	turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "text_delta", "delta": "reply"}), firstAt)
+	turn.apply(piMessageEndFrame(t, "assistant"), start.Add(4*time.Second))
+	got = piDrainEmitted(turn)
+	if len(got) != 3 || got[0].Kind != EventToolOutput || got[1].Kind != EventText || got[2].Kind != EventModelResponse {
+		t.Fatal(got)
+	}
+	response := got[2].Response
+	if response == nil || !response.StartedAt.Equal(readyAt) || !response.FirstItemAt.Equal(firstAt) {
+		t.Fatalf("response = %+v, want start %v and first item %v", response, readyAt, firstAt)
+	}
+}
+
+// TestPiModelResponseStopOutcome checks the outcome and usage reported for each assistant stop.
+func TestPiModelResponseStopOutcome(t *testing.T) {
+	for reason, status := range map[string]string{"stop": "", "error": "failed", "aborted": "canceled"} {
+		turn := newTestPiTurn(t)
+		turn.apply(piAssistantEndFrameWithUsage(t, reason, "", nil, 10, 2, 0, 0), time.Now())
+		got := piDrainEmitted(turn)
+		if len(got) != 1 || got[0].Kind != EventModelResponse || got[0].Status != status || got[0].IsError != (status != "") ||
+			got[0].Response == nil || got[0].Response.Usage != (TokenCount{Input: 10, Output: 2}) {
+			t.Fatalf("%s: %v", reason, got)
+		}
+	}
+}
+
+// TestPiFailedRetryReportsModelUsage checks that a failed retry still contributes usage.
+func TestPiFailedRetryReportsModelUsage(t *testing.T) {
+	turn := newTestPiTurn(t)
+	now := time.Now()
+	turn.apply(piEventFrame{Type: "auto_retry_start"}, now)
+	turn.apply(piAssistantEndFrameWithUsage(t, "error", "stream interrupted", nil, 10, 2, 0, 0), now)
+	turn.apply(piEventFrame{Type: "auto_retry_end", Success: false}, now)
+	got := piDrainEmitted(turn)
+	if len(got) != 3 || got[0].Kind != EventRetry || got[1].Kind != EventModelResponse || !got[1].IsError ||
+		got[1].Response == nil || got[1].Response.Usage != (TokenCount{Input: 10, Output: 2}) ||
+		got[2].Kind != EventRetry || got[2].Status != "failed" {
+		t.Fatal(got)
+	}
+}
+
+func TestPiSteerAndRecoveryThroughSettlement(t *testing.T) {
+	turn := newTestPiTurn(t)
+	turn.proc.turn = turn
+	now := time.Now()
+	turn.apply(piEventFrame{Type: "agent_start"}, now)
+	turn.observeProviderRequest("{}")
+	turn.apply(piEventFrame{Type: "agent_end"}, now)
+	if !turn.admitted() {
+		t.Fatal("steer refused before settlement")
+	}
+	turn.apply(piEventFrame{Type: "auto_retry_start", ErrorMessage: `{"error":{"code":"rate_limit_error"},"status":429}`}, now)
+	turn.apply(piEventFrame{Type: "auto_retry_end", Success: true}, now)
+	turn.apply(piEventFrame{Type: "compaction_start"}, now)
+	for _, kind := range []string{"summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"} {
+		turn.apply(piEventFrame{Type: kind}, now)
+	}
+	turn.apply(piEventFrame{Type: "compaction_end", Result: json.RawMessage("{}")}, now)
+	turn.apply(piEventFrame{Type: "agent_settled"}, now)
+	got := piDrainEmitted(turn)
+	if turn.admitted() || turn.compactions != 1 || len(got) != 6 || got[1].Kind != EventAwaitingModel || got[2].Kind != EventRetry || got[2].Diagnostics.Code != "rateLimitExceeded" || *got[2].Diagnostics.StatusCode != 429 || got[3].Status != "succeeded" || got[4].Kind != EventCompaction || got[4].Status != "" || got[5].Status != "succeeded" {
+		t.Fatal(got)
+	}
+}
+
+func TestPiAmbiguousDenialLeavesBothExecutionsFailed(t *testing.T) {
+	turn := newTestPiTurn(t)
+	for _, id := range []string{"a", "b"} {
+		turn.apply(piEventFrame{Type: "tool_execution_start", ToolName: "bash", ToolCallID: id}, time.Now())
+	}
+	turn.recordDeniedCall("", "bash")
+	for _, id := range []string{"a", "b"} {
+		turn.apply(piEventFrame{Type: "tool_execution_end", ToolName: "bash", ToolCallID: id, IsError: true, Result: json.RawMessage(`"same error"`)}, time.Now())
+	}
+	got := piDrainEmitted(turn)
+	if len(got) != 4 || got[2].Status != "failed" || got[3].Status != "failed" {
+		t.Fatal(got)
 	}
 }

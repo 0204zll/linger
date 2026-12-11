@@ -19,7 +19,7 @@ const (
 )
 
 // piProviderRequestStatusKey names the fire-and-forget extension status update
-// carrying the outgoing provider request's effective output cap and model bounds.
+// marking a provider wait, with the effective output cap and model bounds when available.
 const piProviderRequestStatusKey = "linger.provider_request"
 
 // piCompactionFailureStatusKey names the fire-and-forget extension status update
@@ -160,11 +160,7 @@ func (t *piTurn) review(payload string) piVerdict {
 	isCommand := call.ToolName == "bash" || call.ToolName == "powershell"
 	verdict := t.reviewer.Review(t.runCtx, toolReview("pi", call.ToolName, isCommand, call.Input, t.dir))
 	if verdict.Decision != permission.Allow {
-		reason := verdict.Message
-		if reason == "" {
-			reason = call.ToolName + " was not approved"
-		}
-		t.recordDeniedCall(call.ToolCallID, call.ToolName, reason)
+		t.recordDeniedCall(call.ToolCallID, call.ToolName)
 	}
 	return piVerdict{Allow: verdict.Decision == permission.Allow, Message: verdict.Message}
 }

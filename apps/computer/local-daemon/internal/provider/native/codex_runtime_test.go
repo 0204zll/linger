@@ -670,17 +670,15 @@ func TestCodexReasoningEventsFromThread(t *testing.T) {
 	}}
 	fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
 	_, events := codexDrain(t, fake.runtime(nil), "go", fake.spec())
-	var titles []string
+	var reasoning []Event
 	for _, event := range events {
 		if event.Kind == EventReasoning {
-			if event.Body != "" {
-				t.Fatalf("reasoning body published: %+v", event)
-			}
-			titles = append(titles, event.Title)
+			reasoning = append(reasoning, event)
 		}
 	}
-	if !slices.Equal(titles, []string{"Checking the diff", "", "Planning the fix"}) {
-		t.Fatalf("titles = %q", titles)
+	if len(reasoning) != 3 || reasoning[0].ID != "r1" || reasoning[0].SummaryIndex == nil || *reasoning[0].SummaryIndex != 0 ||
+		reasoning[1].Body != "" || reasoning[1].Title != "" || !reasoning[2].Complete || len(reasoning[2].Summary) != 2 {
+		t.Fatalf("unexpected reasoning observations: %+v", reasoning)
 	}
 }
 
@@ -1263,7 +1261,7 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("pre-turn-started retry never emits before turn/started status", func(t *testing.T) {
+	t.Run("pre-turn retry precedes turn start", func(t *testing.T) {
 		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
 		turn := codexFakeTurn{
 			Status: "completed",
@@ -1280,8 +1278,8 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 		if out.Status != statusCompleted || out.Output != "ok after pre-start retry" {
 			t.Fatalf("outcome = %+v", out)
 		}
-		if len(events) < 2 || events[0].Kind != EventStatus || events[0].TurnID == "" || events[1].Kind != EventRetry {
-			t.Fatalf("expected EventStatus(turn) before EventRetry, got events = %+v", events)
+		if len(events) < 2 || events[0].Kind != EventRetry || events[1].TurnID == "" || events[1].Kind != EventStatus {
+			t.Fatalf("expected EventRetry before EventStatus(turn), got events = %+v", events)
 		}
 	})
 
@@ -1434,4 +1432,79 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 			t.Fatalf("expected EventRetry before EventText, got retryIdx=%d textIdx=%d", retryIdx, textIdx)
 		}
 	})
+}
+
+func TestCodexSlowConsumerReceivesBurstBeforeProcessReuse(t *testing.T) {
+	const count = 600
+	burst := make([]map[string]any, 0, count)
+	for i := range count {
+		text := strconv.Itoa(i)
+		burst = append(burst, codexAgentMessage(text, text, nil))
+	}
+	fake := newCodexFake(t, []codexFakeTurn{
+		{BeforeAck: burst, Status: "completed"},
+		{Items: []map[string]any{codexAgentMessage("next", "next answer", nil)}, Status: "completed"},
+	}, nil)
+	rt, spec := fake.runtime(nil), fake.spec()
+	spec.Title = "Burst"
+	run, err := rt.Start(t.Context(), "first", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This RPC is issued only after the turn/start reply. The reader must
+	// reach that reply even while the public event channel has no receiver.
+	deadline := time.Now().Add(10 * time.Second)
+	for fake.count("thread/name/set") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("turn/start reply blocked behind event consumer")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	out, events := codexCollect(t, run)
+	texts := 0
+	for _, event := range events {
+		if event.Kind == EventText {
+			want := strconv.Itoa(texts)
+			if event.ID != want || event.Body != want {
+				t.Fatalf("text %d: %+v", texts, event)
+			}
+			texts++
+		}
+	}
+	if texts != count || out.Status != statusCompleted || out.Output != strconv.Itoa(count-1) {
+		t.Fatalf("text count=%d, outcome=%+v", texts, out)
+	}
+	spec.ResumeID = out.SessionID
+	second, events := codexDrain(t, rt, "second", spec)
+	if second.Output != "next answer" || codexReused(events) != "true" || fake.launchCount() != 1 {
+		t.Fatalf("next outcome=%+v", second)
+	}
+}
+
+func TestCodexCancelWhilePublicEventConsumerIsBlocked(t *testing.T) {
+	fake := newCodexFake(t, []codexFakeTurn{{Stall: true}}, nil)
+	spec := fake.spec()
+	spec.Title = "Cancel"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run, err := fake.runtime(nil).Start(ctx, "start", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for fake.count("thread/name/set") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("turn did not acknowledge start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case out := <-run.Outcome:
+		if !out.ExitConfirmed {
+			t.Fatalf("unconfirmed cancellation: %+v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cleanup depends on reading the public event stream")
+	}
 }

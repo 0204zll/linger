@@ -17,10 +17,59 @@ import (
 )
 
 const (
-	codexEventBuffer = 256
+	codexProgressQueueLimit = 256
+	codexEventQueueLimit    = 8192
+	codexEventMaxBytes      = 64 << 20
 )
 
+type queuedCodexEvent struct {
+	event Event
+	bytes int
+}
+
+// Count variable-size payloads without making a serialized copy of tool input or output.
+func codexEventBytes(e Event) int {
+	size := len(e.Kind) + len(e.ID) + len(e.Body) + len(e.Title) + len(e.Output) + len(e.Status) + len(e.Level) +
+		len(e.ToolName) + len(e.InvocationID) + len(e.CompositionKey) + len(e.ModelMessageID) + len(e.SessionID) +
+		len(e.TurnID) + len(e.ActivityKind) + len(e.ActivityTitle) + len(e.BackgroundTrigger)
+	for _, part := range e.Summary {
+		size += 16 + len(part)
+	}
+	for _, tool := range e.BackgroundTools {
+		size += 64 + len(tool.CallID) + len(tool.ToolName)
+	}
+	if r := e.Response; r != nil {
+		size += len(r.Model) + len(r.MessageID) + len(r.Agent) + len(r.ParentCallID) + len(r.Granularity)
+	}
+	if d := e.Diagnostics; d != nil {
+		size += len(d.Code) + len(d.Signal)
+	}
+	return size + codexInputBytes(e.Input)
+}
+
+func codexInputBytes(value any) int {
+	size := 0
+	switch v := value.(type) {
+	case string:
+		return len(v)
+	case map[string]any:
+		for key, item := range v {
+			size += 48 + len(key) + codexInputBytes(item)
+		}
+	case []any:
+		for _, item := range v {
+			size += 16 + codexInputBytes(item)
+		}
+	case []string:
+		for _, item := range v {
+			size += 16 + len(item)
+		}
+	}
+	return size
+}
+
 var (
+	errCodexEventOverflow     = errors.New("Codex event queue exceeded capacity")
 	codexDefaultStartupBudget = 30 * time.Second
 	codexDefaultThreadBudget  = 60 * time.Second
 	codexDefaultFirstProgress = time.Minute
@@ -57,37 +106,41 @@ type codexOperation struct {
 	observed  atomic.Int64
 	stateWake chan struct{}
 	terminal  chan struct{}
-	titles    codexReasoningTitles
 
 	streamMu     sync.Mutex
-	events       chan Event
+	queue        chan *queuedCodexEvent
+	queuedBytes  int
 	streamClosed bool
+	streamCtx    context.Context
+	cancelStream context.CancelCauseFunc
 
-	mu                sync.Mutex
-	gateArmed         bool
-	gateClosed        bool
-	gateTurn          string
-	turnID            string
-	steerable         bool
-	terminalSeen      bool
-	terminalAborted   bool
-	turnErr           string
-	turnDiag          RuntimeFailureDiagnostics
-	turnStartedAt     time.Time
-	progressSeen      bool
-	lastProgressAt    time.Time
-	inRetry           bool
-	retrySince        time.Time
-	retryEventPending *Event
-	lastRetryErr      string
-	lastRetryDiag     RuntimeFailureDiagnostics
+	mu              sync.Mutex
+	gateArmed       bool
+	gateClosed      bool
+	gateTurn        string
+	turnID          string
+	steerable       bool
+	terminalSeen    bool
+	terminalAborted bool
+	turnErr         string
+	turnDiag        RuntimeFailureDiagnostics
+	turnStartedAt   time.Time
+	progressSeen    bool
+	lastProgressAt  time.Time
+	inRetry         bool
+	retrySince      time.Time
+	lastRetryErr    string
+	lastRetryDiag   RuntimeFailureDiagnostics
 	// failureCode is a public failure code from a structured Codex signal.
-	failureCode string
-	itemsDone   map[string]bool
-	answer      string
-	liveUsage   *codexUsage
-	lastUsage   *codexUsage
-	compactions int64
+	failureCode    string
+	messagePhases  map[string]string
+	respondingItem string
+	itemsDone      map[string]bool
+	toolProgress   map[string]time.Time
+	answer         string
+	liveUsage      *codexUsage
+	lastUsage      *codexUsage
+	compactions    int64
 	// steers holds each steer that waits for Codex to show its user message,
 	// by the client id the steer sent.
 	steers           map[string]chan struct{}
@@ -112,13 +165,36 @@ func newCodexOperation(proc *codexProcess, profile Profile, spec RunSpec, prompt
 		attempt:          attempt, startedAt: time.Now(), fresh: fresh, reused: reused,
 		reviewed: spec.CodexPermissionHook != nil && spec.CodexPermissionHook.ReviewPermissions, bridge: spec.HumanInteraction,
 		stateWake: make(chan struct{}, 1), terminal: make(chan struct{}),
-		events: make(chan Event, codexEventBuffer), itemsDone: map[string]bool{},
+		toolProgress: map[string]time.Time{}, itemsDone: map[string]bool{},
 		steers: map[string]chan struct{}{}, requests: newModelRequestClock(GranularityItem),
 	}
 }
 
-// emit sends an event without ever blocking. A full or closed stream drops
-// it.
+// startStream attaches the Run event consumer before the reader sees this
+// operation. Standalone session compaction has no Run event consumer.
+func (op *codexOperation) startStream(parent context.Context) {
+	op.streamCtx, op.cancelStream = context.WithCancelCause(parent)
+	op.queue = make(chan *queuedCodexEvent, codexEventQueueLimit)
+}
+
+// Keep in-flight bytes charged until the consumer finishes delivering the event.
+func (op *codexOperation) events(yield func(Event) bool) {
+	for entry := range op.queue {
+		more := true
+		if op.streamCtx.Err() == nil {
+			more = yield(entry.event)
+		}
+		op.streamMu.Lock()
+		op.queuedBytes -= entry.bytes
+		op.streamMu.Unlock()
+		if !more {
+			return
+		}
+	}
+}
+
+// emit must return to the RPC reader even when the event consumer is
+// waiting for a response from that same reader.
 func (op *codexOperation) emit(event Event) {
 	if event.ObservedAt.IsZero() && (event.Kind == EventToolCall || event.Kind == EventToolOutput || event.Kind == EventText) {
 		event.ObservedAt = time.Now()
@@ -131,7 +207,7 @@ func (op *codexOperation) emit(event Event) {
 	op.logger.Debug("codex agent message received", "type", string(event.Kind), "tool", event.ToolName,
 		"call_id", event.InvocationID, "content_len", len(event.Body), "output_len", len(event.Output))
 	switch event.Kind {
-	case EventRetry, EventStatus:
+	case EventRetry, EventStatus, EventToolProgress:
 		// Retry notifications are not forward progress and status events manage
 		// their own turn/progress transitions directly under op.mu.
 	default:
@@ -139,22 +215,33 @@ func (op *codexOperation) emit(event Event) {
 	}
 	op.streamMu.Lock()
 	defer op.streamMu.Unlock()
-	if op.streamClosed {
+	if op.queue == nil || op.streamClosed || op.streamCtx.Err() != nil {
 		return
 	}
-	select {
-	case op.events <- event:
-	default:
+	size := codexEventBytes(event)
+	fits := size <= codexEventMaxBytes-op.queuedBytes
+	if event.Kind == EventToolProgress && (len(op.queue) >= codexProgressQueueLimit || !fits) {
+		return
 	}
+	if fits {
+		select {
+		case op.queue <- &queuedCodexEvent{event: event, bytes: size}:
+			op.queuedBytes += size
+			return
+		default:
+		}
+	}
+	op.recordTurnFailure(errCodexEventOverflow.Error(), "", RuntimeFailureDiagnostics{})
+	op.cancelStream(errCodexEventOverflow)
 }
 
 func (op *codexOperation) closeStream() {
 	op.streamMu.Lock()
-	defer op.streamMu.Unlock()
-	if !op.streamClosed {
+	if op.queue != nil && !op.streamClosed {
+		close(op.queue)
 		op.streamClosed = true
-		close(op.events)
 	}
+	op.streamMu.Unlock()
 }
 
 func (op *codexOperation) wakeState() {
@@ -176,7 +263,6 @@ func (op *codexOperation) noteProgress(now time.Time) bool {
 	}
 	op.inRetry = false
 	op.retrySince = time.Time{}
-	op.retryEventPending = nil
 	op.lastRetryErr = ""
 	op.lastRetryDiag = RuntimeFailureDiagnostics{}
 	op.mu.Unlock()
@@ -185,24 +271,16 @@ func (op *codexOperation) noteProgress(now time.Time) bool {
 }
 
 // noteRetry records a willRetry=true error synchronously in notification order
-// without resetting an active retry episode's start timestamp. Returns whether
-// turn/started has already been emitted so EventRetry never precedes
-// run.started on the wire.
-func (op *codexOperation) noteRetry(now time.Time, message string, diagnostics RuntimeFailureDiagnostics, event Event) bool {
+// without resetting an active retry episode's start timestamp.
+func (op *codexOperation) noteRetry(now time.Time, message string, diagnostics RuntimeFailureDiagnostics) {
 	op.mu.Lock()
 	op.lastRetryErr, op.lastRetryDiag = message, diagnostics
 	if !op.inRetry {
 		op.inRetry = true
 		op.retrySince = now
 	}
-	canEmit := op.turnID != ""
-	if !canEmit {
-		buffered := event
-		op.retryEventPending = &buffered
-	}
 	op.mu.Unlock()
 	op.wakeState()
-	return canEmit
 }
 
 func (op *codexOperation) timeoutFailure(marker string, budget time.Duration) codexFailure {

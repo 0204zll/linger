@@ -1,11 +1,17 @@
 package native
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
 
 var piMarkupExamples = map[string]string{
+	`call:x{text:<|"|>{unfinished}`:       `call:x{text:<|"|>{unfinished}`,
+	`call:acall:b{}.`:                     "call:a.",
+	`response:tool{q:<|"|>}|{x}}done`:     "done",
+	`call:tool{"split": "<|"|>{value}"}!`: "!",
+
 	`Début <|analysis|>hidden call:tool{"path":"{value}","nested":{"x":1}} Fin`: "Début   Fin",
 	`a response:tool{value:<|"|>{literal}<|"|>} b`:                              "a  b",
 	`<plain> & call: prose <|incomplete`:                                        `<plain> & call: prose <|incomplete`,
@@ -63,5 +69,35 @@ func TestPiMarkupFilterStreamsVisibleTextEarly(t *testing.T) {
 	}
 	if got := filter.flush(); got != "ca" {
 		t.Fatalf("flushed = %q", got)
+	}
+}
+
+func TestPiMarkupLargeByteStream(t *testing.T) {
+	input := "call:tool{" + strings.Repeat(`"key":{"q":"\\"},`, 10000) + `value:<|"|>{literal}<|"|>}done`
+	var f piMarkupFilter
+	var out strings.Builder
+	for i := range len(input) {
+		out.WriteString(f.push(input[i : i+1]))
+	}
+	if got := out.String() + f.flush(); got != "done" {
+		t.Fatalf("unexpected output (%d bytes)", len(got))
+	}
+}
+
+func BenchmarkPiMarkupByteStream(b *testing.B) {
+	for _, size := range []int{4096, 65536, 1048576} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			input := `response:tool{"value":"` + strings.Repeat("a", size) + `"}`
+			b.SetBytes(int64(len(input)))
+			for b.Loop() {
+				var f piMarkupFilter
+				for i := range len(input) {
+					f.push(input[i : i+1])
+				}
+				if got := f.flush(); got != "" {
+					b.Fatal("markup remained")
+				}
+			}
+		})
 	}
 }

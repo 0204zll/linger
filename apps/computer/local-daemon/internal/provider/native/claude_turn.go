@@ -51,12 +51,16 @@ type claudeTurn struct {
 	lastUsage           map[string]TokenCount
 	// pending holds each agent's model message whose frames are still
 	// arriving; the main agent is "" and a sub-agent is its parent tool call.
-	pending     map[string]*claudePendingResponse
-	requests    *modelRequestClock
-	compactions int64
-	preTokens   *int64
-	background  bool
-	initSeen    bool
+	pending        map[string]*claudePendingResponse
+	requests       *modelRequestClock
+	compactions    int64
+	preTokens      *int64
+	background     bool
+	initSeen       bool
+	partial        claudePartialMessage
+	delegations    map[string]time.Time
+	compacting     bool
+	countedOnClear bool
 	// apiError is the last synthetic API-error code an assistant frame
 	// carried in this turn.
 	apiError string
@@ -284,6 +288,11 @@ type claudeFrame struct {
 	Log                *claudeLog                      `json:"log"`
 	ToolUseID          string                          `json:"tool_use_id"`
 	ElapsedTimeSeconds float64                         `json:"elapsed_time_seconds"`
+	Event              *claudePartialEvent             `json:"event"`
+	Status             json.RawMessage                 `json:"status"`
+	ErrorCode          json.RawMessage                 `json:"error_code"`
+	StatusCode         *int                            `json:"status_code"`
+	ErrorStatus        *int                            `json:"error_status"`
 	CompactMetadata    *claudeCompactMetadata          `json:"compact_metadata"`
 	// Error stays raw because only assistant frames define it as a string;
 	// another frame type giving it a different shape must still decode.
@@ -356,33 +365,28 @@ func (t *claudeTurn) dispatchFrame(line []byte, observed time.Time) {
 		return
 	}
 	switch frame.Type {
+	case "stream_event":
+		if t.mainFrame(frame) && t.terminal == nil {
+			t.onPartial(frame.Event, observed)
+		}
+	case "error":
+		if t.mainFrame(frame) {
+			t.resetPartial("failed")
+		}
 	case "assistant":
 		var apiError string
-		if json.Unmarshal(frame.Error, &apiError) == nil && apiError != "" {
+		if t.mainFrame(frame) && json.Unmarshal(frame.Error, &apiError) == nil && apiError != "" {
 			t.apiError = apiError
 		}
 		t.onAssistantFrame(frame, observed)
 	case "user":
 		t.onUserFrame(frame, observed)
 	case "system":
-		if !frame.IsReplay && frame.Subtype == "compact_boundary" {
-			t.compactions++
-			if frame.CompactMetadata != nil {
-				t.preTokens = frame.CompactMetadata.PreTokens
-			}
-		}
-		if frame.SessionID != "" {
-			t.observedSession = frame.SessionID
-		}
-		if frame.Subtype == "init" {
-			t.initSeen = true
-			if start, ok := t.proc.conv.beginAtInit(); ok {
-				t.reportTurnStarted(start, frame, observed)
-			}
-		}
-		t.emit(Event{Kind: EventStatus, Status: "running", SessionID: t.observedSession})
+		t.onSystemFrame(frame, observed)
 	case "result":
-		t.handleResult(frame, observed)
+		if !frame.IsReplay {
+			t.handleResult(frame, observed)
+		}
 	case "control_cancel_request":
 		t.cancelReview(frame.RequestID)
 	case "control_response":
@@ -390,7 +394,12 @@ func (t *claudeTurn) dispatchFrame(line []byte, observed time.Time) {
 	case "control_request":
 		t.authorize(frame)
 	case "tool_progress":
-		if frame.ParentToolUseID == "" {
+		if frame.IsReplay || frame.UserMessageUUID != "" && frame.UserMessageUUID != t.proc.conv.current() {
+			return
+		}
+		if frame.ParentToolUseID != "" {
+			t.delegationProgress(frame.ParentToolUseID, observed)
+		} else {
 			elapsed := time.Duration(frame.ElapsedTimeSeconds * float64(time.Second)).Round(time.Millisecond)
 			t.emit(Event{Kind: EventToolProgress, InvocationID: frame.ToolUseID, Body: elapsed.String()})
 		}
@@ -403,7 +412,7 @@ func (t *claudeTurn) dispatchFrame(line []byte, observed time.Time) {
 
 func (t *claudeTurn) onAssistantFrame(frame claudeFrame, observed time.Time) {
 	current := t.proc.conv.current()
-	if frame.UserMessageUUID != "" && frame.UserMessageUUID != current {
+	if frame.IsReplay || frame.UserMessageUUID != "" && frame.UserMessageUUID != current {
 		return
 	}
 	if frame.ParentToolUseID != "" {
@@ -416,14 +425,24 @@ func (t *claudeTurn) onAssistantFrame(frame claudeFrame, observed time.Time) {
 	t.counts.assistant++
 	var message claudeMessage
 	if json.Unmarshal(frame.Message, &message) != nil {
+		t.resetPartial("failed")
 		t.counts.unreadable++
 		t.fallback, t.defaultFailureFor = "", ""
 		return
 	}
+	if message.ID != "" {
+		if t.partial.id != "" && t.partial.id != message.ID {
+			t.resetPartial("canceled")
+		}
+		t.partial.id = message.ID
+	}
+	if frame.IsError || message.Model == claudeSyntheticModel {
+		defer t.resetPartial("failed")
+	}
 	t.noteMessage("", message, observed)
 	var text strings.Builder
 	hasText, hasTool, understood := false, false, true
-	for _, block := range message.Content {
+	for index, block := range message.Content {
 		switch block.Type {
 		case "text":
 			if block.Text != "" {
@@ -448,9 +467,17 @@ func (t *claudeTurn) onAssistantFrame(frame claudeFrame, observed time.Time) {
 			// A sub-agent this call starts makes its first request from here.
 			t.requests.begin(block.ID, observed)
 			input, _ := claudeObject(block.Input)
+			kind := activityForNamedTool(block.Name, claudeActivityKinds)
+			if kind == ActivityDelegation && block.ID != "" {
+				if t.delegations == nil {
+					t.delegations = map[string]time.Time{}
+				}
+				t.delegations[block.ID] = time.Time{}
+			}
+			key := t.partial.takeTool(message, index)
 			t.emit(Event{
-				Kind: EventToolCall, ToolName: block.Name, InvocationID: block.ID, Input: input,
-				ModelMessageID: message.ID, ObservedAt: observed, ActivityKind: activityForNamedTool(block.Name, claudeActivityKinds),
+				CompositionKey: key, Kind: EventToolCall, ToolName: block.Name, InvocationID: block.ID, Input: input,
+				ModelMessageID: message.ID, ObservedAt: observed, ActivityKind: kind,
 				ActivityTitle: claudeActivityTitle(block.Name, input),
 			})
 			if block.Type == "tool_use" && block.Name == claudeTodoTool {
@@ -507,6 +534,7 @@ func (t *claudeTurn) onUserFrame(frame claudeFrame, observed time.Time) {
 		if block.Type != "tool_result" {
 			continue
 		}
+		delete(t.delegations, block.ToolUseID)
 		t.flushResponse(block.ToolUseID)
 		status := "completed"
 		if block.IsError {
@@ -573,6 +601,11 @@ func (t *claudeTurn) handleResult(frame claudeFrame, observed time.Time) {
 	if !t.proc.conv.acceptResult(frame.ParentToolUseID, frame.UserMessageUUID) {
 		return
 	}
+	outcome := "canceled"
+	if frame.IsError {
+		outcome = "failed"
+	}
+	t.resetPartial(outcome)
 	t.flushResponses()
 	t.terminal = &frame
 	t.terminalAfterCancel = t.callerCtx.Err() != nil
@@ -691,6 +724,11 @@ func (t *claudeTurn) cancelReviews() {
 // deliver publishes the Outcome. Only the reader emits events, so closing
 // the channel here cannot race a send.
 func (t *claudeTurn) deliver(outcome Outcome) {
+	abandoned := "failed"
+	if outcome.Status == statusAborted || outcome.Status == statusCompleted {
+		abandoned = "canceled"
+	}
+	t.resetPartial(abandoned)
 	t.cancelReviews()
 	close(t.events)
 	t.outcome <- outcome

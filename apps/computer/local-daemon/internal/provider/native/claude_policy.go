@@ -121,7 +121,7 @@ var claudeReservedFlags = map[string]flagArity{
 	"--resume": flagOptionalValue, "-r": flagOptionalValue,
 	"--continue": flagStandalone, "-c": flagStandalone, "-p": flagStandalone, "--print": flagStandalone,
 	"--dangerously-skip-permissions": flagStandalone, "--allow-dangerously-skip-permissions": flagStandalone,
-	"--strict-mcp-config": flagStandalone, "--replay-user-messages": flagStandalone,
+	"--strict-mcp-config": flagStandalone, "--replay-user-messages": flagStandalone, "--include-partial-messages": flagStandalone,
 }
 
 func claudeCheckEffort(effort string) error {
@@ -195,7 +195,7 @@ func claudeBuildArgv(logger *slog.Logger, spec RunSpec) (shaped, launch []string
 	policy := spec.ClaudePolicy
 	head := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "acceptEdits", "--disallowedTools", "AskUserQuestion", "--replay-user-messages",
+		"--permission-mode", "acceptEdits", "--disallowedTools", "AskUserQuestion", "--replay-user-messages", "--include-partial-messages",
 		"--permission-prompt-tool", "stdio",
 		"--tools", strings.Join(claudeLaunchTools(spec.WithoutNativeWebTools), ","),
 		"--strict-mcp-config",

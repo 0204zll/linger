@@ -37,7 +37,7 @@ type StopHookFunc func(ctx context.Context, request StopHookRequest) StopHookDec
 // NewBridgeStopHook returns a StopHookFunc backed by the Operation's
 // HumanInteractionBridge. Every transport error, timeout, cancellation, or
 // malformed response fails open (returns allow) so a turn never hangs.
-func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logger *slog.Logger) StopHookFunc {
+func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logger *slog.Logger, observe func(id, outcome string)) StopHookFunc {
 	if bridge == nil {
 		return nil
 	}
@@ -72,6 +72,11 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 			"attempt":          attempt,
 			"stop_hook_active": request.StopHookActive,
 		}
+		outcome := "canceled"
+		if observe != nil {
+			observe(requestID, "")
+			defer func() { observe(requestID, outcome) }()
+		}
 		if err := bridge.Request(requestID, payload, func(raw json.RawMessage) error {
 			select {
 			case replyCh <- raw:
@@ -98,11 +103,16 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 				mu.Lock()
 				if blocked >= maxStopHookBlocks {
 					mu.Unlock()
+					outcome = "succeeded"
 					return StopHookDecision{Action: "allow"}
 				}
 				blocked++
+				outcome = "declined"
 				mu.Unlock()
 				return decision
+			}
+			if decision.Action == "allow" {
+				outcome = "succeeded"
 			}
 			return StopHookDecision{Action: "allow"}
 		case <-timer.C:

@@ -477,3 +477,27 @@ func TestReviewerPerAppOrchestrationBatchEvidenceAndScriptBinding(t *testing.T) 
 		t.Fatalf("batch verdict = %+v", got)
 	}
 }
+
+func TestRemoteReviewActivityFollowsVerdict(t *testing.T) {
+	for _, tc := range []struct{ verdict, outcome string }{
+		{"allow", "succeeded"}, {"deny", "declined"}, {"unavailable", "canceled"},
+	} {
+		requester := newFakeRequester()
+		type observation struct{ id, outcome string }
+		seen := make(chan observation, 2)
+		r := Reviewer{Requester: requester, ObserveReview: func(id, outcome string) { seen <- observation{id, outcome} }}
+		if v := r.Review(t.Context(), Request{Action: Action{Tool: "mcp__browser__browser_snapshot", Input: "{}"}}); v.Decision != Allow || len(seen) != 0 {
+			t.Fatal(v)
+		}
+		done := review(&r, Request{Action: Action{Tool: "Bash", Command: "git push"}})
+		id := <-requester.sent
+		if got := <-seen; got != (observation{id, ""}) {
+			t.Fatal(got)
+		}
+		requester.answer(t, id, `{"decision":"`+tc.verdict+`"}`)
+		<-done
+		if got := <-seen; got != (observation{id, tc.outcome}) || len(seen) != 0 {
+			t.Fatal(got)
+		}
+	}
+}

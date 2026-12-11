@@ -164,6 +164,10 @@ Progress and outcomes travel back only as snapshots:
    Pre-`run.started` `status.changed` events with `status: "queued"` and
    `stage: "loading_local_model"` are emitted before `ensureLocalModel` only
    when `service_features` declares `local_model_loading_status`.
+   Pre-`run.started` queued status updates with `stage: "retrying_model"` or
+   `"compacting_context"` require `prestart_runtime_stages` in `runner.welcome`'s
+   `service_features`. On replay to a peer without that feature, the Daemon
+   sends `status: "working"` without a stage.
    `execute` `local_models` with `action: "load"` also accepts optional
    `force: true` to pass `--force` when the owner overrides a refusal with
    `can_force: true` (sent only to Computer 0.70.0 and later,

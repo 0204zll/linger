@@ -31,8 +31,9 @@ const operationProviderPrepareKind = "internal.provider.prepare"
 
 // reasoningFlushDelay bounds how long Executor waits for a newline or closing
 // heading before publishing buffered single-line thinking as its title.
-var reasoningFlushDelay = 1500 * time.Millisecond
+const reasoningFlushDelay = 1500 * time.Millisecond
 
+// OperationSpec binds one admitted operation to its runtime and negotiated features.
 type OperationSpec struct {
 	// A continuation prompt requires the exact native history of the interrupted Task.
 	ResumeAfterYield  bool
@@ -45,6 +46,8 @@ type OperationSpec struct {
 	// SupportsBackgroundWait reports whether Agent Service accepts
 	// run.background_waiting and run.background_resumed events.
 	SupportsBackgroundWait bool
+	// SupportsPrestartRuntimeStages enables queued retry and compaction observations.
+	SupportsPrestartRuntimeStages bool
 	// TeamHubCLIBin is the bundled TeamHub CLI directory; its command manifest
 	// names the TeamHub commands that run without review.
 	TeamHubCLIBin        string
@@ -631,15 +634,31 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		if spec.HumanInteractions {
 			questions = bridge
 		}
+		// Reviews can arrive from concurrent tools and during backend startup.
+		// The event loop publishes them in request order after run.started.
+		var reviewMu sync.Mutex
+		var reviews []native.Event
+		reviewWake := make(chan struct{}, 1)
+		observeReview := func(title string) func(string, string) {
+			return func(id, outcome string) {
+				reviewMu.Lock()
+				reviews = append(reviews, native.Event{Kind: native.EventReview, ID: id, Title: title, Status: outcome})
+				reviewMu.Unlock()
+				select {
+				case reviewWake <- struct{}{}:
+				default:
+				}
+			}
+		}
 		var reviewer *permission.Reviewer
 		if spec.ReviewsPermissions() {
-			reviewer = &permission.Reviewer{Requester: bridge, TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, ResolveComputerTarget: spec.ResolveComputerTarget, Environment: permission.Environment{
+			reviewer = &permission.Reviewer{Requester: bridge, ObserveReview: observeReview("permission_review"), TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, ResolveComputerTarget: spec.ResolveComputerTarget, Environment: permission.Environment{
 				RuntimeVersion: spec.CodexVersion, Platform: runtime.GOOS, Workspace: spec.WorkingDirectory,
 			}}
 		}
 		var stopHook native.StopHookFunc
 		if spec.UsesStopHook() {
-			stopHook = native.NewBridgeStopHook(bridge, spec.Provider, logger)
+			stopHook = native.NewBridgeStopHook(bridge, spec.Provider, logger, observeReview("stop_review"))
 		}
 		if spec.RegisterToolReviewer != nil {
 			release, err := spec.RegisterToolReviewer(reviewer)
@@ -739,73 +758,99 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		emittedResponseText := false
 		nativeRunStarted := spec.OperationKind == "run.start" && (spec.Provider == "codex" || spec.Provider == "claude" || spec.Provider == "pi" || spec.Provider == "antigravity")
 		projection := eventProjection{
-			operationID:            spec.TaskID,
-			canYield:               spec.OperationKind == "run.start",
-			supportsBackgroundWait: spec.SupportsBackgroundWait,
-			requireRunStarted:      nativeRunStarted,
+			operationID:                   spec.TaskID,
+			canYield:                      spec.OperationKind == "run.start",
+			supportsBackgroundWait:        spec.SupportsBackgroundWait,
+			supportsPrestartRuntimeStages: spec.SupportsPrestartRuntimeStages,
+			requireRunStarted:             nativeRunStarted,
 		}
+		openActivities := make(map[string]bool)
+		emitEvent := func(emitCtx context.Context, event map[string]any) error {
+			id, _ := event["activity_id"].(string)
+			if event["type"] == "activity.finished" && !openActivities[id] {
+				return nil
+			}
+			payload, err := json.Marshal(event)
+			if err != nil {
+				return fmt.Errorf("marshal provider event: %w", err)
+			}
+			if err := emit(emitCtx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); err != nil {
+				return fmt.Errorf("emit provider event: %w", err)
+			}
+			switch event["type"] {
+			case "activity.started":
+				openActivities[id] = true
+			case "activity.finished":
+				delete(openActivities, id)
+			}
+			return nil
+		}
+		var undeliveredFinishes []any
 		emitProjected := func(events []any) {
 			for _, projected := range events {
-				payload, marshalErr := json.Marshal(projected)
-				if marshalErr != nil {
-					executionFailure = fmt.Sprintf("marshal provider event: %v", marshalErr)
-					cancelExecution()
-					continue
-				}
-				if emitErr := emit(ctx, protocol.Event{
-					Type:    protocol.EventOperationEvent,
-					SentAt:  time.Now().UTC(),
-					Payload: payload,
-				}); emitErr != nil {
-					executionFailure = fmt.Sprintf("emit provider event: %v", emitErr)
+				event := projected.(map[string]any)
+				if err := emitEvent(ctx, event); err != nil {
+					// Projection releases a finished activity before its ledger append.
+					if event["type"] == "activity.finished" {
+						undeliveredFinishes = append(undeliveredFinishes, event)
+					}
+					executionFailure = err.Error()
 					cancelExecution()
 				}
+			}
+		}
+		drainReviews := func() {
+			reviewMu.Lock()
+			pending := reviews
+			reviews = nil
+			reviewMu.Unlock()
+			for _, review := range pending {
+				emitProjected(projection.project(review))
 			}
 		}
 		var flushTimer *time.Timer
 		var flushC <-chan time.Time
-		stopFlushTimer := func() {
-			if flushTimer == nil {
+		var deadline time.Time
+		syncTimer := func(next time.Time) {
+			if next.Equal(deadline) {
 				return
 			}
-			if !flushTimer.Stop() {
-				select {
-				case <-flushTimer.C:
-				default:
-				}
-			}
-			flushC = nil
-		}
-		armFlushTimer := func() {
-			delay := reasoningFlushDelay
-			if delay <= 0 {
-				return
-			}
-			if flushTimer == nil {
-				flushTimer = time.NewTimer(delay)
+			deadline = next
+			if next.IsZero() {
+				flushTimer.Stop()
+				flushC = nil
 			} else {
-				if !flushTimer.Stop() {
-					select {
-					case <-flushTimer.C:
-					default:
-					}
+				if flushTimer == nil {
+					flushTimer = time.NewTimer(time.Until(next))
+				} else {
+					flushTimer.Reset(time.Until(next))
 				}
-				flushTimer.Reset(delay)
+				flushC = flushTimer.C
 			}
-			flushC = flushTimer.C
 		}
-		defer stopFlushTimer()
+		defer func() {
+			if flushTimer != nil {
+				flushTimer.Stop()
+			}
+		}()
 
 	drainEvents:
 		for {
+			var reviewC <-chan struct{}
+			if !nativeRunStarted || projection.runStarted {
+				reviewC = reviewWake
+			}
 			select {
+			case <-reviewC:
+				if executionFailure == "" {
+					drainReviews()
+				}
 			case message, ok := <-session.Events:
 				if !ok {
-					stopFlushTimer()
+					syncTimer(time.Time{})
 					break drainEvents
 				}
 				if executionFailure != "" {
-					stopFlushTimer()
 					continue
 				}
 				if spec.OperationKind == "run.start" && message.Kind == native.EventStatus && message.Status == "running" && message.TurnID == "" {
@@ -815,22 +860,34 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 					emittedResponseText = true
 				}
 				emitProjected(projection.project(message))
-				if executionFailure == "" && projection.hasPendingReasoning() {
-					armFlushTimer()
-				} else {
-					stopFlushTimer()
-				}
 			case <-flushC:
-				flushC = nil
-				if executionFailure == "" {
-					emitProjected(projection.flushReasoning())
-				}
+				emitProjected(projection.flushUntil(time.Now()))
+			}
+			if executionFailure == "" {
+				syncTimer(projection.nextDeadline())
+			} else {
+				syncTimer(time.Time{})
 			}
 		}
 		providerResult, ok := <-session.Outcome
 		execution.mu.Lock()
 		execution.done = true
 		execution.mu.Unlock()
+		if executionFailure == "" && (!nativeRunStarted || projection.runStarted) {
+			drainReviews()
+		}
+		presentationStatus := providerResult.Status
+		if !ok || executionFailure != "" {
+			presentationStatus = "failed"
+		}
+		// The ledger still accepts terminal presentation events after Run cancellation.
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancelCleanup()
+		for _, event := range append(undeliveredFinishes, projection.finishPendingActivities(presentationStatus)...) {
+			if err := emitEvent(cleanupCtx, event.(map[string]any)); err != nil {
+				logger.Warn("runtime.operation.presentation_cleanup_failed", "operation_id", spec.TaskID, "error", err)
+			}
+		}
 		if !ok {
 			finish(Result{Status: "failed", Error: "provider result channel closed without a result"})
 			return
@@ -860,21 +917,6 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
 					finish(Result{Status: "failed", Error: fmt.Sprintf("emit final provider output: %v", emitErr)})
 					return
-				}
-			}
-		}
-		if spec.OperationKind == "run.start" {
-			// Best-effort presentation cleanup: never discard ExitConfirmed or
-			// overwrite the native Result if the event ledger is full or ctx is
-			// already canceled during preemption.
-			for _, projected := range projection.finishPendingRetry(providerResult.Status) {
-				payload, marshalErr := json.Marshal(projected)
-				if marshalErr != nil {
-					logger.Warn("runtime.operation.retry_close_marshal_failed", "operation_id", spec.TaskID, "error", marshalErr)
-					continue
-				}
-				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
-					logger.Warn("runtime.operation.retry_close_emit_failed", "operation_id", spec.TaskID, "error", emitErr)
 				}
 			}
 		}
@@ -935,7 +977,7 @@ func normalizeMessage(message native.Event, operationID string) any {
 		}
 		return event
 	case native.EventToolOutput:
-		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.Status == "failed" || message.Status == "error" || message.Status == "cancelled" || message.Status == "canceled"}
+		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.IsError || message.Status == "failed" || message.Status == "error" || message.Status == "cancelled" || message.Status == "canceled"}
 		if !message.ObservedAt.IsZero() {
 			event["observed_at_unix_ms"] = message.ObservedAt.UnixMilli()
 		}

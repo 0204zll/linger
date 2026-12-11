@@ -30,12 +30,13 @@ type codexItem struct {
 		} `json:"kind"`
 		Diff json.RawMessage `json:"diff"`
 	} `json:"changes"`
-	Server      string          `json:"server"`
-	Tool        string          `json:"tool"`
-	Arguments   json.RawMessage `json:"arguments"`
-	DurationMs  *float64        `json:"durationMs"`
-	DurationMs2 *float64        `json:"duration_ms"`
-	Error       *struct {
+	Server            string          `json:"server"`
+	Tool              string          `json:"tool"`
+	ReceiverThreadIDs []string        `json:"receiverThreadIds"`
+	Arguments         json.RawMessage `json:"arguments"`
+	DurationMs        *float64        `json:"durationMs"`
+	DurationMs2       *float64        `json:"duration_ms"`
+	Error             *struct {
 		Message *string `json:"message"`
 	} `json:"error"`
 	Summary        []string        `json:"summary"`
@@ -217,17 +218,34 @@ func (op *codexOperation) project(method string, n *codexNotification) {
 			input["explanation"] = *n.Explanation
 		}
 		op.emit(Event{Kind: EventPlan, Input: input})
-	case "item/agentMessage/delta":
-		if op.noteProgress(time.Now()) {
+	case "item/commandExecution/outputDelta", "item/fileChange/patchUpdated", "item/mcpToolCall/progress", "turn/diff/updated":
+		last, open := op.toolProgress[n.ItemID]
+		if method != "turn/diff/updated" && !open {
+			return
+		}
+		now := time.Now()
+		if op.noteProgress(now) {
 			op.emit(Event{Kind: EventStatus, Status: "working"})
+		}
+		if method != "turn/diff/updated" && now.Sub(last) >= 5*time.Second {
+			op.reportToolProgress(method, n.ItemID, now)
+		}
+	case "item/agentMessage/delta":
+		now := time.Now()
+		if op.noteProgress(now) {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
+		}
+		phase := op.messagePhases[n.ItemID]
+		if n.ItemID != "" && !op.itemsDone[n.ItemID] && op.respondingItem != n.ItemID && (phase == "" || phase == "final_answer") && strings.TrimSpace(n.Delta) != "" {
+			op.respondingItem = n.ItemID
+			op.emit(Event{Kind: EventResponding, ObservedAt: now})
 		}
 	case "item/reasoning/summaryTextDelta":
-		wasRetry := op.noteProgress(time.Now())
-		if title, ok := op.titles.feed(n.ItemID, n.SummaryIndex, n.Delta); ok && title != "" {
-			op.emit(Event{Kind: EventReasoning, ID: n.ItemID, Title: title})
-		} else if wasRetry {
-			op.emit(Event{Kind: EventStatus, Status: "working"})
+		if n.ItemID == "" || op.itemsDone[n.ItemID] {
+			return
 		}
+		op.noteProgress(time.Now())
+		op.emit(Event{Kind: EventReasoning, ID: n.ItemID, SummaryIndex: &n.SummaryIndex, Body: n.Delta})
 	case "item/reasoning/textDelta":
 		op.noteProgress(time.Now())
 		op.emit(Event{Kind: EventReasoning, ID: n.ItemID})
@@ -236,11 +254,29 @@ func (op *codexOperation) project(method string, n *codexNotification) {
 	}
 }
 
+// Only the reader projects item notifications. Each open item owns its
+// throttle, so a noisy command cannot hide a concurrent tool's activity.
+func (op *codexOperation) reportToolProgress(method, itemID string, now time.Time) {
+	var detail string
+	switch method {
+	case "item/commandExecution/outputDelta":
+		detail = "Receiving output"
+	case "item/fileChange/patchUpdated":
+		detail = "Applying patch"
+	case "item/mcpToolCall/progress":
+		detail = "Running tool"
+	}
+	op.toolProgress[itemID] = now
+	op.emit(Event{Kind: EventToolProgress, InvocationID: itemID, Body: detail, ObservedAt: now})
+}
+
 func (op *codexOperation) turnStarted(n *codexNotification) {
 	now := time.Now()
 	op.mu.Lock()
 	op.turnID = n.Turn.ID
 	op.itemsDone = map[string]bool{}
+	op.messagePhases = map[string]string{}
+	op.respondingItem = ""
 	op.steerable = true
 	if op.turnStartedAt.IsZero() {
 		op.turnStartedAt = now
@@ -248,9 +284,6 @@ func (op *codexOperation) turnStarted(n *codexNotification) {
 	if now.After(op.lastProgressAt) {
 		op.lastProgressAt = now
 	}
-	pendingRetry := op.retryEventPending
-	op.retryEventPending = nil
-	retryStillActive := op.inRetry
 	op.mu.Unlock()
 	op.wakeState()
 	thread := op.proc.boundThread()
@@ -261,9 +294,6 @@ func (op *codexOperation) turnStarted(n *codexNotification) {
 	op.requests.begin("", now)
 	reused := op.reused
 	op.emit(Event{Kind: EventStatus, Status: "running", SessionID: thread, TurnID: n.Turn.ID, ProcessReused: &reused, SentAt: now})
-	if pendingRetry != nil && retryStillActive {
-		op.emit(*pendingRetry)
-	}
 }
 
 func (op *codexOperation) turnFinished(n *codexNotification) {
@@ -325,9 +355,8 @@ func (op *codexOperation) errorNotification(n *codexNotification) {
 			Diagnostics: diagnostics.Sanitized(),
 			ObservedAt:  now,
 		}
-		if op.noteRetry(now, message, diagnostics, event) {
-			op.emit(event)
-		}
+		op.noteRetry(now, message, diagnostics)
+		op.emit(event)
 		return
 	}
 	if message == "" {
@@ -350,6 +379,16 @@ func (op *codexOperation) item(method string, item *codexItem) {
 		}
 		op.mu.Unlock()
 	}
+	if item.ID != "" {
+		switch item.Type {
+		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
+			if !started {
+				delete(op.toolProgress, item.ID)
+			} else if _, open := op.toolProgress[item.ID]; !open {
+				op.toolProgress[item.ID] = time.Time{}
+			}
+		}
+	}
 	// Input echoes (userMessage, hookPrompt) arrive right after turn/started
 	// before any model request succeeds; they are not model progress.
 	wasRetry := false
@@ -368,26 +407,54 @@ func (op *codexOperation) item(method string, item *codexItem) {
 		if item.ClientID != nil {
 			op.consumeSteer(*item.ClientID)
 		}
+	case "collabAgentToolCall":
+		// The prompt and receiver identities belong to the delegated conversation.
+		name := "collab_agent"
+		switch item.Tool {
+		case "spawnAgent", "sendInput", "resumeAgent", "wait", "closeAgent":
+			name = item.Tool
+		}
+		event := Event{Kind: EventToolCall, ToolName: name, InvocationID: item.ID, ActivityKind: ActivityDelegation}
+		if started {
+			event.Input = map[string]any{"receiver_count": len(item.ReceiverThreadIDs)}
+		} else {
+			event.Kind, event.Status = EventToolOutput, codexStatus(item.Status)
+		}
+		op.emit(event)
 	case "contextCompaction":
+		event := Event{Kind: EventCompaction}
 		if !started {
 			op.mu.Lock()
 			op.compactions++
 			op.mu.Unlock()
+			event.Status = "succeeded"
+			switch status := codexStatus(item.Status); status {
+			case "failed", "canceled", "declined":
+				event.Status = status
+			}
 		}
-		if wasRetry {
-			op.emit(Event{Kind: EventStatus, Status: "working"})
-		}
+		op.emit(event)
 	case "reasoning":
 		if !started {
-			if title := op.titles.complete(item.ID, item.Summary); title != "" {
-				op.emit(Event{Kind: EventReasoning, ID: item.ID, Title: title})
-				return
-			}
+			op.emit(Event{Kind: EventReasoning, ID: item.ID, Complete: true, Summary: item.Summary})
+			return
 		}
 		if wasRetry {
 			op.emit(Event{Kind: EventStatus, Status: "working"})
 		}
 	case "agentMessage":
+		phase := op.messagePhases[item.ID]
+		if item.Phase != nil {
+			phase = *item.Phase
+		}
+		if started && phase != "" {
+			if op.messagePhases == nil {
+				op.messagePhases = make(map[string]string)
+			}
+			op.messagePhases[item.ID] = phase
+		} else if !started {
+			delete(op.messagePhases, item.ID)
+		}
 		if started || item.Text == "" {
 			if wasRetry {
 				op.emit(Event{Kind: EventStatus, Status: "working"})
@@ -395,7 +462,7 @@ func (op *codexOperation) item(method string, item *codexItem) {
 			return
 		}
 		op.emit(Event{Kind: EventText, ID: item.ID, Body: item.Text})
-		if item.Phase == nil || *item.Phase == "final_answer" {
+		if phase == "" || phase == "final_answer" {
 			op.mu.Lock()
 			op.answer = item.Text
 			op.mu.Unlock()

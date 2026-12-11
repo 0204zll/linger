@@ -83,6 +83,7 @@ type piProcess struct {
 	closed      chan struct{} // the stdout reader ended
 	exited      chan struct{}
 	waitErr     error
+	readErr     error // published by closing closed
 	terminated  atomic.Bool
 	releaseOnce sync.Once
 
@@ -261,6 +262,7 @@ func (p *piProcess) modelMaxTokens() int {
 func (p *piProcess) read() {
 	defer close(p.closed)
 	scanner := newFrameScanner(p.stdout)
+	scanner.oversized = piOversizedSummary
 	for scanner.Scan() {
 		frame := scanner.Bytes()
 		var head struct {
@@ -286,10 +288,38 @@ func (p *piProcess) read() {
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		p.readErr = err
 		if t := p.boundTurn(); t != nil {
 			t.noteFailure("Pi event stream could not be read: " + err.Error())
 		}
 	}
+}
+
+// Pi repeats the entire turn in agent_end. Only the top-level discriminator
+// is needed to apply that event; every other oversized frame remains fatal.
+func piOversizedSummary(prefix []byte) []byte {
+	decoder := json.NewDecoder(bytes.NewReader(prefix))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		if key == "type" {
+			var kind string
+			if decoder.Decode(&kind) == nil && kind == "agent_end" {
+				return []byte(`{"type":"agent_end"}`)
+			}
+			return nil
+		}
+		var skipped json.RawMessage
+		if err := decoder.Decode(&skipped); err != nil {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (p *piProcess) route(frame []byte) {
@@ -308,11 +338,34 @@ func (p *piProcess) route(frame []byte) {
 	}
 }
 
+// closedError is read only after the stdout reader has closed p.closed.
+func (p *piProcess) closedError() error {
+	if p.readErr != nil {
+		return fmt.Errorf("%w: %w", errPiRPCClosed, p.readErr)
+	}
+	return errPiRPCClosed
+}
+
 // call sends one RPC request and waits for its accepted response. A blocked
 // write never holds the caller past ctx. admit, when set, is checked under
 // the write lock just before the frame is written; a refusal writes nothing
 // and returns errPiNotAdmitted.
 func (p *piProcess) call(ctx context.Context, command string, fields map[string]any, admit func() bool) (piReply, error) {
+	return p.callWithWait(ctx, command, fields, admit, func(replies <-chan piReply) (piReply, error) {
+		select {
+		case reply := <-replies:
+			return reply, nil
+		case <-ctx.Done():
+			return piReply{}, ctx.Err()
+		case <-p.closed:
+			return piReply{}, p.closedError()
+		}
+	})
+}
+
+// callWithWait bounds admission and the pipe write independently of the
+// command's reply policy. Every request ID is written at most once.
+func (p *piProcess) callWithWait(writeCtx context.Context, command string, fields map[string]any, admit func() bool, wait func(<-chan piReply) (piReply, error)) (piReply, error) {
 	id := piRandomHex(12)
 	frame := map[string]any{"id": id, "type": command}
 	for key, value := range fields {
@@ -337,8 +390,8 @@ func (p *piProcess) call(ctx context.Context, command string, fields map[string]
 	go func() {
 		p.writeMu.Lock()
 		defer p.writeMu.Unlock()
-		if ctx.Err() != nil {
-			written <- ctx.Err()
+		if writeCtx.Err() != nil {
+			written <- writeCtx.Err()
 			return
 		}
 		if admit != nil && !admit() {
@@ -348,37 +401,31 @@ func (p *piProcess) call(ctx context.Context, command string, fields map[string]
 		_, err := p.stdin.Write(encoded.Bytes())
 		written <- err
 	}()
-	accept := func(reply piReply) (piReply, error) {
-		if reply.Command != command || !reply.Success {
-			return reply, fmt.Errorf("Pi %s rejected: %s", command, piText(reply.Error))
+	var reply piReply
+	var err error
+	select {
+	case err = <-written:
+		if err == nil {
+			reply, err = wait(replies)
 		}
-		return reply, nil
+	case reply = <-replies:
+	case <-writeCtx.Done():
+		err = writeCtx.Err()
+	case <-p.closed:
+		err = p.closedError()
 	}
-	for {
+	if err != nil {
+		// A response routed before EOF or cancellation is authoritative.
 		select {
-		case reply := <-replies:
-			return accept(reply)
-		case err := <-written:
-			if err != nil {
-				return piReply{}, err
-			}
-			written = nil
-		case <-ctx.Done():
-			select {
-			case reply := <-replies:
-				return accept(reply)
-			default:
-			}
-			return piReply{}, ctx.Err()
-		case <-p.closed:
-			select {
-			case reply := <-replies:
-				return accept(reply)
-			default:
-			}
-			return piReply{}, errPiRPCClosed
+		case reply = <-replies:
+		default:
+			return piReply{}, err
 		}
 	}
+	if reply.Command != command || !reply.Success {
+		return reply, fmt.Errorf("Pi %s rejected: %s", command, piText(reply.Error))
+	}
+	return reply, nil
 }
 
 // piText decodes a JSON string, or returns the raw JSON text otherwise.

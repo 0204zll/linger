@@ -60,8 +60,8 @@ func TestThinkingTitleFitsTheGatewayLimit(t *testing.T) {
 	if got := utf8.RuneCountInString(title); got > native.MaxReasoningTitleRunes {
 		t.Fatalf("streamed thinking title has %d characters", got)
 	}
-	if projection.reasoning != "" {
-		t.Fatalf("projection retained resolved reasoning buffer: %d bytes", len(projection.reasoning))
+	if projection.parts[reasoningKey{}].text.Len() != 0 {
+		t.Fatalf("projection retained resolved reasoning buffer: %d bytes", projection.parts[reasoningKey{}].text.Len())
 	}
 
 	tokenProjection := eventProjection{operationID: "operation-2"}
@@ -565,11 +565,11 @@ func TestEventProjectionRetryLifecycleThrottlesRedactsAndCloses(t *testing.T) {
 	if secondID == activityID || secondID == rateID {
 		t.Fatalf("later retry episode reused activity_id %q", secondID)
 	}
-	closed := projection.finishPendingRetry("timeout")
+	closed := projection.finishPendingActivities("timeout")
 	if len(closed) != 1 || closed[0].(map[string]any)["outcome"] != "failed" {
 		t.Fatalf("closed on timeout = %v", closed)
 	}
-	if extra := projection.finishPendingRetry("aborted"); len(extra) != 0 {
+	if extra := projection.finishPendingActivities("aborted"); len(extra) != 0 {
 		t.Fatalf("double close emitted %v", extra)
 	}
 }

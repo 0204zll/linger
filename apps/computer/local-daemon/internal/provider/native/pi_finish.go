@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	piStatusCancelled = "cancelled"
-	piStartupBudget   = 30 * time.Second
-	piProbeBudget     = 2 * time.Second
+	piStatusCancelled  = "cancelled"
+	piStartupBudget    = 30 * time.Second
+	piCompactionBudget = 10 * time.Minute
+	piProbeBudget      = 2 * time.Second
 )
 
 var piAbortBudget = 2 * time.Second
@@ -100,12 +101,11 @@ func (t *piTurn) drive(prompt string) {
 }
 
 // startup checks the session identity of a fresh process, then submits the
-// prompt, within one 30-second budget that the run context also bounds. A
-// reused process already passed the idle probe.
+// prompt. A reused process already passed the idle probe.
 func (t *piTurn) startup(prompt string) error {
-	ctx, cancel := context.WithTimeout(t.runCtx, piStartupBudget)
-	defer cancel()
 	if !t.reused && !t.oneShot {
+		ctx, cancel := context.WithTimeout(t.runCtx, piStartupBudget)
+		defer cancel()
 		state, err := t.proc.sessionState(ctx)
 		if err != nil {
 			return err
@@ -128,17 +128,82 @@ func (t *piTurn) startup(prompt string) error {
 		}
 	}
 	t.snapshotTranscriptOffset()
-	return t.sendPromptWithContext(ctx, prompt)
+	return t.sendPrompt(prompt)
+}
+
+type piPromptWait struct {
+	changed    chan struct{}
+	compacting bool
+	changedAt  time.Time
+}
+
+func (t *piTurn) promptCompaction(active bool, observed time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.promptWait
+	if w == nil || w.compacting == active {
+		return
+	}
+	w.compacting, w.changedAt = active, observed
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
 }
 
 func (t *piTurn) sendPrompt(prompt string) error {
-	ctx, cancel := context.WithTimeout(t.runCtx, piStartupBudget)
-	defer cancel()
-	return t.sendPromptWithContext(ctx, prompt)
+	return t.sendPromptWithBudgets(prompt, piStartupBudget, piCompactionBudget)
 }
 
-func (t *piTurn) sendPromptWithContext(ctx context.Context, prompt string) error {
-	reply, err := t.proc.call(ctx, "prompt", map[string]any{"message": prompt}, nil)
+func (t *piTurn) sendPromptWithBudgets(prompt string, startup, ceiling time.Duration) error {
+	writeCtx, cancel := context.WithTimeout(t.runCtx, startup)
+	w := &piPromptWait{changed: make(chan struct{}, 1)}
+	defer func() {
+		cancel()
+		t.mu.Lock()
+		t.promptWait = nil
+		t.mu.Unlock()
+	}()
+	admit := func() bool {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if writeCtx.Err() != nil {
+			return false
+		}
+		t.promptWait = w
+		return true
+	}
+	reply, err := t.proc.callWithWait(writeCtx, "prompt", map[string]any{"message": prompt}, admit, func(replies <-chan piReply) (piReply, error) {
+		writtenAt := time.Now()
+		timer := time.NewTimer(startup)
+		defer timer.Stop()
+		for {
+			t.mu.Lock()
+			deadline := writtenAt.Add(startup)
+			if w.compacting {
+				// All compactions before this reply share one ceiling.
+				deadline = writtenAt.Add(ceiling)
+			} else if w.changedAt.After(writtenAt) {
+				deadline = w.changedAt.Add(startup)
+			}
+			t.mu.Unlock()
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return piReply{}, context.DeadlineExceeded
+			}
+			timer.Reset(remaining)
+			select {
+			case reply := <-replies:
+				return reply, nil
+			case <-t.runCtx.Done():
+				return piReply{}, t.runCtx.Err()
+			case <-t.proc.closed:
+				return piReply{}, t.proc.closedError()
+			case <-w.changed:
+			case <-timer.C:
+			}
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("Pi prompt did not start: %w", err)
 	}

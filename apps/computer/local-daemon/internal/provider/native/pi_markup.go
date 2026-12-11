@@ -2,189 +2,191 @@ package native
 
 import "strings"
 
-// piAngleLimit bounds an angle token: its closing '>' must lie within the
-// first 64 bytes from '<'. Streaming holds back exactly that much, so the
-// visible text never depends on chunk boundaries.
+// An angle token's closing '>' must lie within the first 64 bytes.
 const piAngleLimit = 64
-
 const piAltQuote = `<|"|>`
 
-var piCallPrefixes = []string{"call:", "response:"}
+type piMarkupState uint8
 
-// piMarkupFilter removes model control fragments from assistant text. It is
-// byte-oriented; push holds back possible fragment prefixes until more bytes
-// arrive, and flush releases anything still incomplete as literal text.
+const (
+	piPlain piMarkupState = iota
+	piPrefix
+	piName
+	piObject
+	piAngle
+	piSkipName
+)
+
+// Only ambiguous bytes are retained. A balanced object can be discarded
+// immediately, but an unterminated object must be returned verbatim at EOF.
 type piMarkupFilter struct {
-	held []byte
-}
-
-func (f *piMarkupFilter) push(chunk string) string {
-	return f.scan(chunk, false)
-}
-
-func (f *piMarkupFilter) flush() string {
-	return f.scan("", true)
+	state                      piMarkupState
+	held                       []byte
+	prefix                     string
+	depth                      int
+	quoted, escaped, alternate bool
+	altMatch                   int
 }
 
 func piFilterMarkup(text string) string {
-	var filter piMarkupFilter
-	return filter.scan(text, true)
+	var f piMarkupFilter
+	visible := f.push(text)
+	return visible + f.flush()
 }
 
-type piMatch int
-
-const (
-	piLiteral piMatch = iota
-	piRemove
-	piHold
-)
-
-func (f *piMarkupFilter) scan(chunk string, final bool) string {
-	buf := f.held
-	f.held = nil
-	buf = append(buf, chunk...)
-	var out strings.Builder
-	for i := 0; i < len(buf); {
-		var outcome piMatch
-		var size int
-		switch buf[i] {
-		case '<':
-			outcome, size = piMatchAngle(buf[i:], final)
-		case 'c', 'r':
-			outcome, size = piMatchCall(buf[i:], final)
-		default:
-			outcome = piLiteral
-		}
-		switch outcome {
-		case piRemove:
-			i += size
-		case piHold:
-			f.held = append([]byte(nil), buf[i:]...)
-			return out.String()
-		default:
-			out.WriteByte(buf[i])
-			i++
-		}
-	}
-	return out.String()
+func (f *piMarkupFilter) flush() string {
+	literal := string(f.held)
+	*f = piMarkupFilter{}
+	return literal
 }
 
 func piNameByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 }
 
-func piNameRun(s []byte, from int) int {
-	for from < len(s) && piNameByte(s[from]) {
-		from++
+func (f *piMarkupFilter) push(chunk string) string {
+	var out strings.Builder
+	for i := 0; i < len(chunk); i++ {
+		f.consume(chunk[i], &out)
 	}
-	return from
+	return out.String()
 }
 
-// piMatchAngle handles tokens such as <|analysis|>, <assistant|> and <|x>.
-// A token opened with '|' also swallows the name run that follows it.
-func piMatchAngle(s []byte, final bool) (piMatch, int) {
-	end := 1
-	for end < len(s) && end < piAngleLimit && (piNameByte(s[end]) || s[end] == '|') {
-		end++
-	}
-	if end == len(s) {
-		if !final && len(s) < piAngleLimit {
-			return piHold, 0
+func (f *piMarkupFilter) consume(c byte, out *strings.Builder) {
+	switch f.state {
+	case piPlain:
+		switch c {
+		case '<':
+			f.state = piAngle
+		case 'c':
+			f.prefix = "call:"
+			f.state = piPrefix
+		case 'r':
+			f.prefix = "response:"
+			f.state = piPrefix
+		default:
+			out.WriteByte(c)
+			return
 		}
-		return piLiteral, 0
-	}
-	if end == piAngleLimit || s[end] != '>' {
-		return piLiteral, 0
-	}
-	body := s[1:end]
-	core := strings.Trim(string(body), "|")
-	if core == "" || strings.Contains(core, "|") {
-		return piLiteral, 0
-	}
-	opened := body[0] == '|'
-	if !opened && body[len(body)-1] != '|' {
-		return piLiteral, 0
-	}
-	size := end + 1
-	if opened {
-		size = piNameRun(s, size)
-		if size == len(s) && !final {
-			return piHold, 0
+		f.held = append(f.held, c)
+	case piPrefix:
+		if c == f.prefix[len(f.held)] {
+			f.held = append(f.held, c)
+			if len(f.held) == len(f.prefix) {
+				f.state = piName
+			}
+			return
+		}
+		out.Write(f.held)
+		f.held = f.held[:0]
+		f.state = piPlain
+		f.consume(c, out)
+	case piName:
+		if piNameByte(c) {
+			f.held = append(f.held, c)
+			return
+		}
+		if c == '{' && len(f.held) > len(f.prefix) {
+			f.held = append(f.held, c)
+			f.state = piObject
+			f.depth = 1
+			return
+		}
+		// A malformed name can itself end with the start of a new call.
+		if c == ':' {
+			name := f.held[len(f.prefix):]
+			for _, prefix := range []string{"call:", "response:"} {
+				n := len(prefix) - 1
+				if len(name) >= n && string(name[len(name)-n:]) == prefix[:n] {
+					out.Write(f.held[:len(f.held)-n])
+					f.held = append(f.held[:0], prefix...)
+					f.prefix = prefix
+					return
+				}
+			}
+		}
+		out.Write(f.held)
+		f.held = f.held[:0]
+		f.state = piPlain
+		f.consume(c, out)
+	case piAngle:
+		if len(f.held) < piAngleLimit-1 && (piNameByte(c) || c == '|') {
+			f.held = append(f.held, c)
+			return
+		}
+		body := string(f.held[1:])
+		core := strings.Trim(body, "|")
+		if c == '>' && core != "" && !strings.Contains(core, "|") && (body[0] == '|' || body[len(body)-1] == '|') {
+			f.held = f.held[:0]
+			f.state = piPlain
+			if body[0] == '|' {
+				f.state = piSkipName
+			}
+			return
+		}
+		// The bounded angle candidate may contain a trailing call prefix.
+		held := f.held
+		f.held = nil
+		f.state = piPlain
+		out.WriteByte('<')
+		for _, b := range held[1:] {
+			f.consume(b, out)
+		}
+		f.consume(c, out)
+	case piSkipName:
+		if !piNameByte(c) {
+			f.state = piPlain
+			f.consume(c, out)
+		}
+	case piObject:
+		f.held = append(f.held, c)
+		if f.escaped {
+			f.escaped = false
+			return
+		}
+		if c == piAltQuote[f.altMatch] {
+			f.altMatch++
+			if f.altMatch == len(piAltQuote) {
+				if !f.quoted {
+					f.alternate = !f.alternate
+				}
+				f.altMatch = 0
+			}
+			return
+		}
+		for i := 0; i < f.altMatch; i++ {
+			f.objectByte(piAltQuote[i])
+		}
+		f.altMatch = 0
+		if c == piAltQuote[0] {
+			f.altMatch = 1
+			return
+		}
+		f.objectByte(c)
+		if f.depth == 0 {
+			f.held = f.held[:0]
+			f.state = piPlain
 		}
 	}
-	return piRemove, size
 }
 
-// piMatchCall handles call:name{...} and response:name{...} objects.
-func piMatchCall(s []byte, final bool) (piMatch, int) {
-	prefix := ""
-	for _, candidate := range piCallPrefixes {
-		if len(s) >= len(candidate) && string(s[:len(candidate)]) == candidate {
-			prefix = candidate
-			break
+func (f *piMarkupFilter) objectByte(c byte) {
+	switch {
+	case f.quoted:
+		if c == '\\' {
+			f.escaped = true
+		} else if c == '"' {
+			f.quoted = false
 		}
-		if !final && len(s) < len(candidate) && candidate[:len(s)] == string(s) {
-			return piHold, 0
+	case f.alternate:
+		if c == '|' {
+			f.alternate = false
 		}
+	case c == '"':
+		f.quoted = true
+	case c == '{':
+		f.depth++
+	case c == '}':
+		f.depth--
 	}
-	if prefix == "" {
-		return piLiteral, 0
-	}
-	open := piNameRun(s, len(prefix))
-	if open == len(s) {
-		if final {
-			return piLiteral, 0
-		}
-		return piHold, 0
-	}
-	if open == len(prefix) || s[open] != '{' {
-		return piLiteral, 0
-	}
-	if size, ok := piBalancedObject(s, open); ok {
-		return piRemove, size
-	}
-	if final {
-		return piLiteral, 0
-	}
-	return piHold, 0
-}
-
-// piBalancedObject returns the length up to the brace that closes s[open].
-// Braces inside "..." strings or <|"|> regions do not count.
-func piBalancedObject(s []byte, open int) (int, bool) {
-	depth := 0
-	quoted, alternate := false, false
-	for i := open; i < len(s); {
-		if len(s)-i >= len(piAltQuote) && string(s[i:i+len(piAltQuote)]) == piAltQuote {
-			if !quoted {
-				alternate = !alternate
-			}
-			i += len(piAltQuote)
-			continue
-		}
-		c := s[i]
-		switch {
-		case quoted:
-			if c == '\\' {
-				i++
-			} else if c == '"' {
-				quoted = false
-			}
-		case alternate:
-			if c == '|' {
-				alternate = false
-			}
-		case c == '"':
-			quoted = true
-		case c == '{':
-			depth++
-		case c == '}':
-			depth--
-			if depth == 0 {
-				return i + 1, true
-			}
-		}
-		i++
-	}
-	return 0, false
 }

@@ -288,11 +288,16 @@ func TestClaudeArgv(t *testing.T) {
 		t.Fatalf("low argv = %v", low)
 	}
 	for _, overrides := range [][]string{
-		{"--settings", "x", "--managed-settings", "y", "--dangerously-skip-permissions"},
+		{"--settings", "x", "--managed-settings", "y", "--dangerously-skip-permissions", "--include-partial-messages"},
 		{"--settings=x", "--managed-settings='y'", "--dangerously-skip-permissions", "--model", "kept"},
 	} {
 		for _, spec := range []RunSpec{{ComputerArgs: overrides}, {AgentArgs: overrides}} {
-			_, argv := claudeBuildArgv(logger, claudeSpec(spec))
+			shape, argv := claudeBuildArgv(logger, claudeSpec(spec))
+			for _, args := range [][]string{shape, argv} {
+				if strings.Count(strings.Join(args, " "), "--include-partial-messages") != 1 {
+					t.Fatal(args)
+				}
+			}
 			settings, managed := claudeFlagValue(argv, "--settings"), claudeFlagValue(argv, "--managed-settings")
 			if len(settings) != 1 || len(managed) != 1 || slices.Contains(argv, "--dangerously-skip-permissions") || slices.Contains(argv, "x") || slices.Contains(argv, "y") {
 				t.Fatalf("filtered argv = %v", argv)
@@ -307,7 +312,7 @@ func TestClaudeArgv(t *testing.T) {
 	policy := &ClaudeToolPolicy{AllowRules: []string{"Bash(teamhub message read:*)"}, MCPToolNames: []string{"mcp__a__b", "plain", "mcp__a__b"}}
 	_, argv := claudeBuildArgv(logger, RunSpec{ClaudePolicy: policy, Model: "m", AssignSessionID: "id"})
 	joined := strings.Join(argv, " ")
-	for _, want := range []string{"--permission-mode acceptEdits", "--permission-prompt-tool stdio", "--strict-mcp-config", "--setting-sources project,user", "--disallowedTools AskUserQuestion", "--replay-user-messages", "--model m", "--session-id id"} {
+	for _, want := range []string{"--permission-mode acceptEdits", "--permission-prompt-tool stdio", "--strict-mcp-config", "--setting-sources project,user", "--disallowedTools AskUserQuestion", "--replay-user-messages", "--include-partial-messages", "--model m", "--session-id id"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("argv lacks %q: %s", want, joined)
 		}

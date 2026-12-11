@@ -1297,8 +1297,8 @@ export function extractRequestMaxTokens(payload) {
 }
 
 /**
- * Emits fire-and-forget provider request cap telemetry via ctx.ui.setStatus so
- * the Daemon can tell context-clamped length stops apart from output caps.
+ * Signals each provider wait without blocking the request. Available token caps
+ * distinguish context-clamped length stops from output caps.
  */
 export function registerProviderRequestTelemetry(pi) {
   if (typeof pi?.on !== "function") {
@@ -1308,13 +1308,6 @@ export function registerProviderRequestTelemetry(pi) {
     const requestMaxTokens = extractRequestMaxTokens(event?.payload);
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
     const contextWindow = positiveInt(ctx?.model?.contextWindow);
-    if (
-      requestMaxTokens === undefined &&
-      modelMaxTokens === undefined &&
-      contextWindow === undefined
-    ) {
-      return undefined;
-    }
     const meta = {
       ...(requestMaxTokens !== undefined ? { requestMaxTokens } : {}),
       ...(modelMaxTokens !== undefined ? { modelMaxTokens } : {}),

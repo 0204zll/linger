@@ -10,8 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -514,10 +516,6 @@ func TestExecutorPrepareProviderAntigravityAndNotEligiblePropagation(t *testing.
 }
 
 func TestExecutorFlushesStalledSingleLineReasoning(t *testing.T) {
-	origDelay := reasoningFlushDelay
-	reasoningFlushDelay = 25 * time.Millisecond
-	defer func() { reasoningFlushDelay = origDelay }()
-
 	messages := make(chan native.Event)
 	results := make(chan native.Outcome, 1)
 	published := make(chan map[string]any, 16)
@@ -562,8 +560,7 @@ func TestExecutorFlushesStalledSingleLineReasoning(t *testing.T) {
 		t.Fatalf("first event = %+v, want untitled thinking", first)
 	}
 
-	// Wait for the debounce flush before sending any subsequent event.
-	flushed := nextPublished("debounced thinking title")
+	flushed := nextPublished("thinking title deadline")
 	if flushed["type"] != "status.changed" || flushed["status"] != "thinking" || flushed["title"] != "The user wants a pelican" {
 		t.Fatalf("flushed event = %+v, want single-line thinking title", flushed)
 	}
@@ -594,70 +591,75 @@ func TestExecutorFlushesStalledSingleLineReasoning(t *testing.T) {
 	}
 }
 
-func TestExecutorDebouncesReasoningFlushWhileStreaming(t *testing.T) {
-	origDelay := reasoningFlushDelay
-	reasoningFlushDelay = 60 * time.Millisecond
-	defer func() { reasoningFlushDelay = origDelay }()
+func TestExecutorReasoningDeadlineWhileStreaming(t *testing.T) {
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keyed=%t", keyed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				messages := make(chan native.Event)
+				results := make(chan native.Outcome, 1)
+				published := make(chan map[string]any, 16)
+				executor := Executor{
+					RuntimeHomeRoot: t.TempDir(),
+					NewBackend: func(string, native.Profile) (native.Runtime, error) {
+						return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+					},
+				}
+				home := t.TempDir()
+				execution, err := executor.Start(t.Context(), OperationSpec{
+					OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
+					WorkingDirectory: t.TempDir(), TaskID: "streaming-reasoning",
+					Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
+					TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
+				}, func(_ context.Context, event protocol.Event) error {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Payload, &payload); err != nil {
+						return err
+					}
+					published <- payload
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 
-	messages := make(chan native.Event)
-	results := make(chan native.Outcome, 1)
-	published := make(chan map[string]any, 16)
-	executor := Executor{
-		RuntimeHomeRoot: t.TempDir(),
-		NewBackend: func(string, native.Profile) (native.Runtime, error) {
-			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
-		},
-	}
-	home := t.TempDir()
-	execution, err := executor.Start(t.Context(), OperationSpec{
-		OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
-		WorkingDirectory: t.TempDir(), TaskID: "debounced-reasoning",
-		Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
-		TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
-	}, func(_ context.Context, event protocol.Event) error {
-		var payload map[string]any
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			return err
-		}
-		published <- payload
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	nextPublished := func(label string) map[string]any {
-		t.Helper()
-		select {
-		case event := <-published:
-			return event
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for %s", label)
-			return nil
-		}
-	}
-
-	messages <- native.Event{Kind: native.EventReasoning, Body: "Checking"}
-	first := nextPublished("untitled thinking status")
-	if first["status"] != "thinking" || first["title"] != nil {
-		t.Fatalf("first event = %+v, want untitled thinking", first)
-	}
-
-	time.Sleep(15 * time.Millisecond)
-	messages <- native.Event{Kind: native.EventReasoning, Body: " the files\nmore details"}
-	second := nextPublished("full first-line title")
-	if second["status"] != "thinking" || second["title"] != "Checking the files" {
-		t.Fatalf("second event = %+v, want full first-line title", second)
-	}
-
-	close(messages)
-	results <- native.Outcome{Status: "completed", Output: ""}
-	close(results)
-	if result := <-execution.Result; result.Status != "completed" {
-		t.Fatalf("result = %+v", result)
-	}
-	if len(published) != 0 {
-		t.Fatalf("unexpected trailing events: %d", len(published))
+				fragment := native.Event{Kind: native.EventReasoning, Body: "Checking"}
+				if keyed {
+					index := 1
+					fragment.ID = "summary"
+					fragment.SummaryIndex = &index
+				}
+				messages <- fragment
+				first := <-published
+				if first["status"] != "thinking" || first["title"] != nil {
+					t.Fatalf("first = %v", first)
+				}
+				fragment.Body = "."
+				for range 5 {
+					time.Sleep(reasoningFlushDelay / 6)
+					messages <- fragment
+					synctest.Wait()
+					if len(published) != 0 {
+						t.Fatal("early title")
+					}
+				}
+				time.Sleep(reasoningFlushDelay / 6)
+				synctest.Wait()
+				select {
+				case status := <-published:
+					if status["title"] != "Checking....." {
+						t.Fatalf("title = %v", status)
+					}
+				default:
+					t.Fatal("continuous deltas postponed the deadline")
+				}
+				messages <- fragment
+				close(messages)
+				results <- native.Outcome{Status: "completed"}
+				if result := <-execution.Result; result.Status != "completed" || len(published) != 0 {
+					t.Fatalf("result=%+v, repeated titles=%d", result, len(published))
+				}
+			})
+		})
 	}
 }
 
@@ -833,5 +835,170 @@ func TestExecutorPiSyncsManagedCompactionBeforeDigestAndLeavesPersonalUntouched(
 	override = doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["local-llama/qwen"].(map[string]any)
 	if override["reserveTokens"] != float64(16384) || override["keepRecentTokens"] != float64(8192) {
 		t.Fatalf("unblocked sync override = %+v, want (16384, 8192)", override)
+	}
+}
+
+func TestExecutorRespondingAndRemoteReviewBoundaries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		messages := make(chan native.Event)
+		results := make(chan native.Outcome, 1)
+		published := make(chan map[string]any, 16)
+		specs := make(chan native.RunSpec, 1)
+		executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}, onExecute: func(spec native.RunSpec) { specs <- spec }}, nil
+		}}
+		execution, err := executor.Start(t.Context(), OperationSpec{Provider: "claude", ExecutablePath: "/bin/claude", WorkingDirectory: t.TempDir(), TaskID: "reviewed", OperationKind: "run.start", PermissionReview: true, StopHook: true}, func(_ context.Context, e protocol.Event) error {
+			var payload map[string]any
+			if err := json.Unmarshal(e.Payload, &payload); err != nil {
+				return err
+			}
+			published <- payload
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := <-specs
+		messages <- native.Event{Kind: native.EventStatus, TurnID: "turn"}
+		<-published
+		messages <- native.Event{Kind: native.EventResponding}
+		synctest.Wait()
+		time.Sleep(respondingDelay)
+		start := <-published
+		if start["title"] != "responding" {
+			t.Fatal(start)
+		}
+		for _, title := range []string{"permission_review", "stop_review"} {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if title == "stop_review" {
+					spec.StopHook(t.Context(), native.StopHookRequest{})
+					return
+				}
+				spec.PermissionReviewer.Review(t.Context(), permission.Request{Action: permission.Action{Tool: "Bash", Command: "git push"}})
+			}()
+			synctest.Wait()
+			var phaseID, requestID string
+			closedTyping := false
+			for len(published) > 0 {
+				e := <-published
+				switch e["type"] {
+				case "human_interaction.requested":
+					requestID = e["request"].(map[string]any)["request_id"].(string)
+				case "activity.started":
+					if e["title"] != title || e["kind"] != "review" {
+						t.Fatal(e)
+					}
+					phaseID = e["activity_id"].(string)
+				case "activity.finished":
+					closedTyping = e["activity_id"] == start["activity_id"] && e["outcome"] == "succeeded"
+				default:
+					t.Fatal(e)
+				}
+			}
+			if phaseID == "" || requestID == "" || (title == "permission_review" && !closedTyping) {
+				t.Fatal(title, phaseID, requestID)
+			}
+			answer, outcome := `{"action":"allow"}`, "succeeded"
+			if title == "permission_review" {
+				answer, outcome = `{"decision":"deny"}`, "declined"
+			}
+			if err := execution.Respond(t.Context(), requestID, json.RawMessage(answer)); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			finish := <-published
+			if finish["type"] != "activity.finished" || finish["activity_id"] != phaseID || finish["outcome"] != outcome {
+				t.Fatal(finish)
+			}
+		}
+		close(messages)
+		results <- native.Outcome{Status: "completed"}
+		if result := <-execution.Result; result.Status != "completed" || len(published) != 0 {
+			t.Fatal(result, len(published))
+		}
+	})
+}
+
+func TestExecutorSuppressesFinishesAfterUndeliveredStart(t *testing.T) {
+	turn := native.Event{Kind: native.EventStatus, TurnID: "turn"}
+	compaction := native.Event{Kind: native.EventCompaction}
+	for _, tc := range []struct {
+		name   string
+		events []native.Event
+	}{
+		{"pending at teardown", []native.Event{turn, compaction}},
+		{"paired prestart outcome", []native.Event{compaction, {Kind: native.EventCompaction, Status: "failed"}, turn}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+				return fakeBackend{session: finishedRun(native.Outcome{Status: "aborted"}, tc.events...)}, nil
+			}}
+			starts, finishes := 0, 0
+			execution, err := executor.Start(t.Context(), OperationSpec{Provider: "claude", ExecutablePath: "/bin/claude", WorkingDirectory: t.TempDir(), TaskID: "compaction", OperationKind: "run.start"}, func(_ context.Context, event protocol.Event) error {
+				var payload map[string]any
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					return err
+				}
+				switch payload["type"] {
+				case "activity.started":
+					starts++
+					return errors.New("event ledger full")
+				case "activity.finished":
+					finishes++
+					return errors.New("unexpected finish")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := <-execution.Result; result.Status != "failed" || starts != 1 || finishes != 0 {
+				t.Fatalf("result = %+v, start attempts = %d, finish attempts = %d", result, starts, finishes)
+			}
+		})
+	}
+}
+
+func TestExecutorRetriesUndeliveredPhaseFinishOnTeardown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+		return fakeBackend{session: finishedRun(native.Outcome{Status: "aborted"},
+			native.Event{Kind: native.EventStatus, TurnID: "turn"},
+			native.Event{Kind: native.EventCompaction},
+			native.Event{Kind: native.EventCompaction, Status: "succeeded"},
+		)}, nil
+	}}
+	var phaseID string
+	var attempts, delivered int
+	execution, err := executor.Start(ctx, OperationSpec{Provider: "claude", ExecutablePath: "/bin/claude", WorkingDirectory: t.TempDir(), TaskID: "cleanup", OperationKind: "run.start"}, func(emitCtx context.Context, event protocol.Event) error {
+		var payload map[string]any
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return err
+		}
+		switch payload["type"] {
+		case "activity.started":
+			phaseID = payload["activity_id"].(string)
+			cancel()
+		case "activity.finished":
+			if payload["activity_id"] != phaseID || payload["outcome"] != "succeeded" {
+				t.Errorf("unexpected finish: %v", payload)
+			}
+			attempts++
+			if err := emitCtx.Err(); err != nil {
+				return err
+			}
+			delivered++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-execution.Result
+	if result.Status != "failed" || phaseID == "" || attempts != 2 || delivered != 1 {
+		t.Fatalf("result = %+v, phase = %q, finish attempts = %d, delivered = %d", result, phaseID, attempts, delivered)
 	}
 }

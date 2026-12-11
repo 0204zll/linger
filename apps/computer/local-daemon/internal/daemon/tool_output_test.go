@@ -92,3 +92,40 @@ func TestDaemonRecordsBoundedToolOutputBeforeReplay(t *testing.T) {
 		t.Fatal("reconnect did not replay the exact bounded output followed by completion")
 	}
 }
+
+func TestReplayBoundsLegacyToolCallAtPersistedSequence(t *testing.T) {
+	ledger, identity := begunLedger(t, "legacy-call")
+	event := operationEventFromIdentity(identity)
+	event.Type = protocol.EventOperationEvent
+	event.Payload = json.RawMessage(`{"type":"tool.called","tool_name":"exec","call_id":"c","input":{"data":"` + strings.Repeat("x", transport.MaxFrameBytes) + `"}}`)
+	persisted, err := ledger.Append(t.Context(), identity, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := operationEventFromIdentity(identity)
+	completed.Type = protocol.EventOperationCompleted
+	terminal, err := ledger.Complete(t.Context(), identity, completed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{ledger: ledger}
+	stream := &fakeStream{}
+	ids := []string{identity.OperationID}
+	for range 2 {
+		if err := d.replayRetainedEvents(t.Context(), stream, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := stream.snapshotEvents()
+	if len(got) != 4 || got[0].Sequence != persisted.Sequence || got[1].Sequence != terminal.Sequence || got[2].Sequence != persisted.Sequence ||
+		!bytes.Equal(got[0].Payload, got[2].Payload) || !bytes.Contains(got[0].Payload, []byte(`"truncated":true`)) || len(got[0].Payload) > 1024 {
+		t.Fatal("replay changed the persisted sequence or failed to produce a stable bounded call")
+	}
+	if err := ledger.Acknowledge(t.Context(), identity, persisted.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := ledger.Replay(t.Context(), ids)
+	if err != nil || len(pending) != 1 || pending[0].Sequence != terminal.Sequence {
+		t.Fatal("acknowledging the displayed call did not advance replay")
+	}
+}

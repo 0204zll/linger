@@ -110,3 +110,79 @@ func toolOutputEvent(t *testing.T, output string) protocol.Event {
 		Payload:        payload,
 	}
 }
+
+func TestBoundToolCallAtWireBoundary(t *testing.T) {
+	event := toolOutputEvent(t, "")
+	event.Sequence = 173
+	// Include control escapes, HTML escaping and an astral character; measuring
+	// the display string or raw payload would put the boundary elsewhere.
+	// Each string also fits the gateway's per-value schema limit.
+	chunk := `"` + strings.Repeat("x", 250_000) + `",`
+	prefix := `{ "type": "tool.called", "call_id":"c", "tool_name":"exec", "observed_at_unix_ms":42, "input":{"nested":[{"parts":[` +
+		strings.Repeat(chunk, 16) + `"🙂\t\u0000<&`
+	const suffix = `"]}]}}`
+	event.Payload = json.RawMessage(prefix + suffix)
+	base, err := toolFrameSize(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []int{-1, 0, 1} {
+		event.Payload = json.RawMessage(prefix + strings.Repeat("x", MaxFrameBytes-base+extra) + suffix)
+		original := bytes.Clone(event.Payload)
+		wireSize, err := toolFrameSize(event)
+		if err != nil || wireSize != MaxFrameBytes+extra {
+			t.Fatalf("boundary frame size %d, error %v", wireSize, err)
+		}
+		got, err := BoundToolOutput(event)
+		if err != nil || got.Sequence != event.Sequence || !bytes.Equal(original, event.Payload) {
+			t.Fatalf("caller data or sequence changed: %v", err)
+		}
+		if extra <= 0 {
+			if !bytes.Equal(got.Payload, original) {
+				t.Fatal("changed a fitting call")
+			}
+			continue
+		}
+		var call struct {
+			Input struct {
+				Truncated     bool `json:"truncated"`
+				OriginalBytes int  `json:"original_bytes"`
+			} `json:"input"`
+			Observed int    `json:"observed_at_unix_ms"`
+			CallID   string `json:"call_id"`
+			ToolName string `json:"tool_name"`
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(original, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(got.Payload, &call); err != nil || !call.Input.Truncated || call.Input.OriginalBytes != len(raw["input"]) ||
+			call.Observed != 42 || call.CallID != "c" || call.ToolName != "exec" {
+			t.Fatalf("unexpected bounded call: %+v, %v", call, err)
+		}
+		if size, err := toolFrameSize(got); err != nil || size > MaxFrameBytes || bytes.Contains(got.Payload, []byte("nested")) {
+			t.Fatalf("invalid display copy: size %d, %v", size, err)
+		}
+	}
+}
+
+func TestBoundStructuredToolResult(t *testing.T) {
+	event := toolOutputEvent(t, "")
+	chunk := `{"private":"` + strings.Repeat("🙂", 220_000) + `"}`
+	raw := `[` + strings.Repeat(chunk+",", 4) + chunk + `]`
+	event.Payload = json.RawMessage(`{"type":"tool.returned","output":` + raw + `,"is_error":true}`)
+	bounded, err := BoundToolOutput(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Output struct {
+			Truncated     bool `json:"truncated"`
+			OriginalBytes int  `json:"original_bytes"`
+		} `json:"output"`
+		IsError bool `json:"is_error"`
+	}
+	if err := json.Unmarshal(bounded.Payload, &result); err != nil || !result.IsError || !result.Output.Truncated || result.Output.OriginalBytes != len(raw) {
+		t.Fatalf("invalid bounded result: %+v, %v", result, err)
+	}
+}

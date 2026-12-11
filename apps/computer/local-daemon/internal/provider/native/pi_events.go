@@ -13,27 +13,43 @@ import (
 // non-response stdout frame. Loosely typed fields stay raw so one odd
 // field never hides the rest of the frame.
 type piEventFrame struct {
-	Type                  string          `json:"type"`
-	TurnIndex             *int            `json:"turnIndex"`
-	Message               json.RawMessage `json:"message"`
-	AssistantMessageEvent *struct {
-		Type     string `json:"type"`
-		Delta    string `json:"delta"`
-		Content  string `json:"content"`
-		ID       string `json:"id"`
-		ToolName string `json:"toolName"`
-	} `json:"assistantMessageEvent"`
-	ToolName     string          `json:"toolName"`
-	ToolCallID   string          `json:"toolCallId"`
-	Args         json.RawMessage `json:"args"`
-	Result       json.RawMessage `json:"result"`
-	IsError      bool            `json:"isError"`
-	Success      bool            `json:"success"`
-	FinalError   json.RawMessage `json:"finalError"`
-	Aborted      bool            `json:"aborted"`
-	Reason       string          `json:"reason"`
-	WillRetry    bool            `json:"willRetry"`
-	ErrorMessage string          `json:"errorMessage"`
+	Type                  string             `json:"type"`
+	TurnIndex             *int               `json:"turnIndex"`
+	Message               json.RawMessage    `json:"message"`
+	AssistantMessageEvent *piAssistantUpdate `json:"assistantMessageEvent"`
+	ToolName              string             `json:"toolName"`
+	ToolCallID            string             `json:"toolCallId"`
+	Args                  json.RawMessage    `json:"args"`
+	Result                json.RawMessage    `json:"result"`
+	IsError               bool               `json:"isError"`
+	Success               bool               `json:"success"`
+	Diagnostics           []piWireDiagnostic `json:"diagnostics"`
+	Error                 json.RawMessage    `json:"error"`
+	StatusCode            *int               `json:"statusCode"`
+	FinalError            json.RawMessage    `json:"finalError"`
+	Aborted               bool               `json:"aborted"`
+	Reason                string             `json:"reason"`
+	WillRetry             bool               `json:"willRetry"`
+	ErrorMessage          string             `json:"errorMessage"`
+}
+
+type piToolBlock struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type piAssistantUpdate struct {
+	Type         string      `json:"type"`
+	Delta        string      `json:"delta"`
+	Content      string      `json:"content"`
+	ID           string      `json:"id"`
+	ToolName     string      `json:"toolName"`
+	ContentIndex *int        `json:"contentIndex"`
+	ToolCall     piToolBlock `json:"toolCall"`
+	Partial      struct {
+		Content []piToolBlock `json:"content"`
+	} `json:"partial"`
 }
 
 type piWireDiagnostic struct {
@@ -138,6 +154,7 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 	case "agent_start":
 		t.mu.Lock()
 		t.active = true
+		t.loopEnded = false
 		first := !t.running
 		t.running = true
 		t.turnIndex = 0
@@ -155,6 +172,7 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.id, SessionID: t.proc.sessionID, ProcessReused: &reused, SentAt: now})
 		}
 	case "turn_start":
+		t.abandonCompositions("canceled")
 		if event.TurnIndex != nil && *event.TurnIndex >= 0 {
 			t.mu.Lock()
 			t.sawTurnStart = true
@@ -163,9 +181,13 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		}
 	case "agent_end":
 		t.mu.Lock()
-		t.active = false
+		t.loopEnded = true
 		t.mu.Unlock()
 	case "agent_settled":
+		t.mu.Lock()
+		clear(t.openExecutions)
+		t.mu.Unlock()
+		t.abandonCompositions("canceled")
 		t.markSettled(event.Aborted)
 	case "message_start":
 		// A steered user message is an input of the next request.
@@ -176,6 +198,8 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			t.recordTurnLink(true)
 		}
 		if message.Role == "assistant" {
+			t.abandonCompositions("canceled")
+			t.messageGen++
 			t.recordTurnLink(false)
 			t.mu.Lock()
 			t.textID = "pi-text-" + piRandomHex(12)
@@ -191,17 +215,34 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 	case "message_end":
 		t.applyMessageEnd(piMessageOf(event), observed)
 	case "tool_execution_start":
+		if event.ToolCallID == "" {
+			return
+		}
 		var input map[string]any
 		if json.Unmarshal(event.Args, &input) != nil {
 			input = nil
 		}
-		t.emit(Event{Kind: EventToolCall, ObservedAt: observed, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Input: input, ActivityKind: activityForNamedTool(event.ToolName, piToolActivities)})
+		kind := activityForNamedTool(event.ToolName, piToolActivities)
+		key := t.takeComposition(event.ToolCallID)
+		t.mu.Lock()
+		if t.openExecutions == nil {
+			t.openExecutions = map[string]piExecution{}
+		}
+		t.openExecutions[event.ToolCallID] = piExecution{name: event.ToolName}
+		t.mu.Unlock()
+		t.emit(Event{Kind: EventToolCall, ObservedAt: observed, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), CompositionKey: key, Input: input, ActivityKind: kind})
+	case "tool_execution_update":
+		t.toolProgress(event.ToolCallID, observed)
 	case "tool_execution_end":
+		if event.ToolCallID == "" {
+			return
+		}
+		denied := t.finishExecution(event.ToolCallID)
 		t.requests.ready("", observed)
 		output := piText(event.Result)
 		status := "completed"
 		if event.IsError {
-			if t.consumeDeniedCall(event.ToolCallID, event.ToolName, output) {
+			if denied {
 				status = "declined"
 			} else {
 				status = "failed"
@@ -211,13 +252,49 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			t.deferredToolsLoaded = true
 			t.mu.Unlock()
 		}
-		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: output})
+		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, IsError: event.IsError, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: output})
+	case "auto_retry_start":
+		t.abandonCompositions("canceled")
+		diagnostic, ok := piStructuredErrorFromDiagnostics(event.Diagnostics)
+		if !ok {
+			diagnostic, _ = decodeAPIErrorData(event.Error)
+			if diagnostic.Code == "" {
+				diagnostic.Code = structuredDiagnosticCode(event.Error)
+			}
+		}
+		if diagnostic.Code == "" && diagnostic.StatusCode == nil {
+			// Pi 1.5 carries structured provider errors inside errorMessage.
+			if nested, ok := decodeAPIErrorData(json.RawMessage(event.ErrorMessage)); ok {
+				diagnostic = nested
+			} else if nested, ok := ParseStructuredAPIError(event.ErrorMessage); ok {
+				diagnostic = nested
+			}
+		}
+		if diagnostic.StatusCode == nil {
+			diagnostic.StatusCode = event.StatusCode
+		}
+		t.emit(Event{Kind: EventRetry, Diagnostics: retryDiagnostics(diagnostic), ObservedAt: observed})
 	case "auto_retry_end":
+		outcome := "succeeded"
 		if !event.Success {
+			outcome = "failed"
 			t.noteFailure(piText(event.FinalError))
 		}
+		t.emit(Event{Kind: EventRetry, Status: outcome, ObservedAt: observed})
+	case "compaction_start", "auto_compaction_start":
+		t.promptCompaction(true, observed)
+		t.emit(Event{Kind: EventCompaction, ObservedAt: observed})
 	case "compaction_end", "auto_compaction_end":
+		t.promptCompaction(false, observed)
 		result := strings.TrimSpace(string(event.Result))
+		outcome := "succeeded"
+		switch {
+		case event.Aborted:
+			outcome = "canceled"
+		case event.ErrorMessage != "" || result == "" || result == "null":
+			outcome = "failed"
+		}
+		t.emit(Event{Kind: EventCompaction, Status: outcome, ObservedAt: observed})
 		if !event.Aborted && result != "" && result != "null" {
 			t.mu.Lock()
 			t.compactions++
@@ -246,7 +323,11 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			}
 			t.mu.Unlock()
 		}
+	case "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished":
+		// These attempts belong to the enclosing compaction until compaction_end.
+		return
 	case "error":
+		t.abandonCompositions("failed")
 		t.noteFailure(piText(event.Message))
 	}
 }
@@ -306,7 +387,7 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		visible, id := t.filter.push(update.Delta), t.textID
 		t.mu.Unlock()
 		if visible != "" {
-			t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: visible})
+			t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: visible, StreamingText: true})
 		}
 	case "thinking_start":
 		t.mu.Lock()
@@ -314,6 +395,7 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		t.sawThinkingDelta = false
 		t.thinkingClosed = false
 		t.mu.Unlock()
+		t.emit(Event{Kind: EventReasoning, ObservedAt: observed})
 	case "thinking_delta":
 		t.mu.Lock()
 		t.thinkingOpen = true
@@ -327,11 +409,9 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		t.finishThinking("", observed)
 	case "toolcall_start":
 		t.finishThinking("", observed)
-		invocationID := ""
-		if update.ID != "" {
-			invocationID = piInvocationID(update.ID)
-		}
-		t.emit(Event{Kind: EventToolCallStart, ObservedAt: observed, ToolName: update.ToolName, InvocationID: invocationID, ActivityKind: activityForNamedTool(update.ToolName, piToolActivities)})
+		t.updateComposition(update, observed)
+	case "toolcall_delta", "toolcall_end":
+		t.updateComposition(update, observed)
 	}
 }
 
@@ -340,6 +420,16 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		return
 	}
 	t.finishThinking("", observed)
+	switch message.StopReason {
+	case "error", "length":
+		t.abandonCompositions("failed")
+	case "aborted":
+		t.abandonCompositions("canceled")
+	default:
+		var blocks []piToolBlock
+		_ = json.Unmarshal(message.Content, &blocks)
+		t.reconcileCompositions(blocks, observed)
+	}
 	var errorFailureCode string
 	var errorDiagnostics RuntimeFailureDiagnostics
 	if message.StopReason == "error" {
@@ -414,7 +504,14 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 			}
 		}
 	}
-	failed := t.failure != "" || t.aborted
+	var status string
+	switch {
+	case t.aborted:
+		status = "canceled"
+	case t.failure != "":
+		status = "failed"
+	}
+	failed := status != ""
 	if failed {
 		t.output = ""
 	}
@@ -441,7 +538,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: rest})
 	}
 	response = t.requests.respond(response, observed)
-	t.emit(Event{Kind: EventModelResponse, ObservedAt: observed, Response: &response})
+	t.emit(Event{Kind: EventModelResponse, ObservedAt: observed, Status: status, IsError: failed, Response: &response})
 }
 
 func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxTokens, requestMaxTokens int) bool {
@@ -525,7 +622,6 @@ func piQualifiedModel(provider, model string) string {
 	return provider + "/" + model
 }
 
-// piUserText is a user message's text, given as a string or as text parts.
 // piToolSearchLoadedAny reports whether a tool_search execution result loaded
 // at least one deferred tool. Legacy/test results without details.loaded are
 // treated as having loaded tools; an explicit empty details.loaded slice is not.
@@ -541,6 +637,7 @@ func piToolSearchLoadedAny(result json.RawMessage) bool {
 	return len(*parsed.Details.Loaded) > 0
 }
 
+// piUserText reads a user message supplied as a string or as text parts.
 func piUserText(content json.RawMessage) string {
 	var text string
 	if json.Unmarshal(content, &text) == nil {

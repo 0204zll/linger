@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -54,9 +55,13 @@ func (r *codexRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (
 		var out Outcome
 		for number := 1; ; number++ {
 			for event := range attempt.op.events {
-				events <- event
+				select {
+				case events <- event:
+				case <-attempt.op.streamCtx.Done():
+				}
 			}
 			result, ok := <-attempt.outcome
+			attempt.op.cancelStream(nil)
 			if !ok {
 				result = Outcome{Status: statusFailed, Error: codexNoResultText}
 			}
@@ -163,16 +168,19 @@ func (r *codexRuntime) startAttempt(overall context.Context, prompt string, spec
 		config = rewritten
 	}
 	op := newCodexOperation(proc, profile, spec, prompt, number, fresh, !fresh, logger)
+	op.startStream(overall)
 	op.fence = fence
 	op.mcpConfig, op.mcpHash = config, codexMCPHash(config)
 	proc.mu.Lock()
 	proc.op = op
 	proc.mu.Unlock()
-	attemptCtx, cancel := budgetContext(overall, spec.Budget)
 	attempt := &codexAttempt{op: op, outcome: make(chan Outcome, 1)}
 	go func() {
-		defer cancel()
+		attemptCtx := op.streamCtx
 		failure := op.execute(attemptCtx)
+		if errors.Is(context.Cause(attemptCtx), errCodexEventOverflow) {
+			failure = codexFailure{status: statusFailed, err: errCodexEventOverflow.Error()}
+		}
 		out := op.finish(attemptCtx, failure)
 		op.closeStream()
 		attempt.outcome <- out

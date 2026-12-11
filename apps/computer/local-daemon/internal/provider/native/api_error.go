@@ -250,6 +250,23 @@ func ClassifyStructuredAPIError(apiErr StructuredAPIError) (string, RuntimeFailu
 	return "", RuntimeFailureDiagnostics{StatusCode: statusCode}
 }
 
+// retryDiagnostics keeps only classified provider codes and HTTP error status.
+func retryDiagnostics(apiErr StructuredAPIError) *RuntimeFailureDiagnostics {
+	code, diag := ClassifyStructuredAPIError(apiErr)
+	if code == "" && (RuntimeFailureDiagnostics{Code: apiErr.Code}).FailureCode() != "" {
+		diag.Code = apiErr.Code
+	}
+	switch code {
+	case "rate_limited":
+		diag.Code = "rateLimitExceeded"
+	case "model_service_error":
+		diag.Code = "internalServerError"
+	case "network_error":
+		diag.Code = "httpConnectionFailed"
+	}
+	return diag.Sanitized()
+}
+
 func classifyStructuredErrorToken(token string) (string, RuntimeFailureDiagnostics) {
 	switch token {
 	case "exceed_context_size_error", "context_length_exceeded", "context_window_exceeded", "contextWindowExceeded", "prompt_too_long":

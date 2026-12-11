@@ -29,22 +29,29 @@ type eventProjection struct {
 	receipts map[string]bool
 	// pendingWebQuery holds web search tool calls that started before the
 	// Runtime reported their query so completion can publish the final query.
-	pendingWebQuery map[string]bool
-	thinking        bool
-	thinkingTitle   string
-	// reasoning collects thinking a Runtime streams without titles until a
-	// title can be read from it; titled marks that one was.
-	reasoning         string
-	titled            bool
-	requireRunStarted bool
-	runStarted        bool
-	pendingRetry      *native.Event
-	retryActive       bool
-	retryEpisode      int
-	retryActivityID   string
-	retryCount        int
-	retryLastReason   string
-	retryLastEmitAt   time.Time
+	pendingWebQuery               map[string]bool
+	thinking                      bool
+	thinkingTitle                 string
+	parts                         map[reasoningKey]*reasoningPart
+	compositions                  []composition
+	phaseSerial                   int
+	phases                        map[string]string
+	respondingDeadline            time.Time
+	respondingDelay               time.Duration
+	pendingCompaction             bool
+	prestartCompactionOutcome     string
+	supportsPrestartRuntimeStages bool
+	prestartStage                 string
+	pendingRetryCount             int
+	requireRunStarted             bool
+	runStarted                    bool
+	pendingRetry                  *native.Event
+	retryActive                   bool
+	retryEpisode                  int
+	retryActivityID               string
+	retryCount                    int
+	retryLastReason               string
+	retryLastEmitAt               time.Time
 }
 
 // project maps a provider Message to wire events. Thinking follows the Cloud
@@ -53,36 +60,131 @@ type eventProjection struct {
 // title. Thinking without a title gets one from its text, the way Codex
 // titles its reasoning summaries.
 func (projection *eventProjection) project(message native.Event) []any {
-	if message.Kind == native.EventRetry {
-		if projection.requireRunStarted && !projection.runStarted {
-			buffered := message
-			projection.pendingRetry = &buffered
+	prestart := projection.requireRunStarted && !projection.runStarted
+	if prestart {
+		switch message.Kind {
+		case native.EventToolCallStart, native.EventAwaitingModel, native.EventResponding:
 			return nil
+		case native.EventRetry:
+			if message.Status != "" {
+				projection.pendingRetry = nil
+				projection.pendingRetryCount = 0
+				return projection.clearPrestart("retrying_model", message.Status)
+			}
+			projection.pendingCompaction = false
+			projection.pendingRetryCount++
+			projection.pendingRetry = &message
+			return projection.prestartStatus("retrying_model")
+		case native.EventCompaction:
+			wasPending := projection.pendingCompaction
+			projection.pendingCompaction = message.Status == ""
+			if !projection.pendingCompaction {
+				if wasPending && projection.prestartCompactionOutcome == "" && (message.Status == "failed" || message.Status == "canceled") {
+					projection.prestartCompactionOutcome = message.Status
+				}
+				return projection.clearPrestart("compacting_context", message.Status)
+			}
+			projection.pendingRetry = nil
+			projection.pendingRetryCount = 0
+			return projection.prestartStatus("compacting_context")
 		}
-		return projection.projectRetry(message)
 	}
 	if message.Kind == native.EventStatus && message.TurnID != "" {
 		projection.runStarted = true
+		projection.prestartStage = ""
 		events := projection.projectNonRetry(message)
+		if outcome := projection.prestartCompactionOutcome; outcome != "" {
+			events = append(events, projection.startPhase("context_compaction", "recovery", "context_compaction")...)
+			events = append(events, projection.finishPhase("context_compaction", outcome)...)
+			projection.prestartCompactionOutcome = ""
+		}
 		if projection.pendingRetry != nil {
-			pending := *projection.pendingRetry
+			events = append(events, projection.projectRetry(*projection.pendingRetry)...)
 			projection.pendingRetry = nil
-			events = append(events, projection.projectRetry(pending)...)
+			projection.pendingRetryCount = 0
+		}
+		if projection.pendingCompaction {
+			projection.pendingCompaction = false
+			events = append(events, projection.startPhase("context_compaction", "recovery", "context_compaction")...)
 		}
 		return events
 	}
-	var retryLead []any
+
+	var events []any
 	if closesActiveRetry(message) {
+		projection.pendingRetryCount = 0
 		projection.pendingRetry = nil
-		if projection.retryActive {
-			retryLead = projection.closeRetry("succeeded")
+		events = projection.closeRetry("succeeded")
+	}
+	switch message.Kind {
+	case native.EventResponding:
+		return append(events, projection.noteResponding()...)
+	case native.EventAwaitingModel:
+		if projection.phases["context_compaction"] != "" {
+			return events
 		}
+		events = append(events, projection.endResponding("succeeded")...)
+		return append(events, projection.startPhase("awaiting_model", "response", "awaiting_model")...)
+	case native.EventReview:
+		if message.Status != "" {
+			return projection.finishPhase(message.ID, message.Status)
+		}
+		events = append(events, projection.endResponse("succeeded")...)
+		return append(events, projection.startPhase(message.ID, "review", message.Title)...)
+	case native.EventRetry:
+		if message.Status != "" {
+			return projection.closeRetry(message.Status)
+		}
+		events = append(events, projection.endResponse("succeeded")...)
+		events = append(events, projection.endReasoning()...)
+		events = append(events, projection.finishCompositions("canceled")...)
+		return append(events, projection.projectRetry(message)...)
+	case native.EventCompaction:
+		if message.Status != "" {
+			return projection.finishPhase("context_compaction", message.Status)
+		}
+		events = append(events, projection.endResponse("succeeded")...)
+		return append(events, projection.startPhase("context_compaction", "recovery", "context_compaction")...)
+	case native.EventText:
+		if message.StreamingText {
+			if !prestart && strings.TrimSpace(message.Body) != "" {
+				events = append(events, projection.noteResponding()...)
+			}
+		} else {
+			events = append(events, projection.endResponse("succeeded")...)
+		}
+	case native.EventModelResponse:
+		if message.Response != nil && message.Response.Agent == "" {
+			outcome := "succeeded"
+			switch {
+			case message.Status == "canceled":
+				outcome = "canceled"
+			case message.Status == "failed" || message.IsError:
+				outcome = "failed"
+			}
+			events = append(events, projection.endResponse(outcome)...)
+		}
+	case native.EventToolCallStart, native.EventToolCall, native.EventReasoning, native.EventBackgroundWaiting, native.EventPlan:
+		events = append(events, projection.endResponse("succeeded")...)
 	}
-	events := projection.projectNonRetry(message)
-	if len(retryLead) == 0 {
-		return events
+	return append(events, projection.projectNonRetry(message)...)
+}
+
+func (projection *eventProjection) clearPrestart(stage, outcome string) []any {
+	// Keep an unsuccessful startup compaction open until its verdict can follow run.started.
+	if projection.prestartCompactionOutcome != "" || projection.prestartStage != stage || outcome != "succeeded" {
+		return nil
 	}
-	return append(retryLead, events...)
+	projection.prestartStage = ""
+	return []any{map[string]any{"type": "status.changed", "status": "working"}}
+}
+
+func (projection *eventProjection) prestartStatus(stage string) []any {
+	if !projection.supportsPrestartRuntimeStages || projection.prestartCompactionOutcome != "" || projection.prestartStage == stage {
+		return nil
+	}
+	projection.prestartStage = stage
+	return []any{map[string]any{"type": "status.changed", "status": "queued", "stage": stage}}
 }
 
 func closesActiveRetry(message native.Event) bool {
@@ -93,9 +195,13 @@ func closesActiveRetry(message native.Event) bool {
 		native.EventToolCall,
 		native.EventToolOutput,
 		native.EventPlan,
-		native.EventModelResponse,
+		native.EventResponding,
 		native.EventBackgroundWaiting:
 		return true
+	case native.EventCompaction:
+		return message.Status == ""
+	case native.EventModelResponse:
+		return !message.IsError && (message.Response == nil || message.Response.Agent == "")
 	case native.EventStatus:
 		return message.TurnID == "" && message.Status == "working"
 	default:
@@ -150,7 +256,6 @@ func retryProgressDetail(attempt int, sanitized *native.RuntimeFailureDiagnostic
 
 func (projection *eventProjection) startRetryActivity(reason string, attempt int, sanitized *native.RuntimeFailureDiagnostics, observedAt time.Time) map[string]any {
 	projection.thinking, projection.thinkingTitle = false, ""
-	projection.reasoning, projection.titled = "", false
 	projection.retryEpisode++
 	projection.retryActive = true
 	projection.retryCount = attempt
@@ -179,7 +284,7 @@ func (projection *eventProjection) projectRetry(message native.Event) []any {
 	}
 	reason := retryReasonFromDiagnostics(sanitized)
 	if !projection.retryActive {
-		return []any{projection.startRetryActivity(reason, 1, sanitized, observedAt)}
+		return []any{projection.startRetryActivity(reason, max(1, projection.pendingRetryCount), sanitized, observedAt)}
 	}
 	nextAttempt := projection.retryCount + 1
 	if reason != projection.retryLastReason {
@@ -220,15 +325,19 @@ func (projection *eventProjection) closeRetry(outcome string) []any {
 	}}
 }
 
-func (projection *eventProjection) finishPendingRetry(status string) []any {
-	outcome := "failed"
+func (projection *eventProjection) finishPendingActivities(status string) []any {
+	abandoned, retry := "failed", "failed"
+	var events []any
 	switch status {
 	case "completed":
-		outcome = "succeeded"
-	case "aborted":
-		outcome = "canceled"
+		events = projection.endReasoning()
+		abandoned, retry = "canceled", "succeeded"
+	case "aborted", "canceled", "cancelled":
+		abandoned, retry = "canceled", "canceled"
 	}
-	return projection.closeRetry(outcome)
+	events = append(events, projection.finishCompositions(abandoned)...)
+	events = append(events, projection.finishPhases(retry)...)
+	return append(events, projection.closeRetry(retry)...)
 }
 
 func (projection *eventProjection) projectNonRetry(message native.Event) []any {
@@ -236,8 +345,8 @@ func (projection *eventProjection) projectNonRetry(message native.Event) []any {
 		if !projection.supportsBackgroundWait {
 			return nil
 		}
+		lead := projection.endReasoning()
 		projection.thinking, projection.thinkingTitle = false, ""
-		projection.reasoning, projection.titled = "", false
 		observedAt := message.ObservedAt
 		if observedAt.IsZero() {
 			observedAt = time.Now()
@@ -262,11 +371,11 @@ func (projection *eventProjection) projectNonRetry(message native.Event) []any {
 				"started_at_unix_ms": startedAt.UnixMilli(),
 			})
 		}
-		return []any{map[string]any{
+		return append(lead, map[string]any{
 			"type":                "run.background_waiting",
 			"observed_at_unix_ms": observedAt.UnixMilli(),
 			"tools":               tools,
-		}}
+		})
 	}
 	if message.Kind == native.EventBackgroundResumed {
 		if !projection.supportsBackgroundWait {
@@ -293,51 +402,25 @@ func (projection *eventProjection) projectNonRetry(message native.Event) []any {
 		return []any{modelResponded(*message.Response, message.ObservedAt)}
 	}
 	if message.Kind == native.EventReasoning {
-		if message.Title == "" && !projection.titled {
-			if message.Body != "" {
-				projection.reasoning += message.Body
-			}
-			if projection.reasoning != "" {
-				if title, ok := native.ReasoningTitle(projection.reasoning, message.Complete); ok {
-					message.Title, projection.titled, projection.reasoning = title, true, ""
-				}
-			}
-		}
-		if message.Complete {
-			projection.reasoning, projection.titled = "", false
-			if message.Title == "" {
-				return nil
-			}
-		}
-		if message.Title != "" {
-			projection.reasoning = ""
-		}
-		if projection.thinking && (message.Title == "" || message.Title == projection.thinkingTitle) {
-			return nil
-		}
-		projection.thinking, projection.thinkingTitle = true, message.Title
-		return []any{normalizeMessage(message, projection.operationID)}
+		return projection.projectReasoning(message)
+	}
+	if message.Kind == native.EventToolCallAbandoned {
+		return projection.finishComposition(message, message.Status)
 	}
 	if message.Kind == native.EventToolCallStart {
-		var events []any
-		if status := projection.takePendingReasoningTitle(); status != nil {
-			events = append(events, status)
-		}
+		events := projection.endReasoning()
 		if projection.thinking {
 			projection.thinking, projection.thinkingTitle = false, ""
 			events = append(events, map[string]any{"type": "status.changed", "status": "working"})
 		}
-		return events
+		return append(events, projection.startComposition(message)...)
 	}
 	events := projection.projectActivity(message)
 	if len(events) == 0 {
 		return events
 	}
 	// Thinking that ends before a title was delimited is titled whole.
-	var lead []any
-	if status := projection.takePendingReasoningTitle(); status != nil {
-		lead = append(lead, status)
-	}
+	lead := projection.endReasoning()
 	if projection.thinking {
 		switch events[0].(map[string]any)["type"] {
 		case "tool.called", "tool.returned", "message.delta":
@@ -347,44 +430,10 @@ func (projection *eventProjection) projectNonRetry(message native.Event) []any {
 			projection.thinking, projection.thinkingTitle = false, ""
 		}
 	}
+	if message.Kind == native.EventToolCall {
+		lead = append(lead, projection.finishComposition(message, "succeeded")...)
+	}
 	return append(lead, events...)
-}
-
-func (projection *eventProjection) takePendingReasoningTitle() any {
-	pending := projection.reasoning
-	projection.reasoning, projection.titled = "", false
-	if title, _ := native.ReasoningTitle(pending, true); title != "" && title != projection.thinkingTitle {
-		if safe := thinkingTitle(title); safe != "" {
-			projection.thinking, projection.thinkingTitle = true, title
-			return map[string]any{"type": "status.changed", "status": "thinking", "title": safe}
-		}
-	}
-	return nil
-}
-
-func (projection *eventProjection) hasPendingReasoning() bool {
-	return !projection.titled && projection.reasoning != ""
-}
-
-func (projection *eventProjection) flushReasoning() []any {
-	if !projection.hasPendingReasoning() {
-		return nil
-	}
-	title, ok := native.ReasoningTitle(projection.reasoning, true)
-	if !ok || title == "" {
-		return nil
-	}
-	safe := thinkingTitle(title)
-	if safe == "" {
-		return nil
-	}
-	projection.titled = true
-	projection.reasoning = ""
-	if projection.thinking && title == projection.thinkingTitle {
-		return nil
-	}
-	projection.thinking, projection.thinkingTitle = true, title
-	return []any{map[string]any{"type": "status.changed", "status": "thinking", "title": safe}}
 }
 
 func (projection *eventProjection) projectActivity(message native.Event) []any {

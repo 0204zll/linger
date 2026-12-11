@@ -280,7 +280,11 @@ before a Run, the downloaded model that Run's Agent names.
   on an active load) and `runner.welcome`'s `service_features` names
   `local_model_loading_status`, the Daemon emits a pre-`run.started`
   `status.changed` event (`status: "queued", stage: "loading_local_model"`)
-  before blocking in `EnsureLoaded`. A model no row of the last readable snapshot
+  before blocking in `EnsureLoaded`. Before `run.started`, the Daemon also emits
+  queued `status.changed` events for `retrying_model` and `compacting_context`
+  when `runner.welcome` advertises `prestart_runtime_stages`. Replay to an Agent
+  Service without that feature sends `status: "working"` without a stage.
+  A model no row of the last readable snapshot
   names (a BYOK or non-library model) costs no tool call and no wait; before the
   first snapshot completes, non-local selectors (`!IsLocalRuntimeModel`) also
   return immediately with zero Python calls. Once the installer lock wait below

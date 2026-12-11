@@ -1460,13 +1460,18 @@ func (t *antigravityTurn) resumeRefused(outcome Outcome) Outcome {
 
 func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	var envelope struct {
-		Update acpUpdate `json:"update"`
+		SessionID string    `json:"sessionId"`
+		Update    acpUpdate `json:"update"`
 	}
 	if json.Unmarshal(params, &envelope) != nil {
 		return
 	}
 	update := envelope.Update
 	t.mu.Lock()
+	if envelope.SessionID != "" && t.sessionID != "" && envelope.SessionID != t.sessionID {
+		t.mu.Unlock()
+		return
+	}
 	prompting := t.prompting
 	if !prompting && update.SessionUpdate == "user_message_chunk" {
 		t.replayedPrompts++
@@ -1492,7 +1497,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	}
 	switch update.SessionUpdate {
 	case "agent_message_chunk":
-		text := acpContentText(update.Content)
+		text := acpContentText(update.Content, "user")
 		if text == "" {
 			return
 		}
@@ -1507,9 +1512,9 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		id := t.textID
 		t.output.WriteString(text)
 		t.mu.Unlock()
-		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, ModelMessageID: update.MessageID, Body: text})
+		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, ModelMessageID: update.MessageID, Body: text, StreamingText: true})
 	case "agent_thought_chunk":
-		if text := acpContentText(update.Content); text != "" {
+		if text := acpContentText(update.Content, ""); text != "" {
 			t.mu.Lock()
 			t.sawActivity = true
 			t.mu.Unlock()
@@ -1852,12 +1857,18 @@ func antigravityInvocationID(native string) string {
 }
 
 // acpContentText is the text of one ACP content block.
-func acpContentText(raw json.RawMessage) string {
+func acpContentText(raw json.RawMessage, audience string) string {
 	var block struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		Annotations struct {
+			Audience []string `json:"audience"`
+		} `json:"annotations"`
 	}
 	if json.Unmarshal(raw, &block) != nil || block.Type != "text" {
+		return ""
+	}
+	if audience != "" && block.Annotations.Audience != nil && !slices.Contains(block.Annotations.Audience, audience) {
 		return ""
 	}
 	return block.Text
@@ -1875,7 +1886,7 @@ func acpToolOutput(raw json.RawMessage) string {
 	var text strings.Builder
 	for _, item := range items {
 		if item.Type == "content" {
-			text.WriteString(acpContentText(item.Content))
+			text.WriteString(acpContentText(item.Content, ""))
 		}
 	}
 	return text.String()
