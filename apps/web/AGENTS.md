@@ -204,10 +204,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `window.lingerDesktop.localModelsStorage`; `On disk` prefers
   `model.storage.disk_bytes`. Manual download source selection is hidden on
   Settings › Models so users always use automatic mirror selection; when an
-  online owner opens a Computer with an available library that still holds a
-  legacy non-`auto` preference (and `env_forced` is false),
-  `useAutoDownloadSource` silently resets its preference to `auto` once per
-  Computer per session without surfacing transient errors. Decoupled `localmodels` kit updates live entirely inside
+  online owner opens Settings › Models (with an available library) or
+  Settings › Voice (on Local) for a Computer that still holds a legacy
+  non-`auto` preference (and `env_forced` is false), `useAutoDownloadSource`
+  silently resets its preference to `auto` once per Computer per session
+  without surfacing transient or unsupported-server errors. Decoupled `localmodels` kit updates live entirely inside
   lazy-loaded `local-models-kit-update.tsx` (adding zero bytes to the initial
   bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
   online owners when a supported Computer reports an actionable state

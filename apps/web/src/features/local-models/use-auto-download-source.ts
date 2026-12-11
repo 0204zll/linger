@@ -41,15 +41,15 @@ function attemptedComputersFor(queryClient: QueryClient) {
 /**
  * Silently resets a Computer's manual download-source preference (`cn` or
  * `global`) back to `auto` once per Computer per session when an owner visits
- * Settings › Models.
+ * Settings › Models or Settings › Voice (Local).
  *
- * Scoped intentionally to the Models settings boundary so hiding manual
- * selection remains a reversible frontend-only change; daemon and installer
- * entry points (Speech/TTS, kit updates, runtime downloads) continue reading
- * the Computer's persisted region preference independently until retired at
- * the Computer boundary. Does nothing while offline, non-owner, already
- * `auto`, or overridden by `SIMPLEX_REGION`, and swallows transient failures
- * without UI jitter.
+ * Scoped intentionally to the settings boundaries so hiding manual selection
+ * remains a reversible frontend-only change; daemon and installer entry points
+ * (Speech/TTS, kit updates, runtime downloads) continue reading the Computer's
+ * persisted region preference independently until retired at the Computer
+ * boundary. Does nothing while offline, non-owner, already `auto`, or
+ * overridden by `SIMPLEX_REGION`, and swallows transient or unsupported-server
+ * failures without UI jitter.
  */
 export function useAutoDownloadSource({
   computerId,

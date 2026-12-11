@@ -17,6 +17,7 @@ import {
 } from "@/features/apps/provider-key-form";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { useAutoDownloadSource } from "@/features/local-models/use-auto-download-source";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import {
   describeVoiceMediaError,
@@ -179,6 +180,18 @@ export function VoiceSettingsPage() {
   const visiblePanel: VoiceSource = showingRequestedCloud
     ? "cloud"
     : savedSource;
+
+  useAutoDownloadSource({
+    computerId: computerId ?? "",
+    enabled: Boolean(
+      localSpeech &&
+      visiblePanel === "local" &&
+      computerId &&
+      computerOnline &&
+      speechQuery.data?.viewer_is_owner,
+    ),
+    tenantId,
+  });
 
   const [saveError, setSaveError] = useState<string | null>(null);
 

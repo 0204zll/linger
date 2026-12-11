@@ -1464,4 +1464,96 @@ describe("VoiceSettingsPage", () => {
       ),
     );
   });
+
+  it("silently resets a legacy manual download-source preference back to auto when an owner opens Local voice settings", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+    const sentBodies: unknown[] = [];
+    const fixture = setupFixture();
+    fixture.runtime.server
+      .on("GET", downloadSourcePath, () => ({
+        computer_id: computerId,
+        effective_region: "global" as const,
+        env_forced: false,
+        method: "user" as const,
+        online: true,
+        preference: "global" as const,
+        viewer_is_owner: true,
+      }))
+      .on("PUT", downloadSourcePath, ({ body }) => {
+        sentBodies.push(body);
+        return {
+          computer_id: computerId,
+          env_forced: false,
+          online: true,
+          preference: "auto" as const,
+          viewer_is_owner: true,
+        };
+      });
+
+    renderVoicePage(fixture);
+    await findListening();
+
+    await waitFor(() => expect(sentBodies).toEqual([{ preference: "auto" }]));
+    expect(
+      fixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stays silent on Local voice settings when an older Computer or TeamHub does not support download-source, or while on Cloud or non-owner", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+
+    // 1. Older daemon returning 503 DOWNLOAD_SOURCE_UNAVAILABLE must not surface any error UI.
+    const olderDaemonFixture = setupFixture();
+    olderDaemonFixture.runtime.server.on("GET", downloadSourcePath, () =>
+      teamHubErrorResponse(
+        503,
+        "DOWNLOAD_SOURCE_UNAVAILABLE",
+        "This Computer cannot change its download source",
+      ),
+    );
+    renderVoicePage(olderDaemonFixture);
+    await findListening();
+    await waitFor(() =>
+      expect(
+        olderDaemonFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+      ).toHaveLength(1),
+    );
+    expect(
+      olderDaemonFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+
+    // 2. Non-owner must never query or mutate download-source.
+    const nonOwnerFixture = setupFixture({
+      view: { viewer_is_owner: false },
+    });
+    renderVoicePage(nonOwnerFixture);
+    await findListening();
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+
+    cleanup();
+
+    // 3. Cloud tab must never query or mutate download-source.
+    const cloudFixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(cloudFixture);
+    await screen.findByText("Live voice calls");
+    expect(
+      cloudFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      cloudFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+  });
 });
