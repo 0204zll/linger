@@ -362,12 +362,13 @@ function WikiOverview({
 }
 
 /** Newest first; the rest are a "View all" away. */
-const DAILY_ROW_LIMIT = 5;
+const DAILY_ROW_LIMIT = 7;
 const ENTRY_ROW_LIMIT = 3;
 
 /**
  * The latest reports, each dated as Meetings dates a day: the newest in full
- * with what comes next, earlier days in two lines.
+ * with what comes next, on a sheet in a frame as a Library Recent card, so
+ * today is the page's focus; earlier days in two lines.
  */
 function DailyCard({
   entries,
@@ -398,16 +399,8 @@ function DailyCard({
             const day = reportDate(entry)!;
             const latest = index === 0;
             const report = parseDailyReport(entry, t);
-            const row = (
-              <button
-                aria-describedby={`${summaryId}-${day}`}
-                aria-label={t(m.openDaily, { day })}
-                className="wiki-card-row"
-                data-latest={latest ? "" : undefined}
-                key={entry.id}
-                onClick={() => onOpen(day)}
-                type="button"
-              >
+            const content = (
+              <>
                 <span
                   className="meeting-date-tile"
                   data-today={latest ? "" : undefined}
@@ -424,6 +417,25 @@ function DailyCard({
                     </span>
                   ) : null}
                 </span>
+              </>
+            );
+            const row = (
+              <button
+                aria-describedby={`${summaryId}-${day}`}
+                aria-label={t(m.openDaily, { day })}
+                className={
+                  latest ? "wiki-card-row wiki-daily-latest" : "wiki-card-row"
+                }
+                data-latest={latest ? "" : undefined}
+                key={entry.id}
+                onClick={() => onOpen(day)}
+                type="button"
+              >
+                {latest ? (
+                  <span className="wiki-daily-sheet">{content}</span>
+                ) : (
+                  content
+                )}
               </button>
             );
             return index === DAILY_ROW_LIMIT ? (

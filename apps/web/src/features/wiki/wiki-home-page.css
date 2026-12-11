@@ -179,6 +179,39 @@
   .wiki-card-row[data-latest] {
     align-items: flex-start;
   }
+  /* Today's report as a Library Recent card: a muted frame holding a white
+     sheet with a dark dashed edge, open at the bottom where the frame clips
+     it, that lifts on hover. */
+  .wiki-card-row.wiki-daily-latest {
+    overflow: hidden;
+    margin-bottom: 8px;
+    padding: 14px 14px 0;
+    border-radius: 16px;
+    background: hsl(var(--town-muted));
+    box-shadow: var(--town-shadow-outline);
+  }
+  .wiki-card-row.wiki-daily-latest:is(:hover, :focus-visible) {
+    background: hsl(var(--town-accent));
+  }
+  .wiki-daily-latest:is(:hover, :focus-visible) .wiki-daily-sheet {
+    transform: translateY(-4px);
+  }
+  .wiki-daily-sheet {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: flex-start;
+    gap: 20px;
+    /* Runs past the frame's clipped bottom, so lifting never uncovers a gap
+       beneath it. */
+    margin-bottom: -8px;
+    padding: 15px 13px 33px;
+    border: 1px dashed hsl(var(--town-border-heavy));
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    background: hsl(var(--town-card));
+    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  }
   .wiki-card-icon,
   .wiki-card-avatar {
     display: grid;
@@ -303,8 +336,12 @@
   @media (prefers-reduced-motion: reduce) {
     .wiki-card,
     .wiki-card-row,
-    .wiki-card-more {
+    .wiki-card-more,
+    .wiki-daily-sheet {
       transition: none;
+    }
+    .wiki-daily-latest:is(:hover, :focus-visible) .wiki-daily-sheet {
+      transform: none;
     }
   }
 }
