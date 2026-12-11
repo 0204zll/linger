@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import type { TestRouteHandler } from "@/test/teamhub-test-server";
 
-import { roomRuntimePresentationEventsQueryOptions } from "./runtime-presentation-events-query";
+import {
+  collectRuntimePresentationEvents,
+  roomRuntimePresentationEventsQueryOptions,
+  RuntimePresentationSequenceError,
+} from "./runtime-presentation-events-query";
 
 describe("Runtime presentation event query", () => {
   it("keys the cache by Run Status identity without a wake revision", () => {
@@ -94,8 +98,76 @@ describe("Runtime presentation event query", () => {
           "run-status-1",
         ),
       ),
-    ).rejects.toThrow("not contiguous");
+    ).rejects.toMatchObject({ reason: "non_contiguous_ordinal" });
   });
+
+  it.each([
+    { last: "oops", after: "1", reason: "invalid_ordinal" },
+    { last: "1", after: "", reason: "invalid_ordinal" },
+    { last: "1", after: "2", reason: "cached_watermark_mismatch" },
+  ])(
+    "classifies a cached cursor with last=$last and after=$after",
+    async ({ last, after, reason }) => {
+      const { client } = createTestTeamHubRuntime();
+      const result = collectRuntimePresentationEvents(client, "room", "run", {
+        has_more: false,
+        items: [statusRecord(last)],
+        published_through_ordinal: after,
+      });
+      await expect(result).rejects.toBeInstanceOf(
+        RuntimePresentationSequenceError,
+      );
+      await expect(result).rejects.toMatchObject({ reason });
+    },
+  );
+
+  it.each([
+    {
+      ordinals: ["0x2"],
+      watermark: "2",
+      more: false,
+      reason: "invalid_ordinal",
+    },
+    { ordinals: ["2"], watermark: " ", more: true, reason: "invalid_ordinal" },
+    {
+      ordinals: ["2"],
+      watermark: "3",
+      more: false,
+      reason: "final_watermark_mismatch",
+    },
+    {
+      ordinals: [],
+      watermark: "2",
+      more: true,
+      reason: "page_did_not_advance",
+    },
+  ])(
+    "preserves cached items when a server page fails with $reason",
+    async ({ ordinals, watermark, more, reason }) => {
+      const { client, server } = createTestTeamHubRuntime();
+      const previous = {
+        has_more: false,
+        items: [statusRecord("1")],
+        published_through_ordinal: "1",
+      };
+      server.on("GET", EVENTS_PATH, () => ({
+        has_more: more,
+        items: ordinals.map(statusRecord),
+        published_through_ordinal: watermark,
+      }));
+      const result = collectRuntimePresentationEvents(
+        client,
+        "room",
+        "run",
+        previous,
+      );
+      await expect(result).rejects.toBeInstanceOf(
+        RuntimePresentationSequenceError,
+      );
+      await expect(result).rejects.toMatchObject({ reason });
+      expect(previous.items).toEqual([statusRecord("1")]);
+    },
+  );
 });
 
 const EVENTS_PATH =

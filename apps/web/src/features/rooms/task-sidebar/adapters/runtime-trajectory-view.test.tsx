@@ -764,6 +764,143 @@ describe("RuntimeTrajectoryView", () => {
     ).toBeVisible();
   });
 
+  it("pairs reused IDs in block order, deduplicates replays and keeps the latest substantive outcome for each call", () => {
+    const call = (command: string) => ({
+      type: "tool_use",
+      id: "shared",
+      name: "Bash",
+      input: { command },
+    });
+    const result = (content: string, is_error = false) => ({
+      type: "tool_result",
+      tool_use_id: "shared",
+      content,
+      is_error,
+    });
+    const omitted: TeamHubMessageActivityRecord = {
+      ...claude(4, "user", []),
+      category: "tool_result",
+      tool_call_id: "shared",
+      native_record: { omitted_too_large: true },
+    };
+    const first = call("first");
+    const second = call("second");
+    const failure = { ...result("second failure", true), id: "result-record" };
+    const replay = claude(2, "assistant", [second]);
+    replay.native_record.uuid = "replayed-line";
+    const records = [
+      omitted,
+      replay,
+      claude(3, "user", [result("incomplete"), failure, failure]),
+      claude(1, "assistant", [
+        first,
+        first,
+        result("first output"),
+        second,
+        second,
+      ]),
+    ];
+    render(<RuntimeTrajectoryView live records={records} />);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    const [firstRow, secondRow] = rows as [HTMLElement, HTMLElement];
+    expect(within(firstRow).getByTitle("Ran first")).not.toHaveClass(
+      "activity-shimmer",
+    );
+    expect(within(secondRow).getByTitle("Ran second")).not.toHaveClass(
+      "activity-shimmer",
+    );
+    expect(within(firstRow).queryByText("Failed")).toBeNull();
+    expect(within(secondRow).getByText("Failed")).toBeVisible();
+    fireEvent.click(within(firstRow).getByRole("button"));
+    fireEvent.click(within(secondRow).getByRole("button"));
+    expect(within(firstRow).getByText("first output")).toBeVisible();
+    expect(within(secondRow).getByText("second failure")).toBeVisible();
+    expect(screen.queryByText("incomplete")).toBeNull();
+  });
+
+  it("keeps identical commands with distinct results and folds a replay of the completed pair", () => {
+    const call = (ordinal: number) =>
+      codex(ordinal, "tool_call", "response_item.function_call", {
+        name: "exec_command",
+        call_id: "retry",
+        arguments: JSON.stringify({ cmd: "check" }),
+      });
+    const result = (ordinal: number, failed: boolean) =>
+      codex(ordinal, "tool_result", "response_item.function_call_output", {
+        call_id: "retry",
+        exit_code: failed ? 1 : 0,
+        output: failed ? "first attempt" : "retry succeeded",
+      });
+    render(
+      <RuntimeTrajectoryView
+        live
+        records={[
+          call(0),
+          result(1, true),
+          call(2),
+          result(3, false),
+          call(4),
+          result(5, false),
+        ]}
+      />,
+    );
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText("Failed")).toBeVisible();
+    expect(within(rows[1]!).queryByText("Failed")).toBeNull();
+    for (const row of rows) fireEvent.click(within(row).getByRole("button"));
+    expect(within(rows[0]!).getByText("first attempt")).toBeVisible();
+    expect(within(rows[1]!).getByText("retry succeeded")).toBeVisible();
+  });
+
+  it("uses turn and parent identity for out-of-order results and preserves unmatched calls and results", () => {
+    const call = (n: number, command: string) =>
+      codex(n, "tool_call", "response_item.function_call", {
+        call_id: "same",
+        name: "exec_command",
+        arguments: JSON.stringify({ cmd: command }),
+      });
+    const result = (n: number, output: string) =>
+      codex(n, "tool_result", "response_item.function_call_output", {
+        call_id: "same",
+        output,
+      });
+    const withScope = (
+      record: TeamHubMessageActivityRecord,
+      turn: string,
+      parent: string,
+    ) => ({
+      ...record,
+      turn_id: turn,
+      native_record: { ...record.native_record, parent_tool_use_id: parent },
+    });
+    const records = [
+      withScope(result(0, "early output"), "one", "child-a"),
+      withScope(call(1, "child-b"), "one", "child-b"),
+      withScope(call(2, "child-a"), "one", "child-a"),
+      withScope(result(3, "orphan output"), "two", "child-a"),
+    ];
+    const { rerender } = render(
+      <RuntimeTrajectoryView live records={records} />,
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByTitle("Ran child-b")).toHaveClass("activity-shimmer");
+    expect(screen.getByTitle("Ran child-a")).not.toHaveClass(
+      "activity-shimmer",
+    );
+    const matchedRow = screen.getByTitle("Ran child-a").closest("li")!;
+    fireEvent.click(within(matchedRow).getByRole("button"));
+    expect(within(matchedRow).getByText("early output")).toBeVisible();
+    const orphanRow = screen.getAllByRole("listitem").at(-1)!;
+    fireEvent.click(within(orphanRow).getByRole("button"));
+    expect(within(orphanRow).getByText("orphan output")).toBeVisible();
+    rerender(<RuntimeTrajectoryView live={false} records={records} />);
+    expect(screen.getByTitle("Ran child-b")).not.toHaveClass(
+      "activity-shimmer",
+    );
+  });
+
   it("reports zero visible trajectory items for non-displayable native records", () => {
     const identityTranslate = ((message: { defaultMessage: string }) =>
       message.defaultMessage) as unknown as Parameters<

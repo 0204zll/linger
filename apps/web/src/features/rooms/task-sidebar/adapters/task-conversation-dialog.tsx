@@ -1,10 +1,17 @@
 import {
-  keepPreviousData,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
@@ -216,7 +223,7 @@ export function TaskConversationDialog({
               )
             ) : entry.kind === "run" ? (
               <TaskConversationRun
-                key={entry.key}
+                key={`${tenantId}:${entry.key}`}
                 messages={publicMessages}
                 execution={execution}
                 onSelectMessage={selectMessage}
@@ -241,7 +248,7 @@ export function TaskConversationDialog({
 }
 
 /** One AlterEgo turn, step by step: its own history, or live progress. */
-function TaskConversationRun({
+export function TaskConversationRun({
   messages,
   execution,
   onSelectMessage,
@@ -262,30 +269,57 @@ function TaskConversationRun({
     execution,
     runStatus,
   );
-  // Native history is read from the Runtime's session file on the Computer,
-  // so it is read again only when the Run publishes a new step, which bumps
-  // its revision, never on a timer.
+  const { id, run_id: runId, revision } = runStatus;
+  const requested = useRef({ runId, revision });
   const history = useQuery({
     enabled: Boolean(roomId),
-    placeholderData: keepPreviousData,
-    queryKey: [
-      "teamhub",
-      tenantId,
-      "rooms",
-      roomId,
-      "runs",
-      runStatus.id,
-      "activities",
-      runStatus.revision,
-    ],
-    queryFn: () =>
-      teamHubData(
+    queryKey: ["teamhub", tenantId, "rooms", roomId, "runs", id, "activities"],
+    queryFn: ({ signal }) => {
+      requested.current = { runId, revision };
+      return teamHubData(
         client.api.GET("/v0/rooms/{roomId}/runs/{runId}/activities", {
-          params: { path: { roomId, runId: runStatus.run_id } },
+          signal,
+          params: { path: { roomId, runId } },
         }),
-      ),
+      );
+    },
+    refetchInterval: active && roomId ? 3_000 : false,
     retry: false,
   });
+  const refresh = useEffectEvent((cancelRefetch = false) => {
+    void history.refetch({ cancelRefetch });
+  });
+  const isOpen = active || paused;
+  const lastOpen = useRef<{ roomId: string; id: string; runId: string }>(
+    undefined,
+  );
+  useEffect(() => {
+    const previous = lastOpen.current;
+    lastOpen.current = roomId && isOpen ? { roomId, id, runId } : undefined;
+    if (
+      isOpen ||
+      previous?.roomId !== roomId ||
+      previous.id !== id ||
+      previous.runId !== runId
+    )
+      return;
+
+    // The Computer can flush the last native result after TeamHub closes the Run.
+    refresh(true);
+    const timer = window.setTimeout(() => refresh(true), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [roomId, id, runId, isOpen]);
+  // A revision arriving during a read needs one follow-up with the newest revision.
+  useEffect(() => {
+    if (
+      roomId &&
+      !history.isFetching &&
+      (requested.current.revision !== revision ||
+        requested.current.runId !== runId)
+    )
+      refresh();
+  }, [roomId, runId, revision, history.isFetching]);
+
   // Native history links a turn by its tool calls, so a turn without one,
   // or a live turn the Runtime has not written yet, has none; its published
   // steps stand in.

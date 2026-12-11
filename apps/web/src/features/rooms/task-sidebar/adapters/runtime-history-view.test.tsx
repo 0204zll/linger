@@ -514,6 +514,66 @@ describe("RuntimeHistoryView", () => {
     ).toBeVisible();
   });
 
+  it("attaches an out-of-order result and conflicting outcomes to their own reused call IDs", () => {
+    const read = claudeRecord(2, "tool_call", {
+      native_type: "tool_use",
+      tool_call_id: "shared",
+      tool_name: "Read",
+      native_record: { name: "Read" },
+    });
+    const search = {
+      ...read,
+      ordinal: 4,
+      tool_name: "Search",
+      native_record: { name: "Search" },
+    };
+    const result = (ordinal: number, failed: boolean) =>
+      claudeRecord(ordinal, "tool_result", {
+        native_type: "tool_result",
+        tool_call_id: "shared",
+        native_record: { is_error: failed },
+      });
+    const orphan = {
+      ...result(9, true),
+      tool_name: "Bash",
+      turn_id: "other-turn",
+    };
+    render(
+      <RuntimeHistoryView
+        records={[
+          result(0, true),
+          { ...read, ordinal: 1, native_record: { omitted_too_large: true } },
+          read,
+          { ...read, ordinal: 3 },
+          search,
+          result(5, true),
+          result(6, false),
+          result(7, false),
+          { ...result(8, false), native_record: { omitted_too_large: true } },
+          orphan,
+          { ...orphan, ordinal: 10 },
+          {
+            ...search,
+            ordinal: 11,
+            tool_call_id: "unmatched",
+            tool_name: "Write",
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Read · 4 steps" }));
+    const rows = within(screen.getByRole("list", { name: "Activity log" }))
+      .getAllByRole("listitem")
+      .slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "ReadFailed",
+      "Search",
+      "BashFailed",
+      "Write",
+    ]);
+    expect(screen.queryByText(/oversized record/)).toBeNull();
+  });
+
   it("surfaces records omitted by page fitting", () => {
     render(
       <RuntimeHistoryView

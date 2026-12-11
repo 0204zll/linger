@@ -6,6 +6,10 @@ import {
 import { useRoomRuntimePresentations } from "../runtime-status/use-room-runtime-presentations";
 import { useMemo } from "react";
 
+import {
+  compareActiveRunStatusPriority,
+  compareRunStatusSnapshotRecency,
+} from "@/features/teamhub/run-status";
 import type {
   TeamHubMessage,
   TeamHubRunStatus,
@@ -121,46 +125,4 @@ function mergeRunStatusSnapshot(
   if (!current || compareRunStatusSnapshotRecency(current, runStatus) < 0) {
     runStatusesById.set(runStatus.id, runStatus);
   }
-}
-
-function compareActiveRunStatusPriority(
-  left: TeamHubRunStatus,
-  right: TeamHubRunStatus,
-) {
-  const rankComparison = activeRunStatusRank(left) - activeRunStatusRank(right);
-  if (rankComparison !== 0) return rankComparison;
-  return compareRunStatusRecency(left, right);
-}
-
-function activeRunStatusRank(runStatus: TeamHubRunStatus) {
-  if (!runStatus.queued && !runStatus.replied) return 3;
-  if (Boolean(runStatus.queued) && !runStatus.replied) return 2;
-  if (!runStatus.queued && runStatus.replied) return 1;
-  return 0;
-}
-
-function compareRunStatusRecency(
-  left: TeamHubRunStatus,
-  right: TeamHubRunStatus,
-) {
-  const createdAtComparison = left.created_at.localeCompare(right.created_at);
-  if (createdAtComparison !== 0) return createdAtComparison;
-  const updatedAtComparison = left.updated_at.localeCompare(right.updated_at);
-  if (updatedAtComparison !== 0) return updatedAtComparison;
-  return left.id.localeCompare(right.id);
-}
-
-function compareRunStatusSnapshotRecency(
-  left: TeamHubRunStatus,
-  right: TeamHubRunStatus,
-) {
-  if (left.revision !== right.revision) return left.revision - right.revision;
-  const updatedAtComparison = left.updated_at.localeCompare(right.updated_at);
-  if (updatedAtComparison !== 0) return updatedAtComparison;
-  return runStatusPhaseRank(left) - runStatusPhaseRank(right);
-}
-
-function runStatusPhaseRank(runStatus: TeamHubRunStatus) {
-  if (runStatus.status !== "active") return 2;
-  return !runStatus.queued ? 1 : 0;
 }

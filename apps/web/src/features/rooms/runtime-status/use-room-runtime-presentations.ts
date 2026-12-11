@@ -99,7 +99,6 @@ export function useRoomRuntimePresentations({
         terminal: runStatus.status !== "active",
       };
       eagerlySyncedRunStatuses.set(runStatus.id, target);
-      sync.request(runStatus.id, target.revision);
     }
     const shownRunStatusIds = new Set(
       [...runStatuses, ...runStatusesToSync].map((runStatus) => runStatus.id),
@@ -111,9 +110,9 @@ export function useRoomRuntimePresentations({
       // that it has ended, then release it.
       const ended = { revision: target.revision + 1, terminal: true };
       eagerlySyncedRunStatuses.set(runStatusId, ended);
-      sync.request(runStatusId, ended.revision);
     }
     for (const [runStatusId, target] of eagerlySyncedRunStatuses) {
+      sync.request(runStatusId, target.revision);
       if (
         target.terminal &&
         sync.isRevisionComplete(runStatusId, target.revision)

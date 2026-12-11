@@ -11,12 +11,15 @@ import { roomRuntimePresentationEventsQueryKey } from "../room-queries";
 import {
   collectRuntimePresentationEvents,
   roomRuntimePresentationEventsQueryOptions,
+  RuntimePresentationSequenceError,
 } from "./runtime-presentation-events-query";
 
 const WAKE_COALESCE_MS = 100;
 const MAX_CONCURRENT_SYNCS = 4;
 const RETRY_BASE_DELAY_MS = 250;
 const RETRY_MAX_DELAY_MS = 5_000;
+const MAX_REBUILD_ATTEMPTS = 3;
+const REBUILD_COOLDOWN_MS = 30_000;
 
 type RuntimePresentationSyncClient = Pick<TeamHubClient, "api">;
 
@@ -33,7 +36,8 @@ interface RuntimePresentationSyncRegistry {
 
 interface RunStatusSyncState {
   attemptedRevision: number;
-  blocked: boolean;
+  /** Zero while syncing, Infinity for a permanent failure. */
+  blockedUntil: number;
   client: RuntimePresentationSyncClient;
   completedRevision: number;
   runStatusId: string;
@@ -45,6 +49,8 @@ interface RunStatusSyncState {
   queryKey: ReturnType<typeof roomRuntimePresentationEventsQueryKey>;
   registry: RuntimePresentationSyncRegistry;
   requestedRevision: number;
+  /** One-based full rebuild attempt, or zero for incremental sync. */
+  rebuildAttempt: number;
   retryAttempt: number;
   roomId: string;
   running?: Promise<TeamHubRuntimePresentationEventPage>;
@@ -63,8 +69,7 @@ export function createRuntimePresentationEventsSync({
 }: {
   client: RuntimePresentationSyncClient;
   /**
-   * Called after a sync completes the revisions requested so far, or stops
-   * for good on an error that a retry cannot fix.
+   * Called when the requested revisions complete or recovery stops.
    */
   onRevisionComplete?: (runStatusId: string) => void;
   queryClient: QueryClient;
@@ -94,10 +99,9 @@ export function createRuntimePresentationEventsSync({
         roomRuntimePresentationEventsQueryKey(tenantId, roomId, runStatusId),
       );
       const state = ownedStates.get(key);
-      // A blocked read never completes; its caller can let the Run go.
       return (
         state !== undefined &&
-        (state.blocked || state.completedRevision >= revision)
+        (state.blockedUntil !== 0 || state.completedRevision >= revision)
       );
     },
     request(runStatusId: string, revision: number) {
@@ -112,7 +116,7 @@ export function createRuntimePresentationEventsSync({
       if (!state) {
         state = {
           attemptedRevision: -1,
-          blocked: false,
+          blockedUntil: 0,
           client,
           completedRevision: -1,
           runStatusId,
@@ -122,6 +126,7 @@ export function createRuntimePresentationEventsSync({
           queryKey,
           registry,
           requestedRevision: revision,
+          rebuildAttempt: 0,
           retryAttempt: 0,
           roomId,
           tenantId,
@@ -129,8 +134,19 @@ export function createRuntimePresentationEventsSync({
         registry.runStatuses.set(key, state);
       } else {
         state.client = client;
+        if (
+          revision > state.requestedRevision &&
+          state.blockedUntil !== 0 &&
+          Date.now() >= state.blockedUntil
+        ) {
+          state.blockedUntil = 0;
+          state.rebuildAttempt = 1;
+        }
         state.requestedRevision = Math.max(state.requestedRevision, revision);
-        if (state.requestedRevision > state.attemptedRevision) {
+        if (
+          state.rebuildAttempt === 0 &&
+          state.requestedRevision > state.attemptedRevision
+        ) {
           state.retryAttempt = 0;
         }
       }
@@ -154,7 +170,7 @@ function schedule(state: RunStatusSyncState) {
     state.job ||
     state.running ||
     state.timer !== undefined ||
-    state.blocked
+    state.blockedUntil !== 0
   ) {
     return;
   }
@@ -191,25 +207,32 @@ function start(state: RunStatusSyncState): Promise<void> {
   const targetRevision = state.requestedRevision;
   state.attemptedRevision = targetRevision;
   const previous =
-    state.queryClient.getQueryData<TeamHubRuntimePresentationEventPage>(
-      state.queryKey,
-    );
+    state.rebuildAttempt === 0
+      ? state.queryClient.getQueryData<TeamHubRuntimePresentationEventPage>(
+          state.queryKey,
+        )
+      : undefined;
   const options = roomRuntimePresentationEventsQueryOptions(
     state.client,
     state.tenantId,
     state.roomId,
     state.runStatusId,
   );
+  // A status-only link can already be reconciling this query after a resync.
+  // A joined read may predate the wake and cannot acknowledge its revision.
+  let readStarted = false;
   const running = state.queryClient.fetchQuery({
     ...options,
-    queryFn: ({ signal }) =>
-      collectRuntimePresentationEvents(
+    queryFn: ({ signal }) => {
+      readStarted = true;
+      return collectRuntimePresentationEvents(
         state.client,
         state.roomId,
         state.runStatusId,
         previous,
         signal,
-      ),
+      );
+    },
     staleTime: 0,
     retry: false,
   });
@@ -220,10 +243,12 @@ function start(state: RunStatusSyncState): Promise<void> {
       state.running = undefined;
       if (!isCurrent(state)) return;
       state.retryAttempt = 0;
-      state.completedRevision = Math.max(
-        state.completedRevision,
-        targetRevision,
-      );
+      state.rebuildAttempt = 0;
+      if (readStarted)
+        state.completedRevision = Math.max(
+          state.completedRevision,
+          targetRevision,
+        );
       if (state.requestedRevision > state.completedRevision) {
         schedule(state);
         return;
@@ -236,30 +261,44 @@ function start(state: RunStatusSyncState): Promise<void> {
       if (state.running !== running) return;
       state.running = undefined;
       if (!isCurrent(state)) return;
-      if (isRetryableSyncError(error)) {
-        state.retryAttempt = Math.min(state.retryAttempt + 1, 31);
-        const exponentialDelay = Math.min(
-          RETRY_BASE_DELAY_MS * 2 ** (state.retryAttempt - 1),
-          RETRY_MAX_DELAY_MS,
-        );
-        const retryAfterDelay =
-          error instanceof TeamHubError && error.retryAfterSeconds
-            ? error.retryAfterSeconds * 1_000
-            : 0;
-        state.timer = setTimeout(
-          () => {
-            state.timer = undefined;
-            enqueue(state);
-          },
-          Math.max(exponentialDelay, retryAfterDelay),
-        );
+      const sequenceError = error instanceof RuntimePresentationSequenceError;
+      if (!sequenceError && !isRetryableSyncError(error)) {
+        state.blockedUntil = Infinity;
+      } else if (state.rebuildAttempt === MAX_REBUILD_ATTEMPTS) {
+        state.blockedUntil = Date.now() + REBUILD_COOLDOWN_MS;
       } else {
-        state.blocked = true;
-        for (const notify of [...state.owners.values()]) {
-          notify(state.runStatusId);
+        if (sequenceError || state.rebuildAttempt > 0) {
+          state.rebuildAttempt += 1;
+        } else {
+          state.retryAttempt = Math.min(state.retryAttempt + 1, 31);
         }
+        scheduleRetry(state, state.rebuildAttempt || state.retryAttempt, error);
+        return;
+      }
+      for (const notify of [...state.owners.values()]) {
+        notify(state.runStatusId);
       }
     },
+  );
+}
+
+function scheduleRetry(
+  state: RunStatusSyncState,
+  attempt: number,
+  error: unknown,
+) {
+  const backoff = Math.min(
+    RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+    RETRY_MAX_DELAY_MS,
+  );
+  const retryAfter =
+    error instanceof TeamHubError ? (error.retryAfterSeconds ?? 0) * 1_000 : 0;
+  state.timer = setTimeout(
+    () => {
+      state.timer = undefined;
+      enqueue(state);
+    },
+    Math.max(backoff, retryAfter),
   );
 }
 

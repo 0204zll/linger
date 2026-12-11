@@ -29,11 +29,15 @@ import type {
   TeamHubActorRef,
   TeamHubDocument,
   TeamHubMessage,
+  TeamHubRunStatus,
 } from "@/features/teamhub/teamhub-types";
 
+import { roomRunStatusesQueryKey } from "../room-queries";
+import { openPanelTab, readPanelTabState } from "./panel-tab-store";
 import { panelTabKey, type PanelTab } from "./panel-tab-types";
 import type { PanelCreateChoice } from "./panel-tab-strip";
 import { readPanelSidebarWidth } from "./panel-width";
+import { RoomTaskSidebarImpl } from "./room-task-sidebar-impl";
 import { TaskSidebar } from "./task-sidebar";
 
 describe("TaskSidebar", () => {
@@ -299,6 +303,121 @@ describe("TaskSidebar", () => {
         expect(onAgentInfoActivityChange).toHaveBeenCalledWith("actor-codex");
       else expect(onAgentInfoActivityChange).not.toHaveBeenCalled();
       expect(onCloseTab).toHaveBeenCalledWith(source.id);
+    },
+  );
+
+  it.each(["agentActivity", "agentInfo"] as const)(
+    "follows a new Thread Run when its %s tab becomes visible and keeps the source Message selected",
+    async (kind) => {
+      const runtime = createDocumentTestRuntime();
+      acceptRoomMessages(runtime);
+      const scope = {
+        accountId: "account-jenny",
+        roomId: "room-all",
+        tenantId: "tenant-northstar",
+      };
+      const { room: thread } = await teamHubData(
+        runtime.client.api.POST(
+          "/v0/rooms/{roomId}/messages/{messageId}/thread",
+          {
+            params: { path: { roomId: scope.roomId, messageId: "message-2" } },
+          },
+        ),
+      );
+      const first: TeamHubRunStatus = {
+        id: "first-status",
+        run_id: "first-run",
+        room_id: thread.id,
+        agent: {
+          id: codex.id,
+          kind: "agent",
+          display_name: codex.display_name,
+        },
+        status: "active",
+        replied: false,
+        revision: 1,
+        created_at: "2026-10-20T00:00:00Z",
+        updated_at: "2026-10-20T00:00:00Z",
+      };
+      const next = {
+        ...first,
+        id: "next-status",
+        run_id: "next-run",
+        created_at: "2026-10-20T00:01:00Z",
+      };
+      runtime.seed.runStatusesByRoom.set(thread.id, [first, next]);
+      runtime.seed.runtimePresentationEventsByRunStatusId.set(next.id, [
+        {
+          event_ordinal: "1",
+          segment_id: "segment-2",
+          event: {
+            type: "status.changed",
+            status: "thinking",
+            title: "Checking the revised file",
+          },
+        },
+      ]);
+      const { activeTabId } = openPanelTab(scope, {
+        kind,
+        actorId: first.agent.id,
+        activityRoomId: thread.id,
+        activityRunId: first.run_id,
+        activityRunStatusId: first.id,
+        anchorMessageId: "message-2",
+        title: "Codex",
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const threadRuns = roomRunStatusesQueryKey(scope.tenantId, thread.id);
+      queryClient.setQueryData(threadRuns, {
+        livePublishers: 1,
+        items: [first],
+      });
+      const onActiveMessageChange = vi.fn();
+      const sidebar = (visible: boolean) =>
+        wrapSidebar(
+          <RoomTaskSidebarImpl
+            {...scope}
+            onActiveMessageChange={onActiveMessageChange}
+            onCollapse={vi.fn()}
+            onOpenProfile={vi.fn()}
+            panelVisible={visible}
+            roomName="Product"
+          />,
+          runtime,
+          queryClient,
+        );
+      const { rerender } = render(sidebar(true));
+      const panel = await screen.findByTestId("agent-live-activity-panel");
+      expect(panel).toHaveAttribute("data-run-id", first.run_id);
+      rerender(sidebar(false));
+      expect(panel).toHaveAttribute("hidden");
+      act(() => {
+        queryClient.setQueryData(threadRuns, {
+          livePublishers: 1,
+          items: [{ ...first, status: "completed" }, next],
+        });
+      });
+      rerender(sidebar(false));
+      expect(readPanelTabState(scope).tabs[activeTabId!]?.activityRunId).toBe(
+        first.run_id,
+      );
+
+      rerender(sidebar(true));
+      await waitFor(() =>
+        expect(panel).toHaveAttribute("data-run-id", next.run_id),
+      );
+      expect(
+        await within(panel).findByText("Checking the revised file"),
+      ).toBeVisible();
+      expect(readPanelTabState(scope).tabs[activeTabId!]).toMatchObject({
+        activityRoomId: thread.id,
+        activityRunId: next.run_id,
+        activityRunStatusId: next.id,
+        anchorMessageId: "message-2",
+      });
+      expect(onActiveMessageChange).not.toHaveBeenCalled();
     },
   );
 
@@ -1819,13 +1938,15 @@ function renderSidebar({
   return render(wrapSidebar(sidebar, runtime));
 }
 
-function wrapSidebar(ui: ReactElement, runtime = threadTestRuntime()) {
+function wrapSidebar(
+  ui: ReactElement,
+  runtime = threadTestRuntime(),
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
+) {
   return (
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
         <MemoryRouter>{ui}</MemoryRouter>
       </TeamHubRuntimeProvider>

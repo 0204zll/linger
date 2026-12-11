@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect } from "react";
 
 import { reportTeamHubAuthenticationRequired } from "@/features/teamhub/teamhub-authentication";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -9,6 +9,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 
 import {
+  type RoomRunStatusCollection,
   roomRunStatusesQueryKey,
   roomRunStatusesQueryOptions,
   roomMessageRunStatusesQueryRoot,
@@ -30,12 +31,6 @@ export function useRoomRunStatusCollection({
 }: RoomRunStatusSubscription) {
   const { client, runStatuses } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const subscriptionIdentity = useMemo(
-    () => ({ client, enabled, runStatuses, roomId, tenantId }),
-    [client, enabled, runStatuses, roomId, tenantId],
-  );
-  const [synchronizedIdentity, setSynchronizedIdentity] =
-    useState<typeof subscriptionIdentity>();
   const runStatusQuery = useQuery({
     ...roomRunStatusesQueryOptions(client, tenantId, roomId),
     enabled: false,
@@ -48,11 +43,18 @@ export function useRoomRunStatusCollection({
       queryClient.getQueryData<TeamHubRunStatusList>(runStatusQueryKey)
         ?.items ?? [],
     );
-    return runStatuses.subscribe({
+    let published = false;
+    const unsubscribe = runStatuses.subscribe({
       onCollection: (items) => {
-        queryClient.setQueryData(runStatusQueryKey, {
-          items,
-        });
+        queryClient.setQueryData<RoomRunStatusCollection>(
+          runStatusQueryKey,
+          (previous) => ({
+            items,
+            livePublishers:
+              (previous?.livePublishers ?? 0) + (published ? 0 : 1),
+          }),
+        );
+        published = true;
         const activeRunStatusIds = collectActiveRunStatusIds(items);
         if (
           [...previousActiveRunStatusIds].some(
@@ -67,23 +69,27 @@ export function useRoomRunStatusCollection({
           });
         }
         previousActiveRunStatusIds = activeRunStatusIds;
-        setSynchronizedIdentity(subscriptionIdentity);
       },
       onSessionExpired: reportTeamHubAuthenticationRequired,
       roomId,
     });
-  }, [
-    enabled,
-    runStatuses,
-    queryClient,
-    roomId,
-    subscriptionIdentity,
-    tenantId,
-  ]);
+    return () => {
+      unsubscribe();
+      if (published)
+        queryClient.setQueryData<RoomRunStatusCollection>(
+          runStatusQueryKey,
+          (previous) =>
+            previous && {
+              ...previous,
+              livePublishers: Math.max(0, (previous.livePublishers ?? 0) - 1),
+            },
+        );
+    };
+  }, [client, enabled, queryClient, roomId, runStatuses, tenantId]);
 
   return {
     items: runStatusQuery.data?.items ?? emptyRunStatuses,
-    synchronized: enabled && synchronizedIdentity === subscriptionIdentity,
+    synchronized: enabled && (runStatusQuery.data?.livePublishers ?? 0) > 0,
   };
 }
 

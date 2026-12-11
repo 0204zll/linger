@@ -27,6 +27,38 @@ export interface RuntimeActivityPresentation {
   title: string;
 }
 
+/** Blocking input, review and recovery take precedence over provider phases. */
+export function livePhasePriority(activity: RuntimeActivityPresentation) {
+  switch (activity.kind) {
+    case "interaction":
+      return 4;
+    case "review":
+      return 3;
+    case "recovery":
+      return 2;
+    case "response":
+      return activity.title === "responding" ||
+        activity.title === "awaiting_model"
+        ? 1
+        : 0;
+    default:
+      return 0;
+  }
+}
+
+/** Machine phases that the Sidebar renders as a compact clock notice. */
+export function isRuntimePhaseNotice(activity: RuntimeActivityPresentation) {
+  return (
+    (activity.kind === "response" && livePhasePriority(activity) > 0) ||
+    (activity.kind === "review" &&
+      (activity.title === "permission_review" ||
+        activity.title === "stop_review")) ||
+    (activity.kind === "recovery" &&
+      (activity.title === "model_retry" ||
+        activity.title === "context_compaction"))
+  );
+}
+
 export type RuntimeActivityContentBlock = NonNullable<
   Extract<RuntimeEvent, { type: "activity.started" }>["content"]
 >[number];
@@ -244,10 +276,16 @@ export function projectRuntimeChatPresentation(
         currentQueueAhead =
           event.status === "queued" ? event.queue_ahead : undefined;
         currentStage = event.status === "queued" ? event.stage : undefined;
+        const continuedThought =
+          selected.status === "thinking" &&
+          selected.marks.at(-1)?.type === "thinking";
         currentTitle =
-          event.status === "working" || event.status === "waiting_background"
-            ? undefined
-            : event.title;
+          event.status === "thinking"
+            ? event.title?.trim() ||
+              (continuedThought ? currentTitle : undefined)
+            : event.status === "queued"
+              ? event.title
+              : undefined;
         selected.status = currentStatus;
         selected.stage = currentStage;
         selected.queueAhead = currentQueueAhead;
@@ -255,12 +293,23 @@ export function projectRuntimeChatPresentation(
         if (event.status === "thinking") {
           selected.marks.push({
             key: `thinking:${record.event_ordinal}`,
-            ...(event.title === undefined ? {} : { title: event.title }),
+            ...(currentTitle === undefined ? {} : { title: currentTitle }),
             type: "thinking",
           });
         }
       }
       continue;
+    }
+    if (
+      (currentStatus === "queued" || currentStatus === "waiting_background") &&
+      (event.type === "activity.started" ||
+        event.type === "plan.updated" ||
+        event.type === "presentation.output_created")
+    ) {
+      currentStatus = selected.status = "working";
+      currentQueueAhead = selected.queueAhead = undefined;
+      currentStage = selected.stage = undefined;
+      currentTitle = selected.title = undefined;
     }
     if (event.type === "plan.updated") {
       currentPlan = {

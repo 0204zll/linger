@@ -504,13 +504,18 @@ export function roomRoutinesQueryOptions(
   });
 }
 
+/** The cached Room snapshot outlives the streams that published it. */
+export interface RoomRunStatusCollection extends TeamHubRunStatusList {
+  livePublishers?: number;
+}
+
 export function roomRunStatusesQueryOptions(
   client: Pick<TeamHubClient, "listRoomRunStatuses">,
   tenantId: string,
   roomId: string,
 ) {
   return queryOptions({
-    queryFn: async () =>
+    queryFn: async (): Promise<RoomRunStatusCollection> =>
       requireRunStatusListScope(
         await client.listRoomRunStatuses(roomId),
         tenantId,

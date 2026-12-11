@@ -92,7 +92,7 @@ function contentBlockCategory(type: unknown): HistoryCategory | undefined {
   }
 }
 
-export function contentBlockRecords(
+function contentBlockRecords(
   record: TeamHubMessageActivityRecord,
 ): TeamHubMessageActivityRecord[] {
   const native = asObject(record.native_record);
@@ -107,12 +107,19 @@ export function contentBlockRecords(
   return blocks.flatMap((block) => {
     const category = contentBlockCategory(block.type);
     if (!category) return [];
+    const callId = stringValue(
+      category === "tool_result" ? (block.tool_use_id ?? block.id) : block.id,
+    );
     return [
       {
         ...record,
         category,
-        tool_call_id: stringValue(block.id ?? block.tool_use_id),
-        tool_name: stringValue(block.name),
+        tool_call_id: callId,
+        tool_name:
+          stringValue(block.name) ??
+          (callId && callId === record.tool_call_id
+            ? record.tool_name
+            : undefined),
         native_record: {
           ...native!,
           message: { ...message, content: [block] },
@@ -235,7 +242,8 @@ export function nativeContentBlock(
       return blocks.find(
         (block) =>
           contentBlockCategory(block.type) === "tool_result" &&
-          (!record.tool_call_id || block.tool_use_id === record.tool_call_id),
+          (!record.tool_call_id ||
+            (block.tool_use_id ?? block.id) === record.tool_call_id),
       );
     case "reasoning":
       return blocks.find(
@@ -333,60 +341,214 @@ function collectText(value: unknown): string[] {
   return object.content === undefined ? [] : collectText(object.content);
 }
 
-export function indexToolCalls(records: TeamHubMessageActivityRecord[]) {
-  const candidates = new Map<
-    string,
-    {
-      calls: TeamHubMessageActivityRecord[];
-      results: TeamHubMessageActivityRecord[];
-    }
-  >();
-  for (const record of records) {
-    const blocks = messageContentBlocks(record);
-    if (blocks) {
-      for (const block of blocks) {
-        const category = contentBlockCategory(block.type);
-        const id = stringValue(
-          category === "tool_result" ? block.tool_use_id : block.id,
-        );
-        if (!id || (category !== "tool_call" && category !== "tool_result"))
-          continue;
-        const candidate = candidates.get(id) ?? { calls: [], results: [] };
-        candidate[category === "tool_call" ? "calls" : "results"].push(record);
-        candidates.set(id, candidate);
-      }
+export interface IndexedActivityRecord {
+  record: TeamHubMessageActivityRecord;
+  result?: TeamHubMessageActivityRecord;
+  position: number;
+}
+
+interface ToolOccurrence extends IndexedActivityRecord {
+  turn?: string;
+  parent?: string | null;
+}
+
+function toolScope(record: TeamHubMessageActivityRecord) {
+  const native = record.native_record;
+  const payload = nativePayload(record);
+  const block = nativeContentBlock(record, payload);
+  const turn = record.turn_id;
+  // Without a prompt, some Runtimes put the individual transcript row ID in turn_id.
+  const rowTurn =
+    (native.type === "message" && turn === native.id) ||
+    ((native.type === "assistant" || native.type === "user") &&
+      turn === native.uuid) ||
+    ((native.type === "PLANNER_RESPONSE" || native.type === "GENERIC") &&
+      turn ===
+        (typeof native.step_index !== "number"
+          ? `ordinal-${record.ordinal}`
+          : `step-${native.step_index}`));
+  return {
+    turn:
+      stringValue(block?.turn_id) ??
+      (rowTurn ? undefined : turn) ??
+      stringValue(payload?.turn_id ?? native.turn_id),
+    parent: [
+      block?.parent_tool_use_id,
+      native.parent_tool_use_id,
+      payload?.parent_tool_use_id,
+    ].find(
+      (id): id is string | null =>
+        id === null || (typeof id === "string" && id.length > 0),
+    ),
+  };
+}
+
+function compatible(left: ToolOccurrence, right: ToolOccurrence) {
+  return (
+    (!left.turn || !right.turn || left.turn === right.turn) &&
+    (left.parent === undefined ||
+      right.parent === undefined ||
+      left.parent === right.parent)
+  );
+}
+
+function sameNativeRecord(
+  left: TeamHubMessageActivityRecord,
+  right: TeamHubMessageActivityRecord,
+) {
+  if (left === right) return true;
+  if (
+    left.tool_name !== right.tool_name ||
+    left.native_type !== right.native_type ||
+    nativeToolResultFailed(left) !== nativeToolResultFailed(right)
+  )
+    return false;
+  // Transport timestamps can differ when a Runtime replays the same content block.
+  const leftPayload = nativePayload(left);
+  const rightPayload = nativePayload(right);
+  return (
+    JSON.stringify(nativeContentBlock(left, leftPayload) ?? leftPayload) ===
+    JSON.stringify(nativeContentBlock(right, rightPayload) ?? rightPayload)
+  );
+}
+
+/** Collapse copies of one native record without crossing a reused ID's result boundary. */
+function uniqueOccurrences(
+  entries: ToolOccurrence[],
+  hidden: Set<ToolOccurrence>,
+  boundaries: ToolOccurrence[] = [],
+) {
+  const unique: ToolOccurrence[] = [];
+  for (const entry of entries) {
+    const matches = unique.filter((other) => compatible(other, entry));
+    const latest = matches.at(-1);
+    const hasInterveningBoundary = (other: ToolOccurrence) =>
+      boundaries.some(
+        (result) =>
+          result.position > other.position &&
+          result.position < entry.position &&
+          compatible(result, other),
+      );
+    const identical = matches.filter((other) =>
+      sameNativeRecord(other.record, entry.record),
+    );
+    const copy =
+      identical.find((other) => !hasInterveningBoundary(other)) ??
+      identical.find(
+        (other) =>
+          other.result &&
+          entry.result &&
+          !isOmittedTooLarge(other.result) &&
+          !isOmittedTooLarge(entry.result) &&
+          sameNativeRecord(other.result, entry.result),
+      );
+    const placeholder =
+      latest &&
+      (isOmittedTooLarge(latest.record) || isOmittedTooLarge(entry.record)) &&
+      !hasInterveningBoundary(latest);
+    const prior = copy ?? (placeholder ? latest : undefined);
+    if (!prior) {
+      unique.push(entry);
       continue;
     }
+    if (isOmittedTooLarge(prior.record)) prior.record = entry.record;
+    if (!prior.result || isOmittedTooLarge(prior.result))
+      prior.result = entry.result ?? prior.result;
+    prior.turn ??= entry.turn;
+    if (prior.parent === undefined) prior.parent = entry.parent;
+    hidden.add(entry);
+  }
+  return unique;
+}
+
+function matchingCall(calls: ToolOccurrence[], result: ToolOccurrence) {
+  // Among equally scoped matches use the nearest preceding call, or the
+  // first following call when the transcript reports a result out of order.
+  let best: ToolOccurrence | undefined;
+  let bestScope = -1;
+  for (const call of calls) {
+    if (!compatible(call, result)) continue;
+    const scope =
+      Number(Boolean(call.turn && result.turn)) +
+      Number(call.parent !== undefined && result.parent !== undefined);
+    if (
+      scope > bestScope ||
+      (scope === bestScope && call.position < result.position)
+    ) {
+      best = call;
+      bestScope = scope;
+    }
+  }
+  return best;
+}
+
+function pairOccurrences(group: ToolOccurrence[], hidden: Set<ToolOccurrence>) {
+  const results = group.filter(
+    (entry) => entry.record.category === "tool_result",
+  );
+  const calls = group.filter((entry) => entry.record.category === "tool_call");
+  const byCall = new Map<ToolOccurrence | undefined, ToolOccurrence[]>();
+  for (const result of results) {
+    const call = matchingCall(calls, result);
+    if (call) {
+      call.turn ??= result.turn;
+      if (call.parent === undefined) call.parent = result.parent;
+    }
+    const matches = byCall.get(call);
+    if (matches) matches.push(result);
+    else byCall.set(call, [result]);
+  }
+  for (const [call, matches] of byCall) {
+    const distinct = uniqueOccurrences(matches, hidden);
+    if (!call) continue;
+    call.result = distinct.at(-1)!.record;
+    for (const match of distinct) hidden.add(match);
+  }
+  // Pair before folding repeated calls: identical inputs can have different outcomes.
+  for (const call of uniqueOccurrences(calls, hidden, results)) {
+    if (!call.result) continue;
+    if (isOmittedTooLarge(call.result)) {
+      const omitted = results.find((entry) => entry.record === call.result);
+      if (omitted && !isOmittedTooLarge(call.record)) hidden.delete(omitted);
+    } else if (isOmittedTooLarge(call.record)) {
+      call.record = call.result;
+    }
+  }
+}
+
+/** Ordered display occurrences, with a result attached only to its own call. */
+export function indexToolCalls(
+  records: readonly TeamHubMessageActivityRecord[],
+): IndexedActivityRecord[] {
+  const ordered = [...records]
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .flatMap(contentBlockRecords);
+  const entries: ToolOccurrence[] = ordered.map((record, position) => ({
+    record,
+    position,
+    ...(record.category === "tool_result" ? { result: record } : {}),
+  }));
+  const groups = new Map<string, ToolOccurrence[]>();
+  for (const entry of entries) {
+    const { record } = entry;
     if (
       !record.tool_call_id ||
       (record.category !== "tool_call" && record.category !== "tool_result")
-    ) {
+    )
       continue;
-    }
-    const current = candidates.get(record.tool_call_id) ?? {
-      calls: [],
-      results: [],
-    };
-    current[record.category === "tool_call" ? "calls" : "results"].push(record);
-    candidates.set(record.tool_call_id, current);
+    Object.assign(entry, toolScope(record));
+    const group = groups.get(record.tool_call_id);
+    if (group) group.push(entry);
+    else groups.set(record.tool_call_id, [entry]);
   }
-  const pairs = new Map<string, ToolCallPair>();
-  for (const [callId, candidate] of candidates) {
-    if (candidate.calls.length > 1 || candidate.results.length > 1) continue;
-    pairs.set(callId, {
-      ...(candidate.calls[0] ? { call: candidate.calls[0] } : {}),
-      ...(candidate.results[0] ? { result: candidate.results[0] } : {}),
-    });
+  const hidden = new Set<ToolOccurrence>();
+  for (const group of groups.values()) {
+    if (group.length > 1) pairOccurrences(group, hidden);
   }
-  return pairs;
+  return entries.filter((entry) => !hidden.has(entry));
 }
 
 type JsonObject = Record<string, unknown>;
-
-export interface ToolCallPair {
-  readonly call?: TeamHubMessageActivityRecord;
-  readonly result?: TeamHubMessageActivityRecord;
-}
 
 /**
  * The content blocks of a Runtime that records a whole message per line:

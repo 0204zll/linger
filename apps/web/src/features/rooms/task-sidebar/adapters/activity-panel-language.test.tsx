@@ -411,7 +411,7 @@ describe("activity panels in the language on screen", () => {
       };
       client.setQueryData(
         roomRunStatusesQueryKey("tenant-northstar", "room-all"),
-        { items: [runStatus] },
+        { livePublishers: 1, items: [runStatus] },
       );
       runtime.server.on(
         "GET",
@@ -508,7 +508,7 @@ describe("activity panels in the language on screen", () => {
       };
       client.setQueryData(
         roomRunStatusesQueryKey("tenant-northstar", "room-all"),
-        { items: [runStatus] },
+        { livePublishers: 1, items: [runStatus] },
       );
       runtime.server.on(
         "GET",
@@ -703,6 +703,31 @@ describe("activity panels in the language on screen", () => {
     expect(
       within(dialog).queryByRole("img", { name: "Agent working" }),
     ).toBeNull();
+  });
+
+  it("localizes a composition in a Task activity panel with stripped content", async () => {
+    await setLanguage("zh-CN");
+    renderTaskPanel("panel", {
+      readEvents: () => ({
+        has_more: false,
+        items: [
+          {
+            event_ordinal: "1",
+            segment_id: "segment",
+            event: {
+              type: "activity.started",
+              activity_id: "phase-read",
+              kind: "tool",
+              title: "compose_read",
+            },
+          },
+        ],
+        published_through_ordinal: "1",
+      }),
+    });
+    expect(
+      await screen.findByText(zhCN.runtimeStatus.preparingRead),
+    ).toBeVisible();
   });
 
   it("keeps the paused Task run open without a live frontier in the activity panel", async () => {

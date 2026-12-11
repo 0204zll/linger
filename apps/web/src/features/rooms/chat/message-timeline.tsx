@@ -14,7 +14,7 @@ import { Icon } from "@/components/ui/icon";
 import { useRoomRenderTiming } from "../room-render-timing";
 import {
   activityStatusLine,
-  recoveryRetryMessage,
+  activityPhaseLabel,
   toolAppearance,
   toolPresentation,
   toolInputFromEntries,
@@ -61,6 +61,8 @@ import type {
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 import {
+  isRuntimePhaseNotice,
+  livePhasePriority,
   projectRuntimeChatPresentation,
   type RuntimeActivityPresentation,
   type RuntimeChatPresentation,
@@ -901,11 +903,16 @@ function resolveAgentRuntimeStatusSegment({
   const activeActivities = activities
     .filter((activity) => activity.outcome === undefined)
     .reverse();
-  // Replayed native activities may arrive after the recovery activity. They do
-  // not establish that the cloud has caught up with the Computer yet.
-  const activeActivity =
-    activeActivities.find((activity) => activity.kind === "recovery") ??
-    activeActivities[0];
+  let phase: RuntimeActivityPresentation | undefined;
+  for (const activity of activeActivities) {
+    const priority = livePhasePriority(activity);
+    if (
+      priority === 1 &&
+      (status === "queued" || status === "waiting_background")
+    )
+      continue;
+    if (priority > (phase ? livePhasePriority(phase) : 0)) phase = activity;
+  }
   const unconfirmed = Boolean(terminalOutcome && unconfirmedInputIds?.length);
   const state: AgentRuntimeState =
     unconfirmed && terminalOutcome !== "failed"
@@ -918,32 +925,24 @@ function resolveAgentRuntimeStatusSegment({
             ? isRunInterruption(failure)
               ? "Stopped"
               : "Failed"
-            : activeActivity?.kind === "recovery"
-              ? "Recovering"
-              : activeActivity?.kind === "interaction"
-                ? "Waiting for your input"
-                : status === "thinking"
-                  ? "Thinking"
-                  : status === "waiting_background"
-                    ? "Waiting for background task"
-                    : activeActivity?.kind === "response"
-                      ? "Responding"
-                      : "Working";
+            : phase?.kind === "interaction"
+              ? "Waiting for your input"
+              : phase?.kind === "recovery"
+                ? "Recovering"
+                : phase?.kind === "response" && phase.title !== "awaiting_model"
+                  ? "Responding"
+                  : phase
+                    ? "Working"
+                    : status === "waiting_background"
+                      ? "Waiting for background task"
+                      : status === "thinking"
+                        ? "Thinking"
+                        : "Working";
   // Like grok-bot's, the status line names what the Agent did last and plays
   // the entries of its current group in order (see statusLineQueue). Dots
   // wait for the Agent's first Activity or thinking, and Working follows a
   // message once it has gone out (an output closes its Segment).
   const queue = statusLineQueue(marks, activities, t);
-  const lineRunning = activities
-    .filter(
-      (activity) =>
-        activity.outcome === undefined && activity.kind !== "message",
-    )
-    .reverse();
-  // Recovery and waiting for input name the Agent's state, not a step.
-  const stateActivity =
-    lineRunning.find((activity) => activity.kind === "recovery") ??
-    lineRunning.find((activity) => activity.kind === "interaction");
   const failureReason =
     state === "Failed" ? runtimeFailureLineReason(t, failure) : undefined;
   const failedText = failureReason
@@ -951,10 +950,12 @@ function resolveAgentRuntimeStatusSegment({
     : t(m.runFailed);
   const stoppedText = runtimeFailureMessage(t, failure);
   const countAhead = queueAhead ?? runStatus?.queue_ahead;
-  const stateActivityRetryMessage =
-    stateActivity?.kind === "recovery"
-      ? recoveryRetryMessage(stateActivity.entries)
-      : undefined;
+  const working: AgentStatusLineContent = {
+    tone: "live",
+    text: t(m.stateWorking),
+    indicator: "clock",
+    transient: "fallback",
+  };
   const baseLine: AgentStatusLineContent =
     state === "Failed"
       ? {
@@ -978,20 +979,29 @@ function resolveAgentRuntimeStatusSegment({
                   ? runtimeFollowUpWarning(t, t(m.runCanceled))
                   : t(m.followUpUnconfirmed),
             }
-          : stateActivity
+          : phase && !terminalOutcome
             ? {
                 tone: "live",
-                text: stateActivityRetryMessage
-                  ? t(stateActivityRetryMessage)
-                  : activityStatusLine(t, stateActivity.kind).steps[0]!,
-                iconKind: stateActivity.kind,
-                runningActivityId: stateActivity.activityId,
+                text: toolPresentation(
+                  t,
+                  phase.kind,
+                  phase.title,
+                  phase.entries,
+                  { activityId: phase.activityId },
+                ).summary,
+                ...(isRuntimePhaseNotice(phase)
+                  ? { indicator: "clock" as const }
+                  : { iconKind: phase.kind }),
+                activityId: phase.activityId,
+                phase: true,
               }
             : status === "queued" && stage === "loading_local_model"
               ? {
                   tone: "live",
                   indicator: "clock",
                   text: t(m.loadingLocalModel),
+                  phase: true,
+                  transient: "fallback",
                 }
               : status === "queued"
                 ? {
@@ -1005,19 +1015,25 @@ function resolveAgentRuntimeStatusSegment({
                       tone: "live",
                       indicator: "clock",
                       text: t(m.stateWaitingBackground),
+                      phase: true,
+                      transient: "fallback",
                     }
-                  : outputs.length > 0 && lineRunning.length === 0
-                    ? { tone: "live", text: t(m.stateWorking) }
+                  : outputs.length > 0 &&
+                      !activeActivities.some(
+                        (activity) => activity.kind !== "message",
+                      )
+                    ? working
                     : queue.length > 0
                       ? queue.at(-1)!.content
-                      : status === "thinking"
+                      : status === "thinking" &&
+                          (!marks.length || marks.at(-1)?.type === "thinking")
                         ? {
                             tone: "live",
                             text: title?.trim() || t(m.stateThinking),
                           }
                         : first && activities.length === 0
                           ? { tone: "wait" }
-                          : { tone: "live", text: t(m.stateWorking) };
+                          : working;
   const visibilityLine =
     runStatus && runStatus.status === "active" && !runStatus.replied
       ? visibilityLineContent(runStatus, t)
@@ -1028,8 +1044,7 @@ function resolveAgentRuntimeStatusSegment({
     state !== "Failed" &&
     state !== "Stopped" &&
     state !== "Needs attention" &&
-    state !== "Recovering" &&
-    state !== "Waiting for your input" &&
+    !phase &&
     status !== "waiting_background" &&
     stage !== "loading_local_model" &&
     (runStatus?.visibility_kind !== "starting" ||
@@ -1058,9 +1073,8 @@ function resolveAgentRuntimeStatusSegment({
 /**
  * The status line's entries since the latest group began. Thinking, with its
  * title, and a Runtime's own description of an Activity start a group; the
- * steps of each Activity follow. A command the Computer could not name adds
- * nothing, so the line keeps its last text, and a message is left out: it
- * is in the Room when its Activity arrives.
+ * steps of each Activity follow. An unnamed command keeps the preceding
+ * description. Delivery closes finished steps when the message reaches the Room.
  */
 function statusLineQueue(
   marks: readonly RuntimeStatusMark[],
@@ -1070,75 +1084,116 @@ function statusLineQueue(
   const byId = new Map(
     activities.map((activity) => [activity.activityId, activity]),
   );
+  const marked = new Set(
+    marks.flatMap((mark) =>
+      mark.type === "activity" ? [mark.activityId] : [],
+    ),
+  );
+  const carried: RuntimeStatusMark[] = [];
+  for (const activity of activities) {
+    if (activity.outcome === undefined && !marked.has(activity.activityId))
+      carried.push({ type: "activity", activityId: activity.activityId });
+  }
+  const lastActivity = [...marks]
+    .reverse()
+    .find((mark) => mark.type === "activity");
   let items: {
     key: string;
     text: string;
     iconKind?: string;
-    runningActivityId?: string;
+    activityId?: string;
+    startsGroup?: boolean;
+    transient?: "compose";
   }[] = [];
-  for (const mark of marks) {
+  const isRunning = (item: (typeof items)[number]) =>
+    item.activityId !== undefined &&
+    byId.get(item.activityId)?.outcome === undefined;
+  for (const mark of [...carried, ...marks]) {
     if (mark.type === "thinking") {
-      items = [
-        { key: mark.key, text: mark.title?.trim() || t(m.stateThinking) },
-      ];
+      items.push({
+        key: mark.key,
+        text: mark.title?.trim() || t(m.stateThinking),
+        startsGroup: true,
+      });
       continue;
     }
     const activity = byId.get(mark.activityId);
+    if (!activity) continue;
     if (
-      !activity ||
       activity.kind === "message" ||
+      activity.kind === "response" ||
+      activity.kind === "review" ||
       activity.kind === "recovery" ||
       activity.kind === "interaction"
-    )
-      continue;
-    const running =
-      activity.outcome === undefined
-        ? { runningActivityId: activity.activityId }
-        : {};
-    const named = activityStatusLine(
-      t,
-      activity.kind,
-      toolInputFromEntries(activity.entries),
-    );
-    if (named.title) {
-      items = [
-        {
-          key: `${activity.activityId}:title`,
-          text: named.title,
-          iconKind: activity.kind,
-          ...running,
-        },
-      ];
+    ) {
+      items = items.filter(isRunning);
       continue;
     }
-    named.steps.forEach((text, index) => {
-      const last = index === named.steps.length - 1;
-      const item = {
+    const compose =
+      activity.kind === "tool" && activity.activityId.startsWith("phase-");
+    if (compose && activity.outcome === "succeeded" && mark !== lastActivity)
+      continue;
+    const appearance = {
+      activityId: activity.activityId,
+      iconKind: activity.kind,
+      ...(compose ? { transient: "compose" as const } : {}),
+    };
+    const phaseLabel = activityPhaseLabel(t, activity);
+    const named = phaseLabel
+      ? { steps: [phaseLabel] }
+      : activityStatusLine(
+          t,
+          activity.kind,
+          toolInputFromEntries(activity.entries),
+          activity.title,
+        );
+    if (named.title) {
+      items.push({
+        key: `${activity.activityId}:title`,
+        text: named.title,
+        startsGroup: true,
+        ...appearance,
+      });
+      continue;
+    }
+    // A quiet command keeps an existing description. Without one, its kind
+    // is more informative than the inter-turn Working placeholder.
+    const steps =
+      !named.steps.length && !items.length && activity.kind === "command"
+        ? [t(m.summaryCommand)]
+        : named.steps;
+    steps.forEach((text, index) => {
+      items.push({
         key: `${activity.activityId}:${index}`,
         text,
-        iconKind: activity.kind,
-        ...(last ? running : {}),
-      };
-      // The same words twice in a row stay one entry, keeping its key so the
-      // line does not replay them.
-      const previous = items.at(-1);
-      if (previous?.text === text)
-        items[items.length - 1] = { ...item, key: previous.key };
-      else items.push(item);
+        ...appearance,
+      });
     });
   }
-  return items.map(({ key, text, iconKind, runningActivityId }) => ({
-    key,
-    content: {
-      tone: "live",
-      text,
-      ...(iconKind === undefined ? {} : { iconKind }),
-      ...(runningActivityId === undefined ? {} : { runningActivityId }),
-    },
-  }));
+  // A finished sibling must not hide an older tool that is still running,
+  // even when the finished tool's title started a new group.
+  if (items.some(isRunning))
+    items = items.filter((item) => !item.activityId || isRunning(item));
+  const queue: AgentStatusLineItem[] = [];
+  for (const { key, startsGroup, ...content } of items) {
+    if (startsGroup) queue.length = 0;
+    const previous = queue.at(-1);
+    if (
+      !startsGroup &&
+      previous?.content.tone === "live" &&
+      previous.content.text === content.text
+    ) {
+      previous.content = { tone: "live", ...content };
+    } else {
+      queue.push({ key, content: { tone: "live", ...content } });
+    }
+  }
+  return queue;
 }
 
 function activitySummary(activity: RuntimeActivityPresentation, t: Translate) {
+  const phaseLabel = activityPhaseLabel(t, activity);
+  if (phaseLabel) return phaseLabel;
   if (activity.kind === "interaction") return t(m.stateWaitingForInput);
   if (activity.kind === "response") return t(m.preparingReply);
   return toolPresentation(t, activity.kind, undefined, activity.entries)
@@ -1505,6 +1560,9 @@ function AgentStreamingStatusDockBody({
         id: entry.key,
         runKey: entry.runKey,
         content: dockEntryLine(entry, t),
+        activeActivityIds: entry.runtimeStatus?.activities
+          .filter((activity) => activity.outcome === undefined)
+          .map((activity) => activity.activityId),
         ...(!entry.waitingForDecision && entry.runtimeStatus?.lineQueue
           ? { queue: entry.runtimeStatus.lineQueue }
           : {}),
@@ -1789,9 +1847,11 @@ function statusLineText(content: AgentStatusLineContent, t: Translate) {
 function StatusLineText({
   content,
   minutes,
+  settled,
 }: {
   content: AgentStatusLineContent;
   minutes?: number;
+  settled?: boolean;
 }) {
   const t = useT();
   if (content.tone === "wait") {
@@ -1814,7 +1874,7 @@ function StatusLineText({
     <span
       className={cn(
         "block min-w-0 truncate leading-4",
-        content.tone === "live" && "town-status-shimmer",
+        content.tone === "live" && !settled && "town-status-shimmer",
         content.tone === "muted" && "text-app-subtle",
         content.tone === "danger" && "text-app-ink",
         (content.tone === "warn" || content.tone === "waiting") &&
@@ -1960,6 +2020,7 @@ function StatusLineTextRoll({
             <StatusLineText
               content={previous.content}
               minutes={previous.minutes}
+              settled={previous.settled}
             />
           </span>
         ) : null}
@@ -1971,6 +2032,7 @@ function StatusLineTextRoll({
             <StatusLineText
               content={current.content}
               minutes={current.minutes}
+              settled={current.settled}
             />
           </span>
         ) : null}

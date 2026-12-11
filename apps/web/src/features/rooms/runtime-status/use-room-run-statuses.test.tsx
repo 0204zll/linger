@@ -98,6 +98,36 @@ describe("Room Run Status subscription", () => {
     expect(subscriptions[1]?.cleanup).toHaveBeenCalledOnce();
   });
 
+  it("keeps the shared collection live until the last publishing owner leaves", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const run = testRunStatus("room-1", 1);
+    runtime.runStatuses.subscribe = ({ onCollection }) => {
+      onCollection([run]);
+      return () => {};
+    };
+    const client = new QueryClient();
+    const key = roomRunStatusesQueryKey("tenant", "room-1");
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+    const useCollection = () =>
+      useRoomRunStatusCollection({ tenantId: "tenant", roomId: "room-1" });
+    const first = renderHook(useCollection, { wrapper });
+    const second = renderHook(useCollection, { wrapper });
+    expect(client.getQueryData(key)).toMatchObject({ livePublishers: 2 });
+    first.unmount();
+    expect(client.getQueryData(key)).toMatchObject({ livePublishers: 1 });
+    second.unmount();
+    expect(client.getQueryData(key)).toEqual({
+      livePublishers: 0,
+      items: [run],
+    });
+  });
+
   it("invalidates cached history when the first live snapshot drops an active Run Status", async () => {
     const transport: RunStatusTransport = {
       subscribe(input) {

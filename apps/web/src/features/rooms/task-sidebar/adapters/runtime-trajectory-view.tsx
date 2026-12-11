@@ -33,7 +33,6 @@ import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messa
 import {
   activityMessageText,
   asObject,
-  contentBlockRecords,
   indexToolCalls,
   isAssistantMessage,
   isEventRecord,
@@ -47,7 +46,6 @@ import {
   reasoningText,
   stringValue,
   thinkingSummary,
-  type ToolCallPair,
 } from "./native-activity-records";
 import { runPanelMessages as m } from "./run-panel.messages";
 
@@ -351,14 +349,10 @@ function trajectoryItems(
   records: TeamHubMessageActivityRecord[],
   live: boolean,
 ): TrajectoryItem[] {
-  const ordered = [...records]
-    .sort((left, right) => left.ordinal - right.ordinal)
-    .flatMap(contentBlockRecords);
-  const pairs = indexToolCalls(ordered);
   const items: TrajectoryItem[] = [];
   const seenReasoning = new Set<string>();
-  for (const record of ordered) {
-    const key = `${record.ordinal}:${items.length}`;
+  for (const { record, result, position } of indexToolCalls(records)) {
+    const key = `${record.ordinal}:${position}`;
     if (isOmittedTooLarge(record)) {
       items.push({ key, kind: "omitted" });
       continue;
@@ -378,12 +372,12 @@ function trajectoryItems(
         kind: record.phase === "commentary" ? "note" : "reply",
         text: activityMessageText(t, record),
       });
-    } else if (record.category === "tool_call") {
-      const pair = record.tool_call_id
-        ? pairs.get(record.tool_call_id)
-        : undefined;
+    } else if (
+      record.category === "tool_call" ||
+      record.category === "tool_result"
+    ) {
       items.push({
-        call: trajectoryCall(t, record, pair, live),
+        call: trajectoryCall(t, record, result, live),
         key,
         kind: "call",
       });
@@ -410,7 +404,7 @@ function reasoningSummary(t: Translate, record: TeamHubMessageActivityRecord) {
 function trajectoryCall(
   t: Translate,
   record: TeamHubMessageActivityRecord,
-  pair: ToolCallPair | undefined,
+  result: TeamHubMessageActivityRecord | undefined,
   live: boolean,
 ): TrajectoryCall {
   const payload = nativePayload(record);
@@ -432,14 +426,13 @@ function trajectoryCall(
     asObject(payload?.action) ??
     parseObject(rawInput);
   // A hosted search reports its own completion and has no result record.
-  const failed = pair?.result
-    ? nativeToolResultFailed(pair.result)
+  const failed = result
+    ? nativeToolResultFailed(result)
     : nativeToolResultFailed(record);
-  const settled =
-    Boolean(pair?.result) || payload?.status === "completed" || failed;
+  const settled = Boolean(result) || payload?.status === "completed" || failed;
   const base = {
     failed,
-    output: pair?.result ? nativeOutput(pair.result) : undefined,
+    output: result ? nativeOutput(result) : undefined,
     pending: live && !settled,
   };
   const tool = name.toLowerCase();

@@ -14,6 +14,18 @@ build:assets` to check the initial JS budget.
   CI runs it as `make check-web-static` plus `make check-web-tests` in two
   shards (`SHARD=1/2` and `SHARD=2/2`).
 
+Room runtime status reads composition, recovery, review, and response labels
+from the activity kind and machine title. Task presentations can omit activity
+content. Concise Activity counts retain open and unsuccessful composition phases
+and keep a successful composition visible until its tool or the next phase arrives
+during an active Run. The Dock prioritizes human input,
+remote review, and recovery before provider waits or typing. The Sidebar shows
+live phases at the frontier and omits successful response and review phases
+from history. Parallel tools share a frontier row that follows the most recently
+started tool still running and shows the number still running. Unsuccessful outcomes each
+get a visible row. The frontier stays mounted without shimmer between clean
+tool completions and the next call, until a narrative beat or Run stop.
+
 ## Structure
 
 - Connector authorization uses the Web completion route or, when the desktop
@@ -28,18 +40,44 @@ build:assets` to check the initial JS budget.
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
   live frontier, and preserves follow-up delivery warnings after a Run stops.
-  For an active Run with no activity rows, the Sidebar shows Starting before
+  For an active Run with no live activity row, the Sidebar shows Starting before
   the first event and Working after a working status event, with queue and
   background labels taking precedence.
+  Once the viewed Run ends or replies, a visible Activity tab follows the
+  Agent's next working Run in the same Room or Thread. Opening a past Run
+  keeps it selected while an already-active Run continues.
   Dock text and controls follow the same Run. A stationary icon keeps live Dock
   text aligned as it rolls between thinking and tool steps. Pending decision
   cards rotate alongside working Agents and appear as a wait in the pinned
-  Activity view.
+  Activity view. Decision waits, warnings and failures bypass the Dock dwell and tool
+  queue. Working yields immediately to composition and both yield to real work.
+  For the same Agent, finishing an activity releases its dwell on the next
+  snapshot. A busy queue retains one intermediate step of ongoing work. A
+  finished sibling cannot displace a running tool. With no successor, the
+  Dock keeps the last action's wording and drops its shimmer and duration. The Sidebar
+  uses completed wording for its quiet handoff and shows adverse outcomes in
+  history with Working at the frontier. The Dock shows starting dots before
+  the first action or thought and whole minutes beside a long-running activity.
+  An MCP tool without status steps uses its wire name on both surfaces. Other
+  generic tools keep the Dock's localized kind label. An unnamed command keeps
+  the preceding description, or uses the command label when none exists.
+  Message delivery and model phases close finished tool steps.
+  The pinned view and the Dock observe the same scoped event page. A Room
+  stream marks its collection live with its first snapshot and releases it on
+  unmount. A pinned Run can use a detached snapshot to resolve its identity
+  and checks its lifecycle through the exact Run lookup. A visible pin without
+  a conversation stream reconciles its Run on scoped Room hints and resync.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Reply and card links open the Message in its Room
   chat, including when the Run published it to a different Room or Thread.
   Task activity and conversation views pause their
-  live indicators while the Task waits for approval.
+  live indicators while the Task waits for approval. Task conversations refresh
+  native history on Run revision changes, every three seconds while active,
+  and on an observed stop with one more read two seconds later. Native history
+  pairs reused tool IDs by transcript position within their turn and parent.
+  It folds copies within an attempt before matching complete replayed pairs.
+  Activity details localize fixed progress labels and display free-form notes
+  verbatim.
   Input-only single-file reads and shell commands stay quiet with hover tooltips.
   Expanded Activity cards abbreviate absolute home directory prefixes to `~`
   and keep full paths in tooltips and copy. Shell-backed reads with a known

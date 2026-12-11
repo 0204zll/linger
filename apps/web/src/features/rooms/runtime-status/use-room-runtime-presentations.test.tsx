@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import {
@@ -75,6 +75,54 @@ describe("Room Runtime presentations", () => {
     );
     unmount();
     queryClient.clear();
+  });
+
+  it("catches up an eager Run outside the visible set after joining an older query", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const first = deferred<TeamHubRuntimePresentationEventPage>();
+    const client = new QueryClient();
+    const key = roomRuntimePresentationEventsQueryKey(
+      "tenant-1",
+      "room-1",
+      "run-status-1",
+    );
+    const older = client.fetchQuery({
+      queryKey: key,
+      queryFn: () => first.promise,
+    });
+    const read = vi.fn<TestRouteHandler>(({ query }) => {
+      expect(query.get("after")).toBe("1");
+      return eventPage(["2"], "2");
+    });
+    runtime.server.on("GET", EVENTS_PATH, read);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+    const { unmount } = renderHook(
+      () =>
+        useRoomRuntimePresentations({
+          roomId: "room-1",
+          tenantId: "tenant-1",
+          activeRunStatuses: [testRunStatus(2)],
+          runStatuses: [],
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      first.resolve(eventPage(["1"], "1"));
+      await older;
+    });
+    await waitFor(() =>
+      expect(client.getQueryData(key)).toMatchObject({
+        published_through_ordinal: "2",
+      }),
+    );
+    expect(read).toHaveBeenCalledOnce();
+    unmount();
   });
 
   it("appends from the last published ordinal while a newer revision loads", async () => {
@@ -724,7 +772,6 @@ describe("Room Runtime presentations", () => {
     const listRoomRuntimePresentationEvents = vi
       .fn<TestRouteHandler>()
       .mockReturnValueOnce(eventPage(["1"], "1"))
-      // A page that skips ordinals is a protocol violation, not retried.
       .mockReturnValue(eventPage(["5"], "5"));
     runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
     const queryClient = new QueryClient({
@@ -754,8 +801,14 @@ describe("Room Runtime presentations", () => {
     );
     rerender({ runStatus: undefined });
 
-    await waitFor(() => expect(observerCount(queryClient)).toBe(0));
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(observerCount(queryClient)).toBe(0), {
+      timeout: 4_000,
+    });
+    expect(
+      listRoomRuntimePresentationEvents.mock.calls.map(([request]) =>
+        request.query.get("after"),
+      ),
+    ).toEqual(["0", "1", "0", "0", "0"]);
   });
 
   it("retries a failed synchronization with backoff instead of waiting for a rerender", async () => {
@@ -801,40 +854,70 @@ describe("Room Runtime presentations", () => {
     expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(2);
   });
 
-  it("does not retry a protocol violation", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const listRoomRuntimePresentationEvents = vi
-      .fn<TestRouteHandler>()
-      .mockReturnValue(eventPage(["2"], "2"));
-    runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          {children}
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    );
-    renderHook(
-      () =>
-        useRoomRuntimePresentations({
-          runStatuses: [testRunStatus(1)],
-          roomId: "room-1",
-          tenantId: "tenant-1",
-        }),
-      { wrapper },
-    );
+  it.each(["9", "2"])(
+    "keeps cached items visible through a full rebuild (cached watermark %s)",
+    async (watermark) => {
+      const runtime = createTestTeamHubRuntime();
+      const lastPage = deferred<TeamHubRuntimePresentationEventPage>();
+      const read = vi.fn<TestRouteHandler>(({ query }) => {
+        switch (query.get("after")) {
+          case "2":
+            return eventPage(["4"], "4");
+          case "0":
+            return { ...eventPage(["1"], "3"), has_more: true };
+          case "1":
+            return lastPage.promise;
+          case "3":
+            return eventPage(["4"], "4");
+          default:
+            throw new Error("Unexpected cursor");
+        }
+      });
+      runtime.server.on("GET", EVENTS_PATH, read);
+      const queryClient = new QueryClient();
+      const cached = eventPage(["1", "2"], watermark);
+      queryClient.setQueryData(eventsQueryKey(), cached);
+      const { result, rerender } = renderHook(
+        ({ revision }) =>
+          useRoomRuntimePresentations({
+            runStatuses: [testRunStatus(revision)],
+            roomId: "room-1",
+            tenantId: "tenant-1",
+          }),
+        {
+          initialProps: { revision: 1 },
+          wrapper: queryWrapper(queryClient, runtime),
+        },
+      );
+      const cursors = () =>
+        read.mock.calls.map(([request]) => request.query.get("after"));
+      await waitFor(() =>
+        expect(cursors()).toEqual(
+          watermark === "2" ? ["2", "0", "1"] : ["0", "1"],
+        ),
+      );
+      expect(cachedEvents(queryClient)).toBe(cached);
+      expect(result.current.eventsByRunStatusId["run-status-1"]).toBe(
+        cached.items,
+      );
 
-    await waitFor(() =>
-      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1),
-    );
-    await act(
-      async () => await new Promise((resolve) => setTimeout(resolve, 400)),
-    );
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
-  });
+      // A wake during the rebuild must read incrementally after the replacement.
+      rerender({ revision: 2 });
+      await act(async () => {
+        lastPage.resolve(eventPage(["2", "3"], "3"));
+        await lastPage.promise;
+      });
+      await waitFor(() =>
+        expect(result.current.progressVersion).toBe("run-status-1:4"),
+      );
+      expect(cursors().at(-1)).toBe("3");
+      expect(
+        result.current.eventsByRunStatusId["run-status-1"]?.map(
+          (item) => item.event_ordinal,
+        ),
+      ).toEqual(["1", "2", "3", "4"]);
+    },
+  );
 
   it("does not restart a non-retryable synchronization when revision advances", async () => {
     const runtime = createTestTeamHubRuntime();
@@ -932,6 +1015,130 @@ describe("Room Runtime presentations", () => {
 
 const EVENTS_PATH =
   "/v0/rooms/{roomId}/runs/{runId}/runtime-presentation-events";
+
+describe("Runtime presentation rebuild incidents", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  function setup() {
+    const runtime = createTestTeamHubRuntime();
+    const read = vi
+      .fn<TestRouteHandler>()
+      .mockReturnValue(eventPage(["5"], "5"));
+    runtime.server.on("GET", EVENTS_PATH, read);
+    const queryClient = new QueryClient();
+    const cached = eventPage(["1"], "1");
+    queryClient.setQueryData(eventsQueryKey(), cached);
+    function owner() {
+      const notify = vi.fn();
+      const sync = createRuntimePresentationEventsSync({
+        client: runtime.client,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+        queryClient,
+        onRevisionComplete: notify,
+      });
+      return { sync, notify };
+    }
+    return { owner, read, cached, queryClient };
+  }
+
+  it("caps shared rebuilds despite newer wakes and reopens for a new revision after cooldown", async () => {
+    const { owner, read, cached, queryClient } = setup();
+    const first = owner();
+    const second = owner();
+    const id = "run-status-1";
+    first.sync.request(id, 1);
+    second.sync.request(id, 2);
+    await vi.advanceTimersByTimeAsync(100);
+    for (const [index, delay] of [250, 500, 1000].entries()) {
+      if (index === 1) {
+        read.mockImplementationOnce(() => {
+          throw new TypeError("Connection reset");
+        });
+      }
+      first.sync.request(id, 10 + index);
+      second.sync.request(id, 20 + index);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(read).toHaveBeenCalledTimes(index + 1);
+      expect(first.notify).not.toHaveBeenCalled();
+      expect(second.sync.isRevisionComplete(id, 20 + index)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(
+      read.mock.calls.map(([request]) => request.query.get("after")),
+    ).toEqual(["1", "0", "0", "0"]);
+    expect(first.notify).toHaveBeenCalledExactlyOnceWith(id);
+    expect(second.notify).toHaveBeenCalledExactlyOnceWith(id);
+    expect(first.sync.isRevisionComplete(id, 22)).toBe(true);
+    expect(cachedEvents(queryClient)).toBe(cached);
+
+    second.sync.request(id, 23);
+    await vi.advanceTimersByTimeAsync(30_001);
+    second.sync.request(id, 23);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(read).toHaveBeenCalledTimes(4);
+    read.mockReturnValue(eventPage(["1", "2"], "2"));
+    first.sync.request(id, 24);
+    expect(first.sync.isRevisionComplete(id, 24)).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(read.mock.calls.at(-1)?.[0].query.get("after")).toBe("0");
+    expect(first.notify).toHaveBeenCalledTimes(2);
+    expect(second.notify).toHaveBeenCalledTimes(2);
+    expect(cachedEvents(queryClient)).toEqual(eventPage(["1", "2"], "2"));
+    first.sync.dispose();
+    second.sync.dispose();
+  });
+
+  it.each([403, 404])(
+    "keeps a permanent HTTP %i during a rebuild blocked after cooldown",
+    async (status) => {
+      const { owner, read } = setup();
+      read.mockReturnValueOnce(eventPage(["5"], "5"));
+      read.mockImplementation(() =>
+        teamHubErrorResponse(
+          status,
+          status === 403 ? "FORBIDDEN" : "NOT_FOUND",
+        ),
+      );
+      const { sync, notify } = owner();
+      sync.request("run-status-1", 1);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(notify).toHaveBeenCalledExactlyOnceWith("run-status-1");
+      await vi.advanceTimersByTimeAsync(60_000);
+      sync.request("run-status-1", 2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(sync.isRevisionComplete("run-status-1", 2)).toBe(true);
+      sync.dispose();
+    },
+  );
+
+  it("aborts an in-flight rebuild only after its last owner releases it", async () => {
+    const { owner, read, cached, queryClient } = setup();
+    const pending = deferred<TeamHubRuntimePresentationEventPage>();
+    read
+      .mockReturnValueOnce(eventPage(["5"], "5"))
+      .mockReturnValueOnce(pending.promise);
+    const first = owner();
+    const second = owner();
+    first.sync.request("run-status-1", 1);
+    second.sync.request("run-status-1", 2);
+    await vi.advanceTimersByTimeAsync(350);
+    const signal = read.mock.calls[1]![0].request.signal;
+    first.sync.dispose();
+    expect(signal.aborted).toBe(false);
+    second.sync.retain(new Set());
+    expect(signal.aborted).toBe(true);
+    pending.resolve(eventPage(["1", "2"], "2"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(first.notify).not.toHaveBeenCalled();
+    expect(second.notify).not.toHaveBeenCalled();
+    expect(cachedEvents(queryClient)).toBe(cached);
+    second.sync.dispose();
+  });
+});
 
 /** The Room, Run, ordinal and page size one event read requested. */
 function eventRead([request]: [TestRouteRequest]) {

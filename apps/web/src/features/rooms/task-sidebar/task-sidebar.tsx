@@ -104,6 +104,17 @@ function shouldDeferEscape(event: KeyboardEvent) {
   );
 }
 
+type AgentActivityChange = (
+  actorId: string,
+  next?: {
+    activityRoomId?: string;
+    messageId?: string;
+    preserveAnchor?: boolean;
+    runId?: string;
+    runStatusId?: string;
+  },
+) => void;
+
 interface TaskSidebarProps {
   initiallyOpen?: boolean;
   accountId: string;
@@ -115,18 +126,8 @@ interface TaskSidebarProps {
   lastActivatedAt: Record<string, number>;
   mentionOptions: TeamHubActorRef[];
   onActiveChange: (tabId: string) => void;
-  onAgentInfoActivityChange?: (
-    actorId: string,
-    next?: { runStatusId?: string; messageId?: string },
-  ) => void;
-  onAgentActivityChange?: (
-    actorId: string,
-    next?: {
-      runStatusId?: string;
-      messageId?: string;
-      activityRoomId?: string;
-    },
-  ) => void;
+  onAgentInfoActivityChange?: AgentActivityChange;
+  onAgentActivityChange?: AgentActivityChange;
   onCloseTab: (tabId: string) => void;
   onReorderTab?: (tabId: string, targetId: string) => void;
   onCollapse: () => void;
@@ -534,18 +535,8 @@ interface MountedPanelTabProps {
   documents: TeamHubDocument[];
   currentActorId?: string;
   mentionOptions: TeamHubActorRef[];
-  onAgentInfoActivityChange: (
-    actorId: string,
-    next?: { runStatusId?: string; messageId?: string },
-  ) => void;
-  onAgentActivityChange: (
-    actorId: string,
-    next?: {
-      runStatusId?: string;
-      messageId?: string;
-      activityRoomId?: string;
-    },
-  ) => void;
+  onAgentInfoActivityChange: AgentActivityChange;
+  onAgentActivityChange: AgentActivityChange;
   onOpenDocument?: (document: TeamHubDocument) => void;
   onOpenProfile?: (actorId: string) => void;
   onOpenRoomSettings?: () => void;
@@ -610,7 +601,7 @@ function MountedPanelTab({
     const actor = resolvePanelAgentActor(actors, tab.actorId, directPeer);
     return (
       <AgentActivityTab
-        actorId={actor?.id ?? tab.actorId ?? ""}
+        actorId={tab.actorId ?? actor?.id ?? ""}
         actorName={actor?.display_name ?? t(m.agentFallbackName)}
         currentActorId={currentActorId}
         hidden={hidden || !sidebarOpen}
@@ -626,7 +617,7 @@ function MountedPanelTab({
 
   if (tab.kind === "agentInfo") {
     const actor = resolvePanelAgentActor(actors, tab.actorId, directPeer);
-    const activityActorId = actor?.id ?? tab.actorId ?? "";
+    const activityActorId = tab.actorId ?? actor?.id ?? "";
     const actorName = actor?.display_name ?? t(m.agentFallbackName);
     const nestedActivityMessage = tab.anchorMessageId
       ? roomMessages.find((message) => message.id === tab.anchorMessageId)
@@ -650,10 +641,16 @@ function MountedPanelTab({
             currentActorId={currentActorId}
             runStatusId={tab.activityRunStatusId}
             runId={tab.activityRunId}
-            hidden={hidden}
+            hidden={hidden || !sidebarOpen}
             messages={roomMessages}
             messagesRoomId={roomId}
             onBack={() => onAgentInfoActivityChange(activityActorId)}
+            onFollowLiveRun={(run) =>
+              onAgentInfoActivityChange(activityActorId, {
+                ...run,
+                preserveAnchor: true,
+              })
+            }
             onSelectMessage={onSelectMessage}
             roomId={tab.activityRoomId ?? roomId}
             tenantId={tenantId}
@@ -917,7 +914,7 @@ function AgentActivityTab({
   actorName: string;
   currentActorId?: string;
   hidden: boolean;
-  onChange: NonNullable<TaskSidebarProps["onAgentActivityChange"]>;
+  onChange: AgentActivityChange;
   onSelectMessage?: TaskSidebarProps["onSelectMessage"];
   roomId: string;
   roomMessages: readonly TeamHubMessage[];
@@ -953,6 +950,9 @@ function AgentActivityTab({
         messages={roomMessages}
         messagesRoomId={roomId}
         onBack={back}
+        onFollowLiveRun={(run) =>
+          onChange(actorId, { ...run, preserveAnchor: true })
+        }
         onSelectMessage={onSelectMessage}
         backLabel={t(m.backToActivity)}
         roomId={targetRoomId}

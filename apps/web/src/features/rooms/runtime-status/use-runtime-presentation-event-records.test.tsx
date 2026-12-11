@@ -16,8 +16,12 @@ import type {
   TeamHubRuntimePresentationEventPage,
 } from "@/features/teamhub/teamhub-types";
 
-import { roomRunStatusesQueryKey } from "../room-queries";
+import {
+  roomRunStatusesQueryKey,
+  roomRuntimePresentationEventsQueryKey,
+} from "../room-queries";
 
+import { useRoomRuntimePresentations } from "./use-room-runtime-presentations";
 import { useRuntimePresentationEventRecords } from "./use-runtime-presentation-event-records";
 
 describe("Runtime presentation event records", () => {
@@ -181,6 +185,7 @@ function runWrapper(
   );
   if (liveRunStatuses) {
     queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+      livePublishers: 1,
       items: liveRunStatuses,
     });
   }
@@ -188,6 +193,7 @@ function runWrapper(
   return {
     wrapper,
     listEvents,
+    listCollection: vi.spyOn(runtime.client, "listRoomRunStatuses"),
     queryClient,
     subscribe,
     events: fixture.events,
@@ -200,6 +206,198 @@ const runInput = {
   roomId: "room-1",
   tenantId: "tenant-1",
 };
+
+describe("following a new live Run", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const nextRun: TeamHubRunStatus = {
+    ...runStatusQuery,
+    id: "next-status",
+    run_id: "next-run",
+    created_at: "2026-10-20T00:01:00Z",
+  };
+  const completed: TeamHubRunStatus = {
+    ...runStatusQuery,
+    status: "completed",
+  };
+
+  function renderFollowing(initial = [runStatusQuery]) {
+    const lookup = vi.fn().mockResolvedValue({ items: [runStatusQuery] });
+    const { wrapper, queryClient, listCollection, subscribe } = runWrapper(
+      lookup,
+      initial,
+    );
+    const onFollowLiveRun = vi.fn();
+    const initialProps: Parameters<
+      typeof useRuntimePresentationEventRecords
+    >[0] = {
+      ...runInput,
+      runStatusId: runStatusQuery.id,
+    };
+    const view = renderHook(
+      (props) =>
+        useRuntimePresentationEventRecords({ ...props, onFollowLiveRun }),
+      { wrapper, initialProps },
+    );
+    async function publish(...items: TeamHubRunStatus[]) {
+      await act(async () => {
+        queryClient.setQueryData(
+          roomRunStatusesQueryKey("tenant-1", "room-1"),
+          { livePublishers: 1, items },
+        );
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    }
+    return {
+      ...view,
+      listCollection,
+      lookup,
+      onFollowLiveRun,
+      publish,
+      queryClient,
+      subscribe,
+    };
+  }
+
+  it.each([
+    ["completes", completed],
+    ["replies", { ...runStatusQuery, replied: true }],
+  ] as const)(
+    "keeps a queued Run waiting until the viewed Run %s",
+    async (_, settled) => {
+      const { listCollection, lookup, onFollowLiveRun, publish, subscribe } =
+        renderFollowing();
+      const queued = { ...nextRun, queued: true };
+      await publish(runStatusQuery, queued);
+      expect(onFollowLiveRun).not.toHaveBeenCalled();
+
+      await publish(settled, queued);
+      await publish(settled, { ...queued, queued: false, revision: 2 });
+      expect(onFollowLiveRun).toHaveBeenCalledExactlyOnceWith({
+        runId: nextRun.run_id,
+        runStatusId: nextRun.id,
+      });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(listCollection).not.toHaveBeenCalled();
+      expect(subscribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("follows an already-queued successor when the pin was opened on a working Run", async () => {
+    const queued = { ...nextRun, queued: true };
+    const { publish, onFollowLiveRun } = renderFollowing([
+      runStatusQuery,
+      queued,
+    ]);
+    await publish(completed, queued);
+    expect(onFollowLiveRun).toHaveBeenCalledExactlyOnceWith({
+      runId: queued.run_id,
+      runStatusId: queued.id,
+    });
+  });
+
+  it("respects a historical selection made while another Run is already active", async () => {
+    const { rerender, onFollowLiveRun, publish } = renderFollowing([
+      completed,
+      nextRun,
+    ]);
+    await publish(completed, { ...nextRun, revision: 2 });
+    expect(onFollowLiveRun).not.toHaveBeenCalled();
+
+    const newest = {
+      ...nextRun,
+      id: "newest-status",
+      run_id: "newest-run",
+      revision: 3,
+    };
+    await publish(completed, nextRun, newest);
+    expect(onFollowLiveRun).toHaveBeenCalledExactlyOnceWith({
+      runId: newest.run_id,
+      runStatusId: newest.id,
+    });
+    rerender({ ...runInput, runId: newest.run_id, runStatusId: newest.id });
+    const later = {
+      ...newest,
+      id: "later-status",
+      run_id: "later-run",
+      revision: 4,
+    };
+    await publish(completed, newest, later);
+    rerender({ ...runInput, runStatusId: completed.id });
+    await publish(completed, newest, { ...later, revision: 5 });
+    expect(onFollowLiveRun).toHaveBeenCalledOnce();
+  });
+
+  it("selects the newest working Run for the Agent in this Room ahead of queued Runs", async () => {
+    const { onFollowLiveRun, publish } = renderFollowing([completed]);
+    const older = { ...nextRun, created_at: "2026-10-19T23:59:00Z" };
+    await publish(completed, older);
+    expect(onFollowLiveRun).not.toHaveBeenCalled();
+    const unrelated = [
+      { ...nextRun, room_id: "other-room" },
+      { ...nextRun, agent: { ...nextRun.agent, id: "other-agent" } },
+      { ...nextRun, replied: true },
+      { ...nextRun, run_id: completed.run_id },
+      { ...nextRun, id: completed.id },
+    ];
+    await publish(completed, ...unrelated);
+    expect(onFollowLiveRun).not.toHaveBeenCalled();
+
+    await publish(
+      completed,
+      nextRun,
+      { ...older, id: "earlier-status", run_id: "earlier-run" },
+      {
+        ...nextRun,
+        id: "queued-status",
+        run_id: "queued-run",
+        queued: true,
+        created_at: "2026-10-20T00:02:00Z",
+      },
+    );
+    expect(onFollowLiveRun).toHaveBeenCalledExactlyOnceWith({
+      runId: nextRun.run_id,
+      runStatusId: nextRun.id,
+    });
+  });
+
+  it("uses a stopped event to follow when the viewed Run drops from the live collection", async () => {
+    const { onFollowLiveRun, publish, queryClient, rerender } =
+      renderFollowing();
+    rerender({ ...runInput, runId: undefined, runStatusId: runStatusQuery.id });
+    await publish(runStatusQuery, nextRun);
+    await act(async () => {
+      queryClient.setQueryData(
+        roomRuntimePresentationEventsQueryKey(
+          "tenant-1",
+          "room-1",
+          runStatusQuery.id,
+        ),
+        {
+          ...runEvents,
+          items: [
+            {
+              ...runEvents.items[0],
+              event: {
+                type: "status.changed",
+                status: "stopped",
+                outcome: "completed",
+              },
+            },
+          ],
+        },
+      );
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(onFollowLiveRun).not.toHaveBeenCalled();
+    await publish(nextRun);
+    expect(onFollowLiveRun).toHaveBeenCalledExactlyOnceWith({
+      runId: nextRun.run_id,
+      runStatusId: nextRun.id,
+    });
+  });
+});
 
 it("reads a completed Run Status once when it is absent from the live collection", async () => {
   const listRunStatuses = vi
@@ -237,6 +435,7 @@ it("keeps the observed live Run Status when an earlier missing Run Status lookup
   await waitFor(() => expect(listRunStatuses).toHaveBeenCalledOnce());
   await act(() =>
     queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+      livePublishers: 1,
       items: [{ ...runStatusQuery, status: "completed" }],
     }),
   );
@@ -246,6 +445,7 @@ it("keeps the observed live Run Status when an earlier missing Run Status lookup
   });
   await act(() =>
     queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+      livePublishers: 1,
       items: [],
     }),
   );
@@ -374,6 +574,7 @@ describe("Run Status collection synchronization", () => {
           queryClient.setQueryData(
             roomRunStatusesQueryKey("tenant-1", "room-1"),
             {
+              livePublishers: 1,
               items: [
                 {
                   ...runStatusQuery,
@@ -446,6 +647,7 @@ describe("Run Status collection synchronization", () => {
     expect(listEvents).not.toHaveBeenCalled();
     act(() => {
       queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+        livePublishers: 1,
         items: [runStatusQuery],
       });
     });
@@ -454,6 +656,131 @@ describe("Run Status collection synchronization", () => {
     expect(listRunStatuses).toHaveBeenCalledOnce();
     expect(subscribe).not.toHaveBeenCalled();
     unmount();
+  });
+
+  it("shares a page between the conversation and the pin and catches a revision received during the read", async () => {
+    const { wrapper, listEvents, queryClient } = runWrapper(vi.fn(), [
+      runStatusQuery,
+    ]);
+    let complete!: (page: typeof runEvents) => void;
+    const second = { ...runEvents.items[0]!, event_ordinal: "2" };
+    listEvents
+      .mockImplementationOnce(
+        () =>
+          new Promise<typeof runEvents>((resolve) => {
+            complete = resolve;
+          }),
+      )
+      .mockImplementation(({ query }) => {
+        expect(query.get("after")).toBe("1");
+        return {
+          items: [second],
+          has_more: false,
+          published_through_ordinal: "2",
+        };
+      });
+    const statuses = [runStatusQuery];
+    const next = [{ ...runStatusQuery, revision: 2 }];
+    const { result, rerender } = renderHook(
+      ({ runs }) => {
+        const room = useRoomRuntimePresentations({
+          roomId: "room-1",
+          tenantId: "tenant-1",
+          runStatuses: runs,
+        });
+        const pin = useRuntimePresentationEventRecords(runInput);
+        return {
+          room: room.eventsByRunStatusId[runStatusQuery.id],
+          pin: pin.items,
+        };
+      },
+      { wrapper, initialProps: { runs: statuses } },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(listEvents).toHaveBeenCalledOnce();
+    await act(() =>
+      queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+        livePublishers: 1,
+        items: next,
+      }),
+    );
+    rerender({ runs: next });
+    await act(async () => {
+      complete(runEvents);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.room).toBe(result.current.pin);
+    expect(result.current.room).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(listEvents).toHaveBeenCalledTimes(2);
+    expect(result.current.room).toBe(result.current.pin);
+    expect(result.current.room).toEqual([...runEvents.items, second]);
+  });
+
+  it("reconciles a detached collection and keeps the newer terminal revision when a stale stream attaches", async () => {
+    const terminal = {
+      ...runStatusQuery,
+      revision: 3,
+      status: "completed" as const,
+    };
+    const lookup = vi.fn().mockResolvedValue({ items: [terminal] });
+    const { wrapper, queryClient } = runWrapper(lookup);
+    const key = roomRunStatusesQueryKey("tenant-1", "room-1");
+    queryClient.setQueryData(key, {
+      livePublishers: 0,
+      items: [runStatusQuery],
+    });
+    const { result } = renderHook(
+      () =>
+        useRuntimePresentationEventRecords({
+          ...runInput,
+          runId: undefined,
+          runStatusId: runStatusQuery.id,
+        }),
+      { wrapper },
+    );
+    expect(result.current.runStatus).toBeUndefined();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(lookup).toHaveBeenCalledWith("room-1", [], runStatusQuery.run_id);
+    expect(result.current.runStatus).toEqual(terminal);
+    await act(() =>
+      queryClient.setQueryData(key, {
+        livePublishers: 1,
+        items: [runStatusQuery],
+      }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(result.current.runStatus).toEqual(terminal);
+  });
+
+  it("uses the detached pin's Room hints to catch a stop with no conversation open", async () => {
+    const lookup = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [runStatusQuery] })
+      .mockResolvedValue({
+        items: [{ ...runStatusQuery, status: "completed", revision: 2 }],
+      });
+    const { wrapper, events, subscribe } = runWrapper(lookup);
+    const { result } = renderHook(
+      () => useRuntimePresentationEventRecords(runInput),
+      { wrapper },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    function hint(id: string) {
+      act(() =>
+        events.emitSignal({
+          type: "resource.invalidated",
+          hint: { resource: "room", tenant_id: "tenant-1", id },
+        }),
+      );
+    }
+    hint("other-room");
+    expect(lookup).toHaveBeenCalledOnce();
+    hint("room-1");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(result.current.runStatus?.status).toBe("completed");
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(subscribe).not.toHaveBeenCalled();
   });
 
   it("reuses the live Run Status and syncs newer revisions without recreating its subscription", async () => {
@@ -493,6 +820,7 @@ describe("Run Status collection synchronization", () => {
     expect(listEvents).toHaveBeenCalledTimes(settledCalls);
     act(() => {
       queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+        livePublishers: 1,
         items: [{ ...runStatusQuery, revision: 2, status: "completed" }],
       });
     });
@@ -502,6 +830,7 @@ describe("Run Status collection synchronization", () => {
     expect(subscribe).not.toHaveBeenCalled();
     act(() => {
       queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+        livePublishers: 1,
         items: [],
       });
     });
@@ -511,6 +840,7 @@ describe("Run Status collection synchronization", () => {
     rerender({ enabled: false });
     act(() => {
       queryClient.setQueryData(roomRunStatusesQueryKey("tenant-1", "room-1"), {
+        livePublishers: 1,
         items: [{ ...runStatusQuery, revision: 3 }],
       });
     });

@@ -259,8 +259,11 @@ export function RoomTaskSidebarImpl({
           openPanelTab(scope, {
             kind: "agentInfo",
             actorId,
+            activityRoomId: next?.activityRoomId,
+            activityRunId: next?.runId,
             activityRunStatusId: next?.runStatusId,
             anchorMessageId: next?.messageId,
+            preserveAgentInfoActivity: next?.preserveAnchor,
             title: actor?.display_name ?? "",
           }),
         );
@@ -274,9 +277,11 @@ export function RoomTaskSidebarImpl({
           openPanelTab(scope, {
             kind: "agentActivity",
             actorId,
+            activityRunId: next?.runId,
             activityRunStatusId: next?.runStatusId,
             activityRoomId: next?.activityRoomId,
             anchorMessageId: next?.messageId,
+            preserveAgentInfoActivity: next?.preserveAnchor,
             title: actor?.display_name ?? "",
           }),
         );

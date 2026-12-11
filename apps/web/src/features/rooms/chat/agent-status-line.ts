@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useReducer } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useReducer,
+  useState,
+} from "react";
 
 /** What one Agent's status line shows: dots while waiting, else a text. */
 export type AgentStatusLineContent =
@@ -14,8 +20,12 @@ export type AgentStatusLineContent =
       indicator?: "dot" | "sparkle" | "clock";
       /** Tool kind for a stationary 14px outline glyph beside live status text. */
       iconKind?: string;
-      /** The running Activity the line names, whose running time it shows. */
-      runningActivityId?: string;
+      /** A live placeholder that yields as soon as more specific work arrives. */
+      transient?: "fallback" | "compose";
+      /** An explicit Run phase or wait takes the frontier immediately. */
+      phase?: true;
+      /** The Activity that owns these words, including after it finishes. */
+      activityId?: string;
     };
 
 /** One entry of an Agent's queue, keyed stably across renders. */
@@ -33,6 +43,8 @@ export interface AgentStatusLineTarget {
    * `content`. The Agent holding the line shows each of them in turn.
    */
   queue?: readonly AgentStatusLineItem[];
+  /** Open Activities in the current Run snapshot, including parallel siblings. */
+  activeActivityIds?: readonly string[];
 }
 
 export interface AgentStatusLineShown {
@@ -42,6 +54,8 @@ export interface AgentStatusLineShown {
   key: string;
   /** The queue entry shown. */
   itemKey?: string;
+  /** Its words remain at the handoff after the Activity finishes. */
+  settled?: true;
   /** Whole minutes the named Activity has been running, from one on. */
   minutes?: number;
 }
@@ -59,6 +73,8 @@ export interface AgentStatusLineState {
 /** What an Agent's line shows, since when, and since when its Activity runs. */
 interface AgentLine {
   runKey?: string;
+  /** Last queue entry actually displayed during this Run. */
+  lastQueueKey?: string;
   shown: AgentStatusLineContent;
   shownAt: number;
   runningSince?: number;
@@ -67,6 +83,7 @@ interface AgentLine {
 }
 
 interface EffectiveTarget {
+  activeActivityIds?: readonly string[];
   id: string;
   runKey?: string;
   content: AgentStatusLineContent;
@@ -80,7 +97,7 @@ export const AGENT_STATUS_LINE_TIMING = {
   minShowMs: 1200,
   rollMs: 320,
   tickMs: 200,
-  queuedMax: 3,
+  queuedMax: 1,
 };
 
 const INITIAL_STATE: AgentStatusLineState = {
@@ -92,18 +109,42 @@ const INITIAL_STATE: AgentStatusLineState = {
 const ended = (content: AgentStatusLineContent) =>
   content.tone === "danger" || content.tone === "warn";
 
+const isTerminalOrWaiting = (content: AgentStatusLineContent) =>
+  ended(content) || content.tone === "waiting";
+
 const contentKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
     ? `wait:${content.queueAhead ?? 0}`
     : `${content.tone}:${content.indicator ?? ""}:${content.text}`;
 
-const iconKindOf = (content: AgentStatusLineContent | undefined) =>
-  content && content.tone !== "wait" ? content.iconKind : undefined;
-
 const lineKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
     ? contentKey(content)
-    : `${contentKey(content)}|${content.iconKind ?? ""}|${content.runningActivityId ?? ""}`;
+    : `${contentKey(content)}|${content.iconKind ?? ""}|${content.activityId ?? ""}|${content.transient ?? ""}|${content.phase ?? ""}`;
+
+function activityFinished(
+  content: AgentStatusLineContent,
+  activeActivityIds: readonly string[] | undefined,
+) {
+  return (
+    content.tone !== "wait" &&
+    content.activityId !== undefined &&
+    activeActivityIds !== undefined &&
+    !activeActivityIds.includes(content.activityId)
+  );
+}
+
+function placeholderYields(
+  shown: AgentStatusLineContent,
+  next: AgentStatusLineContent,
+) {
+  if (shown.tone === "wait" || (shown.phase && !shown.activityId)) return true;
+  if (!shown.transient || next.tone === "wait") return false;
+  return (
+    !next.transient ||
+    (shown.transient === "fallback" && next.transient === "compose")
+  );
+}
 
 /**
  * The entry an Agent's line moves to next. The Agent holding the line plays
@@ -113,19 +154,34 @@ const lineKey = (content: AgentStatusLineContent) =>
 function effectiveTarget(
   target: AgentStatusLineTarget,
   current: AgentStatusLineShown | undefined,
+  previousLine: AgentLine | undefined,
 ): EffectiveTarget {
   const queue = target.queue;
-  const identity = { id: target.id, runKey: target.runKey };
-  if (!queue?.length) return { ...identity, content: target.content };
+  const identity = {
+    id: target.id,
+    runKey: target.runKey,
+    activeActivityIds: target.activeActivityIds,
+  };
+  if (isTerminalOrWaiting(target.content) || !queue?.length)
+    return { ...identity, content: target.content };
   const last = queue.length - 1;
   let next = last;
   if (current?.id === target.id && current.runKey === target.runKey) {
-    const shown = queue.findIndex((item) => item.key === current.itemKey);
-    next = Math.min(
-      last,
-      Math.max(shown + 1, last - AGENT_STATUS_LINE_TIMING.queuedMax),
-    );
+    const resumeKey = current.itemKey ?? previousLine?.lastQueueKey;
+    const shown = queue.findIndex((item) => item.key === resumeKey);
+    if (shown >= 0 || current.itemKey !== undefined) {
+      next = Math.min(
+        last,
+        Math.max(shown + 1, last - AGENT_STATUS_LINE_TIMING.queuedMax),
+      );
+    }
   }
+  // A batch can finish the intermediate entry before we get a turn to show it.
+  while (
+    next < last &&
+    activityFinished(queue[next]!.content, target.activeActivityIds)
+  )
+    next++;
   const item = queue[next]!;
   return { ...identity, content: item.content, itemKey: item.key };
 }
@@ -139,6 +195,9 @@ function shownTarget(
     runKey: target.runKey,
     content: target.content,
     key: contentKey(target.content),
+    ...(activityFinished(target.content, target.activeActivityIds)
+      ? { settled: true as const }
+      : {}),
     ...(target.itemKey === undefined ? {} : { itemKey: target.itemKey }),
     ...(minutes === undefined ? {} : { minutes }),
   };
@@ -151,7 +210,8 @@ function shownTarget(
  * that the Agent holding the line plays its queued entries one by one. An
  * Agent whose text changed while another held the line takes it next, the
  * earliest change first, without waiting for the turn. A shown line stays at
- * least `minShowMs` unless its Run has changed, its Agent has left, or it is only dots.
+ * least `minShowMs` unless the Run changes, its Agent leaves, a placeholder yields,
+ * its named Activity finishes, or the next line reports a warning, failure or decision wait.
  */
 export function advanceAgentStatusLine(
   state: AgentStatusLineState,
@@ -168,16 +228,18 @@ export function advanceAgentStatusLine(
   const timing = AGENT_STATUS_LINE_TIMING;
   const lines: Record<string, AgentLine> = {};
   const effective = targets.map((target) => {
-    const next = effectiveTarget(target, state.current);
-    const shown = next.content;
     const previous = state.lines[target.id];
-    // An Activity that finishes changes its line's key, so the line counts
-    // as new from when it finished, as grok-bot's does.
+    const sameRun = previous?.runKey === target.runKey ? previous : undefined;
+    const next = effectiveTarget(target, state.current, sameRun);
+    const shown = next.content;
     const same =
       previous &&
       previous.runKey === target.runKey &&
       lineKey(previous.shown) === lineKey(shown);
-    const running = shown.tone === "wait" ? undefined : shown.runningActivityId;
+    const running =
+      shown.tone === "wait" || activityFinished(shown, target.activeActivityIds)
+        ? undefined
+        : shown.activityId;
     // Dots have nothing to read, and the lines already up when the Dock
     // first renders are not news.
     const fresh = previous
@@ -188,11 +250,18 @@ export function advanceAgentStatusLine(
       : state.current !== undefined && shown.tone !== "wait";
     lines[target.id] = {
       runKey: target.runKey,
+      lastQueueKey: sameRun?.lastQueueKey,
       shown,
       shownAt: same ? previous.shownAt : now,
       ...(running === undefined
         ? {}
-        : { runningSince: (same ? previous.runningSince : undefined) ?? now }),
+        : {
+            runningSince:
+              (sameRun?.shown.tone !== "wait" &&
+              sameRun?.shown.activityId === running
+                ? sameRun.runningSince
+                : undefined) ?? now,
+          }),
       ...(fresh ? { fresh } : {}),
     };
     return next;
@@ -215,7 +284,7 @@ export function advanceAgentStatusLine(
     return {
       current: shownTarget(current, undefined),
       changedAt: now,
-      lines: seen(lines, current.id),
+      lines: seen(lines, current.id, current.itemKey),
       turnAt: state.turnAt,
     };
   }
@@ -223,24 +292,39 @@ export function advanceAgentStatusLine(
     !paused && pool.length > 1 && now - state.turnAt >= timing.turnMs;
   const changed =
     paused && current ? undefined : earliestFresh(pool, lines, shownId);
+  const currentExpired =
+    state.current &&
+    current &&
+    activityFinished(state.current.content, current.activeActivityIds);
+  const keepTurn =
+    currentExpired &&
+    now - state.changedAt < timing.minShowMs &&
+    !(changed && isTerminalOrWaiting(changed.content));
   const pick =
-    changed ??
+    (keepTurn ? current : changed) ??
     (current && !turnOver ? current : nextAfter(targets, pool, shownId));
   const minutes = runningMinutes(lines[pick.id], now);
   if (pick.id === shownId && contentKey(pick.content) === state.current?.key) {
-    const next = settle(state, seen(lines, pick.id), previous);
+    const next = settle(state, seen(lines, pick.id, pick.itemKey), previous);
     const turned = turnOver ? { ...next, turnAt: now } : next;
     // The same words from another queue entry or tool kind follow without rolling.
-    return minutes === state.current.minutes &&
+    return Boolean(state.current.settled) ===
+      Boolean(activityFinished(pick.content, pick.activeActivityIds)) &&
+      minutes === state.current.minutes &&
       pick.itemKey === state.current.itemKey &&
-      iconKindOf(pick.content) === iconKindOf(state.current.content)
+      lineKey(pick.content) === lineKey(state.current.content)
       ? turned
       : { ...turned, current: shownTarget(pick, minutes) };
   }
-  // Dots have nothing to read, so a real status replaces them at once.
   if (
     current &&
-    state.current?.content.tone !== "wait" &&
+    state.current &&
+    !(
+      pick.id === shownId &&
+      (currentExpired || pick.content.tone === "wait" || pick.content.phase)
+    ) &&
+    !placeholderYields(state.current.content, pick.content) &&
+    !isTerminalOrWaiting(pick.content) &&
     now - state.changedAt < timing.minShowMs
   )
     return settle(state, seen(lines, current.id), previous);
@@ -253,7 +337,7 @@ export function advanceAgentStatusLine(
       ? undefined
       : state.current,
     changedAt: now,
-    lines: seen(lines, pick.id),
+    lines: seen(lines, pick.id, pick.itemKey),
     turnAt: pick.id === shownId ? state.turnAt : now,
   };
 }
@@ -270,12 +354,12 @@ function settle(
 }
 
 /** The shown Agent has nothing unseen. */
-function seen(lines: Record<string, AgentLine>, id: string) {
+function seen(lines: Record<string, AgentLine>, id: string, itemKey?: string) {
   const line = lines[id];
-  if (!line?.fresh) return lines;
-  const unseen = { ...line };
-  delete unseen.fresh;
-  return { ...lines, [id]: unseen };
+  if (!line) return lines;
+  if (itemKey !== undefined) line.lastQueueKey = itemKey;
+  delete line.fresh;
+  return lines;
 }
 
 /** The other Agent whose unseen change is the oldest, roster order on ties. */
@@ -310,6 +394,7 @@ function sameLines(
       (id) =>
         current[id] !== undefined &&
         next[id]!.runKey === current[id].runKey &&
+        next[id]!.lastQueueKey === current[id].lastQueueKey &&
         lineKey(next[id]!.shown) === lineKey(current[id].shown) &&
         next[id]!.shownAt === current[id].shownAt &&
         next[id]!.runningSince === current[id].runningSince &&
@@ -352,14 +437,16 @@ export function useAgentStatusLine(
     );
     return () => window.clearInterval(timer);
   }, []);
-  // Apply new statuses right away rather than on the next tick. The key keeps
-  // a rerender with equal statuses from dispatching (and rendering) again.
-  const targetsKey = targets
-    .map(
-      (target) =>
-        `${target.id}:${target.runKey ?? ""}=${lineKey(target.content)}|${target.queue?.map((item) => item.key).join(",") ?? ""}`,
-    )
-    .join("\n");
-  useLayoutEffect(() => tick(), [targetsKey, paused]);
+  // Adjust during render so the committed text and controls belong to the
+  // same snapshot, including for a parent reading the DOM in a layout effect.
+  const inputKey = useMemo(
+    () => JSON.stringify([targets, paused]),
+    [targets, paused],
+  );
+  const [appliedKey, setAppliedKey] = useState(inputKey);
+  if (inputKey !== appliedKey) {
+    setAppliedKey(inputKey);
+    dispatch({ now: Date.now(), paused, targets });
+  }
   return state;
 }

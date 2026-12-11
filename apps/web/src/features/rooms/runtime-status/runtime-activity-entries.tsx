@@ -2,6 +2,7 @@ import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -19,6 +20,14 @@ import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import { toolNameLabel } from "./runtime-tool-presentation";
 
 const COPIED_RESET_MS = 1300;
+
+const progressLabels = new Map<string, Message<string>>([
+  ["Working", m.stateWorking],
+  ["Receiving output", m.progressReceivingOutput],
+  ["Applying patch", m.progressApplyingPatch],
+  ["Running tool", m.progressRunningTool],
+  ["Running delegated task", m.progressRunningDelegatedTask],
+]);
 
 export function ActivityStatusBadge({ label }: { label: string }) {
   return (
@@ -190,7 +199,9 @@ export function RuntimeActivityEntries({
   });
   const progressNotes = entries.flatMap((entry) => {
     const note = entry.type === "progress" && entry.detail;
-    return note && note.trim() ? [note] : [];
+    if (!note || !note.trim()) return [];
+    const message = progressLabels.get(note);
+    return [message ? t(message) : note];
   });
   const copyPayload = contentBlocks
     .flatMap((block) => (block.copyText ? [block.copyText] : []))
@@ -276,9 +287,11 @@ export function RuntimeActivityEntries({
             </div>
           ))}
           {progressNotes.map((note, index) => (
-            <p className="px-4 py-2 text-app-activity-muted" key={index}>
-              {/* TeamHub's Task publication uses this fixed display text. */}
-              {note === "Working" ? t(m.stateWorking) : note}
+            <p
+              className="px-4 py-2 text-app-activity-muted"
+              key={`${note}:${index}`}
+            >
+              {note}
             </p>
           ))}
         </div>

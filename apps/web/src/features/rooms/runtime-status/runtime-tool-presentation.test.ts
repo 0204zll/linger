@@ -535,6 +535,45 @@ describe("toolPresentation", () => {
     ).toBe("Searched");
   });
 
+  it.each([
+    ["tool", "compose_command", "Preparing command"],
+    ["tool", "compose_file_change", "Preparing file edit"],
+    ["tool", "compose_read", "Preparing file read"],
+    ["tool", "compose_search", "Preparing search"],
+    ["tool", "compose_tool", "Preparing tool"],
+    ["recovery", "model_retry", "Retrying model request…"],
+    ["recovery", "context_compaction", "Compacting context"],
+    ["review", "permission_review", "Reviewing permission"],
+    ["review", "stop_review", "Checking completion"],
+    ["response", "awaiting_model", "Waiting for model"],
+    ["response", "responding", "Typing"],
+  ])("labels %s %s without content", (kind, title, label) => {
+    expect(
+      toolPresentation(translate, kind, title, [], { activityId: "phase-1" })
+        .summary,
+    ).toBe(label);
+  });
+
+  it("recognizes composition metadata on a tool outside the phase namespace", () => {
+    expect(
+      toolPresentation(translate, "tool", "compose_read", []).summary,
+    ).toBe("Compose read");
+    expect(
+      toolPresentation(translate, "tool", "compose_read", [
+        {
+          type: "content",
+          block: {
+            format: "json",
+            label: "Input",
+            content: JSON.stringify({
+              status_actions: [{ id: "compose_read" }],
+            }),
+          },
+        },
+      ]).summary,
+    ).toBe("Preparing file read");
+  });
+
   it("presents model retry recovery activities from structured retry_reason", () => {
     const jsonEntry = (payload: unknown) => [
       {
@@ -591,7 +630,7 @@ describe("toolPresentation", () => {
         "model_retry",
         jsonEntry({ retry_reason: "unknown_reason" }),
       ).summary,
-    ).toBe("Recovering the task");
+    ).toBe("Retrying model request…");
     expect(
       toolPresentation(translate, "recovery", "model_retry", [
         ...jsonEntry({ retry_reason: "network_error" }),
@@ -614,6 +653,25 @@ describe("activityStatusLine", () => {
         }),
       ),
     ).toEqual({ steps: [], title: "Run the unit tests" });
+  });
+
+  it("uses the MCP wire name only when structured labels are absent", () => {
+    for (const tool of [
+      "mcp__computer__ui_exec",
+      "mcp__server__inspect_view",
+    ]) {
+      expect(activityStatusLine(translate, "tool", {}, tool).steps).toEqual([
+        toolPresentation(translate, "tool", tool).summary,
+      ]);
+      expect(
+        activityStatusLine(
+          translate,
+          "tool",
+          { status_actions: [{ id: "run_tests" }] },
+          tool,
+        ).steps,
+      ).toEqual(["Running tests"]);
+    }
   });
 
   it("plays the steps the Computer read from the call", () => {

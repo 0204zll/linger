@@ -55,6 +55,7 @@ import {
 import { runtimeStoppedEvent } from "./runtime-presentation-events";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import {
+  activityPhaseLabel,
   toolGroupPresentation,
   toolPresentation,
 } from "./runtime-tool-presentation";
@@ -135,26 +136,32 @@ export function RuntimeActivityPath({
     [items, isRunActive],
   );
   const blocks = showEarlier ? fullBlocks : conciseBlocks;
-  const recentBlocks = conciseBlocks.slice(-RECENT_BLOCK_LIMIT);
-  const latestPlan = [...conciseBlocks]
-    .reverse()
-    .find((block) => block.kind === "plan");
-  const pinnedPlan =
-    latestPlan && !recentBlocks.some((block) => block.key === latestPlan.key)
-      ? [latestPlan]
-      : [];
-  const omittedOlderBlocks = Math.max(
-    0,
-    conciseBlocks.length - recentBlocks.length - pinnedPlan.length,
+  const recentBlocks = conciseBlocks.filter(
+    (block, index) =>
+      index >= conciseBlocks.length - RECENT_BLOCK_LIMIT ||
+      block.kind === "plan" ||
+      (block.kind === "task" && isAbnormalActivityOutcome(block.outcome)) ||
+      (block.kind === "action_cluster" &&
+        (block.live ||
+          block.steps.some((step) => isAbnormalActivityOutcome(step.outcome)))),
   );
+  const omittedOlderBlocks = conciseBlocks.length - recentBlocks.length;
   const omittedIntermediateSteps = Math.max(
     0,
     countDisplayEntries(fullBlocks) - countDisplayEntries(conciseBlocks),
   );
   const earlierCount = omittedOlderBlocks + omittedIntermediateSteps;
-  const visibleBlocks = showEarlier
-    ? fullBlocks
-    : [...pinnedPlan, ...recentBlocks];
+  const visibleBlocks = showEarlier ? fullBlocks : recentBlocks;
+  const showLiveNotice =
+    isRunActive &&
+    emptyLiveStatus &&
+    !visibleBlocks.some(
+      (block) =>
+        block.kind === "phase" ||
+        block.kind === "status_notice" ||
+        (block.kind === "action_cluster" && block.live) ||
+        ((block.kind === "thinking" || block.kind === "task") && block.active),
+    );
   const latestKey = blocks.at(-1)?.key;
 
   const updateScrollState = useCallback(() => {
@@ -197,7 +204,7 @@ export function RuntimeActivityPath({
       setShowScrollFab(false);
     });
     return () => cancelAnimationFrame(animationFrame);
-  }, [latestKey, blocks.length, showEarlier, embedded]);
+  }, [latestKey, blocks.length, showLiveNotice, showEarlier, embedded]);
 
   const scrollToBottom = useCallback(() => {
     const container = containerRef.current;
@@ -276,9 +283,7 @@ export function RuntimeActivityPath({
           {t(m.waitingForDecision)}
         </li>
       ) : null}
-      {isRunActive && blocks.length === 0 && emptyLiveStatus ? (
-        <ActivityStatusNotice text={emptyLiveStatus} />
-      ) : null}
+      {showLiveNotice ? <ActivityStatusNotice text={emptyLiveStatus} /> : null}
     </ol>
   );
 
@@ -388,6 +393,13 @@ function RuntimeActivityDisplayRow({
   roomId?: string;
 }) {
   const t = useT();
+  if (block.kind === "phase") {
+    return (
+      <ActivityStatusNotice
+        text={activityPhaseLabel(t, block.activity) ?? block.activity.title}
+      />
+    );
+  }
   if (block.kind === "status_notice") {
     const state = block.stateKind;
     const text =
@@ -450,14 +462,14 @@ function ActionClusterRow({
   const presentedSteps = block.steps.map((step) => ({
     step,
     presentation: toolPresentation(t, step.kind, step.name, step.entries, {
+      activityId: step.id,
       active: step.active,
     }),
   }));
 
   if (block.live) {
-    const frontierEntry =
-      [...presentedSteps].reverse().find((entry) => entry.step.active) ??
-      presentedSteps.at(-1)!;
+    const activeSteps = presentedSteps.filter((entry) => entry.step.active);
+    const frontierEntry = activeSteps.at(-1) ?? presentedSteps.at(-1)!;
     const singleStep =
       presentedSteps.length === 1 ? presentedSteps[0] : undefined;
     const canPeek =
@@ -479,10 +491,15 @@ function ActionClusterRow({
         >
           <ActivityMorphLine
             icon={frontierEntry.presentation.glyph}
-            liveLabel={t(m.inProgress)}
-            shimmer
+            liveLabel={activeSteps.length ? t(m.inProgress) : undefined}
+            shimmer={activeSteps.length > 0}
             text={frontierEntry.presentation.summary}
           />
+          {activeSteps.length > 1 ? (
+            <span className="ml-2 shrink-0 text-xs text-app-activity-muted">
+              {t(m.parallelToolsActive, { count: activeSteps.length })}
+            </span>
+          ) : null}
         </button>
         {canPeek ? (
           <ActivityAccordion id={panelId} open={open}>

@@ -34,3 +34,34 @@ export function isRunWorking(
 ): boolean {
   return run.status === "active" && !run.replied;
 }
+
+export function compareActiveRunStatusPriority(
+  left: TeamHubRunStatus,
+  right: TeamHubRunStatus,
+) {
+  if (Boolean(left.replied) !== Boolean(right.replied))
+    return left.replied ? -1 : 1;
+  if (Boolean(left.queued) !== Boolean(right.queued))
+    return left.queued ? -1 : 1;
+  return (
+    Date.parse(left.created_at) - Date.parse(right.created_at) ||
+    left.revision - right.revision ||
+    left.updated_at.localeCompare(right.updated_at) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
+export function compareRunStatusSnapshotRecency(
+  left: TeamHubRunStatus,
+  right: TeamHubRunStatus,
+) {
+  if (left.revision !== right.revision) return left.revision - right.revision;
+  const updatedAtComparison = left.updated_at.localeCompare(right.updated_at);
+  if (updatedAtComparison !== 0) return updatedAtComparison;
+  return runStatusPhaseRank(left) - runStatusPhaseRank(right);
+}
+
+function runStatusPhaseRank(runStatus: TeamHubRunStatus) {
+  if (runStatus.status !== "active") return 2;
+  return !runStatus.queued ? 1 : 0;
+}

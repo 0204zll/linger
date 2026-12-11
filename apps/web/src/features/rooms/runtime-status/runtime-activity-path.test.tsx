@@ -22,6 +22,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import {
   buildActivityDisplayBlocks,
   projectRuntimeActivityPath,
+  type RuntimeActivityPathItem,
 } from "./runtime-activity-path";
 import {
   hasActivityDetails,
@@ -39,6 +40,55 @@ const worktreeFile = "/Users/alice" + worktreeHeader.slice(1);
 
 describe("Runtime activity path", () => {
   afterEach(resetLanguageForTest);
+
+  it("omits only succeeded composition from concise step counts", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [];
+    for (const outcome of [
+      "succeeded",
+      "failed",
+      "canceled",
+      undefined,
+    ] as const) {
+      const activity_id = `phase-${outcome ?? "active"}`;
+      records.push(
+        record(String(records.length + 1), {
+          type: "activity.started",
+          activity_id,
+          kind: "tool",
+          title: "compose_read",
+        }),
+      );
+      if (outcome)
+        records.push(
+          record(String(records.length + 1), {
+            type: "activity.finished",
+            activity_id,
+            outcome,
+          }),
+        );
+    }
+    const items = projectRuntimeActivityPath(records);
+    const ids = (includeIntermediate: boolean) =>
+      buildActivityDisplayBlocks(items, {
+        isRunActive: true,
+        includeIntermediate,
+      }).flatMap((block) =>
+        block.kind === "action_cluster"
+          ? block.steps.map((step) => step.id)
+          : [],
+      );
+    expect(ids(false)).toEqual([
+      "phase-failed",
+      "phase-canceled",
+      "phase-active",
+    ]);
+    expect(ids(true)).toEqual([
+      "phase-failed",
+      "phase-canceled",
+      "phase-succeeded",
+      "phase-active",
+    ]);
+  });
 
   it.each(["ended", "interrupted", "paused"] as const)(
     "stops unfinished tool and plan spinners when the Run Status is %s",
@@ -339,10 +389,15 @@ describe("Runtime activity path", () => {
       expect(
         within(send).getByText("Sent update").nextElementSibling,
       ).toHaveTextContent(outcome === "canceled" ? "Canceled" : "Declined");
+      expect(
+        screen.getAllByText(outcome === "canceled" ? "Canceled" : "Declined", {
+          selector: "span",
+        }),
+      ).toHaveLength(2);
     },
   );
 
-  it("localizes standard block labels and the published Task progress note", async () => {
+  it("localizes standard block labels", async () => {
     await setLanguage("zh-CN");
     const m = zhCN.runtimeStatus;
     const labels = [
@@ -413,6 +468,33 @@ describe("Runtime activity path", () => {
     expect(screen.getByText("Custom progress")).toBeVisible();
     expect(screen.queryByText("Working")).toBeNull();
   });
+
+  it.each(["en", "zh-CN"] as const)(
+    "renders fixed progress labels and free-form notes in %s",
+    async (language) => {
+      await setLanguage(language);
+      const m = zhCN.runtimeStatus;
+      const notes = [
+        ["Working", m.stateWorking],
+        ["Receiving output", m.progressReceivingOutput],
+        ["Applying patch", m.progressApplyingPatch],
+        ["Running tool", m.progressRunningTool],
+        ["Running delegated task", m.progressRunningDelegatedTask],
+        ["Receiving output from build", "Receiving output from build"],
+      ] as const;
+      render(
+        <RuntimeActivityEntries
+          title="Task step"
+          tool="Task step"
+          entries={notes.map(([detail]) => ({ type: "progress", detail }))}
+        />,
+      );
+      for (const [english, translated] of notes)
+        expect(
+          screen.getByText(language === "en" ? english : translated),
+        ).toBeVisible();
+    },
+  );
 
   it.each(["card", "message"] as const)(
     "retains the identity of a %s even when its message is outside the loaded pages",
@@ -793,6 +875,140 @@ describe("Runtime activity path", () => {
     expect(within(panel).getAllByText("git status --short")).toHaveLength(1);
   });
 
+  it.each([
+    ["response", "responding", "Typing"],
+    ["response", "awaiting_model", "Waiting for model"],
+    ["review", "permission_review", "Reviewing permission"],
+    ["review", "stop_review", "Checking completion"],
+    ["recovery", "context_compaction", "Compacting context"],
+  ] as const)(
+    "shows the live %s phase %s and reconciles its history",
+    (kind, title, label) => {
+      const records = [
+        record("1", {
+          type: "activity.started",
+          activity_id: "phase-1",
+          kind,
+          title,
+        }),
+        record("2", {
+          type: "activity.started",
+          activity_id: "read",
+          kind: "read",
+          title: "Read",
+        }),
+      ];
+      const { rerender } = render(
+        <RuntimeActivityPath records={records} embedded />,
+      );
+      expect(screen.getByText(label)).toBeVisible();
+      expect(projectRuntimeActivityPath(records).at(-1)).toMatchObject({
+        kind: "phase",
+        key: "phase-1",
+      });
+      const interrupted = projectRuntimeActivityPath(
+        records,
+        new Map(),
+        "ended",
+      );
+      expect(interrupted.some((item) => item.kind === "phase")).toBe(false);
+      if (kind === "recovery" || kind === "review") {
+        expect(
+          interrupted.flatMap((item) =>
+            item.kind === "tool_calls" ? item.calls : [],
+          ),
+        ).toContainEqual(
+          expect.objectContaining({
+            id: "phase-1",
+            active: false,
+            unconfirmed: true,
+          }),
+        );
+      }
+      const finish = (outcome: "succeeded" | "declined") => [
+        ...records,
+        record("3", {
+          type: "activity.finished",
+          activity_id: "phase-1",
+          outcome,
+        }),
+      ];
+      rerender(
+        <RuntimeActivityPath
+          records={finish("succeeded")}
+          lifecycle="ended"
+          embedded
+        />,
+      );
+      if (kind === "recovery") expect(screen.getByText(label)).toBeVisible();
+      else expect(screen.queryByText(label)).toBeNull();
+      if (title === "permission_review") {
+        const blocks = buildActivityDisplayBlocks(
+          projectRuntimeActivityPath(finish("declined")),
+          { isRunActive: true },
+        );
+        expect(blocks).toContainEqual(
+          expect.objectContaining({
+            steps: expect.arrayContaining([
+              expect.objectContaining({ id: "phase-1", outcome: "declined" }),
+            ]),
+          }),
+        );
+      }
+      expect(
+        projectRuntimeActivityPath(records).some(
+          (item) => item.kind === "reply",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    ["awaiting_model", "Waiting for model"],
+    ["responding", "Typing"],
+  ] as const)(
+    "renders adverse %s outcomes in Sidebar history",
+    (title, label) => {
+      const started = record("1", {
+        type: "activity.started",
+        activity_id: "phase",
+        kind: "response",
+        title,
+      });
+      const { rerender } = render(
+        <RuntimeActivityPath records={[started]} lifecycle="ended" embedded />,
+      );
+      expect(screen.queryByText(label)).toBeNull();
+      for (const [outcome, outcomeLabel] of [
+        ["failed", "Failed"],
+        ["canceled", "Canceled"],
+        ["declined", "Declined"],
+      ] as const) {
+        rerender(
+          <RuntimeActivityPath
+            records={[
+              started,
+              record("2", {
+                type: "activity.finished",
+                activity_id: "phase",
+                outcome,
+              }),
+            ]}
+            lifecycle="ended"
+            embedded
+          />,
+        );
+        const row = screen.getByText(label).parentElement!;
+        const badge = within(row).getByText(outcomeLabel);
+        expect(badge).toBeVisible();
+        expect(badge).toHaveClass(
+          "bg-app-activity-hover",
+          "text-app-activity-muted",
+        );
+      }
+    },
+  );
+
   it("shows each public thinking title and skips response composition", () => {
     const items = projectRuntimeActivityPath([
       record("1", {
@@ -997,7 +1213,7 @@ describe("Runtime activity path", () => {
       false,
     );
 
-    render(
+    const { container } = render(
       <RuntimeActivityPath
         lifecycle="ended"
         records={[
@@ -1028,18 +1244,9 @@ describe("Runtime activity path", () => {
       />,
     );
 
-    const groupToggle = screen.getByRole("button", {
-      name: "Launch app · 2 steps",
-    });
-    fireEvent.click(groupToggle);
-    const groupPanel = document.getElementById(
-      groupToggle.getAttribute("aria-controls")!,
-    )!;
-    expect(
-      within(groupPanel).queryByRole("button", { name: /Launch app/ }),
-    ).toBeNull();
-    const launch = within(groupPanel).getByText("Launch app");
-    const failed = within(groupPanel).getByText("Failed");
+    expect(screen.queryByRole("button", { name: /Launch app/ })).toBeNull();
+    const launch = screen.getByText("Launch app");
+    const failed = screen.getByText("Failed");
     expect(launch.nextElementSibling).toBe(failed);
     expect(failed).toHaveClass(
       "bg-app-activity-hover",
@@ -1048,13 +1255,13 @@ describe("Runtime activity path", () => {
     expect(within(launch.parentElement!).getByRole("img")).toHaveClass(
       "text-app-activity-muted",
     );
-    expect(within(groupPanel).queryByRole("region")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
 
     expect(
-      within(groupPanel).queryByRole("button", { name: /Get window state/ }),
+      screen.queryByRole("button", { name: /Get window state/ }),
     ).toBeNull();
     expect(screen.getByText("Get window state")).toBeVisible();
-    expect(groupPanel).not.toHaveTextContent(
+    expect(container).not.toHaveTextContent(
       /status_steps|status_actions|Succeeded/,
     );
   });
@@ -1788,16 +1995,8 @@ describe("Runtime activity path", () => {
         />,
       );
 
-      const groupBtn = screen.getByRole("button", {
-        name: "Read package.json · 4 steps",
-      });
-      fireEvent.click(groupBtn);
-      const groupPanel = document.getElementById(
-        groupBtn.getAttribute("aria-controls")!,
-      )!;
-
       fireEvent.click(
-        within(groupPanel).getByRole("button", {
+        screen.getByRole("button", {
           name: /Read package\.json/,
         }),
       );
@@ -1828,7 +2027,7 @@ describe("Runtime activity path", () => {
 
       // Failed delegation surfaces Error block rather than hiding it
       fireEvent.click(
-        within(groupPanel).getByRole("button", { name: /Delegated subtask/ }),
+        screen.getByRole("button", { name: /Delegated subtask/ }),
       );
       const delSection = screen.getByLabelText(
         "Agent collaboration: invoke_subagent details",
@@ -1837,6 +2036,14 @@ describe("Runtime activity path", () => {
         within(delSection).getByText("Subagent quota exceeded").closest("pre")
           ?.parentElement,
       ).toHaveClass("text-app-activity-muted");
+
+      const groupBtn = screen.getByRole("button", {
+        name: /Searched.*2 steps/,
+      });
+      fireEvent.click(groupBtn);
+      const groupPanel = document.getElementById(
+        groupBtn.getAttribute("aria-controls")!,
+      )!;
 
       // Search card omits copy button
       fireEvent.click(
@@ -1985,8 +2192,7 @@ describe("Runtime activity path", () => {
       container.querySelector('[data-activity-live="true"]'),
     ).toHaveTextContent("Reading files");
 
-    // Once all trailing steps finish while run stays active (e.g. composing reply),
-    // tail cluster settles instead of shimmering a past-tense step as in progress.
+    // The frontier stays mounted between tools, with no running indication.
     rerender(
       <RuntimeActivityPath
         lifecycle="active"
@@ -2005,8 +2211,369 @@ describe("Runtime activity path", () => {
         ]}
       />,
     );
-    expect(container.querySelector('[data-activity-live="true"]')).toBeNull();
+    expect(container.querySelector('[data-activity-live="true"]')).toBe(live);
+    expect(live.querySelector(".activity-shimmer")).toBeNull();
     expect(screen.queryByLabelText("In progress")).toBeNull();
+  });
+
+  it.each(["failed", "canceled", "declined"] as const)(
+    "shows a %s sibling above the running tool",
+    (outcome) => {
+      const { startTool, finishTool } = toolWave();
+      const records = [
+        startTool("alpha"),
+        startTool("beta"),
+        finishTool("beta", outcome),
+      ];
+      const { rerender } = render(
+        <RuntimeActivityPath embedded records={records} />,
+      );
+      const log = screen.getByRole("list", { name: "Activity log" });
+      const [settled, frontier] = Array.from(log.children);
+      expect(settled).toHaveTextContent(new RegExp(`beta.*${outcome}`, "i"));
+      expect(within(settled as HTMLElement).queryByRole("button")).toBeNull();
+      expect(
+        within(settled as HTMLElement).getByText(new RegExp(outcome, "i")),
+      ).toHaveClass("bg-app-activity-hover", "text-app-activity-muted");
+      expect(frontier?.querySelector(".activity-shimmer")).toHaveTextContent(
+        /alpha/i,
+      );
+
+      rerender(
+        <RuntimeActivityPath
+          embedded
+          records={[...records, startTool("gamma"), finishTool("gamma")]}
+        />,
+      );
+      expect(log.lastElementChild).toBe(frontier);
+      fireEvent.click(within(frontier as HTMLElement).getByRole("button"));
+      const history = within(frontier as HTMLElement).getByRole("list");
+      expect(
+        within(history)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Alpha", "Gamma"]);
+    },
+  );
+
+  it("shows the latest running tool and keeps its accordion mounted through reverse completions", () => {
+    const { startTool, finishTool } = toolWave();
+    const records = ["alpha", "beta", "gamma"].map(startTool);
+    const { rerender } = render(
+      <RuntimeActivityPath embedded records={records} />,
+    );
+    const log = screen.getByRole("list", { name: "Activity log" });
+    const row = log.lastElementChild!;
+    const toggle = within(log).getByRole("button");
+    expect(toggle.querySelector(".activity-shimmer")).toHaveTextContent(
+      "Gamma",
+    );
+    expect(toggle).toHaveTextContent("3 steps in progress");
+    fireEvent.click(toggle);
+
+    function update(event: TeamHubRuntimePresentationEventRecord) {
+      records.push(event);
+      rerender(<RuntimeActivityPath embedded records={[...records]} />);
+      expect(row).toBe(log.lastElementChild);
+      expect(row.firstElementChild).toBe(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    }
+
+    update(finishTool("gamma"));
+    expect(toggle.querySelector(".activity-shimmer")).toHaveTextContent("Beta");
+    expect(toggle).toHaveTextContent("2 steps in progress");
+    update(finishTool("beta"));
+    expect(toggle.querySelector(".activity-shimmer")).toHaveTextContent(
+      "Alpha",
+    );
+    expect(toggle).not.toHaveTextContent("steps in progress");
+    update(finishTool("alpha"));
+    expect(toggle.querySelector(".activity-shimmer")).toBeNull();
+    expect(within(toggle).queryByLabelText("In progress")).toBeNull();
+    update(startTool("delta"));
+    expect(toggle.querySelector(".activity-shimmer")).toHaveTextContent(
+      "Delta",
+    );
+    expect(within(toggle).getByLabelText("In progress")).toBeVisible();
+    rerender(
+      <RuntimeActivityPath embedded lifecycle="paused" records={records} />,
+    );
+    expect(log.querySelector("[data-activity-live]")).toBeNull();
+  });
+
+  it("keeps succeeded composition only at the live handoff and shows Working after a phase settles", () => {
+    const { next, startTool, finishTool } = toolWave();
+    const handoff = [
+      next({
+        type: "activity.started",
+        activity_id: "phase-edit",
+        kind: "tool",
+        title: "compose_file_change",
+      }),
+      finishTool("phase-edit"),
+    ];
+    const view = (
+      records: TeamHubRuntimePresentationEventRecord[],
+      lifecycle: "active" | "ended" = "active",
+    ) => (
+      <RuntimeActivityPath
+        embedded
+        emptyLiveStatus="Working"
+        records={records}
+        lifecycle={lifecycle}
+      />
+    );
+    const { rerender } = render(view(handoff));
+    const log = screen.getByRole("list", { name: "Activity log" });
+    expect(log.lastElementChild).toHaveTextContent("Preparing file edit");
+    expect(within(log).queryByText("Working")).toBeNull();
+    rerender(view(handoff, "ended"));
+    expect(within(log).queryByText("Preparing file edit")).toBeNull();
+
+    const writing = [...handoff, startTool("write")];
+    rerender(view(writing));
+    expect(
+      log.lastElementChild?.querySelector(".activity-shimmer"),
+    ).toHaveTextContent("Write");
+    const waiting = [
+      ...writing,
+      finishTool("write"),
+      next({
+        type: "activity.started",
+        activity_id: "wait",
+        kind: "response",
+        title: "awaiting_model",
+      }),
+    ];
+    rerender(view(waiting));
+    expect(log.lastElementChild).toHaveTextContent("Waiting for model");
+    expect(within(log).queryByText("Working")).toBeNull();
+    const gap = [...waiting, finishTool("wait")];
+    rerender(view(gap));
+    expect(log.lastElementChild).toHaveTextContent("Working");
+    expect(within(log).getByText("Write")).toBeVisible();
+    rerender(view(gap, "ended"));
+    expect(within(log).queryByText("Working")).toBeNull();
+  });
+
+  it("keeps the frontier identity when its first composition step is filtered on success", () => {
+    const { startTool, finishTool } = toolWave();
+    const records = [startTool("phase-compose"), startTool("alpha")];
+    const { rerender } = render(
+      <RuntimeActivityPath embedded records={records} />,
+    );
+    const row = screen
+      .getByRole("button", { name: /2 steps in progress/ })
+      .closest("li");
+    rerender(
+      <RuntimeActivityPath
+        embedded
+        records={[...records, finishTool("phase-compose")]}
+      />,
+    );
+    const next = screen.getByRole("button", { name: /In progress.*Alpha/ });
+    expect(next.closest("li")).toBe(row);
+    expect(next.querySelector(".activity-shimmer")).toHaveTextContent("Alpha");
+  });
+
+  it.each([
+    { kind: "thinking", key: "thought", title: "Look closer", active: true },
+    {
+      kind: "reply",
+      key: "reply",
+      messageId: "message",
+      outputId: "output",
+      outputKind: "message",
+    },
+    {
+      kind: "task",
+      key: "task",
+      command: { operation: "check" },
+      active: true,
+    },
+    { kind: "plan", key: "plan", steps: [] },
+    { kind: "status_notice", key: "notice", stateKind: "queued", active: true },
+    {
+      kind: "phase",
+      key: "phase",
+      activity: {
+        activityId: "phase",
+        kind: "review",
+        title: "permission_review",
+      },
+    },
+  ] satisfies RuntimeActivityPathItem[])(
+    "seals a clean frontier at a $kind boundary while preserving unfinished tools",
+    (beat) => {
+      const { startTool, finishTool } = toolWave();
+      const running = projectRuntimeActivityPath([startTool("alpha")]);
+      const settled = projectRuntimeActivityPath([
+        startTool("alpha"),
+        finishTool("alpha"),
+      ]);
+      const options = { isRunActive: true };
+      expect(buildActivityDisplayBlocks(settled, options)).toMatchObject([
+        { live: true },
+      ]);
+      expect(
+        buildActivityDisplayBlocks(settled, { isRunActive: false }),
+      ).toMatchObject([{ live: false }]);
+      expect(
+        buildActivityDisplayBlocks([...settled, beat], options),
+      ).toMatchObject([{ live: false }, beat]);
+      expect(
+        buildActivityDisplayBlocks([...running, beat], options),
+      ).toMatchObject([
+        { live: true, steps: [{ id: "alpha", active: true }] },
+        beat,
+      ]);
+    },
+  );
+
+  it("preserves hidden message and reply boundaries when grouping compact activity", () => {
+    const { startTool, finishTool, next } = toolWave();
+    const reply = (id: string) =>
+      next({
+        type: "presentation.output_created",
+        output_id: id,
+        output_kind: "message",
+        surface: "room_timeline",
+      });
+    const message = () =>
+      next({
+        type: "activity.started",
+        activity_id: "send",
+        kind: "message",
+        title: "Send",
+      });
+    const records = [
+      startTool("alpha"),
+      finishTool("alpha"),
+      message(),
+      finishTool("send"),
+    ];
+    const compact = () =>
+      buildActivityDisplayBlocks(projectRuntimeActivityPath(records), {
+        isRunActive: true,
+      });
+    expect(compact()).toMatchObject([
+      { live: false, steps: [{ id: "alpha" }] },
+    ]);
+    records.push(
+      startTool("beta"),
+      reply("first"),
+      startTool("gamma"),
+      finishTool("gamma"),
+      reply("last"),
+    );
+    expect(compact()).toMatchObject([
+      { live: false, steps: [{ id: "alpha" }] },
+      { live: true, steps: [{ id: "beta" }] },
+      { live: false, steps: [{ id: "gamma" }] },
+      { kind: "reply", messageId: "last" },
+    ]);
+  });
+
+  it.each(["notice", "phase", "revised plan"] as const)(
+    "starts a new tool wave after the %s leaves the frontier",
+    (beat) => {
+      const { startTool, finishTool, next } = toolWave();
+      const plan = () =>
+        next({
+          type: "plan.updated",
+          steps: [{ content: "Check", status: "pending" }],
+        });
+      const records = beat === "revised plan" ? [plan()] : [];
+      records.push(startTool("alpha"), finishTool("alpha"));
+      if (beat === "notice") {
+        records.push(next({ type: "status.changed", status: "queued" }));
+      } else if (beat === "phase") {
+        records.push(
+          next({
+            type: "activity.started",
+            activity_id: "response",
+            kind: "response",
+            title: "responding",
+          }),
+          finishTool("response"),
+        );
+      } else {
+        records.push(plan());
+      }
+      records.push(startTool("beta"));
+      const blocks = buildActivityDisplayBlocks(
+        projectRuntimeActivityPath(records),
+        { isRunActive: true },
+      );
+      expect(
+        blocks.filter((block) => block.kind === "action_cluster"),
+      ).toMatchObject([
+        { live: false, steps: [{ id: "alpha" }] },
+        { live: true, steps: [{ id: "beta" }] },
+      ]);
+    },
+  );
+
+  it("keeps a running tool and its failed sibling visible beyond the recent history limit", () => {
+    const { startTool, finishTool, next } = toolWave();
+    const records = [
+      startTool("alpha"),
+      startTool("beta"),
+      finishTool("beta", "failed"),
+    ];
+    for (let i = 1; i <= 10; i++)
+      records.push(
+        next({
+          type: "status.changed",
+          status: "thinking",
+          title: `Narrative ${i}`,
+        }),
+      );
+    render(<RuntimeActivityPath embedded records={records} />);
+    const beta = screen.getByText("Beta");
+    expect(beta).toBeVisible();
+    expect(beta.nextElementSibling).toHaveTextContent("Failed");
+    expect(beta.nextElementSibling).toHaveClass(
+      "bg-app-activity-hover",
+      "text-app-activity-muted",
+    );
+    expect(
+      screen
+        .getByRole("button", { name: /In progress.*Alpha/ })
+        .querySelector(".activity-shimmer"),
+    ).toHaveTextContent("Alpha");
+  });
+
+  it("keeps a failed Task command visible beyond the recent history limit", () => {
+    const { next, finishTool } = toolWave();
+    const records = [
+      next({
+        type: "activity.started",
+        activity_id: "task",
+        kind: "command",
+        title: "Shell",
+        content: [
+          { format: "code", label: "Input", content: "teamhub task check" },
+        ],
+      }),
+      finishTool("task", "failed"),
+      ...Array.from({ length: 12 }, (_, index) =>
+        next({
+          type: "status.changed",
+          status: "thinking",
+          title: `Narrative ${index}`,
+        }),
+      ),
+    ];
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={createTestTeamHubRuntime()}>
+          <RuntimeActivityPath embedded records={records} />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Failed")).toBeVisible();
+    expect(screen.queryByText("Narrative 0")).not.toBeInTheDocument();
   });
 
   it("keeps thinking text after later working and command events", () => {
@@ -2495,5 +3062,29 @@ function record(
     event,
     event_ordinal: eventOrdinal,
     segment_id: "segment-1",
+  };
+}
+
+function toolWave() {
+  let ordinal = 0;
+  function next(event: TeamHubRuntimePresentationEventRecord["event"]) {
+    return record(String(++ordinal), event);
+  }
+  return {
+    next,
+    startTool(id: string) {
+      return next({
+        type: "activity.started",
+        activity_id: id,
+        kind: "tool",
+        title: id,
+      });
+    },
+    finishTool(
+      id: string,
+      outcome: "succeeded" | "failed" | "canceled" | "declined" = "succeeded",
+    ) {
+      return next({ type: "activity.finished", activity_id: id, outcome });
+    },
   };
 }

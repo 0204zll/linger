@@ -3,6 +3,8 @@ import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/t
 import { isRunInterruption } from "./runtime-failure-message";
 import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import {
+  isRuntimePhaseNotice,
+  livePhasePriority,
   projectRuntimeChatPresentation,
   runtimeStoppedEvent,
   type RuntimeActivityEntry,
@@ -39,6 +41,7 @@ interface RuntimeActivityNotice {
 
 export type RuntimeActivityPathItem =
   | RuntimeActivityNotice
+  | { kind: "phase"; key: string; activity: RuntimeActivityPresentation }
   | {
       active: boolean;
       kind: "thinking";
@@ -50,6 +53,7 @@ export type RuntimeActivityPathItem =
       entries: readonly RuntimeActivityEntry[];
       key: string;
       kind: "command";
+      endsCluster?: true;
       name: string;
       outcome?: ActivityOutcome;
       title: string;
@@ -61,6 +65,7 @@ export type RuntimeActivityPathItem =
       entries: readonly RuntimeActivityEntry[];
       key: string;
       kind: "activity";
+      endsCluster?: true;
       outcome?: ActivityOutcome;
       unconfirmed?: boolean;
       title: string;
@@ -68,6 +73,7 @@ export type RuntimeActivityPathItem =
   | {
       calls: readonly RuntimeActivityPathToolCall[];
       kind: "tool_calls";
+      endsCluster?: true;
       key: string;
     }
   | {
@@ -121,6 +127,7 @@ const TOOL_KINDS = new Set<RuntimeActivityPresentation["kind"]>([
   "message_read",
   "read",
   "recovery",
+  "response",
   "review",
   "search",
   "tool",
@@ -131,8 +138,10 @@ export function projectRuntimeActivityPath(
   replies: ReadonlyMap<string, string> = new Map(),
   lifecycle: RuntimeActivityLifecycle = "active",
 ): RuntimeActivityPathItem[] {
+  const activeRun = lifecycle === "active" && !runtimeStoppedEvent(records);
   const activities = indexActivities(records);
   const items: RuntimeActivityPathItem[] = [];
+  let frontier: RuntimeActivityPresentation | undefined;
   let notice: RuntimeActivityNotice | undefined;
 
   const markThinkingInactive = () => {
@@ -180,6 +189,7 @@ export function projectRuntimeActivityPath(
           )
             continue;
           markThinkingInactive();
+          sealLastAction(items);
           notice = {
             active: true,
             key: notice?.key ?? `notice:${record.event_ordinal}`,
@@ -251,11 +261,33 @@ export function projectRuntimeActivityPath(
     const activity = activities.get(event.activity_id);
     if (!activity) continue;
     markThinkingInactive();
+    const priority = livePhasePriority(activity);
+    if (priority) sealLastAction(items);
+    if (activeRun && priority && activity.outcome === undefined) {
+      if (!frontier || priority >= livePhasePriority(frontier))
+        frontier = activity;
+      continue;
+    }
+    if (
+      activity.outcome === "succeeded" &&
+      activity.kind !== "recovery" &&
+      isRuntimePhaseNotice(activity)
+    )
+      continue;
     pushActivity(items, activity);
+    if (priority) sealLastAction(items);
   }
-  const stopped = runtimeStoppedEvent(records);
-  if (lifecycle === "active" && !stopped) {
-    if (notice) items.push(notice);
+  if (activeRun) {
+    const waiting = notice && notice.stateKind !== "thinking";
+    if (frontier && !(frontier.kind === "response" && waiting)) {
+      if (isRuntimePhaseNotice(frontier))
+        items.push({
+          kind: "phase",
+          key: frontier.activityId,
+          activity: frontier,
+        });
+      else pushActivity(items, frontier);
+    } else if (notice) items.push(notice);
     return items;
   }
   return items.map((item) => {
@@ -289,6 +321,18 @@ export function projectRuntimeActivityPath(
   });
 }
 
+/** Notices, phases and replaced plans can leave the path while their boundary remains. */
+function sealLastAction(items: RuntimeActivityPathItem[]) {
+  const last = items.at(-1);
+  if (
+    last?.kind === "tool_calls" ||
+    last?.kind === "activity" ||
+    last?.kind === "command"
+  ) {
+    last.endsCluster = true;
+  }
+}
+
 function upsertPlan(
   items: RuntimeActivityPathItem[],
   event: Extract<
@@ -306,6 +350,7 @@ function upsertPlan(
   };
   const index = items.findIndex((item) => item.kind === "plan");
   if (index >= 0) {
+    sealLastAction(items);
     items[index] = plan;
     return;
   }
@@ -331,7 +376,11 @@ function pushActivity(
 ) {
   const entries = activity.entries ?? [];
   const active = activity.outcome === undefined;
-  if (activity.kind === "response") return;
+  if (
+    activity.kind === "response" &&
+    (!livePhasePriority(activity) || active || activity.outcome === "succeeded")
+  )
+    return;
   // The Computer names a TeamHub command by what it does, so a Task step can
   // arrive as any kind; its `teamhub task` command line is what marks it.
   const input = inputBlock(entries);
@@ -386,7 +435,7 @@ function pushActivity(
     ...(activity.outcome === undefined ? {} : { outcome: activity.outcome }),
   };
   const previous = items.at(-1);
-  if (previous?.kind === "tool_calls") {
+  if (previous?.kind === "tool_calls" && !previous.endsCluster) {
     items[items.length - 1] = {
       ...previous,
       calls: [...previous.calls, call],
@@ -483,16 +532,12 @@ export type RuntimeActivityDisplayBlock =
     }
   | Extract<
       RuntimeActivityPathItem,
-      { kind: "task" | "plan" | "reply" | "outcome" | "status_notice" }
+      {
+        kind: "task" | "plan" | "reply" | "outcome" | "status_notice" | "phase";
+      }
     >;
 
-/**
- * Groups consecutive tool/command/interaction actions between narrative beats
- * into unified clusters. While the run is still active and a cluster sits at
- * the live frontier with running steps, it renders as a single in-place
- * blur-morph row; once settled (another narrative arrives or the run ends),
- * 1 step renders directly and >=2 steps collapse into a single summary row.
- */
+/** Groups actions between narrative beats, keeping running siblings in one frontier. */
 export function buildActivityDisplayBlocks(
   items: readonly RuntimeActivityPathItem[],
   options: { isRunActive: boolean; includeIntermediate?: boolean },
@@ -504,137 +549,101 @@ export function buildActivityDisplayBlocks(
 
   const blocks: RuntimeActivityDisplayBlock[] = [];
 
-  const appendSteps = (key: string, steps: readonly ActivityClusterStep[]) => {
-    const filtered = includeIntermediate
-      ? steps
-      : steps.filter(
-          (step) =>
-            !(
-              step.kind === "message" &&
-              !isAbnormalActivityOutcome(step.outcome) &&
-              !step.unconfirmed
-            ),
+  let group: ActivityClusterStep[] = [];
+
+  function flushCluster(trailing = false) {
+    if (!group.length) return;
+    const groupKey = `cluster:${group[0]!.id}`;
+    const steps = includeIntermediate
+      ? group
+      : group.filter(
+          (step, index) =>
+            step.kind !== "tool" ||
+            !step.id.startsWith("phase-") ||
+            step.outcome !== "succeeded" ||
+            (isRunActive && trailing && index === group.length - 1),
         );
-    if (filtered.length === 0) return;
-    const previous = blocks.at(-1);
-    if (previous?.kind === "action_cluster") {
-      blocks[blocks.length - 1] = {
-        ...previous,
-        steps: [...previous.steps, ...filtered],
-      };
+    group = [];
+    const live =
+      isRunActive &&
+      (steps.some((step) => step.active) ||
+        (trailing &&
+          steps.every(
+            (step) =>
+              !isAbnormalActivityOutcome(step.outcome) && !step.unconfirmed,
+          )));
+    let siblings: ActivityClusterStep[] = [];
+    function appendSiblings() {
+      if (!siblings.length) return;
+      blocks.push({
+        key: live ? groupKey : `cluster:${siblings[0]!.id}`,
+        kind: "action_cluster",
+        live,
+        steps: siblings,
+      });
+      siblings = [];
+    }
+    for (const step of steps) {
+      if (isAbnormalActivityOutcome(step.outcome)) {
+        if (!live) appendSiblings();
+        blocks.push({
+          key: `outcome-step:${step.id}`,
+          kind: "action_cluster",
+          live: false,
+          steps: [step],
+        });
+      } else {
+        siblings.push(step);
+      }
+    }
+    appendSiblings();
+  }
+
+  function appendStep(step: ActivityClusterStep) {
+    if (
+      step.kind === "message" &&
+      !isAbnormalActivityOutcome(step.outcome) &&
+      !step.unconfirmed
+    ) {
+      flushCluster();
+      if (includeIntermediate) {
+        group.push(step);
+        flushCluster();
+      }
       return;
     }
-    blocks.push({
-      key,
-      kind: "action_cluster",
-      live: false,
-      steps: [...filtered],
-    });
-  };
+    group.push(step);
+  }
 
   for (const item of items) {
-    if (item.kind === "reply") {
-      if (!includeIntermediate && item.key !== lastReplyKey) continue;
-      blocks.push(item);
-      continue;
-    }
-    if (item.kind === "command") {
-      appendSteps(`cluster:${item.key}`, [
-        {
-          active: item.active,
-          entries: item.entries,
-          id: item.key,
-          kind: "command",
-          name: item.name,
-          tool: item.title,
-          ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
-          ...(item.unconfirmed ? { unconfirmed: true } : {}),
-        },
-      ]);
-      continue;
-    }
-    if (item.kind === "activity") {
-      appendSteps(`cluster:${item.key}`, [
-        {
-          active: item.active,
-          entries: item.entries,
-          id: item.key,
-          kind: item.activityKind,
-          name: item.title,
-          tool: item.title,
-          ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
-          ...(item.unconfirmed ? { unconfirmed: true } : {}),
-        },
-      ]);
-      continue;
-    }
-    if (item.kind === "tool_calls") {
-      appendSteps(
-        `cluster:${item.key}`,
-        item.calls.map((call) => ({
-          active: call.active,
-          entries: call.entries,
-          id: call.id,
-          kind: call.kind,
-          name: call.name,
-          tool: call.name,
-          ...(call.outcome === undefined ? {} : { outcome: call.outcome }),
-          ...(call.unconfirmed ? { unconfirmed: true } : {}),
-        })),
-      );
-      continue;
-    }
-    blocks.push(item);
-  }
-
-  if (!isRunActive || blocks.length === 0) return blocks;
-
-  // Mark the trailing action cluster live only while it actually contains an
-  // active step. If an earlier step in that cluster already failed/canceled/
-  // declined, split the settled prefix ahead of the live frontier so neither
-  // the failure nor the active step is hidden.
-  const lastIndex = blocks.length - 1;
-  const tail = blocks[lastIndex];
-  if (
-    tail?.kind === "action_cluster" &&
-    tail.steps.some((step) => step.active)
-  ) {
-    let lastFailedIndex = -1;
-    for (let i = 0; i < tail.steps.length; i += 1) {
-      const outcome = tail.steps[i]!.outcome;
-      if (isAbnormalActivityOutcome(outcome)) {
-        lastFailedIndex = i;
+    if (item.kind === "command" || item.kind === "activity") {
+      appendStep({
+        active: item.active,
+        entries: item.entries,
+        id: item.key,
+        kind: item.kind === "command" ? "command" : item.activityKind,
+        name: item.kind === "command" ? item.name : item.title,
+        tool: item.title,
+        ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
+        ...(item.unconfirmed ? { unconfirmed: true } : {}),
+      });
+    } else if (item.kind === "tool_calls") {
+      for (const call of item.calls) {
+        appendStep({ ...call, tool: call.name });
       }
-    }
-    if (lastFailedIndex >= 0 && lastFailedIndex < tail.steps.length - 1) {
-      const settledPrefix = tail.steps.slice(0, lastFailedIndex + 1);
-      const liveSuffix = tail.steps.slice(lastFailedIndex + 1);
-      if (liveSuffix.some((step) => step.active)) {
-        blocks.splice(
-          lastIndex,
-          1,
-          {
-            key: tail.key,
-            kind: "action_cluster",
-            live: false,
-            steps: settledPrefix,
-          },
-          {
-            key: `cluster:${liveSuffix[0]!.id}`,
-            kind: "action_cluster",
-            live: true,
-            steps: liveSuffix,
-          },
-        );
-        return blocks;
+    } else {
+      flushCluster();
+      if (
+        item.kind !== "reply" ||
+        includeIntermediate ||
+        item.key === lastReplyKey
+      ) {
+        blocks.push(item);
       }
+      continue;
     }
-    if (lastFailedIndex < 0) {
-      blocks[lastIndex] = {
-        ...tail,
-        live: true,
-      };
-    }
+    if (item.endsCluster) flushCluster();
   }
+  flushCluster(true);
   return blocks;
 }

@@ -25,7 +25,6 @@ import { cn } from "@/lib/cn";
 import {
   activityMessageText,
   asObject,
-  contentBlockRecords,
   indexToolCalls,
   isAssistantMessage,
   isEventRecord,
@@ -36,7 +35,8 @@ import {
   nativePayload,
   reasoningText,
   stringValue,
-  type ToolCallPair,
+  nativeToolResultFailed,
+  type IndexedActivityRecord,
 } from "./native-activity-records";
 import { runPanelMessages as m } from "./run-panel.messages";
 
@@ -46,20 +46,9 @@ export function RuntimeHistoryView({
   records: TeamHubMessageActivityRecord[];
 }) {
   const t = useT();
-  const orderedRecords = useMemo(
-    () =>
-      [...records]
-        .sort((left, right) => left.ordinal - right.ordinal)
-        .flatMap(contentBlockRecords),
-    [records],
-  );
-  const callPairs = useMemo(
-    () => indexToolCalls(orderedRecords),
-    [orderedRecords],
-  );
   const items = useMemo(
-    () => activityTimelineItems(t, orderedRecords, callPairs),
-    [t, callPairs, orderedRecords],
+    () => activityTimelineItems(t, indexToolCalls(records)),
+    [t, records],
   );
   return (
     <ol
@@ -72,6 +61,7 @@ export function RuntimeHistoryView({
         ) : item.kind === "task" ? (
           <TaskActivityBlock
             command={item.command}
+            outcome={item.failed ? "failed" : undefined}
             key={item.key}
             taskId={item.taskId}
           />
@@ -87,14 +77,15 @@ export function RuntimeHistoryView({
   );
 }
 
-interface ActivityToolCall {
-  pair?: ToolCallPair;
-  record: TeamHubMessageActivityRecord;
-}
-
 type ActivityTimelineItem =
-  | { calls: ActivityToolCall[]; key: string; kind: "tool_calls" }
-  | { command: TaskCommand; key: string; kind: "task"; taskId?: string }
+  | { calls: IndexedActivityRecord[]; key: string; kind: "tool_calls" }
+  | {
+      command: TaskCommand;
+      failed: boolean;
+      key: string;
+      kind: "task";
+      taskId?: string;
+    }
   | { key: string; kind: "omitted" }
   | {
       kind: "record";
@@ -104,15 +95,15 @@ type ActivityTimelineItem =
 
 function activityTimelineItems(
   t: Translate,
-  records: TeamHubMessageActivityRecord[],
-  callPairs: ReadonlyMap<string, ToolCallPair>,
+  records: IndexedActivityRecord[],
 ): ActivityTimelineItem[] {
   const items: ActivityTimelineItem[] = [];
   const thinkingTitles = new Set<string>();
   // Later steps name a Task only by id; reuse the name it was created with.
   const taskNames = new Map<string, string>();
-  for (const source of records) {
-    let record = source;
+  for (const entry of records) {
+    let { record } = entry;
+    const { result, position } = entry;
     if (isOmittedTooLarge(record)) {
       items.push({
         key: `omitted-${record.ordinal}-${items.length}`,
@@ -147,12 +138,9 @@ function activityTimelineItems(
         (isUserMessage(record) && activityMessageText(t, record).length > 240)
       )
         continue;
-    } else {
+    } else if (record.category !== "tool_result") {
       continue;
     }
-    const pair = record.tool_call_id
-      ? callPairs.get(record.tool_call_id)
-      : undefined;
     const taskCommand =
       record.category === "tool_call"
         ? parseTaskCommand(nativeCommand(record) ?? "")
@@ -160,8 +148,8 @@ function activityTimelineItems(
     if (taskCommand) {
       const taskId =
         taskCommand.taskId ??
-        (taskCommand.operation === "create" && pair?.result
-          ? createdTaskId(nativeOutput(pair.result))
+        (taskCommand.operation === "create" && result
+          ? createdTaskId(nativeOutput(result))
           : undefined);
       if (taskId && taskCommand.name) taskNames.set(taskId, taskCommand.name);
       const name = taskCommand.name ?? (taskId && taskNames.get(taskId));
@@ -169,11 +157,12 @@ function activityTimelineItems(
         command: name ? { ...taskCommand, name } : taskCommand,
         key: `task-${record.ordinal}-${items.length}`,
         kind: "task",
+        failed: nativeToolResultFailed(result ?? record),
         taskId,
       });
       continue;
     }
-    if (record.category !== "tool_call") {
+    if (record.category !== "tool_call" && record.category !== "tool_result") {
       items.push({
         kind: "record",
         key: `record-${record.ordinal}-${items.length}`,
@@ -183,25 +172,29 @@ function activityTimelineItems(
     }
     const previous = items.at(-1);
     if (previous?.kind === "tool_calls") {
-      previous.calls.push({ pair, record });
+      previous.calls.push({ result, record, position });
       continue;
     }
     items.push({
-      calls: [{ pair, record }],
-      key: `tool-calls-${record.ordinal}`,
+      calls: [{ result, record, position }],
+      key: `tool-calls-${position}`,
       kind: "tool_calls",
     });
   }
   return items;
 }
 
-function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
+function RuntimeToolCallsActivity({
+  calls,
+}: {
+  calls: IndexedActivityRecord[];
+}) {
   const t = useT();
   const panelId = useId();
   const [open, setOpen] = useState(false);
 
-  const presentedCalls = calls.map(({ pair, record }) => {
-    const name = record.tool_name ?? pair?.call?.tool_name ?? t(m.toolCall);
+  const presentedCalls = calls.map(({ result, record, position }) => {
+    const name = record.tool_name ?? result?.tool_name ?? t(m.toolCall);
     const invocation = asObject(nativePayload(record)?.invocation);
     // Native history carries tool names, not activity kinds: infer the icon
     // kind from the tool name while keeping the formatted tool name as summary.
@@ -218,7 +211,8 @@ function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
       { active: false },
     );
     return {
-      record,
+      position,
+      failed: nativeToolResultFailed(result ?? record),
       name: shownName,
       ...presentation,
       summary: toolNameLabel(shownName),
@@ -240,6 +234,11 @@ function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
             <Icon icon={only.glyph} size={14} />
           </span>
           <span className="truncate">{only.summary}</span>
+          {only.failed && (
+            <span className="text-xs text-app-danger">
+              {t(runtimeStatusMessages.outcomeFailed)}
+            </span>
+          )}
         </div>
       </li>
     );
@@ -275,10 +274,10 @@ function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
       </button>
       <ActivityAccordion id={panelId} open={open}>
         <ul className="flex flex-col gap-2 pt-1.5">
-          {presentedCalls.map(({ record, name, glyph, label }) => (
+          {presentedCalls.map(({ position, name, glyph, label, failed }) => (
             <li
               className="-ml-0.5 flex items-center gap-[7px] py-[3px] pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
-              key={`${record.ordinal}:${record.tool_call_id}`}
+              key={position}
             >
               <span
                 aria-label={label}
@@ -290,6 +289,11 @@ function RuntimeToolCallsActivity({ calls }: { calls: ActivityToolCall[] }) {
               <span className="truncate" title={name}>
                 {name}
               </span>
+              {failed && (
+                <span className="text-xs text-app-danger">
+                  {t(runtimeStatusMessages.outcomeFailed)}
+                </span>
+              )}
             </li>
           ))}
         </ul>

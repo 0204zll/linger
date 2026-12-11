@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1868,6 +1868,499 @@ describe("Room Message timeline cards", () => {
     },
   );
 
+  it.each([
+    ["phase-call", "tool", "compose_command", "Preparing command"],
+    ["startup-retry", "recovery", "model_retry", "Retrying model request…"],
+    ["compaction", "recovery", "context_compaction", "Compacting context"],
+    ["permission", "review", "permission_review", "Reviewing permission"],
+    ["response", "response", "awaiting_model", "Waiting for model"],
+  ] as const)(
+    "labels %s in the Dock with stripped content",
+    (id, kind, title, label) => {
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{
+              "run-status-1": [
+                runtimeStatusRecord("1", "working"),
+                runtimeActivityStartedRecord("2", id, kind, title),
+              ],
+            }}
+          />
+        </MemoryRouter>,
+      );
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+    },
+  );
+
+  it.each(["separate", "batched"] as const)(
+    "commits short tools, model waits, typing and stop reviews together with %s finishes",
+    (arrival) => {
+      vi.useFakeTimers();
+      const captured: { dock: string | null; sidebar: string | null }[] = [];
+      function Surfaces({
+        records,
+      }: {
+        records: TeamHubRuntimePresentationEventRecord[];
+      }) {
+        useLayoutEffect(() => {
+          const log = screen.getByRole("list", { name: "Activity log" });
+          captured.push({
+            dock: shownStatus(),
+            sidebar:
+              log.lastElementChild?.querySelector(
+                ".activity-morph-stack > :last-child",
+              )?.textContent ?? null,
+          });
+        }, [records]);
+        return (
+          <>
+            <AgentStreamingStatusDock
+              runStatuses={[runStatus()]}
+              runtimePresentationEventsByRunStatusId={{
+                "run-status-1": records,
+              }}
+            />
+            <RuntimeActivityPath
+              embedded
+              emptyLiveStatus="Working"
+              records={records}
+            />
+          </>
+        );
+      }
+      let ordinal = 0;
+      let records: TeamHubRuntimePresentationEventRecord[] = [];
+      const element = () => (
+        <MemoryRouter>
+          <Surfaces records={records} />
+        </MemoryRouter>
+      );
+      const view = render(element());
+      function publish(label: string) {
+        view.rerender(element());
+        expect(captured.at(-1)).toEqual({
+          dock: `Codex: ${label}`,
+          sidebar: label,
+        });
+      }
+      const phases = [
+        ["phase-compose", "tool", "compose_tool", "Preparing tool", 691],
+        ["ui", "tool", "mcp__computer__ui_exec", "Ui exec", 119],
+        ["wait", "response", "awaiting_model", "Waiting for model", 1413],
+        ["type", "response", "responding", "Typing", 863],
+        ["review", "review", "stop_review", "Checking completion", 4],
+        ["next", "response", "awaiting_model", "Waiting for model", 1809],
+      ] as const;
+      for (const [id, kind, title, label, duration] of phases) {
+        records = [
+          ...records,
+          runtimeActivityStartedRecord(String(++ordinal), id, kind, title),
+        ];
+        publish(label);
+        act(() => {
+          vi.advanceTimersByTime(duration);
+        });
+        records = [
+          ...records,
+          runtimeActivityFinishedRecord(
+            String(++ordinal),
+            id,
+            id === "review" ? "declined" : "succeeded",
+          ),
+        ];
+        if (arrival === "separate") {
+          publish(kind === "tool" ? label : "Working");
+          act(() => {
+            vi.advanceTimersByTime(15);
+          });
+        }
+      }
+    },
+  );
+
+  it.each(["awaiting_model", "responding"] as const)(
+    "uses the same notice glyph for the %s phase",
+    (title) => {
+      const records = [
+        runtimeActivityStartedRecord("1", "phase", "response", title),
+      ];
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+          <RuntimeActivityPath embedded records={records} />
+        </MemoryRouter>,
+      );
+      const stack = screen
+        .getByTestId("agent-streaming-status-dock")
+        .querySelector(".town-status-shimmer")
+        ?.closest(".grid-cols-1");
+      const glyph = stack?.previousElementSibling?.querySelector("svg");
+      expect(glyph).toBeInTheDocument();
+      expect(glyph?.innerHTML).toBe(
+        screen.getByRole("listitem").querySelector("svg")?.innerHTML,
+      );
+    },
+  );
+
+  it("prefers a live input wait over typing and lets a new tool displace a queue notice", () => {
+    const records = [
+      runtimeActivityStartedRecord("1", "typing", "response", "responding"),
+    ];
+    const element = () => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [...records],
+          }}
+        />
+        <RuntimeActivityPath
+          embedded
+          emptyLiveStatus="Working"
+          records={[...records]}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(element());
+    function checkFrontier(label: string) {
+      const log = screen.getByRole("list", { name: "Activity log" });
+      expect(
+        log.lastElementChild?.querySelector(
+          ".activity-morph-stack > :last-child",
+        )?.textContent,
+      ).toBe(label);
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+    }
+    checkFrontier("Typing");
+    records.push(
+      runtimeActivityStartedRecord("2", "input", "interaction", "input"),
+    );
+    rerender(element());
+    checkFrontier("Waiting for your input");
+    records.push(runtimeActivityFinishedRecord("3", "input", "succeeded"));
+    rerender(element());
+    checkFrontier("Typing");
+    records.push(runtimeStatusRecord("4", "queued"));
+    rerender(element());
+    checkFrontier("Starting");
+    records.push(
+      runtimeActivityFinishedRecord("5", "typing", "succeeded"),
+      runtimeActivityStartedRecord(
+        "6",
+        "call",
+        "tool",
+        "mcp__computer__ui_exec",
+      ),
+    );
+    rerender(element());
+    checkFrontier("Ui exec");
+  });
+
+  it("keeps the last meaningful thinking title when the provider repeats an untitled thinking status", () => {
+    const records = [
+      runtimeStatusRecord("1", "thinking", "Inspecting the route"),
+      runtimeStatusRecord("2", "thinking"),
+    ];
+    render(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath embedded records={records} />
+      </MemoryRouter>,
+    );
+    expect(shownStatus()).toBe("Codex: Inspecting the route");
+    expect(
+      within(screen.getByRole("list")).getByText("Inspecting the route"),
+    ).toBeVisible();
+  });
+
+  it("skips a completed intermediate file edit on the way to the running command", () => {
+    vi.useFakeTimers();
+    const records = [
+      runtimeActivityStartedRecord(
+        "1",
+        "file",
+        "file_change",
+        "write",
+        "segment-1",
+        inputBlock({
+          status_actions: [{ id: "write_files", target: "index.html" }],
+        }),
+      ),
+    ];
+    const view = (page: TeamHubRuntimePresentationEventRecord[]) => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": page }}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view(records));
+    expect(shownStatus()).toBe("Codex: Writing index.html");
+    act(() => {
+      vi.advanceTimersByTime(5);
+    });
+    rerender(
+      view([
+        ...records,
+        runtimeActivityFinishedRecord("2", "file", "succeeded"),
+        runtimeActivityStartedRecord(
+          "3",
+          "script",
+          "command",
+          "bash",
+          "segment-1",
+          inputBlock({ status_steps: ["Running a script"] }),
+        ),
+        runtimeActivityFinishedRecord("4", "script", "succeeded"),
+        runtimeActivityStartedRecord(
+          "5",
+          "teamhub",
+          "tool",
+          "bash",
+          "segment-1",
+          inputBlock({ status_steps: ["Using TeamHub"] }),
+        ),
+      ]),
+    );
+    expect(shownStatus()).toBe("Codex: Using TeamHub");
+  });
+
+  it("keeps the Dock and Sidebar aligned through a multi-turn Pi tool sequence", () => {
+    vi.useFakeTimers();
+    let records = [
+      runtimeActivityStartedRecord("1", "wait-1", "response", "awaiting_model"),
+    ];
+    const view = () => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath
+          embedded
+          emptyLiveStatus="Working"
+          records={records}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    const log = screen.getByRole("list", { name: "Activity log" });
+    function check(label: string) {
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+      expect(
+        log.lastElementChild?.querySelector(
+          ".activity-morph-stack > :last-child",
+        )?.textContent,
+      ).toBe(label);
+    }
+    function update(
+      ms: number,
+      label: string,
+      ...events: TeamHubRuntimePresentationEventRecord[]
+    ) {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+      records = [...records, ...events];
+      rerender(view());
+      check(label);
+    }
+    const min = AGENT_STATUS_LINE_TIMING.minShowMs;
+    check("Waiting for model");
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("2", "wait-1", "succeeded"),
+    );
+    update(
+      420,
+      "Preparing file edit",
+      runtimeActivityStartedRecord(
+        "3",
+        "phase-edit",
+        "tool",
+        "compose_file_change",
+      ),
+    );
+    update(
+      15,
+      "Preparing file edit",
+      runtimeActivityFinishedRecord("4", "phase-edit", "succeeded"),
+    );
+    update(
+      37,
+      "Writing index.html",
+      runtimeActivityStartedRecord(
+        "5",
+        "write",
+        "file_change",
+        "write",
+        "segment-1",
+        inputBlock({
+          status_actions: [{ id: "write_files", target: "index.html" }],
+        }),
+      ),
+    );
+    update(
+      min,
+      "Waiting for model",
+      runtimeActivityFinishedRecord("6", "write", "succeeded"),
+      runtimeActivityStartedRecord("7", "wait-2", "response", "awaiting_model"),
+    );
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("8", "wait-2", "succeeded"),
+    );
+    update(
+      300,
+      "Preparing command",
+      runtimeActivityStartedRecord(
+        "9",
+        "phase-command",
+        "tool",
+        "compose_command",
+      ),
+    );
+    update(
+      20,
+      "Preparing command",
+      runtimeActivityFinishedRecord("10", "phase-command", "succeeded"),
+    );
+    update(
+      37,
+      "Running tests",
+      runtimeActivityStartedRecord(
+        "11",
+        "bash",
+        "command",
+        "bash",
+        "segment-1",
+        inputBlock({ status_actions: [{ id: "run_tests" }] }),
+      ),
+    );
+    update(
+      min,
+      "Waiting for model",
+      runtimeActivityFinishedRecord("12", "bash", "succeeded"),
+      runtimeActivityStartedRecord(
+        "13",
+        "wait-3",
+        "response",
+        "awaiting_model",
+      ),
+    );
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("14", "wait-3", "succeeded"),
+    );
+    update(
+      350,
+      "Typing",
+      runtimeActivityStartedRecord("15", "response", "response", "responding"),
+    );
+  });
+
+  it("drops finished composition at message delivery and retains running tools across a phase", () => {
+    const records = [
+      runtimeActivityStartedRecord("1", "read", "read", "read"),
+      runtimeActivityStartedRecord(
+        "2",
+        "phase-command",
+        "tool",
+        "compose_command",
+      ),
+      runtimeActivityFinishedRecord("3", "phase-command", "succeeded"),
+      runtimeActivityStartedRecord("4", "send", "message", "send"),
+    ];
+    const queueKeys = () =>
+      buildRuntimeTimelineViews({
+        cache: new Map(),
+        runStatuses: [runStatus()],
+        runtimePresentationEventsByRunStatusId: { "run-status-1": records },
+        t: translate,
+      })[0]?.lineQueue?.map((item) => item.key);
+    expect(queueKeys()).toEqual(["read:0"]);
+    records.push(
+      runtimeActivityStartedRecord(
+        "5",
+        "bash",
+        "command",
+        "bash",
+        "segment-1",
+        inputBlock({ status_actions: [{ id: "run_tests" }] }),
+      ),
+    );
+    expect(queueKeys()).toEqual(["read:0", "bash:0"]);
+    records.push(
+      runtimeActivityFinishedRecord("6", "bash", "succeeded"),
+      runtimeActivityStartedRecord("7", "wait", "response", "awaiting_model"),
+      runtimeActivityFinishedRecord("8", "wait", "succeeded"),
+    );
+    expect(queueKeys()).toEqual(["read:0"]);
+  });
+
+  it("prioritizes a pending review over recovery and a response over stale thinking", () => {
+    vi.useFakeTimers();
+    const phases = [
+      runtimeActivityStartedRecord("2", "response", "response", "responding"),
+      runtimeActivityStartedRecord(
+        "3",
+        "compact",
+        "recovery",
+        "context_compaction",
+      ),
+      runtimeActivityStartedRecord(
+        "4",
+        "review",
+        "review",
+        "permission_review",
+      ),
+      runtimeActivityStartedRecord("5", "command", "tool", "run"),
+      runtimeStatusRecord("6", "thinking", "Old summary"),
+    ];
+    const view = (finished: string[]) => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [
+              runtimeStatusRecord("1", "working"),
+              ...phases,
+              ...finished.map((id, i) => ({
+                segment_id: "segment-1",
+                event_ordinal: String(7 + i),
+                event: {
+                  type: "activity.finished" as const,
+                  activity_id: id,
+                  outcome: "succeeded" as const,
+                },
+              })),
+            ],
+          }}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view([]));
+    expect(shownStatus()).toBe("Codex: Reviewing permission");
+    rerender(view(["review"]));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Compacting context");
+    rerender(view(["review", "compact", "command"]));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Typing");
+  });
+
   it("shows a structured model retry status instead of bare waiting dots and updates when reason changes", () => {
     vi.useFakeTimers();
     const retryNetwork = runtimeActivityStartedRecord(
@@ -2032,6 +2525,11 @@ describe("Room Message timeline cards", () => {
         screen.getByRole("button", { name: "Open Agents working activity" });
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
       view.rerender(element(true));
+      expect(
+        currentStatus().querySelector(
+          ".town-status-roll-in .town-status-shimmer",
+        ),
+      ).toBeNull();
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
       passLineHolds();
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
@@ -4374,6 +4872,8 @@ describe("Runtime timeline projection reuse", () => {
     });
     expect(view?.line).toEqual({
       indicator: "clock",
+      phase: true,
+      transient: "fallback",
       text: "Loading local model…",
       tone: "live",
     });

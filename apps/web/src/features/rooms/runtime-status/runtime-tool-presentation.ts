@@ -349,25 +349,77 @@ function firstNonEmptyString(...values: unknown[]): string | undefined {
   return undefined;
 }
 
+const compositionMessages = new Map<string, Message<string>>([
+  ["compose_command", m.preparingCommand],
+  ["compose_file_change", m.preparingFileChange],
+  ["compose_read", m.preparingRead],
+  ["compose_search", m.preparingSearch],
+  ["compose_tool", m.preparingTool],
+]);
+
+interface PhaseActivity {
+  kind: string;
+  activityId?: string;
+  title?: string;
+  entries?: readonly RuntimeActivityEntry[];
+}
+
+/** Reads machine titles even when the Room omits activity content. */
+export function activityPhaseLabel(
+  t: Translate,
+  activity: PhaseActivity,
+): string | undefined {
+  const { kind, title, activityId, entries } = activity;
+  if (kind === "recovery") {
+    if (title === "context_compaction") return t(m.compactingContext);
+    const retry =
+      recoveryRetryMessage(entries) ??
+      (title === "model_retry" ? m.retryingModelRequest : undefined);
+    return retry ? t(retry) : undefined;
+  }
+  if (kind === "review") {
+    if (title === "permission_review") return t(m.reviewingPermission);
+    if (title === "stop_review") return t(m.checkingCompletion);
+  }
+  if (kind === "response") {
+    if (title === "awaiting_model") return t(m.awaitingModel);
+    if (title === "responding") return t(m.stateTyping);
+  }
+  const message =
+    kind === "tool" && title ? compositionMessages.get(title) : undefined;
+  if (!message) return undefined;
+  if (activityId?.startsWith("phase-")) return t(message);
+  const { status_actions } = inputFields(toolInputFromEntries(entries));
+  if (
+    Array.isArray(status_actions) &&
+    status_actions.some((action) => inputFields(action).id === title)
+  )
+    return t(message);
+  return undefined;
+}
+
 /** How a tool call is shown in the Activity log. */
 export function toolPresentation(
   t: Translate,
   kind: string,
   name?: string,
   entries?: readonly RuntimeActivityEntry[],
-  options?: { active?: boolean },
+  options?: { active?: boolean; activityId?: string },
 ) {
   const active = options?.active ?? true;
   const { category, glyph } = toolAppearance(kind);
   const label: Message<string> = presentations[category].label;
-  const retryMessage =
-    category === "recovery" ? recoveryRetryMessage(entries) : undefined;
   const fields = inputFields(toolInputFromEntries(entries));
   const steps = activitySteps(t, fields, active);
   const summary =
-    (retryMessage ? t(retryMessage) : undefined) ??
-    inputTargetSummary(t, category, fields, active, steps) ??
+    activityPhaseLabel(t, {
+      kind,
+      title: name,
+      entries,
+      activityId: options?.activityId,
+    }) ??
     firstNonEmptyString(fields.status_title) ??
+    inputTargetSummary(t, category, fields, active, steps) ??
     steps.at(-1) ??
     (category === "tool" && name ? toolNameLabel(name) : undefined) ??
     t(active ? activeSummaries[category] : settledSummaries[category]);
@@ -528,6 +580,7 @@ export function activityStatusLine(
   t: Translate,
   kind: string,
   input?: unknown,
+  toolName?: string,
 ): ActivityStatusLine {
   const fields = inputFields(input);
   const title = firstNonEmptyString(fields.status_title);
@@ -537,6 +590,8 @@ export function activityStatusLine(
   const target = inputTargetSummary(t, category, fields, true, steps);
   if (target) return { steps: [target] };
   if (steps.length > 0) return { steps };
+  if (category === "tool" && toolName?.startsWith("mcp__"))
+    return { steps: [toolNameLabel(toolName)] };
   return {
     steps: category === "command" ? [] : [t(activeSummaries[category])],
   };
