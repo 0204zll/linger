@@ -61,7 +61,10 @@ export function RecentDocumentCards({
 }) {
   const translation = useTranslation();
   const { t } = translation;
-  const carousel = useCarouselEdges(pending ? -1 : documents.length);
+  // The row is only mounted with its cards, so it is measured again whenever
+  // it comes back after loading or an error.
+  const shown = !pending && !error;
+  const carousel = useCarouselEdges(shown ? documents.length : -1);
   // Nothing opened and nothing to follow: the row would only say so.
   if (!pending && !error && documents.length === 0 && !trailing) return null;
   const arrow = buttonClassName({ size: "icon" });
@@ -73,7 +76,7 @@ export function RecentDocumentCards({
           <button
             aria-label={t(m.recentPrevious)}
             className={arrow}
-            disabled={carousel.atStart}
+            disabled={!shown || carousel.atStart}
             onClick={() => carousel.page(-1)}
             type="button"
           >
@@ -82,7 +85,7 @@ export function RecentDocumentCards({
           <button
             aria-label={t(m.recentNext)}
             className={arrow}
-            disabled={carousel.atEnd}
+            disabled={!shown || carousel.atEnd}
             onClick={() => carousel.page(1)}
             type="button"
           >
@@ -171,7 +174,7 @@ function useCarouselEdges(contents: number) {
     const update = () => {
       const atEnd =
         element.scrollLeft + element.clientWidth >= element.scrollWidth - 1;
-      const atStart = element.scrollLeft <= 0;
+      const atStart = element.scrollLeft <= 1;
       setEdges((edges) =>
         edges.atEnd === atEnd && edges.atStart === atStart
           ? edges

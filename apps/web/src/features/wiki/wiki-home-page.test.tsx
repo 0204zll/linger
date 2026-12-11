@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { expect, it, vi } from "vitest";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
@@ -229,9 +229,24 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
       title: `Daily ${day}`,
       summary: `Summary ${day}`,
       updated_at: `${day}T00:00:00Z`,
-      content: "## Tomorrow Focus\n\n- Ship the launch plan\n",
+      // The list leaves out each report's body, as the Memory service does.
+      content: "",
     })),
   }));
+  runtime.server.on(
+    "GET",
+    "/v0/tenants/{tenantId}/memory/{entryId}",
+    ({ params: { entryId = "" } }) => ({
+      id: entryId,
+      kind: "daily",
+      path: `timeline/daily/${entryId}.md`,
+      date: entryId,
+      title: `Daily ${entryId}`,
+      summary: `Summary ${entryId}`,
+      updated_at: `${entryId}T00:00:00Z`,
+      content: "## Tomorrow Focus\n\n- Ship the launch plan\n",
+    }),
+  );
   const router = createMemoryRouter(
     [
       { path: "/t/:tenantId/library/wiki", element: <WikiHomePage /> },
@@ -255,7 +270,12 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
     name: "Open Daily for 2026-09-09",
   });
   expect(latest).toHaveTextContent("Summary 2026-09-09");
-  expect(latest).toHaveTextContent("Next Ship the launch plan");
+  await waitFor(() =>
+    expect(latest).toHaveTextContent("Next Ship the launch plan"),
+  );
+  expect(
+    runtime.server.requestsTo("GET", "/v0/tenants/{tenantId}/memory/{entryId}"),
+  ).toHaveLength(1);
   expect(
     screen.getByRole("button", { name: "Open Daily for 2026-09-08" }),
   ).not.toHaveTextContent("Next");

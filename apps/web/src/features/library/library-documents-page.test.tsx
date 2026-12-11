@@ -589,7 +589,6 @@ describe("Library Documents", () => {
   it.each([
     // An empty My pages shows the built-in guides in place of empty lists.
     ["Recent", null, "recent", "Getting started with Linger"],
-    ["My pages", "My pages", "owned", "Getting started with Linger"],
     [
       "Shared with me",
       "Shared with me",
@@ -621,6 +620,23 @@ describe("Library Documents", () => {
     },
   );
 
+  it("keeps Recent's arrows off while its row is not shown", async () => {
+    const runtime = await signedInRuntime();
+    runtime.server.on("GET", "/v0/library/documents", ({ query }) =>
+      query.get("view") === "recent"
+        ? teamHubErrorResponse(500, "INTERNAL", "Recent is unavailable.")
+        : { items: [], page: { has_more: false } },
+    );
+    renderPage(runtime);
+
+    const recent = await screen.findByRole("region", { name: "Recent" });
+    expect(await within(recent).findByRole("alert")).toHaveTextContent(
+      "Recent is unavailable.",
+    );
+    for (const name of ["Previous", "Next"])
+      expect(within(recent).getByRole("button", { name })).toBeDisabled();
+  });
+
   it("shows the built-in guides as example pages while My pages is empty", async () => {
     const runtime = await signedInRuntime();
     runtime.server.on("GET", "/v0/library/documents", () => ({
@@ -630,6 +646,13 @@ describe("Library Documents", () => {
     renderPage(runtime);
 
     const examples = await screen.findByLabelText("Example pages");
+    // My pages rows come from the Document tree alone; the smart view's
+    // sources are only for Shared with me.
+    expect(
+      runtime.server
+        .requestsTo("GET", "/v0/library/documents")
+        .map((request) => new URL(request.url).searchParams.get("view")),
+    ).not.toContain("owned");
     const recent = screen.getByRole("region", { name: "Recent" });
     for (const place of [examples, recent]) {
       expect(

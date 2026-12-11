@@ -290,6 +290,12 @@ describe("Meetings panel", () => {
     expect(scrollIntoView.mock.contexts.at(-1)).toBe(
       screen.getByRole("region", { name: "Meetings on 2026-09-23" }),
     );
+    // Choosing the same day again scrolls back to it.
+    const calls = scrollIntoView.mock.calls.length;
+    fireEvent.click(
+      within(calendar).getByRole("button", { name: "2026-09-23: 1 meeting" }),
+    );
+    expect(scrollIntoView).toHaveBeenCalledTimes(calls + 1);
 
     const search = screen.getByRole("searchbox", { name: "Search meetings" });
     fireEvent.change(search, { target: { value: "morning" } });

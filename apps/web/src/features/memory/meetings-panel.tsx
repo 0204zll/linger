@@ -7,7 +7,7 @@ import {
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import {
@@ -143,13 +143,6 @@ export function MeetingsPanel({
   const rangeLabel = t(
     meetingRanges.find((candidate) => candidate.id === range)!.label,
   );
-  const [chosen, setChosen] = useState<string>();
-  // A new range starts without a chosen day.
-  const [shownRange, setShownRange] = useState(range);
-  if (shownRange !== range) {
-    setShownRange(range);
-    setChosen(undefined);
-  }
   const [tip, setTip] = useState<{ text: string; x: number; y: number }>();
   const [deleting, setDeleting] = useState<{
     captureId: string;
@@ -216,12 +209,9 @@ export function MeetingsPanel({
       })
     );
   }
+  // A day chosen on the month strip brings its meetings into view, every
+  // time it is chosen.
   const dayRefs = useRef(new Map<string, HTMLElement>());
-  // A day chosen on the month strip brings its meetings into view.
-  useEffect(() => {
-    if (chosen)
-      dayRefs.current.get(chosen)?.scrollIntoView?.({ block: "nearest" });
-  }, [chosen]);
 
   function showTip(cell: Element, day: { date: string; count: number }) {
     const box = cell.getBoundingClientRect();
@@ -324,7 +314,11 @@ export function MeetingsPanel({
                     disabled={!day.count || day.date > today}
                     key={day.date}
                     onBlur={() => setTip(undefined)}
-                    onClick={() => setChosen(day.date)}
+                    onClick={() =>
+                      dayRefs.current
+                        .get(day.date)
+                        ?.scrollIntoView?.({ block: "nearest" })
+                    }
                     onFocus={(event) => showTip(event.currentTarget, day)}
                     onMouseEnter={(event) => showTip(event.currentTarget, day)}
                     onMouseLeave={() => setTip(undefined)}

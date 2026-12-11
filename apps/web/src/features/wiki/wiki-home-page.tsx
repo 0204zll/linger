@@ -49,6 +49,7 @@ import {
 import { parseEmbeddedWikiGraph } from "@/features/memory/wiki-graph-model";
 import {
   reportDate,
+  usePeriodReport,
   usePeriodReports,
 } from "@/features/memory/wiki-period-reports";
 import { formatMeetingWeekday } from "@/features/memory/meetings-calendar";
@@ -319,6 +320,7 @@ function WikiOverview({
             onOpen={(day) =>
               void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
             }
+            tenantId={tenantId}
             viewAll={`${base}/graph`}
           />
           <div className="wiki-overview-cards">
@@ -375,17 +377,30 @@ function DailyCard({
   error,
   locale,
   onOpen,
+  tenantId,
   viewAll,
 }: {
   entries: TeamHubMemoryEntry[];
   error: boolean;
   locale: string;
   onOpen: (day: string) => void;
+  tenantId: string;
   viewAll: string;
 }) {
   const t = useT();
   // The buttons are named for what they open; the summaries describe them.
   const summaryId = useId();
+  // The list leaves out each report's body, where the newest one's "Next"
+  // is, so that report alone is read in full; earlier days need only their
+  // summary.
+  const newest = entries[0];
+  const newestReport = usePeriodReport(
+    tenantId,
+    "daily",
+    newest ? reportDate(newest)! : "",
+    newest,
+    Boolean(newest && !newest.content),
+  );
   return (
     <section className="wiki-card">
       <WikiCardHeader title={t(m.dailyReport)} />
@@ -398,7 +413,10 @@ function DailyCard({
           {entries.slice(0, DAILY_ROW_LIMIT + 1).map((entry, index) => {
             const day = reportDate(entry)!;
             const latest = index === 0;
-            const report = parseDailyReport(entry, t);
+            const report = parseDailyReport(
+              latest ? (newestReport.data ?? entry) : entry,
+              t,
+            );
             const content = (
               <>
                 <span

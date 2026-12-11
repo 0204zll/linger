@@ -5,11 +5,12 @@
   card row, and My pages / Shared with me / Meetings tabs (`?tab=`). The
   Meetings list is a tab, not a route; `/library/meetings?entry=<meeting id>`
   opens one read-only meeting, and without `entry` it redirects to the tab.
-  An empty Recent row is hidden. The built-in guides (`guides/`, bundled in
-  Web, never Documents or Wiki sources) are example pages: rows in the My
-  pages root, below one's own pages (alone, above a bar that points to New
-  and drops, while nothing is owned), and covers in Recent until something
-  was opened. Each guide reads at `/library/guides/:guideId`.
+  The built-in guides (`guides/`, bundled in Web, never Documents or Wiki
+  sources) are example pages: rows in the My pages root, below one's own
+  pages (alone, above a bar that points to New and drops, while nothing is
+  owned), and covers at the end of Recent, after the Documents opened most
+  recently, so Recent always shows. Each guide reads at
+  `/library/guides/:guideId`.
   An empty Shared with me root, and Meetings before the first meeting, show
   the same kind of bar saying where their items come from. The bars carry no
   buttons: New in the header is the one way to create.

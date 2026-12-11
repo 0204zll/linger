@@ -52,11 +52,15 @@ export function LibraryGuideRows({ tenantId }: { tenantId: string }) {
         <WorkspaceFileIcon filename={`${t(guide.title)}.md`} />
         <span className="min-w-0">
           <strong>{t(guide.title)}</strong>
-          <span className="workspace-file-context flex items-center gap-2">
-            <span className="shrink-0 rounded-md bg-app-warning/10 px-1.5 text-app-warning">
-              {t(m.exampleBadge)}
+          {/* .workspace-file-context is unlayered and sets display, so the
+              flex layout sits on a span of its own. */}
+          <span className="workspace-file-context">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 rounded-md bg-app-warning/10 px-1.5 text-app-warning">
+                {t(m.exampleBadge)}
+              </span>
+              <span className="min-w-0 truncate">{t(guide.summary)}</span>
             </span>
-            <span className="truncate">{t(guide.summary)}</span>
           </span>
         </span>
       </Link>
