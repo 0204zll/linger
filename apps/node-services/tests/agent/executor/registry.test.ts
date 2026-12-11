@@ -1088,21 +1088,20 @@ describe("Execution Context AgentManager", () => {
       hostAgentIds.map((agentId) => seedGhost(ghostStore, agentId)),
     );
 
-    class TimedRecordingFake extends FakeRuntime {
-      readonly startTimes: number[] = [];
-
-      override activate(
-        request: Parameters<FakeRuntime["activate"]>[0],
-      ): ReturnType<FakeRuntime["activate"]> {
-        this.startTimes.push(performance.now());
-        return super.activate(request);
-      }
-    }
-
     const offline = new Error("Local Computer is offline");
-    const localFake = new TimedRecordingFake();
+    const localFake = new FakeRuntime();
     localFake.startError = offline;
-    const retryDelays: number[] = [];
+    const firstRetry = new Deferred();
+    const releaseRetry = new Deferred();
+    const startTimes: number[] = [];
+    localFake.onActivate = () => {
+      startTimes.push(performance.now());
+      if (startTimes.length === 2) {
+        localFake.startGate = releaseRetry;
+        firstRetry.resolve();
+      }
+    };
+    const retries: { delay: number; scheduledAt: number }[] = [];
     const harness = createHarness({
       ghostStore,
       contextStore,
@@ -1113,7 +1112,7 @@ describe("Execution Context AgentManager", () => {
         maxRetryAttempts: 3,
         retryDelayMs: ({ retryAttempt }) => {
           const delay = 30 * 2 ** (retryAttempt - 1);
-          retryDelays.push(delay);
+          retries.push({ delay, scheduledAt: performance.now() });
           return delay;
         },
       },
@@ -1128,14 +1127,14 @@ describe("Execution Context AgentManager", () => {
     });
     const address = await server.start();
 
+    const expectReady = async () => {
+      const response = await fetch(`${address.url}/readyz`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: "ok" });
+    };
     try {
-      const readinessStatuses: number[] = [];
-      const readinessMonitor = (async () => {
-        for (let index = 0; index < 30; index += 1) {
-          readinessStatuses.push((await fetch(`${address.url}/readyz`)).status);
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-      })();
+      // Keep the Local retry in flight while Host turns and an HTTP probe finish.
+      await firstRetry.promise;
       const hostRuns = await Promise.all(
         hostAgentIds.map((agentId, index) =>
           harness.manager.submitTrustedTurn({
@@ -1144,36 +1143,33 @@ describe("Execution Context AgentManager", () => {
           }),
         ),
       );
-
-      await vi.waitFor(
-        () => {
-          expect(localFake.startTimes).toHaveLength(4);
-        },
-        { timeout: 1_000 },
-      );
+      expect(hostRuns).toHaveLength(3);
+      await vi.waitFor(() => {
+        for (const agentId of hostAgentIds) {
+          const fake = harness.fakes.get(
+            encodeExecutionContextRef(metaRef(agentId)),
+          );
+          expect(fake?.calls).toEqual(["create", "submitTrustedTurn", "start"]);
+        }
+      });
+      await expectReady();
+      releaseRetry.resolve();
       await vi.waitFor(async () =>
         expect(await contextStore.get(metaRef(localAgentId))).toMatchObject({
           targetResidency: "suspended",
         }),
       );
-      await readinessMonitor;
+      await expectReady();
 
-      expect(hostRuns).toHaveLength(3);
-      for (const agentId of hostAgentIds) {
-        const fake = harness.fakes.get(
-          encodeExecutionContextRef(metaRef(agentId)),
+      expect(startTimes).toHaveLength(4);
+      expect(retries.map(({ delay }) => delay)).toEqual([30, 60, 120]);
+      for (const [index, { delay, scheduledAt }] of retries.entries()) {
+        expect(startTimes[index + 1]! - scheduledAt).toBeGreaterThanOrEqual(
+          delay - 5,
         );
-        expect(fake?.calls).toEqual(["create", "submitTrustedTurn", "start"]);
-      }
-      expect(readinessStatuses).toHaveLength(30);
-      expect(new Set(readinessStatuses)).toEqual(new Set([200]));
-      expect(retryDelays).toEqual([30, 60, 120]);
-      for (const [index, delay] of retryDelays.entries()) {
-        expect(
-          localFake.startTimes[index + 1]! - localFake.startTimes[index]!,
-        ).toBeGreaterThanOrEqual(delay - 5);
       }
     } finally {
+      releaseRetry.resolve();
       await server.close();
     }
   });
