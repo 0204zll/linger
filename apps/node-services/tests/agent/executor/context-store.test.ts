@@ -163,6 +163,189 @@ describe("TeamHub Execution Context store", () => {
     }
   });
 
+  it.each(["1", "2"])(
+    "observes a terminal change arriving during a work read at revision %s",
+    async (firstRevision) => {
+      const active = runtimeContext("active");
+      const terminal: RuntimeContext = {
+        ...active,
+        state_revision: "2",
+        terminal_reason: "context_deleted",
+        target_residency: "suspended",
+        terminated_at: "2026-11-03T00:00:00.000Z",
+      };
+      let finishRead!: (context: RuntimeContext) => void;
+      const getContext = vi
+        .fn(async () => terminal)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishRead = resolve;
+            }),
+        );
+      const store = await startedStore({ getContext });
+      const published: ExecutionContextRecord[] = [];
+      store.subscribe((value) => published.push(value));
+      try {
+        const work = store.claimByKey(active.context_key);
+        const change = () =>
+          store.claimByKey(active.context_key, true, "changed", "2");
+        const hints = [change(), change()];
+        finishRead(firstRevision === "1" ? active : terminal);
+        await work;
+        expect(await Promise.all(hints)).toEqual([null, null]);
+        expect(await store.list()).toEqual([]);
+        expect(published.map((value) => value.terminalReason)).toEqual(
+          firstRevision === "1" ? [undefined, "context_deleted"] : [],
+        );
+        expect(getContext).toHaveBeenCalledTimes(firstRevision === "1" ? 2 : 1);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it("binds a newly created unused Room when a work read already observed its absence", async () => {
+    const context = runtimeContext("active");
+    let failRead!: (reason: unknown) => void;
+    const getContext = vi
+      .fn(async () => context)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failRead = reject;
+          }),
+      );
+    const store = await startedStore({ getContext });
+    try {
+      const work = store.claimByKey(context.context_key);
+      const changed = store.claimByKey(
+        context.context_key,
+        true,
+        "changed",
+        "1",
+      );
+      failRead(new TeamHubRuntimeStateError(404, "missing", undefined));
+      expect(await work).toBeNull();
+      expect((await changed)?.targetResidency).toBe("active");
+      expect(await store.list()).toHaveLength(1);
+      expect(getContext).toHaveBeenCalledTimes(2);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("settles the newest revision when several change hints wait on a read", async () => {
+    const initial = runtimeContext("active");
+    const suspended: RuntimeContext = {
+      ...initial,
+      state_revision: "2",
+      target_residency: "suspended",
+    };
+    const terminal: RuntimeContext = {
+      ...suspended,
+      state_revision: "3",
+      terminal_reason: "context_deleted",
+      terminated_at: "2026-11-03T00:00:00.000Z",
+    };
+    let finishOldest!: (context: RuntimeContext) => void;
+    const oldest = new Promise<RuntimeContext>((resolve) => {
+      finishOldest = resolve;
+    });
+    const getContext = vi
+      .fn(async () => terminal)
+      .mockReturnValueOnce(oldest)
+      .mockResolvedValueOnce(suspended);
+    const store = await startedStore({ getContext });
+    try {
+      const work = store.claimByKey(initial.context_key);
+      const hints = ["2", "3", "2", "3"].map((revision) =>
+        store.claimByKey(initial.context_key, true, "changed", revision),
+      );
+      finishOldest(initial);
+      await work;
+      await Promise.all(hints);
+      expect(await store.list()).toEqual([]);
+      expect(getContext).toHaveBeenCalledTimes(3);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each(["release", "close"])(
+    "discards a queued revision check after %s",
+    async (action) => {
+      const context = runtimeContext("suspended");
+      let finishRead!: (context: RuntimeContext) => void;
+      const getContext = vi.fn(async () => context);
+      const store = await startedStore({ getContext });
+      try {
+        await store.claimByKey(context.context_key);
+        getContext.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishRead = resolve;
+            }),
+        );
+        const read = store.claimByKey(context.context_key, true);
+        const hint = store.claimByKey(
+          context.context_key,
+          true,
+          "changed",
+          "2",
+        );
+        const stop =
+          action === "close" ? store.close() : store.releaseIfIdle(roomRef);
+        finishRead(context);
+        await stop;
+        await read;
+        expect(await hint).toBeNull();
+        expect(getContext).toHaveBeenCalledTimes(2);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it.each(["hint", "reconnect"] as const)(
+    "refreshes after a stale read fails during %s",
+    async (trigger) => {
+      const context = runtimeContext("suspended");
+      const terminal: RuntimeContext = {
+        ...context,
+        state_revision: "2",
+        terminal_reason: "context_deleted",
+        terminated_at: "2026-11-03T00:00:00.000Z",
+      };
+      let failRead!: (reason: Error) => void;
+      const getContext = vi.fn(async () => context);
+      const store = await startedStore({ getContext });
+      try {
+        await store.claimByKey(context.context_key);
+        getContext
+          .mockImplementationOnce(
+            () => new Promise((_, reject) => (failRead = reject)),
+          )
+          .mockResolvedValueOnce(terminal);
+        const read = store.claimByKey(context.context_key, true);
+        const readFailure = expect(read).rejects.toThrow("stale read failed");
+        const refresh =
+          trigger === "hint"
+            ? store.claimByKey(context.context_key, true, "changed", "2")
+            : store.refreshAvailableContexts();
+
+        failRead(new Error("stale read failed"));
+
+        await readFailure;
+        await refresh;
+        expect(getContext).toHaveBeenCalledTimes(3);
+        expect(await store.list()).toEqual([]);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
   it("releases a suspended Context locally and notifies its unbind", async () => {
     let context = runtimeContext("active");
     const store = await startedStore({ getContext: async () => context });

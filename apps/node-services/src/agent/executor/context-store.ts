@@ -60,7 +60,11 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   readonly #held = new Set<string>();
   readonly #binds = new Map<
     string,
-    { mode: BindMode; promise: Promise<ExecutionContextRecord | null> }
+    {
+      mode: BindMode;
+      stateRevision: string | undefined;
+      promise: Promise<ExecutionContextRecord | null>;
+    }
   >();
   readonly #listeners = new Set<
     (record: Readonly<ExecutionContextRecord>) => void
@@ -162,6 +166,17 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#assertOpen();
     const pending = this.#binds.get(contextKey);
     if (pending) {
+      if (
+        mode === "changed" &&
+        (stateRevision === undefined ||
+          pending.stateRevision === undefined ||
+          BigInt(pending.stateRevision) < BigInt(stateRevision))
+      )
+        return this.#refreshAfterBind(
+          contextKey,
+          stateRevision,
+          pending.promise,
+        );
       // A hint can resolve without binding an explicit request.
       return mode !== "changed" && pending.mode === "changed"
         ? pending.promise.then(
@@ -173,6 +188,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     }
     const entry = {
       mode,
+      stateRevision,
       promise: Promise.resolve<ExecutionContextRecord | null>(null),
     };
     entry.promise = this.#bind(
@@ -185,6 +201,33 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     });
     this.#binds.set(contextKey, entry);
     return entry.promise;
+  }
+
+  async #refreshAfterBind(
+    contextKey: string,
+    stateRevision: string | undefined,
+    pending: Promise<ExecutionContextRecord | null>,
+  ): Promise<ExecutionContextRecord | null> {
+    // The pending read may predate the commit. Keep intervening releases
+    // effective until we decide whether a second read is needed.
+    const observation = this.#beginObservation();
+    try {
+      await pending.catch(() => undefined);
+      if (this.#closed || !this.#isCurrentObservation(contextKey, observation))
+        return null;
+      const seen = this.#contexts.get(contextKey)?.state_revision;
+      if (
+        stateRevision !== undefined &&
+        seen !== undefined &&
+        BigInt(seen) >= BigInt(stateRevision)
+      )
+        return this.#held.has(contextKey)
+          ? (this.#records.get(contextKey) ?? null)
+          : null;
+      return this.claimByKey(contextKey, true, "changed", stateRevision);
+    } finally {
+      this.#endObservation(observation);
+    }
   }
 
   async #bind(
