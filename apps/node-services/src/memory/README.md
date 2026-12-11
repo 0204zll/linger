@@ -781,6 +781,10 @@ superseded by a newer scan, but the closing dependencies of Daily/Weekly must st
 
 ### Failure visibility and manual recovery
 
+Source-triggered Sessions persist their start after the subject's writer rechecks the checkpoint and, for Room
+messages, the ten-minute idle window. A failed admission leaves the target pending. Started targets can resume
+their Daily and Wiki work after interruption.
+
 The two kinds of automatic retry each have a final or persistent failure state, shown by one read-only endpoint
 (skips of source triggers are recorded only in logs):
 

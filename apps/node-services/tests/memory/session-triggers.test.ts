@@ -128,9 +128,11 @@ describe("source-triggered Sessionly", () => {
   it("persists backoff and retries without requiring another message", async () => {
     const current = target();
     let now = at("10:10:00");
-    const failing = vi.fn(async () => {
-      throw new Error("temporary failure");
-    });
+    const failing = vi.fn<SessionTriggerMonitor["run"]>(
+      async (_input, _period, _reason, ready) => {
+        if (await ready?.()) throw new Error("temporary failure");
+      },
+    );
     const monitor = new SessionTriggerMonitor(
       root,
       store,
@@ -161,9 +163,11 @@ describe("source-triggered Sessionly", () => {
   it("skips a version after the attempt limit until new activity arrives", async () => {
     let current = target();
     let now = at("09:59:00");
-    const failing = vi.fn(async () => {
-      throw new Error("still failing");
-    });
+    const failing = vi.fn<SessionTriggerMonitor["run"]>(
+      async (_input, _period, _reason, ready) => {
+        if (await ready?.()) throw new Error("still failing");
+      },
+    );
     const monitor = new SessionTriggerMonitor(
       root,
       store,
@@ -260,7 +264,9 @@ describe("source-triggered Sessionly", () => {
   it("restores dispatched downstream work even after hourly CRM clears its shared marker", async () => {
     const current = target();
     let now = at("10:10:00");
+    let startedAtGeneration: boolean | undefined;
     const failAfterCheckpoint = vi.fn(async () => {
+      startedAtGeneration = [...store.pending.values()][0]?.started;
       await complete(current);
       await filesystemMemoryTaskState.markWikiPending(
         root,
@@ -269,15 +275,18 @@ describe("source-triggered Sessionly", () => {
       );
       throw new Error("Wiki unavailable");
     });
+    const scheduler = new MemoryScheduler(config, failAfterCheckpoint);
     const first = new SessionTriggerMonitor(
       root,
       store,
-      failAfterCheckpoint,
+      (input, period, reason, ready) =>
+        scheduler.runTarget(input, period, reason, ready),
       async () => [current],
       () => now,
     );
     await first.poll(now);
     await first.idle();
+    expect(startedAtGeneration).toBe(true);
     await filesystemMemoryTaskState.clearWikiPending(root, current.date);
     const run = vi.fn<SessionTriggerMonitor["run"]>(
       async (input, _period, _reason, isReady) => {
@@ -296,6 +305,72 @@ describe("source-triggered Sessionly", () => {
     await restarted.poll(now);
     await restarted.idle();
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps generation pending until its start can be saved", async () => {
+    const current = target();
+    let failStart = true;
+    const save = store.savePending.bind(store);
+    vi.spyOn(store, "savePending").mockImplementation(async (key, pending) => {
+      if (pending.started && failStart)
+        throw new Error("temporary write failure");
+      await save(key, pending);
+    });
+    const run = vi.fn(async () => complete(current));
+    const scheduler = new MemoryScheduler(config, run);
+    const monitor = new SessionTriggerMonitor(
+      root,
+      store,
+      (input, period, reason, ready) =>
+        scheduler.runTarget(input, period, reason, ready),
+      async () => [current],
+      () => at("10:11:00"),
+    );
+    await monitor.poll(at("10:10:00"));
+    await monitor.idle();
+    expect(run).not.toHaveBeenCalled();
+    expect([...store.pending.values()][0]?.attempts).toBe(0);
+    failStart = false;
+    await monitor.poll(at("10:11:00"));
+    await monitor.idle();
+    expect(run).toHaveBeenCalledOnce();
+    expect(store.pending.size).toBe(0);
+  });
+
+  it("keeps an unadmitted target pending when the writer rejects its dispatch", async () => {
+    const current = target();
+    const now = at("10:10:00");
+    const rejectDispatch = vi
+      .fn<SessionTriggerMonitor["run"]>()
+      .mockRejectedValue(new Error("writer unavailable"));
+    const first = new SessionTriggerMonitor(
+      root,
+      store,
+      rejectDispatch,
+      async () => [current],
+      () => now,
+    );
+    await first.poll(now);
+    await first.idle();
+    expect(rejectDispatch).toHaveBeenCalledOnce();
+    expect(await store.loadPending()).toEqual([
+      { target: current, attempts: 0, nextAttemptAt: now.toISOString() },
+    ]);
+
+    const run = vi.fn(async () => complete(current));
+    const scheduler = new MemoryScheduler(config, run);
+    const restarted = new SessionTriggerMonitor(
+      root,
+      store,
+      (input, period, reason, ready) =>
+        scheduler.runTarget(input, period, reason, ready),
+      async () => [current],
+      () => now,
+    );
+    await restarted.poll(now);
+    await restarted.idle();
+    expect(run).toHaveBeenCalledOnce();
+    expect(await store.loadPending()).toEqual([]);
   });
 
   it("publishes independent recordings immediately when ready, without Room idle", async () => {
@@ -403,4 +478,73 @@ describe("source-triggered Sessionly", () => {
     await restarted.poll(new Date("2026-09-20T10:00:00+08:00"));
     expect(load.mock.calls[0]?.[1]).toBe(at("10:00:00").toISOString());
   });
+
+  it.each(["queued at shutdown", "readiness lookup failed"])(
+    "rechecks Room activity after restart when the trigger was %s",
+    async (interruption) => {
+      const previous = target("23:40");
+      let now = at("23:50:00");
+      let recentActivity = previous.lastActivityAt;
+      const load = vi.fn(async () => [
+        { ...previous, lastActivityAt: recentActivity },
+      ]);
+      const scheduler = new MemoryScheduler(config, vi.fn());
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let queued!: () => void;
+      const enqueued = new Promise<void>((resolve) => {
+        queued = resolve;
+      });
+      if (interruption === "queued at shutdown")
+        void scheduler.enqueue(() => gate, previous.memorySubjectKey);
+      else
+        load
+          .mockResolvedValueOnce([previous])
+          .mockRejectedValueOnce(new Error("Room activity lookup unavailable"));
+      const first = new SessionTriggerMonitor(
+        root,
+        store,
+        (input, period, reason, ready) => {
+          queued();
+          return scheduler.runTarget(input, period, reason, ready);
+        },
+        load,
+        () => now,
+      );
+      try {
+        await first.poll(now);
+        await enqueued;
+        if (interruption === "readiness lookup failed") await first.idle();
+        // A fresh process sees only the durable snapshot taken at interruption.
+        const saved = new SessionTriggerFixture();
+        saved.cursor = await store.loadCursor();
+        for (const [key, value] of store.pending)
+          await saved.savePending(key, value);
+        const run = vi.fn();
+        const restartedScheduler = new MemoryScheduler(config, run);
+        const restarted = new SessionTriggerMonitor(
+          root,
+          saved,
+          (input, period, reason, ready) =>
+            restartedScheduler.runTarget(input, period, reason, ready),
+          load,
+          () => now,
+        );
+        now = new Date("2026-09-16T00:02:00+08:00");
+        recentActivity = "2026-09-16T00:01:00+08:00";
+        await restarted.poll(now);
+        await restarted.idle();
+        expect(run).not.toHaveBeenCalled();
+        now = new Date("2026-09-16T00:11:00+08:00");
+        await restarted.poll(now);
+        await restarted.idle();
+        expect(run).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        await first.idle();
+      }
+    },
+  );
 });

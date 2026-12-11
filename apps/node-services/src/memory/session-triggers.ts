@@ -166,12 +166,7 @@ export class SessionTriggerMonitor {
 
   async #execute(key: string, pending: PendingSessionTrigger): Promise<void> {
     const target = pending.target;
-    const resume = Boolean(pending.started || pending.attempts > 0);
-    const dispatched = { ...pending, started: true };
-    // An hourly CRM success can clear the shared marker, but cannot
-    // acknowledge this source's interrupted downstream Daily/Wiki work.
-    await this.store.savePending(key, dispatched);
-    this.#pending.set(key, dispatched);
+    let admitted = false;
     try {
       await this.run(
         {
@@ -186,41 +181,23 @@ export class SessionTriggerMonitor {
         `${key}:${target.version}`,
         target.recordingId ? "recording" : "idle",
         async () => {
-          if (
-            !resume &&
-            (await isSessionTargetProcessed(this.dataRoot, target))
-          )
-            return false;
-          if (resume || target.recordingId) return true;
-          // The serial writer may have been busy for minutes. Re-read metadata
-          // at dequeue time, including activity on a newer business date.
-          const now = this.clock();
-          const candidates = await this.loadTargets(
-            now,
-            target.messageCreatedAt,
-          );
-          const room = candidates.filter(
-            (candidate) =>
-              !candidate.recordingId &&
-              candidate.tenantId === target.tenantId &&
-              candidate.memorySubjectKey === target.memorySubjectKey &&
-              candidate.roomId === target.roomId,
-          );
-          return (
-            room.length > 0 &&
-            room.every(
-              (candidate) =>
-                Date.parse(candidate.lastActivityAt) + ROOM_IDLE_MS <=
-                now.getTime(),
-            )
-          );
+          admitted = await this.#admit(key, pending);
+          return admitted;
         },
       );
-      await this.#remove(key);
     } catch {
+      if (!admitted) {
+        writeMemoryLog(
+          "memory_session_trigger_admission_failed",
+          { source: key },
+          "ERROR",
+        );
+        return;
+      }
       const attempts = pending.attempts + 1;
       const next = {
-        ...dispatched,
+        ...pending,
+        started: true,
         attempts,
         nextAttemptAt: new Date(
           this.clock().getTime() +
@@ -247,7 +224,42 @@ export class SessionTriggerMonitor {
           attempts,
           nextAttemptAt: next.nextAttemptAt,
         });
+      return;
     }
+    await this.#remove(key);
+  }
+
+  async #admit(key: string, pending: PendingSessionTrigger): Promise<boolean> {
+    // An hourly CRM success may clear the shared marker while this source
+    // still needs to finish a previously admitted Daily/Wiki run.
+    if (pending.started || pending.attempts > 0) return true;
+    const target = pending.target;
+    if (await isSessionTargetProcessed(this.dataRoot, target)) return false;
+    if (!target.recordingId) {
+      // The subject's writer may have been busy across a business date.
+      const now = this.clock();
+      const candidates = await this.loadTargets(now, target.messageCreatedAt);
+      const room = candidates.filter(
+        (candidate) =>
+          !candidate.recordingId &&
+          candidate.tenantId === target.tenantId &&
+          candidate.memorySubjectKey === target.memorySubjectKey &&
+          candidate.roomId === target.roomId,
+      );
+      if (
+        !room.length ||
+        !room.every(
+          (candidate) =>
+            Date.parse(candidate.lastActivityAt) + ROOM_IDLE_MS <=
+            now.getTime(),
+        )
+      )
+        return false;
+    }
+    const started = { ...pending, started: true };
+    await this.store.savePending(key, started);
+    this.#pending.set(key, started);
+    return true;
   }
 
   async #remove(key: string): Promise<void> {
