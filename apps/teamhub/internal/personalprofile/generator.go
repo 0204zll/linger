@@ -89,7 +89,7 @@ func (g *HTTPGenerator) decodeSupplement(ctx context.Context, input GenerationRe
 	if err := json.Unmarshal(output, &raw); err != nil {
 		return GenerationResult{Error: "INVALID_PROFILE_OUTPUT"}, nil //nolint:nilerr // unparsable generator output is reported through GenerationResult.Error
 	}
-	raw.Profile.Background.Timeline = datedTimeline(raw.Profile.Background.Timeline)
+	raw.Profile.Background.Timeline = namedTimeline(raw.Profile.Background.Timeline)
 	profile, err := NormalizeDocument(raw.Profile)
 	if err != nil {
 		return GenerationResult{Error: "INVALID_PROFILE_OUTPUT"}, nil //nolint:nilerr // an invalid generated document is reported through GenerationResult.Error
@@ -100,14 +100,12 @@ func (g *HTTPGenerator) decodeSupplement(ctx context.Context, input GenerationRe
 	}, nil
 }
 
-// datedTimeline keeps the timeline entries a Profile can publish. A source
-// that names an experience without its period or organization gives an entry
-// the document rule rejects; dropping it keeps the rest of the generated
-// Profile, and the prompt puts such facts in Background's points instead.
-func datedTimeline(entries []TimelineEntry) []TimelineEntry {
+// namedTimeline keeps timeline entries that name an organization, allowing an
+// empty period when dates are genuinely unknown.
+func namedTimeline(entries []TimelineEntry) []TimelineEntry {
 	kept := make([]TimelineEntry, 0, len(entries))
 	for _, entry := range entries {
-		if strings.TrimSpace(entry.Period) != "" && strings.TrimSpace(entry.Organization) != "" {
+		if strings.TrimSpace(entry.Organization) != "" {
 			kept = append(kept, entry)
 		}
 	}

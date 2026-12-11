@@ -127,6 +127,8 @@ func (s *Service) claim(ctx context.Context, generationID string, attempt int) (
 			return claimedGeneration{}, false, s.failGeneration(ctx, tx, claimed.ID, "BASE_PROFILE_MISSING", nil)
 		}
 		claimed.BaselineProfile = string(CanonicalJSON(baseline))
+		sanitizeLegacyDocument(&baseline)
+		claimed.PromptBaselineProfile = string(CanonicalJSON(baseline))
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return claimedGeneration{}, false, err
@@ -138,11 +140,13 @@ type claimedGeneration struct {
 	SubjectDisplayName               string
 	ID, TenantID, ActorID, AccountID string
 	BaseRevisionID                   string
-	// BaselineProfile is the base Document's canonical JSON for the model and
-	// publication comparison.
-	BaselineProfile      string
-	StartedAt, ClaimedAt time.Time
-	sources              []storedSource
+	// BaselineProfile is the stored base Document's canonical JSON for
+	// publication comparison, while PromptBaselineProfile is the sanitized copy
+	// passed to the generator so legacy upper bounds do not re-enter prompts.
+	BaselineProfile       string
+	PromptBaselineProfile string
+	StartedAt, ClaimedAt  time.Time
+	sources               []storedSource
 }
 
 type storedSource struct {
@@ -206,7 +210,7 @@ func (s *Service) executeClaimedSources(ctx context.Context, claimed claimedGene
 	}
 	result, genErr := s.generator.Generate(ctx, GenerationRequest{
 		TenantID: claimed.TenantID, OwnerActorID: claimed.ActorID, SubjectDisplayName: claimed.SubjectDisplayName,
-		PromptVersion: PromptVersion, BaselineProfile: claimed.BaselineProfile, Documents: collected.profile,
+		PromptVersion: PromptVersion, BaselineProfile: claimed.PromptBaselineProfile, Documents: collected.profile,
 	})
 	if errors.Is(genErr, roomagent.ErrModelCallComputerOffline) {
 		if jobs.ComputerOfflineWaitExpired(claimed.StartedAt, claimed.ClaimedAt) {

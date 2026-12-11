@@ -334,6 +334,7 @@ func (s *Service) ProfileForActor(ctx context.Context, tenantID, actorID string)
 		if err = rows.Scan(&revision.ID, &revision.TenantID, &revision.OwnerActorID, &revision.SourceProfileGenerationID, &revision.PromptVersion, &revision.Markdown, &revision.Profile, &revision.SourceApps, &revision.CreatedAt, &current); err != nil {
 			return Profile{}, err
 		}
+		sanitizeLegacyRevision(&revision)
 		if len(result.History) < 20 {
 			result.History = append(result.History, revision)
 		} else {

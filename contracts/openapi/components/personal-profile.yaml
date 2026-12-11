@@ -71,14 +71,13 @@ components:
     PersonalProfileTimelineEntry:
       type: object
       additionalProperties: false
-      description: One employment or education entry; period and organization are required, and an empty place, role or description means the value is unknown.
+      description: One employment or education entry; organization is required, and an empty period, place, role or description means the value is unknown.
       required: [period, organization, place, role, description, details]
       properties:
         kind:
           $ref: "#/components/schemas/PersonalProfileTimelineEntryKind"
         period:
           type: string
-          minLength: 1
           maxLength: 100
         organization:
           type: string

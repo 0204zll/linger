@@ -42,10 +42,9 @@ const timelineEntry = z
     kind: timelineEntryKind.optional(),
     period: z
       .string()
-      .min(1)
       .max(100)
       .describe(
-        "Years only, never months: 2009–2013 when both years are known, 2019 when only the start year is known, –2013 when only the end year is known, ≤2013 when a later year only proves the entry was over by then (never copy one year onto several entries), or Present for every ongoing role.",
+        "Years only, never months: 2009–2013 when both years are known, 2021 when only the start year is known, –2013 when only the end year is known, 2021–Present or Present when ongoing, or empty string when years are unknown.",
       ),
     organization: z
       .string()

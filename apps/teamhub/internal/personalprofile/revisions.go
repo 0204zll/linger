@@ -73,7 +73,7 @@ func (s *Service) WriteRevision(ctx context.Context, tenantID, ownerActorID, key
 			return Revision{}, ErrConflict
 		}
 		revisionID = currentID
-		current, err := loadRevision(ctx, tx, tenantID, ownerActorID, currentID)
+		current, err := loadRawRevision(ctx, tx, tenantID, ownerActorID, currentID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return Revision{}, err
 		}
@@ -124,7 +124,7 @@ func (s *Service) ReplaceRevision(ctx context.Context, accountID, tenantID, base
 	if currentID == "" || currentID != baseRevisionID {
 		return Revision{}, ErrConflict
 	}
-	current, err := loadRevision(ctx, tx, tenantID, actorID, currentID)
+	current, err := loadRawRevision(ctx, tx, tenantID, actorID, currentID)
 	if err != nil {
 		return Revision{}, err
 	}
@@ -195,7 +195,7 @@ func publishRevisionWithOptions(ctx context.Context, tx pgx.Tx, tenantID, actorI
 	return revisionID, true, nil
 }
 
-func loadRevision(ctx context.Context, db interface {
+func loadRawRevision(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, tenantID, actorID, revisionID string) (Revision, error) {
 	var revision Revision
@@ -203,5 +203,19 @@ func loadRevision(ctx context.Context, db interface {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Revision{}, ErrNotFound
 	}
-	return revision, err
+	if err != nil {
+		return Revision{}, err
+	}
+	return revision, nil
+}
+
+func loadRevision(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, tenantID, actorID, revisionID string) (Revision, error) {
+	revision, err := loadRawRevision(ctx, db, tenantID, actorID, revisionID)
+	if err != nil {
+		return Revision{}, err
+	}
+	sanitizeLegacyRevision(&revision)
+	return revision, nil
 }

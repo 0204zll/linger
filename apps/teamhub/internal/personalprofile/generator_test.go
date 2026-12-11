@@ -113,6 +113,9 @@ func TestUserProfileGeneratorDropsTimelineEntriesWithoutPeriodOrOrganization(t *
 	if err != nil {
 		t.Fatal(err)
 	}
+	expected.Background.Timeline = append(expected.Background.Timeline,
+		TimelineEntry{Organization: "Kestrel Freight", Role: "Analyst", Details: []string{}},
+	)
 	profile := testDocument()
 	profile.Background.Timeline = append(profile.Background.Timeline,
 		TimelineEntry{Organization: "Kestrel Freight", Role: "Analyst"},

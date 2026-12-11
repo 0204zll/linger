@@ -871,7 +871,7 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 	if !raw.Changed {
 		return ActivitySyncResult{Changed: false, ChangeSummary: strings.TrimSpace(raw.ChangeSummary), Profile: input.BaselineProfile}, nil
 	}
-	raw.Profile.Background.Timeline = datedTimeline(raw.Profile.Background.Timeline)
+	raw.Profile.Background.Timeline = namedTimeline(raw.Profile.Background.Timeline)
 	normalized, err := NormalizeDocument(raw.Profile)
 	if err != nil {
 		return ActivitySyncResult{}, err

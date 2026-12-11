@@ -39,10 +39,9 @@ const (
 var ErrTimelineBackfillDeferred = errors.New("personal profile timeline backfill deferred")
 
 var (
-	timelineYearRe        = regexp.MustCompile(`\d{4}`)
-	timelinePresentRe     = regexp.MustCompile(`(?i)\bpresent\b`)
-	timelineEndBoundStart = regexp.MustCompile(`^\s*(?:[-–—]\s*)?(?:≤|≦|<=)?\s*\d{4}`)
-	timelineLeadingBound  = regexp.MustCompile(`^\s*(?:[-–—]|≤|≦|<=)`)
+	timelineYearRe    = regexp.MustCompile(`\d{4}`)
+	timelinePresentRe = regexp.MustCompile(`(?i)\bpresent\b`)
+	timelineEndOnlyRe = regexp.MustCompile(`^\s*[–—-]\s*\d{4}`)
 )
 
 // TimelineBackfillRequest supplies one legacy Profile's background for
@@ -379,7 +378,7 @@ func sortTimelineNewestFirst(entries []TimelineEntry) []TimelineEntry {
 		case TimelineKindEducation:
 			rank = 1
 		}
-		trimmed := strings.TrimSpace(e.Period)
+		trimmed := sanitizeTimelinePeriod(e.Period)
 		rawYears := timelineYearRe.FindAllString(trimmed, -1)
 		years := make([]int, 0, len(rawYears))
 		for _, y := range rawYears {
@@ -400,9 +399,8 @@ func sortTimelineNewestFirst(entries []TimelineEntry) []TimelineEntry {
 		if len(years) >= 2 {
 			return key{rank, 1, years[len(years)-1], years[0]*10 + 1}
 		}
-		endsHere := timelineLeadingBound.MatchString(trimmed) && timelineEndBoundStart.MatchString(trimmed)
 		tie := 1
-		if endsHere {
+		if timelineEndOnlyRe.MatchString(trimmed) {
 			tie = 0
 		}
 		return key{rank, 1, years[0], years[0]*10 + tie}

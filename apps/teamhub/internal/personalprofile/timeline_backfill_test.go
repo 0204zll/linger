@@ -53,8 +53,8 @@ func TestApplyTimelineBackfillDecisionsReconstructsFoldsAndSorts(t *testing.T) {
 	if len(got) != 3 || got[0].Organization != "Cedar Labs" || got[1].Organization != "Beta Cloud" || got[2].Organization != "State U" {
 		t.Fatalf("unexpected order/result: %+v", got)
 	}
-	if got[1].Period != "2020–≤2023" || got[2].Period != "≤2019" || got[2].Place != "" {
-		t.Fatalf("fields mutated: %+v", got)
+	if got[1].Period != "2020–2023" || got[2].Period != "–2019" || got[2].Place != "" {
+		t.Fatalf("unexpected sanitized periods/fields: %+v", got)
 	}
 	if !reflect.DeepEqual(got[0].Details, []string{"Leads storage.", "Led Project Nimbus."}) {
 		t.Fatalf("unexpected folded details: %v", got[0].Details)
@@ -74,7 +74,7 @@ func TestApplyTimelineBackfillDecisionsGuards(t *testing.T) {
 	}); !errors.Is(err, ErrTimelineBackfillDeferred) {
 		t.Fatalf("expected ErrTimelineBackfillDeferred, got %v", err)
 	}
-	// Rejects reclassifying typed entry, missing index, and blank period (no silent drop).
+	// Rejects reclassifying typed entry, missing index, and blank organization (no silent drop).
 	for _, bad := range [][]timelineBackfillDecision{
 		{{Index: 0, Action: "keep", Kind: TimelineKindEducation, FoldIntoIndex: -1}, {Index: 1, Action: "keep", Kind: TimelineKindEmployment, FoldIntoIndex: -1}},
 		{{Index: 0, Action: "keep", Kind: TimelineKindEmployment, FoldIntoIndex: -1}},
@@ -83,10 +83,17 @@ func TestApplyTimelineBackfillDecisionsGuards(t *testing.T) {
 			t.Fatalf("expected error for %+v", bad)
 		}
 	}
-	if _, err := applyTimelineBackfillDecisions([]TimelineEntry{{Period: "", Organization: "Acme"}}, []timelineBackfillDecision{
+	if _, err := applyTimelineBackfillDecisions([]TimelineEntry{{Period: "2020", Organization: ""}}, []timelineBackfillDecision{
 		{Index: 0, Action: "keep", Kind: TimelineKindEmployment, FoldIntoIndex: -1},
 	}); err == nil {
-		t.Fatal("expected blank period to fail rather than silently drop")
+		t.Fatal("expected blank organization to fail rather than silently drop")
+	}
+	// Undated entries with an organization are preserved cleanly.
+	undated, err := applyTimelineBackfillDecisions([]TimelineEntry{{Period: "", Organization: "Acme", Role: "Intern"}}, []timelineBackfillDecision{
+		{Index: 0, Action: "keep", Kind: TimelineKindEmployment, FoldIntoIndex: -1},
+	})
+	if err != nil || len(undated) != 1 || undated[0].Period != "" || undated[0].Kind != TimelineKindEmployment {
+		t.Fatalf("expected undated entry to be kept, got %+v err=%v", undated, err)
 	}
 	// Rejects folding conference_or_event into a kept employer.
 	if _, err := applyTimelineBackfillDecisions([]TimelineEntry{
@@ -115,6 +122,7 @@ func TestApplyTimelineBackfillDecisionsGuards(t *testing.T) {
 func TestSortTimelineNewestFirstMatchesWebOrder(t *testing.T) {
 	t.Parallel()
 	input := []TimelineEntry{
+		{Kind: TimelineKindEmployment, Period: "", Organization: "Blank Period Org"},
 		{Kind: TimelineKindEmployment, Period: "Undated", Organization: "Undated Org"},
 		{Kind: TimelineKindEmployment, Period: "2019–≤2024", Organization: "Ranged Org"},
 		{Kind: TimelineKindEmployment, Period: "2020", Organization: "Start Only"},
@@ -130,7 +138,7 @@ func TestSortTimelineNewestFirstMatchesWebOrder(t *testing.T) {
 	for i, e := range got {
 		periods[i] = e.Period
 	}
-	want := []string{"Present", "2021–Present", "2019–Present", "–2024", "2019–≤2024", "2020", "≤2020", "–2018", "Undated"}
+	want := []string{"Present", "2021–Present", "2019–Present", "–2024", "2019–≤2024", "2020", "≤2020", "–2018", "", "Undated"}
 	if !reflect.DeepEqual(periods, want) {
 		t.Fatalf("sorted periods=%v, want %v", periods, want)
 	}
@@ -154,7 +162,7 @@ func TestHTTPGeneratorBackfillTimelineRoundTripAndErrors(t *testing.T) {
 		TenantID: "tenant_1", OwnerActorID: "actor_1", RevisionID: "rev_1",
 		Timeline: []TimelineEntry{{Period: "≤2019", Organization: "State U"}},
 	})
-	if err != nil || len(got) != 1 || got[0].Kind != TimelineKindEducation || got[0].Period != "≤2019" {
+	if err != nil || len(got) != 1 || got[0].Kind != TimelineKindEducation || got[0].Period != "–2019" {
 		t.Fatalf("unexpected result: got=%+v err=%v", got, err)
 	}
 

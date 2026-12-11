@@ -3,6 +3,7 @@ package personalprofile
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -50,9 +51,9 @@ const (
 	TimelineKindEducation = "education"
 )
 
-// TimelineEntry represents one employment or education entry. Period and
-// Organization are required; an empty Kind, Place, Role or Description means
-// the value is unknown.
+// TimelineEntry represents one employment or education entry. Organization is
+// required; an empty Kind, Period, Place, Role or Description means the value
+// is unknown.
 type TimelineEntry struct {
 	Description  string   `json:"description"`
 	Details      []string `json:"details"`
@@ -129,8 +130,14 @@ func NormalizeDocument(doc Document) (Document, error) {
 	if v.err != nil {
 		return Document{}, v.err
 	}
-	if len(renderProfileMarkdown(out)) > maxRenderedProfileBytes {
+	rendered := renderProfileMarkdown(out)
+	if len(rendered) > maxRenderedProfileBytes || proseYearUpperBoundRe.MatchString(rendered) {
 		return Document{}, &DocumentError{Code: DocumentInvalid, Field: "profile"}
+	}
+	for i, entry := range out.Background.Timeline {
+		if upperBoundPeriodRe.MatchString(entry.Period) {
+			return Document{}, &DocumentError{Code: DocumentInvalid, Field: fmt.Sprintf("background.timeline[%d].period", i)}
+		}
 	}
 	return out, nil
 }
@@ -170,7 +177,7 @@ func (v *documentValidator) fail(code DocumentErrorCode, field string) {
 // text validates one plain-text field. Headings, scripts, and images would let
 // field content change the rendered document's structure or safety.
 func (v *documentValidator) text(field, value string, minRunes, maxRunes int, multiline bool) string {
-	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(sanitizeProfileText(value))
 	count := utf8.RuneCountInString(value)
 	lower := strings.ToLower(value)
 	switch {
@@ -227,6 +234,145 @@ func (v *documentValidator) points(field string, values []Point) []Point {
 	return out
 }
 
+var (
+	upperBoundPeriodRe     = regexp.MustCompile(`(?:≤|≦|<=)`)
+	rangeUpperBoundRe      = regexp.MustCompile(`(\d{4}(?:[./-]\d{1,2})?)\s*[–—-]\s*(?:≤|≦|<=)\s*`)
+	leadingUpperBoundRe    = regexp.MustCompile(`^\s*(?:[–—-]\s*)?(?:≤|≦|<=)\s*`)
+	anyUpperBoundRe        = regexp.MustCompile(`(?:≤|≦|<=)\s*`)
+	proseRangeUpperBoundRe = regexp.MustCompile(`\b((?:19|20)\d{2}(?:[./-]\d{1,2})?)\s*[–—-]\s*(?:≤|≦|<=)\s*((?:19|20)\d{2})\b`)
+	proseYearUpperBoundRe  = regexp.MustCompile(`(?:≤|≦|<=)\s*((?:19|20)\d{2})\b`)
+	periodRangeStartRe     = regexp.MustCompile(`^\d{4}(?:[./-]\d{1,2})?\s*[–—-]\s*(?:\d{4}|[A-Za-z])`)
+	startsWithYearRe       = regexp.MustCompile(`^\d{4}`)
+	sameYearRangeRe        = regexp.MustCompile(`^(\d{4})\s*[–—-]\s*(\d{4})$`)
+)
+
+// sanitizeProfileText removes legacy date/year upper-bound markers (such as
+// 2019–≤2023 or ≤2020 / <=2020) from non-period Profile prose while preserving
+// legitimate non-date quantities such as "≤ 3 bullets" or "<= 1000 lines".
+func sanitizeProfileText(text string) string {
+	if !upperBoundPeriodRe.MatchString(text) {
+		return text
+	}
+	cleaned := proseRangeUpperBoundRe.ReplaceAllString(text, "${1}–${2}")
+	cleaned = proseYearUpperBoundRe.ReplaceAllString(cleaned, "$1")
+	return cleaned
+}
+
+// sanitizeTimelinePeriod strips legacy upper-bound qualifiers (≤, ≦, <=) so
+// "2019–≤2023" becomes "2019–2023" and "≤2023" becomes "–2023", and collapses
+// identical start/end years ("2018–2018" -> "2018"). Empty periods stay "".
+func sanitizeTimelinePeriod(period string) string {
+	formatted := strings.TrimSpace(period)
+	if upperBoundPeriodRe.MatchString(formatted) {
+		formatted = rangeUpperBoundRe.ReplaceAllString(formatted, "${1}–")
+		if leadingUpperBoundRe.MatchString(formatted) {
+			stripped := leadingUpperBoundRe.ReplaceAllString(formatted, "")
+			if startsWithYearRe.MatchString(stripped) && !periodRangeStartRe.MatchString(stripped) {
+				formatted = "–" + stripped
+			} else {
+				formatted = stripped
+			}
+		}
+		formatted = anyUpperBoundRe.ReplaceAllString(formatted, "")
+	}
+	if match := sameYearRangeRe.FindStringSubmatch(formatted); match != nil && match[1] == match[2] {
+		return match[1]
+	}
+	return formatted
+}
+
+func sanitizeTextField(target *string) bool {
+	cleaned := sanitizeProfileText(*target)
+	if cleaned == *target {
+		return false
+	}
+	*target = cleaned
+	return true
+}
+
+func sanitizePointsSlice(points []Point) bool {
+	changed := false
+	for i := range points {
+		if sanitizeTextField(&points[i].Title) {
+			changed = true
+		}
+		if sanitizeTextField(&points[i].Text) {
+			changed = true
+		}
+		for j := range points[i].Items {
+			if sanitizeTextField(&points[i].Items[j]) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func sanitizeModuleFields(m *Module) bool {
+	changed := sanitizeTextField(&m.Overview)
+	if sanitizePointsSlice(m.Points) {
+		changed = true
+	}
+	return changed
+}
+
+// sanitizeLegacyDocument strips legacy upper-bound date markers across a
+// stored Document and reports whether any field changed.
+func sanitizeLegacyDocument(doc *Document) bool {
+	changed := sanitizeTextField(&doc.Name)
+	if sanitizeTextField(&doc.Background.Overview) {
+		changed = true
+	}
+	if sanitizePointsSlice(doc.Background.Points) {
+		changed = true
+	}
+	for i := range doc.Background.Timeline {
+		entry := &doc.Background.Timeline[i]
+		if sanitized := sanitizeTimelinePeriod(entry.Period); sanitized != entry.Period {
+			entry.Period = sanitized
+			changed = true
+		}
+		if sanitizeTextField(&entry.Organization) {
+			changed = true
+		}
+		if sanitizeTextField(&entry.Place) {
+			changed = true
+		}
+		if sanitizeTextField(&entry.Role) {
+			changed = true
+		}
+		if sanitizeTextField(&entry.Description) {
+			changed = true
+		}
+		for j := range entry.Details {
+			if sanitizeTextField(&entry.Details[j]) {
+				changed = true
+			}
+		}
+	}
+	for _, mod := range []*Module{
+		&doc.CommunicationStyle,
+		&doc.WorkingStyle,
+		&doc.Preferences,
+		&doc.WritingStyle,
+	} {
+		if sanitizeModuleFields(mod) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// sanitizeLegacyRevision strips legacy upper-bound date markers across the
+// entire Profile when reading stored revisions, re-rendering Markdown only
+// when a field or rendered date bound actually changed.
+func sanitizeLegacyRevision(revision *Revision) {
+	changed := sanitizeLegacyDocument(&revision.Profile)
+	if changed || proseYearUpperBoundRe.MatchString(revision.Markdown) {
+		revision.Markdown = renderProfileMarkdown(revision.Profile)
+	}
+}
+
 func (v *documentValidator) timeline(field string, values []TimelineEntry) []TimelineEntry {
 	if len(values) > maxTimelineEntries {
 		v.fail(DocumentInvalid, field)
@@ -244,7 +390,7 @@ func (v *documentValidator) timeline(field string, values []TimelineEntry) []Tim
 		}
 		out = append(out, TimelineEntry{
 			Kind:         kind,
-			Period:       v.line(path+".period", value.Period, 1, 100),
+			Period:       v.line(path+".period", sanitizeTimelinePeriod(value.Period), 0, 100),
 			Organization: v.line(path+".organization", value.Organization, 1, 200),
 			Place:        v.line(path+".place", value.Place, 0, 200),
 			Role:         v.line(path+".role", value.Role, 0, 200),
@@ -310,7 +456,15 @@ func writeTimelineSection(b *strings.Builder, heading string, entries []Timeline
 	}
 	b.WriteString("\n### " + heading + "\n\n")
 	for _, entry := range entries {
-		first := "- " + entry.Period + " · " + entry.Organization
+		var first string
+		switch {
+		case entry.Period != "":
+			first = "- " + entry.Period + " · " + entry.Organization
+		case entry.Place != "":
+			first = "- · " + entry.Organization
+		default:
+			first = "- " + entry.Organization
+		}
 		if entry.Place != "" {
 			first += " · " + entry.Place
 		}

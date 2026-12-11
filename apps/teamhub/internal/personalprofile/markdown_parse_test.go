@@ -47,6 +47,8 @@ func TestParseProfileMarkdownRoundTripsEmploymentAndEducation(t *testing.T) {
 	want := markdownTestDocument()
 	want.Background.Timeline = []TimelineEntry{
 		{Kind: TimelineKindEmployment, Period: "2019–Present", Organization: "Example Lab", Place: "Singapore", Role: "Founder", Description: "Builds the product.", Details: []string{"Raised a seed round"}},
+		{Kind: TimelineKindEmployment, Period: "", Organization: "Undated Studio", Role: "Advisor", Details: []string{}},
+		{Kind: TimelineKindEmployment, Period: "", Organization: "Research Lab", Place: "Beijing", Role: "Intern", Details: []string{}},
 		{Kind: TimelineKindEducation, Period: "–2013", Organization: "Example University", Role: "Bachelor of Engineering", Details: []string{}},
 	}
 	normalized, err := NormalizeDocument(want)
@@ -138,6 +140,15 @@ func TestParseProfileMarkdownTakesAHumanEdit(t *testing.T) {
 	}
 }
 
+func TestParseProfileMarkdownRejectsBlankTimelineOrganization(t *testing.T) {
+	for _, line := range []string{"- · ", "- 2019 · "} {
+		markdown := "## Background\n\n### Employment\n\n" + line + "\n"
+		if _, err := ParseProfileMarkdown(markdown, "Avery"); err == nil {
+			t.Fatalf("expected error for %q", line)
+		}
+	}
+}
+
 func TestParseProfileMarkdownNamesTheLineItCannotRead(t *testing.T) {
 	for _, tc := range []struct {
 		markdown string
@@ -145,7 +156,7 @@ func TestParseProfileMarkdownNamesTheLineItCannotRead(t *testing.T) {
 	}{
 		{"Intro\n## Background\nText", 1},
 		{"## Background\nText\n## Hobbies\nChess", 3},
-		{"## Background\n### Timeline\n- 2019 Example Lab", 3},
+		{"## Background\n### Timeline\n- 2019 · ", 3},
 		{"## Background\n### Timeline\n  Researcher", 3},
 		{"## Background\nA\n## Background\nB", 3},
 	} {

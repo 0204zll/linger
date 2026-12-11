@@ -3293,7 +3293,7 @@ type PersonalProfilePoint struct {
 	Title string   `json:"title"`
 }
 
-// PersonalProfileTimelineEntry One employment or education entry; period and organization are required, and an empty place, role or description means the value is unknown.
+// PersonalProfileTimelineEntry One employment or education entry; organization is required, and an empty period, place, role or description means the value is unknown.
 type PersonalProfileTimelineEntry struct {
 	Description string   `json:"description"`
 	Details     []string `json:"details"`

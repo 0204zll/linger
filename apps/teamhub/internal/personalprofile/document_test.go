@@ -1,6 +1,7 @@
 package personalprofile
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -77,7 +78,8 @@ func TestRenderProfileMarkdownSplitsEmploymentAndEducation(t *testing.T) {
 	doc := testDocument()
 	doc.Background.Timeline = []TimelineEntry{
 		{Kind: TimelineKindEmployment, Period: "2019–Present", Organization: "Acme", Role: "Design lead"},
-		{Kind: "work", Period: "2018", Organization: "Studio", Description: "Freelance work."},
+		{Kind: "work", Period: "", Organization: "Studio", Description: "Freelance work."},
+		{Kind: TimelineKindEmployment, Period: "", Organization: "Research Lab", Place: "Beijing", Role: "Intern"},
 		{Kind: TimelineKindEducation, Period: "2014–2018", Organization: "Tongji University", Place: "Shanghai", Role: "BA, Industrial Design"},
 	}
 	normalized, err := NormalizeDocument(doc)
@@ -89,7 +91,7 @@ func TestRenderProfileMarkdownSplitsEmploymentAndEducation(t *testing.T) {
 	}
 	got := renderProfileMarkdown(normalized)
 	for _, want := range []string{
-		"\n### Employment\n\n- 2019–Present · Acme\n  Design lead\n- 2018 · Studio\n  Freelance work.\n",
+		"\n### Employment\n\n- 2019–Present · Acme\n  Design lead\n- Studio\n  Freelance work.\n- · Research Lab · Beijing\n  Intern\n",
 		"\n### Education\n\n- 2014–2018 · Tongji University · Shanghai\n  BA, Industrial Design\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -115,6 +117,64 @@ func TestNormalizeDocumentTrimsAndCanonicalizes(t *testing.T) {
 	again, err := NormalizeDocument(normalized)
 	if err != nil || string(CanonicalJSON(again)) != string(CanonicalJSON(normalized)) {
 		t.Fatalf("normalization is not idempotent: %v", err)
+	}
+}
+
+func TestNormalizeAndLegacyRevisionSanitizeUpperBoundPeriods(t *testing.T) {
+	doc := testDocument()
+	doc.Background.Timeline = []TimelineEntry{
+		{Kind: TimelineKindEmployment, Period: "≤2020", Organization: "Pure Upper"},
+		{Kind: TimelineKindEmployment, Period: "<= 2019", Organization: "ASCII Upper"},
+		{Kind: TimelineKindEmployment, Period: "–≤2020", Organization: "Dash Upper"},
+		{Kind: TimelineKindEmployment, Period: "2019–≤2023", Organization: "Range Upper"},
+		{Kind: TimelineKindEmployment, Period: "≤2019–2023", Organization: "Leading Range Upper"},
+		{Kind: TimelineKindEmployment, Period: "≤2019–Present", Organization: "Ongoing"},
+		{Kind: TimelineKindEmployment, Period: "2018–≤2018", Organization: "Same Year"},
+		{Kind: TimelineKindEducation, Period: "2014–2018", Organization: "Exact Range"},
+		{Kind: TimelineKindEducation, Period: "", Organization: "Undated"},
+	}
+	doc.Background.Overview = "Held internships ≤2020 and worked 2019–≤2023 (SLA - <= 50ms)."
+	doc.CommunicationStyle.Overview = "Prefers replies in ≤ 3 bullets and keeps PRs <= 1000 lines (<= 10000 chars)."
+	normalized, err := NormalizeDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Background.Overview != "Held internships 2020 and worked 2019–2023 (SLA - <= 50ms)." {
+		t.Fatalf("overview=%q", normalized.Background.Overview)
+	}
+	if normalized.CommunicationStyle.Overview != "Prefers replies in ≤ 3 bullets and keeps PRs <= 1000 lines (<= 10000 chars)." {
+		t.Fatalf("communication_style.overview=%q", normalized.CommunicationStyle.Overview)
+	}
+	for i, entry := range normalized.Background.Timeline {
+		if upperBoundPeriodRe.MatchString(entry.Period) {
+			t.Fatalf("timeline[%d].period still contains upper bound: %q", i, entry.Period)
+		}
+	}
+	got := make([]string, len(normalized.Background.Timeline))
+	for i, e := range normalized.Background.Timeline {
+		got[i] = e.Period
+	}
+	want := []string{"–2020", "–2019", "–2020", "2019–2023", "2019–2023", "2019–Present", "2018", "2014–2018", ""}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("period[%d]=%q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+
+	rev := Revision{
+		Profile:  doc,
+		Markdown: "- ≤2020 · Pure Upper\n- 2019–≤2023 · Range Upper\n",
+	}
+	rawJSON := CanonicalJSON(rev.Profile)
+	sanitizeLegacyRevision(&rev)
+	if bytes.Equal(rawJSON, CanonicalJSON(rev.Profile)) {
+		t.Fatal("expected legacy revision sanitization to change canonical JSON so writes persist clean revisions")
+	}
+	if rev.Profile.Background.Timeline[0].Period != "–2020" || rev.Profile.Background.Timeline[3].Period != "2019–2023" {
+		t.Fatalf("legacy revision periods not sanitized: %+v", rev.Profile.Background.Timeline)
+	}
+	if proseYearUpperBoundRe.MatchString(rev.Markdown) {
+		t.Fatalf("legacy revision markdown still contains date upper bound:\n%s", rev.Markdown)
 	}
 }
 

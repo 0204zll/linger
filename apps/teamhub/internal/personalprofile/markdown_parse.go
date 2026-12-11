@@ -143,19 +143,35 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 			switch {
 			case !indented && strings.HasPrefix(trimmed, "- "):
 				closeEntry()
-				fields := strings.Split(strings.TrimPrefix(trimmed, "- "), " · ")
-				if len(fields) < 2 {
-					return Document{}, &MarkdownError{Line: line, Reason: "a timeline entry reads \"- years · organization\", optionally followed by \" · place\""}
+				body := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+				var period, organization, place string
+				switch {
+				case strings.HasPrefix(body, "· "):
+					fields := strings.Split(strings.TrimPrefix(body, "· "), " · ")
+					organization = strings.TrimSpace(fields[0])
+					place = strings.TrimSpace(strings.Join(fields[1:], " · "))
+				case strings.Contains(body, " · "):
+					fields := strings.Split(body, " · ")
+					period = strings.TrimSpace(fields[0])
+					organization = strings.TrimSpace(fields[1])
+					place = strings.TrimSpace(strings.Join(fields[2:], " · "))
+				case body == "·" || strings.HasSuffix(body, " ·"):
+					organization = ""
+				default:
+					organization = body
+				}
+				if organization == "" {
+					return Document{}, &MarkdownError{Line: line, Reason: "a timeline entry reads \"- years · organization\" (or \"- organization\" when years are unknown), optionally followed by \" · place\" (use \"- · organization · place\" for an undated entry with a place)"}
 				}
 				entry = &TimelineEntry{
 					Kind:         tlKind,
-					Period:       strings.TrimSpace(fields[0]),
-					Organization: strings.TrimSpace(fields[1]),
-					Place:        strings.TrimSpace(strings.Join(fields[2:], " · ")),
+					Period:       period,
+					Organization: organization,
+					Place:        place,
 					Details:      []string{},
 				}
 			case entry == nil:
-				return Document{}, &MarkdownError{Line: line, Reason: "timeline text needs an entry line \"- years · organization\" above it"}
+				return Document{}, &MarkdownError{Line: line, Reason: "timeline text needs an entry line \"- years · organization\" or \"- organization\" above it"}
 			case strings.HasPrefix(trimmed, "- "):
 				entry.Details = append(entry.Details, strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
 			case entry.Role == "" && entry.Description == "":
