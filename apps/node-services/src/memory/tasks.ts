@@ -24,6 +24,7 @@ const taskSteps = {
 };
 
 export interface MemoryTaskRuntime {
+  signal?: AbortSignal | undefined;
   listSubjects?: () => Promise<string[]>;
   /** Indexes a subject's Session Raw before its Wiki refresh; the Wiki reads
    * Sessions from the index. */
@@ -47,6 +48,7 @@ export async function runMemoryTask(
   taskState: MemoryTaskState = filesystemMemoryTaskState,
   runtime: MemoryTaskRuntime = {},
 ): Promise<void> {
+  runtime.signal?.throwIfAborted();
   if (!input.memorySubjectKey) {
     const allSubjectKeys = await (
       runtime.listSubjects ?? listMemorySubjectKeys
@@ -135,6 +137,7 @@ export async function runMemoryTask(
               ? []
               : ["--index-only"]),
         ]);
+        runtime.signal?.throwIfAborted();
         // A Session that arrives for a closed date brings that date's Daily
         // up to date. Calendar hourly work does not re-run Daily here.
         if (
@@ -196,6 +199,7 @@ async function runWikiSyncStep(
     steps !== taskSteps
       ? await steps.wikiSync(args)
       : await runWikiSyncCli(args, {
+          signal: runtime.signal,
           indexSessionRaw: runtime.indexSessionRaw,
           subjectResult: runtime.rebuild,
         });

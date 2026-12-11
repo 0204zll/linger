@@ -1,5 +1,6 @@
 import { teamHubFetch } from "./teamhub-transport.js";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { postTeamHubMemoryWikiRefresh } from "@linger/wire-contracts/teamhub-internal/client";
 import type { components } from "@linger/wire-contracts/teamhub-internal/types";
 import { isMainModule } from "../paths.js";
@@ -33,6 +34,7 @@ export interface WikiSyncResult {
 }
 
 export interface WikiSyncRuntime {
+  signal?: AbortSignal | undefined;
   /** Waits until the actor's running Wiki refresh has finished. */
   waitForRunningRefresh?: (actorId: string) => Promise<unknown>;
   /**
@@ -89,11 +91,15 @@ export async function runWikiSyncCli(
   const waitForRunningRefresh =
     runtime.waitForRunningRefresh ??
     ((actorId: string) =>
-      waitForCurrentPublishedWiki(access, actorId, { until: "idle" }));
+      waitForCurrentPublishedWiki(access, actorId, {
+        until: "idle",
+        ...(runtime.signal ? { signal: runtime.signal } : {}),
+      }));
   const subjects = await readSessionlySubjects(options, dates);
   const results: WikiSyncResult[] = [];
 
   for (const subject of subjects) {
+    runtime.signal?.throwIfAborted();
     await runtime.indexSessionRaw?.(subject.agentManagementId);
     if (indexOnly) continue;
     const request = {
@@ -102,7 +108,7 @@ export async function runWikiSyncCli(
       tenantId: subject.tenantId,
       ...(captureId ? { captureId } : {}),
     };
-    let refresh = await requestRefresh(access, request);
+    let refresh = await requestRefresh(access, request, runtime.signal);
     for (
       let resend = 0;
       captureId && refresh.refresh_status === "in_progress";
@@ -121,7 +127,7 @@ export async function runWikiSyncCli(
         break;
       }
       await waitForRunningRefresh(subject.representedHumanActorId);
-      refresh = await requestRefresh(access, request);
+      refresh = await requestRefresh(access, request, runtime.signal);
     }
     results.push({
       agent_id: subject.agentManagementId,
@@ -253,8 +259,10 @@ async function requestRefresh(
     tenantId: string;
     captureId?: string;
   },
+  signal?: AbortSignal,
 ): Promise<WikiRefreshResponse> {
   for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const timeout = AbortSignal.timeout(120_000);
     const response = await postTeamHubMemoryWikiRefresh({
       actorId: input.actorId,
       baseUrl: access.baseUrl,
@@ -265,7 +273,7 @@ async function requestRefresh(
       },
       fetch: teamHubFetch(access.fetch),
       serviceToken: access.token,
-      signal: AbortSignal.timeout(120_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (response.ok) {
       return (await response.json()) as WikiRefreshResponse;
@@ -281,7 +289,7 @@ async function requestRefresh(
     // TeamHub can exhaust its short transaction retries while Memory indexes
     // the same Sessions. The request is idempotent for the same Session set,
     // so retry it after that writer commits.
-    await new Promise((resolve) => setTimeout(resolve, attempt * 250));
+    await delay(attempt * 250, undefined, { signal });
   }
   throw new Error("Memory Wiki refresh request exhausted retries");
 }

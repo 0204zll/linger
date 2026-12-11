@@ -63,6 +63,7 @@ export class SessionTriggerMonitor {
   readonly #pending = new Map<string, PendingSessionTrigger>();
   readonly #running = new Map<string, Promise<void>>();
   #loaded = false;
+  #stopped = false;
   #activatedAt: string | undefined;
   #scannedAt: string | undefined;
 
@@ -83,7 +84,9 @@ export class SessionTriggerMonitor {
   ) {}
 
   async poll(now: Date): Promise<void> {
+    if (this.#stopped) return;
     await this.#load(now);
+    if (this.#stopped) return;
     const since = new Date(
       Math.max(
         Date.parse(this.#activatedAt!),
@@ -95,6 +98,7 @@ export class SessionTriggerMonitor {
     ).toISOString();
     const candidates = await this.loadTargets(now, since);
     for (const target of candidates) {
+      if (this.#stopped) return;
       validateTarget(target);
       const key = targetKey(target);
       if (this.#running.has(key)) continue;
@@ -127,6 +131,7 @@ export class SessionTriggerMonitor {
       }
     }
     for (const [key, pending] of this.#pending) {
+      if (this.#stopped) return;
       if (pending.attempts >= MAX_SESSION_TRIGGER_ATTEMPTS) {
         // Skipped: discovery no longer returns this version, so only new
         // activity (a new version) could have reset it.
@@ -164,7 +169,12 @@ export class SessionTriggerMonitor {
     await Promise.all(this.#running.values());
   }
 
+  stop(): void {
+    this.#stopped = true;
+  }
+
   async #execute(key: string, pending: PendingSessionTrigger): Promise<void> {
+    if (this.#stopped) return;
     const target = pending.target;
     const resume = Boolean(pending.started || pending.attempts > 0);
     const dispatched = { ...pending, started: true };
@@ -218,6 +228,7 @@ export class SessionTriggerMonitor {
       );
       await this.#remove(key);
     } catch {
+      if (this.#stopped) return;
       const attempts = pending.attempts + 1;
       const next = {
         ...dispatched,

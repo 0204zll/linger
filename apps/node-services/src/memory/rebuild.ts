@@ -66,6 +66,7 @@ export interface RebuildStepDependencies {
   access?: TeamHubWikiAccess;
   loadSubjects?: () => Promise<RebuildSubject[]>;
   pollMs?: number;
+  signal?: AbortSignal;
 }
 
 /** Runs the rebuild's own steps; Session/Daily/Weekly use the calendar task. */
@@ -73,6 +74,7 @@ export async function runRebuildStep(
   input: Extract<MemoryScheduledTask, { task: MemoryRebuildStep }>,
   dependencies: RebuildStepDependencies,
 ): Promise<void> {
+  dependencies.signal?.throwIfAborted();
   const subjects = (
     await (dependencies.loadSubjects ?? loadAnotherMeSubjects)()
   ).filter((subject) => subject.memorySubjectKey === input.memorySubjectKey);
@@ -81,7 +83,13 @@ export async function runRebuildStep(
   const subject = subjects[0]!;
   const access = dependencies.access ?? teamHubWikiAccess();
   if (input.task === "init") {
-    await initRebuildWiki(subject, access, input.date, dependencies.pollMs);
+    await initRebuildWiki(
+      subject,
+      access,
+      input.date,
+      dependencies.pollMs,
+      dependencies.signal,
+    );
     return;
   }
   const collections: WikiIndexCollection[] =
@@ -101,15 +109,17 @@ async function initRebuildWiki(
   access: TeamHubWikiAccess,
   date: string,
   pollMs?: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   for (let round = 0; round < 5; round += 1) {
+    const timeout = AbortSignal.timeout(120_000);
     const response = await postTeamHubMemoryWikiRefresh({
       actorId: subject.representedHumanActorId,
       baseUrl: access.baseUrl,
       body: { date, tenant_id: subject.tenantId },
       fetch: teamHubFetch(access.fetch),
       serviceToken: access.token,
-      signal: AbortSignal.timeout(120_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (!response.ok)
       throw new Error(
@@ -124,6 +134,7 @@ async function initRebuildWiki(
     if (["already_latest", "no_sources"].includes(result.refresh_status))
       return;
     await waitForCurrentPublishedWiki(access, subject.representedHumanActorId, {
+      ...(signal ? { signal } : {}),
       ...(pollMs === undefined ? {} : { pollMs }),
     });
   }

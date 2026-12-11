@@ -53,6 +53,7 @@ export async function startMemoryService({
   setMemoryLogger(logger);
   setMemoryModelCall(modelCall);
   const config = readMemoryConfig();
+  const shutdown = new AbortController();
   // Every Memory source and the scheduler's own state live in TeamHub's
   // database, so the role does not start without it.
   const calendar = await openPostgresCalendarStore(memoryDatabase());
@@ -110,8 +111,13 @@ export async function startMemoryService({
     config.schedule,
     (input, reason, subjectLane, period) =>
       isRebuildStep(input)
-        ? runRebuildStep(input, { raw: chunkIndex, wiki: wikiIndex })
+        ? runRebuildStep(input, {
+            raw: chunkIndex,
+            wiki: wikiIndex,
+            signal: shutdown.signal,
+          })
         : runMemoryTask(config.dataRoot, input, undefined, undefined, {
+            signal: shutdown.signal,
             indexSessionRaw: (agentId) => chunkIndex.syncRawSources(agentId),
             rebuild: reason === "rebuild",
             nightly: reason === "hourly" && period.endsWith("T00"),
@@ -194,8 +200,13 @@ export async function startMemoryService({
       wikiIndex.clearOwner(subject.tenantId, subject.representedHumanActorId),
   });
 
-  const stop = async () => {
+  const stopping = () => {
     scheduler.stop();
+    triggers.stop();
+    shutdown.abort();
+  };
+  const stop = async () => {
+    stopping();
     await server.close();
     await wikiIndex.close();
     // A periodic poll can launch a Session run whose acknowledgement outlives
@@ -211,7 +222,7 @@ export async function startMemoryService({
     // stops before it; the scheduler runs only while the model call can be
     // there.
     started: () => scheduler.start(),
-    stopping: () => scheduler.stop(),
+    stopping,
     stop,
   };
 }

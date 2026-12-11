@@ -9,6 +9,7 @@ import * as config from "../../src/memory/config.js";
 import { closeMemoryDatabase } from "../../src/memory/database.js";
 import { startMemoryService } from "../../src/memory/main.js";
 import * as state from "../../src/memory/scheduler-state.js";
+import type { MemoryCalendarState } from "../../src/memory/scheduler.js";
 import * as server from "../../src/memory/server.js";
 import * as tasks from "../../src/memory/tasks.js";
 import { SessionTriggerFixture } from "./scheduler-state-fixture.js";
@@ -22,6 +23,91 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+});
+
+it("aborts an active Wiki wait and retains queued calendar work and retry budgets", async () => {
+  vi.stubEnv(
+    "LINGER_SECRET_SEED",
+    "memory-service-shutdown-test-0123456789abcdef",
+  );
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "memory-stop-"));
+  const http = await startHttpHost({ host: "127.0.0.1", port: 0 });
+  vi.spyOn(config, "readMemoryConfig").mockReturnValue({
+    dataRoot: root,
+    serviceToken: "memory-test-token",
+    schedule: { timeZone: "UTC", weeklyDay: 1, concurrency: 1 },
+  });
+  const date = new Date().toISOString().slice(0, 10);
+  const period = date + "T00";
+  const saved: MemoryCalendarState = {
+    timeZone: "UTC",
+    hour: Math.floor(Date.now() / 3_600_000),
+    completed: [],
+    failed: [],
+    pending: [
+      {
+        input: { task: "wiki", date, concurrency: 1 },
+        period,
+        reason: "hourly",
+        attempts: 2,
+      },
+      {
+        input: { task: "daily", date, concurrency: 1 },
+        period: date,
+        reason: "daily",
+        dependsOn: `wiki:${period}`,
+      },
+    ],
+  };
+  let checkpoint = saved;
+  vi.spyOn(state, "openPostgresCalendarStore").mockResolvedValue({
+    saved,
+    save: async (next) => {
+      checkpoint = structuredClone(next);
+    },
+  });
+  vi.spyOn(state, "postgresSessionTriggerStore").mockReturnValue(
+    new SessionTriggerFixture(),
+  );
+  const run = vi
+    .spyOn(tasks, "runMemoryTask")
+    .mockImplementation(async (_root, input, _steps, _state, runtime) => {
+      expect(input.task).toBe("wiki");
+      const signal = runtime?.signal;
+      if (!signal) throw new Error("Expected a Memory shutdown signal");
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+  let role: Awaited<ReturnType<typeof startMemoryService>> | undefined;
+  try {
+    role = await startMemoryService({
+      http,
+      logger: createJsonLogger({ service: "test", write: () => {} }),
+      modelCall: () => undefined,
+    });
+    role.started();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    role.stopping();
+    await role.stop();
+    role = undefined;
+
+    expect(run).toHaveBeenCalledOnce();
+    expect(
+      checkpoint.pending.map(({ input, attempts }) => [input.task, attempts]),
+    ).toEqual([
+      ["wiki", 2],
+      ["daily", undefined],
+    ]);
+    expect(checkpoint.failed).toEqual([]);
+    expect(closeMemoryDatabase).toHaveBeenCalledOnce();
+  } finally {
+    await role?.stop();
+    await http.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 it.each(["periodic discovery checkpoint", "trigger acknowledgement"])(

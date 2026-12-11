@@ -620,6 +620,7 @@ export class MemoryScheduler {
    * never overlaps that subject's other work while every other subject keeps
    * running. */
   #scheduleRebuild(): void {
+    if (this.#stopped) return;
     const blocked = new Set<string>();
     const next: DueTask[] = [];
     const capacity = 1 - this.#rebuildRunning.size;
@@ -689,6 +690,7 @@ export class MemoryScheduler {
   #schedule(due: DueTask): void {
     const key = taskKey(due);
     if (
+      this.#stopped ||
       this.#scheduled.has(key) ||
       this.#completed.has(key) ||
       this.#failed.has(key) ||
@@ -728,6 +730,7 @@ export class MemoryScheduler {
     isReady?: () => Promise<boolean>,
   ): Promise<void> {
     return this.enqueue(async () => {
+      if (this.#stopped) throw new Error("Memory scheduler is stopping");
       if (isReady && !(await isReady())) return;
       if (!(await this.#run({ input, period, reason })))
         throw new Error("Targeted Wiki Session update failed");
@@ -735,16 +738,19 @@ export class MemoryScheduler {
   }
 
   async #run(due: DueTask): Promise<boolean> {
+    if (this.#stopped) return false;
     // Each subject depends only on its own share of the dependency: subjects
     // still failing there are held, every other subject proceeds.
     const held =
       due.dependsOn && !this.#completed.has(due.dependsOn)
         ? (this.#heldSubjects(due.dependsOn) ?? [])
         : [];
-    if (await this.#deferOnDependency(due, held)) return false;
+    if ((await this.#deferOnDependency(due, held)) || this.#stopped)
+      return false;
     const carried = held.filter(
       (subject) => !due.retrySubjects || due.retrySubjects.includes(subject),
     );
+    const priorAttempts = due.attempts;
     if (due.reason !== "idle" && due.reason !== "recording")
       due.attempts = (due.attempts ?? 0) + 1;
     const wikiRefreshes: MemoryWikiRefresh[] = [];
@@ -760,6 +766,7 @@ export class MemoryScheduler {
     try {
       // Record the intent before side effects; a crash replays only unsettled work.
       await this.#persistCalendar();
+      if (this.#stopped) throw new Error("Memory scheduler is stopping");
       await memoryWikiRefreshLog.run(wikiRefreshes, () =>
         memorySubjectFailureLog.run(subjectFailures, () =>
           this.#runSubjects(due, carried, subjectFailures),
@@ -772,18 +779,26 @@ export class MemoryScheduler {
       await this.#settleSucceeded(due, carried);
       return true;
     } catch (error) {
+      if (this.#stopped) {
+        if (priorAttempts === undefined) delete due.attempts;
+        else due.attempts = priorAttempts;
+        await this.#persistCalendar();
+        return false;
+      }
       attachRunTelemetry(run, subjectFailures);
       run.error = error instanceof Error ? error.message : String(error);
       run.status = "failed";
       await this.#settleFailed(due, error, run.error, carried, subjectFailures);
       return false;
     } finally {
-      run.finishedAt = new Date().toISOString();
-      writeMemoryLog(
-        "memory_schedule_run",
-        { ...run },
-        memoryScheduleRunLevel(run),
-      );
+      if (run.status !== "running") {
+        run.finishedAt = new Date().toISOString();
+        writeMemoryLog(
+          "memory_schedule_run",
+          { ...run },
+          memoryScheduleRunLevel(run),
+        );
+      }
       // Dependents and the next rebuild step become due when a task settles.
       this.wake();
     }
