@@ -72,6 +72,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/tenants/:/local-computers"},
 	{"POST", "/v0/tenants/:/agents"},
 	{"PATCH", "/v0/tenants/:/agents/:"},
+	{"PUT", "/v0/tenants/:/agents/:/avatar"},
 	{"POST", "/v0/tenants/:/direct-rooms"},
 	{"PATCH", "/v0/routines/:"},
 	// Decision cards answered on the phone: a connection_auth or AnotherMe

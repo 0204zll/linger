@@ -23,6 +23,7 @@ func TestAllowedRoomCreationAndAgentUpdate(t *testing.T) {
 		{"POST", "/v0/tenants/tenant_1/rooms", true},
 		{"PUT", "/v0/rooms/room_1/members/actor_1", true},
 		{"PATCH", "/v0/tenants/tenant_1/agents/agent_1", true},
+		{"PUT", "/v0/tenants/tenant_1/agents/agent_1/avatar", true},
 		{"DELETE", "/v0/rooms/room_1/members/actor_1", false},
 		{"DELETE", "/v0/tenants/tenant_1/agents/agent_1", false},
 	} {
