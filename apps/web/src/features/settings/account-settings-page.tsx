@@ -71,7 +71,7 @@ function GeneralPreferencesSection() {
           }
           label={t(settingsMessages.interfaceLanguage)}
         >
-          <div className="min-w-0">
+          <div className="min-w-0 sm:max-w-64">
             {/* Each language is named in itself, so it can be found from any other. */}
             <Select
               align="right"

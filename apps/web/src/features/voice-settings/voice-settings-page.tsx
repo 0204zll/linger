@@ -258,6 +258,7 @@ export function VoiceSettingsPage() {
   });
 
   function switchToCloud() {
+    setViewedSource("cloud");
     if (savedSource === "cloud") return;
     settingsMutation.mutate({ patch: { speech_provider: "cloud" } });
   }
@@ -265,7 +266,7 @@ export function VoiceSettingsPage() {
   const languageAndInputCard = (
     <SettingsCard>
       <SettingRow label={t(m.languageLabel)}>
-        <div className="min-w-0">
+        <div className="min-w-0 sm:max-w-64">
           <LanguageSelect
             disabled={settingsMutation.isPending}
             onChange={(language) =>
@@ -386,13 +387,27 @@ export function VoiceSettingsPage() {
                 computerId={computerId}
                 computerName={resolvedComputer?.display_name}
                 computerOffline={resolvedComputer?.status === "offline"}
+                localInUse={savedSource === "local"}
                 localSpeech={localSpeech}
-                onUpdateSettings={(patch, options) =>
+                onUpdateSettings={(patch, options) => {
+                  // Choosing a local voice model while Cloud is in use is a
+                  // switch to Local, as choosing a speech model is.
+                  const switchesToLocal =
+                    savedSource !== "local" &&
+                    patch.tts_engine === "local" &&
+                    Boolean(computerId);
                   settingsMutation.mutate({
+                    forwardConfigure: switchesToLocal,
                     forwardTtsConfigure: options?.forwardTtsConfigure,
-                    patch,
-                  })
-                }
+                    patch: switchesToLocal
+                      ? {
+                          ...patch,
+                          local_computer_id: computerId,
+                          speech_provider: "local",
+                        }
+                      : patch,
+                  });
+                }}
                 savingSettings={settingsMutation.isPending}
                 settings={settings}
                 tenantId={tenantId}
@@ -704,7 +719,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
           {t(m.inputGrantAccess)}
         </Button>
       ) : (
-        <div className="min-w-0">
+        <div className="min-w-0 sm:max-w-64">
           <Select
             align="right"
             aria-label={t(m.inputLabel)}

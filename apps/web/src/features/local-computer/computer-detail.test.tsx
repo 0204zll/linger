@@ -485,3 +485,64 @@ it("never treats unconfigured Pi as a signed-out subscription harness", () => {
   expect(harnessRegion).toHaveTextContent("Antigravity");
   expect(harnessRegion).not.toHaveTextContent(/Signed out|Sign in/);
 });
+
+it("shows an installed Pi as last seen ready while its Computer is offline", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-pi",
+    display_name: "Studio Mac",
+    status: "offline",
+    platform: "darwin",
+    daemon_version: "0.79.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "pi",
+        status: "authentication_required",
+        version: "1.6.0",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      computer={computer}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  expect(harnessRegion).toHaveTextContent("Last seen ready");
+  expect(harnessRegion).not.toHaveTextContent("Last seen signed out");
+});
+
+it("offers a recommended Linger Computer update without calling it required", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-cli",
+    display_name: "Build Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.1.0",
+    recommended_version: "0.2.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [{ type: "codex", status: "ready", models: [] }],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      cliInstallAvailable
+      computer={computer}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  expect(screen.queryByText("Update required")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
+  expect(screen.getByRole("dialog", { name: "Update to 0.2.0" })).toBeVisible();
+});

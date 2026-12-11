@@ -51,7 +51,7 @@ const templates: Record<RemoteCode, string> = {
   artifact_version_conflict:
     "The Artifact changed since it was read; read it again before retrying.",
   agent_limit_reached:
-    "The sponsor already has 50 Agents; the sponsor must delete one before another can be created.",
+    "The sponsor already has the maximum number of Agents; the sponsor must delete one before another can be created.",
   agent_configuration_updating:
     "The Agent is not active right now; run this command again after it is back.",
   idempotency_conflict:

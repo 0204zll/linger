@@ -72,6 +72,8 @@ export interface VoiceTtsSectionProps {
   computerId?: string;
   computerName?: string;
   computerOffline: boolean;
+  /** Local is the voice source in use; only then is a local model in use. */
+  localInUse: boolean;
   localSpeech?: boolean;
   onUpdateSettings: (
     patch: TeamHubUpdateVoiceSettingsRequest,
@@ -374,6 +376,7 @@ export function VoiceTtsSection({
   computerId,
   computerName,
   computerOffline,
+  localInUse,
   localSpeech = true,
   onUpdateSettings,
   savingSettings,
@@ -383,7 +386,10 @@ export function VoiceTtsSection({
   const t = useT();
   const { client } = useTeamHubRuntime();
 
-  const localEngineActive = localSpeech && settings.tts_engine !== "system";
+  // Viewing the Local tab while Cloud is in use neither marks a local model
+  // in use nor pre-warms one.
+  const localEngineActive =
+    localInUse && localSpeech && settings.tts_engine !== "system";
   const savedSpeed =
     settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed ?? 1;
   const savedVolume =
@@ -662,7 +668,7 @@ export function VoiceTtsSection({
           }
           label={t(m.ttsVoiceLabel)}
         >
-          <div className="min-w-0">
+          <div className="min-w-0 sm:max-w-64">
             <Select
               align="right"
               aria-label={t(m.ttsVoiceLabel)}

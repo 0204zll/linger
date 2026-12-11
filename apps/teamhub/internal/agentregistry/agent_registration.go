@@ -339,6 +339,18 @@ func (s *Service) executeTenantAgentRegistration(ctx context.Context, accountID,
 // insertTenantAgent creates an active Agent for its Sponsor in the caller's
 // transaction and returns its Actor ID and the created Agent's response body.
 func insertTenantAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, tenantID, creatorID string, request httpapi.TenantAgentCreateRequest, followsAnotherMeRuntime bool) (string, []byte, error) {
+	if *request.AgentType == httpapi.CreatableAgentTypeGeneral {
+		// The cap counts Agents created on the Web and by Agents alike.
+		count, err := queries.CountSponsorGeneralAgents(ctx, store.CountSponsorGeneralAgentsParams{
+			TenantID: tenantID, SponsorActorID: creatorID,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if count >= MaxSponsorGeneralAgents {
+			return "", nil, ErrAgentLimitReached
+		}
+	}
 	placement := request.Runtime.Placement
 	targetComputer, err := requireAgentPlacementTarget(ctx, queries, tenantID, creatorID, *placement.ComputerId, *placement.WorkspaceGrantId)
 	if err != nil {

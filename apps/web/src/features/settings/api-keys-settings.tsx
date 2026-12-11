@@ -7,12 +7,11 @@ import { Icon } from "@/components/ui/icon";
 import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
-import { RowMark } from "@/features/local-computer/computer-row";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
-import { SettingsCard } from "./settings-ui";
+import { SettingRow, SettingsCard } from "./settings-ui";
 
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
@@ -88,17 +87,12 @@ export function ProviderKeySettingRow({
 }) {
   const t = useT();
   return (
-    <div
-      className="flex min-h-14 flex-col gap-3.5 px-4 py-3 sm:flex-row sm:items-center"
+    <SettingRow
       data-voice-provider-key={dataProvider}
+      description={detail}
+      label={name}
+      leading={<AppLogo name={name} url={logoUrl} />}
     >
-      <RowMark>
-        <AppLogo name={name} url={logoUrl} />
-      </RowMark>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-foreground">{name}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">{detail}</p>
-      </div>
       {canSave ? (
         <Button onClick={onOpen} size="compact" tone="subtle">
           {source === "stored"
@@ -106,7 +100,7 @@ export function ProviderKeySettingRow({
             : t(accountSettingsMessages.addKey)}
         </Button>
       ) : null}
-    </div>
+    </SettingRow>
   );
 }
 

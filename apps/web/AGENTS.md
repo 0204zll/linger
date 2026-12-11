@@ -87,7 +87,14 @@ tool completions and the next call, until a narrative beat or Run stop.
   show one muted outcome chip beside the step title and render card errors in
   muted monospace. Native reads of `.md`, `.mdx`, and `.markdown` files
   preserve the source and highlight headings, list markers, and bold spans.
-- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/local-computer/computers-page.tsx`: Settings › Computers
+  (`settings/computers`) shows only the current Computer: the one this desktop
+  runs on (even while offline), else the most recently seen, preferring an
+  online one. It has no Computer list, count, or `?computer=` link; TeamHub
+  still knows every Computer. When the Connect flow is available (a remote
+  workspace), a newer recommended Linger Computer shows a quiet `Update to
+<version>` that opens the same update dialog as a required update.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list
   with `include_quota=false`, so it never makes TeamHub call a provider; the
@@ -123,8 +130,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   Bifrost Daemons) alongside `Start` / `Stop`, enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
   models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
-  Inkling 2 Mini in a `Featured` card (`featured-model-spotlight.tsx`) at the
-  top of the Model Market, wrapping its `ModelRow` until it is installed and
+  Inkling 2 Mini in a `Featured` section of its own
+  (`featured-model-spotlight.tsx`) directly before the Model Market, wrapping its `ModelRow` until it is installed and
   then listing it in My Models (matched via
   `@linger/service-kit/featured-models`, degrading to a partner highlight with
   external links when absent from a non-empty catalog, hiding when the catalog
@@ -243,9 +250,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
   place voice models live; Settings › Models has no voice tab or
   sections. One `Voice mode` segmented control (`SegmentedTabs`, `Local` |
-  `Cloud`, wrapped with `[data-voice-source]` and a neutral active dot matching
-  Settings › Models' `ModelSourceTabs`) sits directly under the page heading,
-  decides how every voice feature runs, and shows that source's setup
+  `Cloud`, wrapped with `[data-voice-source]`, with the success-colored dot on
+  the source in use, matching Settings › Models' `ModelSourceTabs`) sits
+  directly under the page heading. The tabs only choose which source's setup
+  is shown; the saved source changes when the Human picks a local model (or a
+  local voice model) on Local, or presses `Switch to Cloud` (enabled once a
+  cloud key is set) on Cloud. While Cloud is in use, no local model reads as in
+  use and no local TTS is pre-warmed. It shows that source's setup
   (`[data-voice-source-panel]`) after waiting for
   both `voice-settings` and `voice-media-policy` so Local users see a loading
   skeleton instead of a Cloud panel flash. The choice is `speech_provider`
@@ -264,8 +275,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
      `Meeting recording` (`Soniox`) — each with its own card using the same
      `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
-     Settings › Services: provider brand logo (`AppLogoTile`), `KeySourcePill`
-     (`Active` or `Set by your server`, omitted when unset), one-line description
+     Settings › Services, rendered through `SettingRow`: provider brand logo,
+     one-line description
      (including the server environment variable when set by the server, or
      `Not set on this server.` when storage is unavailable), and an `Add key` /
      `Replace key` button when `can_save` is true. Clicking the button opens a
@@ -274,9 +285,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
      provider's console and a draft visibility toggle. Missing cloud keys lead
      here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
      which shows the Cloud panel and opens that provider's key dialog when
-     editable even if `speech_provider` is `local` (showing an info banner with
-     a `Switch to Cloud` action without mutating the saved source on
-     navigation). `ApiKeysSettings` manages only Composio; voice keys have no
+     editable even if `speech_provider` is `local`, without a banner and
+     without mutating the saved source on navigation. `ApiKeysSettings` manages only Composio; voice keys have no
      second form there or in the setup dialog. Cloud shows `Language` and
      microphone `Input` together in one card below the provider sections,
      without a `Text to speech` section.
@@ -320,8 +330,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
      `0` and `900s`). Manages local speech models (`local-speech` invalidation
      hints, background `load` prewarm on selection, and fallback notices) and
      browser-local
-     microphone selection (`localStorage` only) with clash-safe live level
-     testing (`use-microphone-test.ts`). Changing speech config or active speech
+     microphone selection (`localStorage` only); there is no microphone test. Changing speech config or active speech
      provider retires idle live `VoiceControlProvider` sessions so the next
      recording picks up the new provider/model immediately without interrupting
      active captures. A runtime in state `error` shows a danger card naming the
@@ -329,8 +338,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
      and Try again (a `load` action), Use another downloaded model, Switch to Cloud
      (selecting Cloud) and Save diagnostics, and that model's row reads Failed to
      load instead of In use. A TTS model that carries its own load error shows it
-     on its row only. The microphone test is labelled as an input level check
-     only (not transcription). An accepted download stays Downloading until its
+     on its row only. An accepted download stays Downloading until its
      model leaves the state it was requested from (or 60 seconds pass) and shares
      `steadyModelDownload` (across local speech, local TTS, voice quick setup,
      local LLM rows, and engine upgrade staging) so progress stays monotonic
@@ -386,8 +394,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `SettingsEmptyState` and `SettingsStatusBadge`, and segmented choices use
   `SegmentedTabs` or its `segmentedTrackClassName` / `segmentedItemClassName`.
   A page does not restyle its own copy of these; a variation changes the shared
-  piece for every page. Settings shows no success color: a thing that works
-  says nothing, and only what needs the owner's attention is colored.
+  piece for every page. Settings shows no success color except the dot on the
+  segmented source in use: a thing that works says nothing, and only what
+  needs the owner's attention is colored.
 - The first-visit Agent introduction uses its display name from TeamHub,
   including the default `Linger` name and any name the Human chooses.
 - The login page keeps Linger's headline and day timeline on the left,

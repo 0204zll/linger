@@ -181,6 +181,17 @@ func (s *Service) CreateSponsorGeneralAgent(ctx context.Context, authorizer agen
 			return AgentChange{}, err
 		}
 	}
+	if !sponsorMember {
+		count, err := queries.CountSponsorGeneralAgents(ctx, store.CountSponsorGeneralAgentsParams{
+			TenantID: auth.TenantID, SponsorActorID: auth.SponsorActorID,
+		})
+		if err != nil {
+			return AgentChange{}, err
+		}
+		if count >= MaxSponsorGeneralAgents {
+			return AgentChange{}, ErrAgentLimitReached
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return AgentChange{}, err
 	}

@@ -52,6 +52,7 @@ import {
 } from "./computer-readiness";
 import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
+import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
 import { localRuntimeMessage } from "./local-runtime-message";
 
@@ -330,6 +331,16 @@ function ComputerSummary({
       >
         {t(computersMessages.setUpApp, { app: appNames[readiness.app] })}
       </Button>
+    ) : online && onUpdate && isUpgradeRecommended(computer) ? (
+      // A newer Linger Computer is out but this one still works: offer it
+      // quietly, unlike a required update.
+      <Button onClick={onUpdate} size="compact" tone="subtle">
+        {computer.recommended_version
+          ? t(computersMessages.updateTo, {
+              version: computer.recommended_version,
+            })
+          : t(computersMessages.updateLingerComputer)}
+      </Button>
     ) : null;
 
   return (
@@ -509,7 +520,11 @@ function HarnessRailItems({
       const status = appStatus(computer, app);
       if (status === "not_installed") return 3;
       if (app === activeReadyApp) return 0;
-      return status === "ready" ? 2 : 1;
+      // Pi needs no sign-in: installed, it ranks with the ready apps.
+      return status === "ready" ||
+        (app === "pi" && status === "authentication_required")
+        ? 2
+        : 1;
     };
     return rank(left) - rank(right);
   });
@@ -667,7 +682,7 @@ function HarnessTile({
     </span>
   ) : installed && !online ? (
     <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-      {t(offlineAppStates[rawStatus])}
+      {t(offlineAppStates[isReady ? "ready" : rawStatus])}
     </span>
   ) : needsAction ? (
     <span className="mt-0.5 block truncate text-[11px] text-app-warning">

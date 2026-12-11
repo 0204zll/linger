@@ -4191,8 +4191,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(announcement).toHaveAttribute("target", "_blank");
     expect(announcement).toHaveAttribute("rel", "noopener noreferrer");
 
-    // Inkling 2 Mini renders once inside the spotlight at the top of the
-    // Model Market, without duplicating controls or a second row below.
+    // Inkling 2 Mini renders once inside the spotlight, its own section
+    // right above the Model Market, without duplicating controls or a second
+    // row below.
     expect(statuses()).toEqual([
       "Qwen3 Coder 30B: Running",
       "Gemma 3 27B: Stopped",
@@ -4201,10 +4202,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       "Gemma 3 4B",
       "Llama 3.3 70B",
     ]);
-    const market = screen.getByRole("heading", {
-      name: "Model Market",
-    }).parentElement!;
-    expect(market.children[1]).toBe(spotlight);
+    const market = screen
+      .getByRole("heading", { name: "Model Market" })
+      .closest("section")!;
+    expect(market.previousElementSibling).toBe(spotlight);
     expect(
       screen.getAllByRole("button", { name: "Download Inkling 2 Mini" }),
     ).toHaveLength(1);

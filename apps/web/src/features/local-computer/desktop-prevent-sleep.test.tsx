@@ -55,21 +55,13 @@ describe("DesktopPreventSleep", () => {
     );
     setDesktop({ settings: { get, set, onChange } });
 
-    const { rerender, unmount } = render(
-      <DesktopPreventSleep
-        renderGroup={(content) => <div data-render="1">{content}</div>}
-      />,
-    );
+    const { rerender, unmount } = render(<DesktopPreventSleep />);
     const toggle = await screen.findByRole("switch", { name: "Prevent sleep" });
     expect(toggle).not.toBeChecked();
     expect(onChange).toHaveBeenCalledOnce();
 
     // Unrelated rerenders must not resubscribe or re-fetch.
-    rerender(
-      <DesktopPreventSleep
-        renderGroup={(content) => <div data-render="2">{content}</div>}
-      />,
-    );
+    rerender(<DesktopPreventSleep hint={null} />);
     expect(get).toHaveBeenCalledOnce();
     expect(onChange).toHaveBeenCalledOnce();
 

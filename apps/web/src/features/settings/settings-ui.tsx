@@ -188,19 +188,20 @@ export function SettingsCard({
  */
 export function SettingRow({
   children,
+  className,
   description,
   footer,
   label,
   leading,
-}: {
-  children?: ReactNode;
+  ...props
+}: ComponentProps<"div"> & {
   description?: ReactNode;
   footer?: ReactNode;
   label: ReactNode;
   leading?: ReactNode;
 }) {
   return (
-    <div className="px-4 py-3">
+    <div {...props} className={cn("px-4 py-3", className)}>
       <div className="flex min-h-8 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {leading ? (
@@ -218,7 +219,9 @@ export function SettingRow({
           </div>
         </div>
         {children ? (
-          <div className="flex shrink-0 items-center gap-2">{children}</div>
+          <div className="flex min-w-0 max-w-full shrink-0 items-center gap-2">
+            {children}
+          </div>
         ) : null}
       </div>
       {footer}

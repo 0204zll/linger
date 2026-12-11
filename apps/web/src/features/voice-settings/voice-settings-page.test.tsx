@@ -1281,7 +1281,7 @@ describe("VoiceSettingsPage", () => {
     expect(speechReads).toBe(0);
   });
 
-  it("hides Speaking and skips local TTS pre-warming in Cloud mode regardless of xAI key state", async () => {
+  it("skips local TTS pre-warming in Cloud mode, even while the Local tab is viewed", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "cloud",
@@ -1301,6 +1301,17 @@ describe("VoiceSettingsPage", () => {
     await screen.findByRole("region", { name: "Live voice calls" });
     expect(screen.queryByRole("region", { name: "Text to speech" })).toBeNull();
     expect(ttsActions).toEqual([]);
+
+    // Viewing Local while Cloud is in use marks no local voice model in use
+    // and loads nothing on the Computer.
+    await waitFor(() => expect(sourceTab("local")).toBeEnabled());
+    fireEvent.click(sourceTab("local"));
+    const speaking = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    expect(within(speaking).queryByRole("radio", { checked: true })).toBeNull();
+    expect(ttsActions).toEqual([]);
+    expect(fixture.settingsUpdates).toEqual([]);
   });
 
   it("prefers an online Computer and falls back to the configured offline Computer when none are online", () => {
