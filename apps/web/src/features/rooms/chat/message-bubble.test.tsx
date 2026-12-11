@@ -289,24 +289,7 @@ describe("MessageBubble", () => {
     expect(bubble.style.width).toBe("");
   });
 
-  it("batches initial mounts in one read-then-write pass and coalesces streaming updates per frame", async () => {
-    const events: string[] = [];
-    let frameCallback: FrameRequestCallback | undefined;
-    const rafSpy = vi
-      .spyOn(globalThis, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        frameCallback = callback;
-        return 1;
-      });
-    const fakeRange = {
-      getClientRects: () => {
-        events.push("read");
-        return rectList([rect(112, 28, 360, 22)]);
-      },
-      selectNodeContents: vi.fn(),
-    } as unknown as Range;
-    vi.spyOn(document, "createRange").mockReturnValue(fakeRange);
-
+  it("batches initial mounts in one read-then-write pass and avoids locking width while streaming", async () => {
     const { container, rerender } = render(
       <div>
         <MessageBubble className="room-message-bubble" contentKey="m1">
@@ -362,7 +345,8 @@ describe("MessageBubble", () => {
       "385px",
     ]);
 
-    // Rapid streaming deltas coalesce into one animation-frame measurement.
+    // Streaming deltas clear any prior locked pixel width and skip measuring
+    // until streaming completes so incoming words never bounce across lines.
     reads = 0;
     rerender(
       <div>
@@ -386,6 +370,7 @@ describe("MessageBubble", () => {
         </MessageBubble>
       </div>,
     );
+    expect(bubbles[0]?.style.width).toBe("");
     rerender(
       <div>
         <MessageBubble
@@ -408,9 +393,34 @@ describe("MessageBubble", () => {
         </MessageBubble>
       </div>,
     );
-    expect(rafSpy).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
     expect(reads).toBe(0);
-    frameCallback?.(16);
+    expect(bubbles[0]?.style.width).toBe("");
+
+    // Once streaming settles, the bubble tightens in one microtask pass.
+    rerender(
+      <div>
+        <MessageBubble
+          className="room-message-bubble"
+          contentKey="s2"
+          streaming={false}
+        >
+          <div className="message-row-body">
+            <div className="message-markdown">
+              <p>Delta 1 2</p>
+            </div>
+          </div>
+        </MessageBubble>
+        <MessageBubble className="room-message-bubble" contentKey="m2">
+          <div className="message-row-body">
+            <div className="message-markdown">
+              <p>Second wrapped bubble</p>
+            </div>
+          </div>
+        </MessageBubble>
+      </div>,
+    );
+    await Promise.resolve();
     expect(reads).toBe(1);
     expect(bubbles[0]?.style.width).toBe("385px");
     flushPendingBubbleTighten();

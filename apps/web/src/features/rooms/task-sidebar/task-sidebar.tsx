@@ -138,6 +138,7 @@ interface TaskSidebarProps {
   onReady?: () => void;
   onRestoreClosed?: () => void;
   onRetryResolution?: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   open?: boolean;
   roomId: string;
   roomMembers: TeamHubActorRef[];
@@ -173,6 +174,7 @@ export function TaskSidebar({
   onReady,
   onRestoreClosed,
   onRetryResolution,
+  onSelectMessage,
   open = true,
   roomId,
   roomMembers,
@@ -319,7 +321,7 @@ export function TaskSidebar({
       data-open={expanded ? "true" : "false"}
       data-voice-area="sidebar"
       data-voice-closable={expanded || undefined}
-      data-maximized={maximized || undefined}
+      data-maximized={open && maximized ? true : undefined}
       inert={!open || undefined}
       onTransitionEnd={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -440,6 +442,7 @@ export function TaskSidebar({
                       onOpenProfile={onOpenProfile}
                       onOpenRoomSettings={onOpenRoomSettings}
                       onRetryResolution={onRetryResolution}
+                      onSelectMessage={onSelectMessage}
                       roomId={roomId}
                       roomName={roomName}
                       tab={tab}
@@ -547,6 +550,7 @@ interface MountedPanelTabProps {
   onOpenProfile?: (actorId: string) => void;
   onOpenRoomSettings?: () => void;
   onRetryResolution?: () => void;
+  onSelectMessage?: TaskSidebarProps["onSelectMessage"];
   roomId: string;
   roomMembers: TeamHubActorRef[];
   roomMessages: readonly TeamHubMessage[];
@@ -574,6 +578,7 @@ function MountedPanelTab({
   onOpenProfile,
   onOpenRoomSettings,
   onRetryResolution,
+  onSelectMessage,
   roomId,
   roomMembers,
   roomMessages,
@@ -593,6 +598,7 @@ function MountedPanelTab({
       <Suspense fallback={<PanelLoading label={t(m.loadingTask)} />}>
         <TaskActivitiesPanelTab
           hidden={hidden || !sidebarOpen}
+          onSelectMessage={onSelectMessage}
           taskId={tab.taskId}
           tenantId={tenantId}
         />
@@ -606,8 +612,10 @@ function MountedPanelTab({
       <AgentActivityTab
         actorId={actor?.id ?? tab.actorId ?? ""}
         actorName={actor?.display_name ?? t(m.agentFallbackName)}
+        currentActorId={currentActorId}
         hidden={hidden || !sidebarOpen}
         onChange={onAgentActivityChange}
+        onSelectMessage={onSelectMessage}
         roomId={roomId}
         roomMessages={roomMessages}
         tab={tab}
@@ -639,12 +647,14 @@ function MountedPanelTab({
             activationKey={tab.lastActivatedAt}
             actorId={activityActorId}
             actorName={actorName}
+            currentActorId={currentActorId}
             runStatusId={tab.activityRunStatusId}
             runId={tab.activityRunId}
             hidden={hidden}
             messages={roomMessages}
             messagesRoomId={roomId}
             onBack={() => onAgentInfoActivityChange(activityActorId)}
+            onSelectMessage={onSelectMessage}
             roomId={tab.activityRoomId ?? roomId}
             tenantId={tenantId}
           />
@@ -654,6 +664,7 @@ function MountedPanelTab({
             hidden={hidden}
             message={nestedActivityMessage}
             onBack={() => onAgentInfoActivityChange(activityActorId)}
+            onSelectMessage={onSelectMessage}
             roomId={roomId}
             tenantId={tenantId}
           />
@@ -893,8 +904,10 @@ function TaskResolutionBody({
 function AgentActivityTab({
   actorId,
   actorName,
+  currentActorId,
   hidden,
   onChange,
+  onSelectMessage,
   roomId,
   roomMessages,
   tab,
@@ -902,8 +915,10 @@ function AgentActivityTab({
 }: {
   actorId: string;
   actorName: string;
+  currentActorId?: string;
   hidden: boolean;
   onChange: NonNullable<TaskSidebarProps["onAgentActivityChange"]>;
+  onSelectMessage?: TaskSidebarProps["onSelectMessage"];
   roomId: string;
   roomMessages: readonly TeamHubMessage[];
   tab: PanelTab;
@@ -931,12 +946,14 @@ function AgentActivityTab({
         activationKey={tab.lastActivatedAt}
         actorId={actorId}
         actorName={actorName}
+        currentActorId={currentActorId}
         runStatusId={tab.activityRunStatusId}
         runId={tab.activityRunId}
         hidden={hidden}
         messages={roomMessages}
         messagesRoomId={roomId}
         onBack={back}
+        onSelectMessage={onSelectMessage}
         backLabel={t(m.backToActivity)}
         roomId={targetRoomId}
         tenantId={tenantId}
@@ -960,6 +977,7 @@ function AgentActivityTab({
         hidden={hidden}
         message={message}
         onBack={back}
+        onSelectMessage={onSelectMessage}
         backLabel={t(m.backToActivity)}
         roomId={targetRoomId}
         tenantId={tenantId}

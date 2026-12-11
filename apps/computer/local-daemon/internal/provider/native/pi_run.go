@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
 
@@ -63,6 +64,11 @@ type piTurn struct {
 	piTurnState
 }
 
+type piDeniedTool struct {
+	toolName string
+	reason   string
+}
+
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
 	active                   bool
@@ -90,6 +96,10 @@ type piTurnState struct {
 	sawTurnStart             bool
 	deferredToolsLoaded      bool
 	pendingKVCache           *piKVCacheMeta
+	transcriptOffset         int64
+	turnLinked               bool
+	deniedCallIDs            map[string]bool
+	deniedTools              []piDeniedTool
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -102,7 +112,70 @@ func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, 
 		requests: newModelRequestClock(GranularityDelta),
 	}
 	t.usage, t.lastUsage = map[string]TokenCount{}, map[string]TokenCount{}
+	t.deniedCallIDs = map[string]bool{}
 	return t
+}
+
+func (t *piTurn) snapshotTranscriptOffset() {
+	if t.proc == nil || t.proc.sessionDir == "" || t.proc.sessionID == "" {
+		return
+	}
+	offset := runtimehistory.PiTranscriptOffset(t.proc.sessionDir, t.proc.sessionID)
+	t.mu.Lock()
+	t.transcriptOffset = offset
+	t.turnLinked = false
+	t.mu.Unlock()
+}
+
+func (t *piTurn) recordTurnLink(force bool) {
+	if t.proc == nil || t.proc.sessionDir == "" || t.proc.sessionID == "" || t.id == "" {
+		return
+	}
+	t.mu.Lock()
+	if !force && t.turnLinked {
+		t.mu.Unlock()
+		return
+	}
+	offset := t.transcriptOffset
+	t.mu.Unlock()
+	if recorded, err := runtimehistory.RecordPiTurn(t.proc.sessionDir, t.proc.sessionID, t.id, offset); err == nil && recorded {
+		t.mu.Lock()
+		t.turnLinked = true
+		t.mu.Unlock()
+	}
+}
+
+func (t *piTurn) recordDeniedCall(toolCallID, toolName, reason string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if toolCallID != "" {
+		if t.deniedCallIDs == nil {
+			t.deniedCallIDs = map[string]bool{}
+		}
+		t.deniedCallIDs[toolCallID] = true
+		return
+	}
+	t.deniedTools = append(t.deniedTools, piDeniedTool{toolName: toolName, reason: reason})
+}
+
+func (t *piTurn) consumeDeniedCall(toolCallID, toolName, output string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if toolCallID != "" && t.deniedCallIDs[toolCallID] {
+		delete(t.deniedCallIDs, toolCallID)
+		return true
+	}
+	for i, entry := range t.deniedTools {
+		if entry.toolName != toolName {
+			continue
+		}
+		if entry.reason != "" && !strings.Contains(output, entry.reason) {
+			continue
+		}
+		t.deniedTools = append(t.deniedTools[:i], t.deniedTools[i+1:]...)
+		return true
+	}
+	return false
 }
 
 func (t *piTurn) run() *Run {
@@ -180,6 +253,8 @@ func (t *piTurn) resetForContinuation() {
 	t.failure = ""
 	t.failureCode = ""
 	t.diagnostics = RuntimeFailureDiagnostics{}
+	t.deniedCallIDs = map[string]bool{}
+	t.deniedTools = nil
 }
 
 // live: the turn runs and is not stopping. The caller may hold proc.mu.

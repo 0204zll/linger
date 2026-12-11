@@ -116,13 +116,14 @@ const restrictToPaths = (
 const agentManagement = restrictToPaths(nodeServicesInternal, (path) =>
   path.startsWith("/v1/"),
 );
-// Document Runtime, MCP Context and Voice Runtime routes in teamhub-internal
-// are not Agent Service callbacks.
+// Document Runtime, MCP Context, Voice Runtime and IM Channels routes in
+// teamhub-internal are not Agent Service callbacks.
 const agentCallback = restrictToPaths(
   teamhubInternal,
   (path) =>
     !path.startsWith("/internal/v1/document-") &&
     !path.startsWith("/internal/v1/voice/") &&
+    !path.startsWith("/internal/v1/channels/") &&
     !path.includes("/mcp-context/"),
 );
 const teamhubPublic = bundleContract(

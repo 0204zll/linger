@@ -278,6 +278,18 @@ func (s *Service) ForwardMessage(ctx context.Context, accountID, roomID, message
 	targetRoomID := request.Target.Id
 	switch request.Target.Kind {
 	case httpapi.MessageForwardTargetKindRoom:
+		targetRoom, err := s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{
+			ID: targetRoomID, AccountID: textValue(accountID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Forwarded{}, ErrForwardNotAllowed
+			}
+			return Forwarded{}, internal("read Forward target Room", err)
+		}
+		if targetRoom.ChannelKind.Valid {
+			return Forwarded{}, ErrForwardTargetInvalid
+		}
 	case httpapi.MessageForwardTargetKindAgent:
 		direct, err := s.OpenDirectRoom(ctx, accountID, source.TenantID, targetRoomID)
 		if err != nil {
@@ -296,7 +308,8 @@ func (s *Service) ForwardMessage(ctx context.Context, accountID, roomID, message
 	result, err := s.CreateMessage(ctx, accountID, targetRoomID, createRequest, content,
 		forwardMessageIdempotencyKey(idempotencyKey, source.ID, targetRoomID))
 	if err != nil {
-		if errors.Is(err, ErrInvalidDocumentReference) || errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, ErrInvalidDocumentReference) || errors.Is(err, pgx.ErrNoRows) ||
+			errors.Is(err, ErrRoomParticipationLeft) || errors.Is(err, ErrDirectRoomPeerInactive) {
 			return Forwarded{}, ErrForwardNotAllowed
 		}
 		return Forwarded{}, err

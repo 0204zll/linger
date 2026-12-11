@@ -21,7 +21,9 @@ export function localRuntimeMessage(
     case "RUNTIME_NOT_INSTALLED":
       return t(m.notInstalled, { app, computer });
     case "RUNTIME_AUTHENTICATION_REQUIRED":
-      return t(m.signInRequired, { app, computer });
+      return runtimeType === "pi"
+        ? t(m.piModelNeeded, { computer })
+        : t(m.signInRequired, { app, computer });
     case "RUNTIME_INCOMPATIBLE":
       return t(m.needsUpdate, { app, computer });
     case "LOCAL_COMPUTER_UPGRADE_REQUIRED":

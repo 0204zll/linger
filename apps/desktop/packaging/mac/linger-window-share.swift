@@ -1,9 +1,11 @@
+import AVFoundation
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import CoreMedia
 import Darwin
 import Foundation
+import QuartzCore
 import ScreenCaptureKit
 
 // Multi-window macOS 14+ ScreenCaptureKit capture watcher.
@@ -11,6 +13,9 @@ import ScreenCaptureKit
 // Reads JSON-line commands from stdin:
 //   {"watch": 12345, "pid": 420, "app_name": "Notes", "bundle_id": "com.apple.Notes"}
 //   {"watch": 12345}
+//   {"activity": {"window_id": 12345, "kind": "click", "nx": 0.5, "ny": 0.5, "sx": 900, "sy": 600}}
+//   {"paused": true}
+//   {"pip_visible": true}
 //   {"stop": 12345}
 //   {"stop_app": {"pid": 420, "bundle_id": "com.apple.Notes"}}
 //   {"stop_all": true}
@@ -18,6 +23,8 @@ import ScreenCaptureKit
 // Emits JSON-line notifications to stdout:
 //   {"stopped_by_user": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
 //   {"stopped": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
+//   {"pause_toggled": true, "paused": true, "window_id": 12345, "pid": 420}
+//   {"window_activated_by_user": 12345, "pid": 420}
 //
 // Holding an SCStream per controlled window displays macOS's native multi-window
 // ScreenCaptureKit indicator logo, popover previews, and native "Stop Sharing"
@@ -26,13 +33,25 @@ import ScreenCaptureKit
 
 private let userStoppedCode = -3817
 
-private func emitJSON(_ payload: [String: Any]) {
+private let stdoutLock = NSLock()
+
+func emitJSON(_ payload: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: payload),
           var line = String(data: data, encoding: .utf8) else {
         return
     }
     line.append("\n")
+    stdoutLock.lock()
+    defer { stdoutLock.unlock() }
     try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+}
+
+func activateWatchedPID(_ pid: Int) -> String {
+    activateProcessPID(pid)
+}
+
+func getAXWindowID(_ element: AXUIElement, _ out: UnsafeMutablePointer<CGWindowID>) -> AXError {
+    lingerCGQueryAXGetWindow(element, out)
 }
 
 @available(macOS 14.0, *)
@@ -40,11 +59,18 @@ private final class WindowStreamDelegate: NSObject, SCStreamDelegate, SCStreamOu
     let windowID: UInt32
     let token: UUID
     let onStopped: (UInt32, UUID, Bool) -> Void
+    let onSample: ((UInt32, CMSampleBuffer) -> Void)?
 
-    init(windowID: UInt32, token: UUID, onStopped: @escaping (UInt32, UUID, Bool) -> Void) {
+    init(
+        windowID: UInt32,
+        token: UUID,
+        onStopped: @escaping (UInt32, UUID, Bool) -> Void,
+        onSample: ((UInt32, CMSampleBuffer) -> Void)? = nil
+    ) {
         self.windowID = windowID
         self.token = token
         self.onStopped = onStopped
+        self.onSample = onSample
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -58,8 +84,10 @@ private final class WindowStreamDelegate: NSObject, SCStreamDelegate, SCStreamOu
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
-        // No-op consumer prevents ScreenCaptureKit dropped-frame warnings while
-        // keeping the native per-window preview and sharing indicator alive.
+        guard type == .screen, sampleBuffer.isValid else {
+            return
+        }
+        onSample?(windowID, sampleBuffer)
     }
 }
 
@@ -75,14 +103,14 @@ private struct ActiveWindow {
 }
 
 @available(macOS 14.0, *)
-private func makeStreamConfiguration(for window: SCWindow) -> SCStreamConfiguration {
+private func makeStreamConfiguration(for window: SCWindow, fps: Int32 = 15) -> SCStreamConfiguration {
     let config = SCStreamConfiguration()
     config.pixelFormat = kCVPixelFormatType_32BGRA
     config.showsCursor = false
     config.shouldBeOpaque = false
     config.ignoreShadowsSingleWindow = true
     config.queueDepth = 5
-    config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+    config.minimumFrameInterval = CMTime(value: 1, timescale: max(1, fps))
 
     // Scale proportionally to the window's frame clamped to max 1280px,
     // minimum 320x200, and even pixel dimensions for crisp previews.
@@ -103,6 +131,80 @@ private final class WindowShareManager: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.heylinger.window-share")
     private let sampleQueue = DispatchQueue(label: "com.heylinger.window-share.samples", qos: .utility)
     private var streamsByWindowID: [UInt32: ActiveWindow] = [:]
+    private let pipController: FloatingPIPController?
+    private var currentFPS: Int32
+
+    init(pipEnabled: Bool = false) {
+        self.currentFPS = pipEnabled ? 30 : 15
+        if pipEnabled {
+            let controller = FloatingPIPController()
+            self.pipController = controller
+            controller.onFrameRateChanged = { [weak self] fps in
+                self?.updateFrameRate(fps)
+            }
+            controller.onStopRequested = { [weak self] wid, pid, bundleID in
+                self?.stopByUser(windowID: wid, fallbackPID: pid, fallbackBundleID: bundleID)
+            }
+        } else {
+            self.pipController = nil
+        }
+    }
+
+    func handleActivity(windowID: UInt32, nx: Double, ny: Double, sx: Double?, sy: Double?) {
+        let screenPoint: CGPoint?
+        if let sx, let sy, sx.isFinite, sy.isFinite {
+            screenPoint = CGPoint(x: sx, y: sy)
+        } else {
+            screenPoint = nil
+        }
+        pipController?.handleActivity(windowID: windowID, nx: CGFloat(nx), ny: CGFloat(ny), screenPoint: screenPoint)
+    }
+
+    func setPaused(_ paused: Bool) {
+        pipController?.setExternalPaused(paused)
+    }
+
+    func setPiPVisible(_ visible: Bool) {
+        pipController?.setVisible(visible)
+    }
+
+    private func updateFrameRate(_ fps: Int32) {
+        queue.async { [weak self] in
+            guard let self, self.currentFPS != fps else { return }
+            self.currentFPS = fps
+            let entries = Array(self.streamsByWindowID.values)
+            for entry in entries {
+                guard let stream = entry.stream else { continue }
+                let wid = entry.windowID
+                Task {
+                    guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                          let window = content.windows.first(where: { $0.windowID == wid }) else {
+                        return
+                    }
+                    let cfg = makeStreamConfiguration(for: window, fps: fps)
+                    try? await stream.updateConfiguration(cfg)
+                }
+            }
+        }
+    }
+
+    private func stopByUser(windowID: UInt32, fallbackPID: Int, fallbackBundleID: String) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let removed = self.streamsByWindowID.removeValue(forKey: windowID)
+            let pid = removed?.pid ?? fallbackPID
+            let bundleID = removed?.bundleID ?? fallbackBundleID
+            if let removed {
+                self.teardown(entries: [removed], wait: false)
+            }
+            emitJSON([
+                "stopped_by_user": windowID,
+                "pid": pid,
+                "bundle_id": bundleID,
+            ])
+            self.pipController?.removeWindow(windowID: windowID, token: removed?.token)
+        }
+    }
 
     func watch(windowID: UInt32, pid: Int, appName: String, bundleID: String) {
         guard windowID != 0 else { return }
@@ -140,16 +242,24 @@ private final class WindowShareManager: @unchecked Sendable {
                         return
                     }
                     let filter = SCContentFilter(desktopIndependentWindow: window)
-                    let config = makeStreamConfiguration(for: window)
-                    let delegate = WindowStreamDelegate(windowID: windowID, token: token) { [weak self] id, tok, byUser in
-                        self?.handleStopped(windowID: id, token: tok, byUser: byUser)
-                    }
+                    let fps = self.queue.sync { self.currentFPS }
+                    let config = makeStreamConfiguration(for: window, fps: fps)
+                    let delegate = WindowStreamDelegate(
+                        windowID: windowID,
+                        token: token,
+                        onStopped: { [weak self] id, tok, byUser in
+                            self?.handleStopped(windowID: id, token: tok, byUser: byUser)
+                        },
+                        onSample: self.pipController != nil ? { [weak self] id, buffer in
+                            self?.pipController?.enqueueSampleBuffer(windowID: id, sampleBuffer: buffer)
+                        } : nil
+                    )
                     let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
                     try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: self.sampleQueue)
 
-                    let shouldStart: Bool = self.queue.sync {
+                    let startedMeta: WatchedWindowMeta? = self.queue.sync {
                         guard var current = self.streamsByWindowID[windowID], current.token == token else {
-                            return false
+                            return nil
                         }
                         if current.pid == 0, let owningApp = window.owningApplication {
                             current.pid = Int(owningApp.processID)
@@ -163,14 +273,26 @@ private final class WindowShareManager: @unchecked Sendable {
                         current.stream = stream
                         current.delegate = delegate
                         self.streamsByWindowID[windowID] = current
-                        return true
+                        let aspect = window.frame.height > 1 ? (window.frame.width / window.frame.height) : (16.0 / 10.0)
+                        return WatchedWindowMeta(
+                            windowID: windowID,
+                            token: token,
+                            pid: current.pid,
+                            appName: current.appName,
+                            bundleID: current.bundleID,
+                            aspectRatio: aspect
+                        )
                     }
-                    guard shouldStart else {
+                    guard let startedMeta else {
                         return
                     }
                     try await stream.startCapture()
                     let stillActive: Bool = self.queue.sync {
-                        self.streamsByWindowID[windowID]?.token == token
+                        let active = self.streamsByWindowID[windowID]?.token == token
+                        if active {
+                            self.pipController?.upsertWindow(startedMeta)
+                        }
+                        return active
                     }
                     if !stillActive {
                         try? await stream.stopCapture()
@@ -189,6 +311,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 return
             }
             self.teardown(entries: [removed], wait: false)
+            self.pipController?.removeWindow(windowID: windowID, token: removed.token)
         }
     }
 
@@ -208,6 +331,9 @@ private final class WindowShareManager: @unchecked Sendable {
             }
             if !removed.isEmpty {
                 self.teardown(entries: removed, wait: false)
+                for entry in removed {
+                    self.pipController?.removeWindow(windowID: entry.windowID, token: entry.token)
+                }
             }
         }
     }
@@ -216,6 +342,7 @@ private final class WindowShareManager: @unchecked Sendable {
         let removed: [ActiveWindow] = queue.sync {
             let entries = Array(streamsByWindowID.values)
             streamsByWindowID.removeAll()
+            pipController?.removeAll(tokens: entries.map(\.token))
             return entries
         }
         guard !removed.isEmpty else { return }
@@ -257,6 +384,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 "pid": current.pid,
                 "bundle_id": current.bundleID,
             ])
+            self.pipController?.removeWindow(windowID: windowID, token: token)
         }
     }
 
@@ -275,6 +403,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 "pid": pid,
                 "bundle_id": bundleID,
             ])
+            self.pipController?.removeWindow(windowID: windowID, token: token)
         }
     }
 }
@@ -475,6 +604,7 @@ private func queryModalPanels(pid: Int, layers: [Int], allowAXFallback: Bool = f
 }
 
 private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
+    let selfPID = Int(ProcessInfo.processInfo.processIdentifier)
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     var out: [[String: Any]] = []
     for w in list {
@@ -486,7 +616,7 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             continue
         }
         let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
-        if pid <= 0 {
+        if pid <= 0 || pid == selfPID {
             continue
         }
         let title = (w[kCGWindowName as String] as? String) ?? ""
@@ -507,6 +637,17 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             continue
         }
         let appName = (w[kCGWindowOwnerName as String] as? String) ?? ""
+        let lowerApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lowerApp {
+        case "cua-driver", "linger-window-share", "lingerwindowshare", "linger window share", "window server", "windowserver", "screencapturekit":
+            continue
+        default:
+            break
+        }
+        if let running = NSRunningApplication(processIdentifier: pid_t(pid)),
+           running.bundleIdentifier?.lowercased() == "com.heylinger.window-share" {
+            continue
+        }
         out.append([
             "window_id": windowNumber,
             "pid": pid,
@@ -651,6 +792,341 @@ private func isAXTrustedForWindows(probePID: Int) -> Bool {
     return false
 }
 
+private func enableElectronAccessibility(pid: Int) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max), AXIsProcessTrusted() else {
+        return ["applied": false, "reason": "not_trusted_or_invalid_pid"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    let manualErr = AXUIElementSetAttributeValue(
+        app,
+        "AXManualAccessibility" as CFString,
+        kCFBooleanTrue
+    )
+    let enhancedErr = AXUIElementSetAttributeValue(
+        app,
+        "AXEnhancedUserInterface" as CFString,
+        kCFBooleanTrue
+    )
+    return [
+        "applied": manualErr == .success || enhancedErr == .success,
+        "manual_err": Int(manualErr.rawValue),
+        "enhanced_err": Int(enhancedErr.rawValue),
+    ]
+}
+
+private func axCopyStringAttr(_ element: AXUIElement, _ attr: CFString) -> (value: String, error: AXError) {
+    var raw: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(element, attr, &raw)
+    if err != .success {
+        return ("", err)
+    }
+    if let str = raw as? String {
+        return (str, .success)
+    }
+    return ("", .failure)
+}
+
+private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+    axCopyStringAttr(element, attr).value
+}
+
+private func backgroundAXTypeText(pid: Int, windowID: Int64, text: String, replaceAll: Bool) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max), AXIsProcessTrusted() else {
+        return ["status": "ineligible", "reason": "not_trusted_or_invalid_pid"]
+    }
+    if windowID > Int64(UInt32.max) {
+        return ["status": "ineligible", "reason": "invalid_window_id"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var rawFocused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &rawFocused) == .success,
+          let rawRef = rawFocused,
+          CFGetTypeID(rawRef) == AXUIElementGetTypeID() else {
+        return ["status": "ineligible", "reason": "no_focused_element"]
+    }
+    let focused = unsafeBitCast(rawRef, to: AXUIElement.self)
+    AXUIElementSetMessagingTimeout(focused, 0.25)
+
+    // Lock 1: Never target password/secure fields or any web-content area (fail-closed on any unreadable role/subrole/ancestor).
+    let (role, roleErr) = axCopyStringAttr(focused, kAXRoleAttribute as CFString)
+    guard roleErr == .success, !role.isEmpty else {
+        return ["status": "ineligible", "reason": "role_unreadable"]
+    }
+    let (subrole, subroleErr) = axCopyStringAttr(focused, kAXSubroleAttribute as CFString)
+    guard subroleErr == .success || subroleErr == .attributeUnsupported || subroleErr == .noValue else {
+        return ["status": "ineligible", "reason": "subrole_unreadable", "role": role]
+    }
+    if role == "AXSecureTextField" || subrole == "AXSecureTextField" || subrole == "AXPasswordField" || role == "AXWebArea" {
+        return ["status": "ineligible", "reason": "secure_or_web_area", "role": role]
+    }
+    var ancestor = focused
+    var reachedNativeRoot = false
+    var matchedRequestedWindow = windowID <= 0
+    for _ in 0..<64 {
+        var rawParent: CFTypeRef?
+        let parentErr = AXUIElementCopyAttributeValue(ancestor, kAXParentAttribute as CFString, &rawParent)
+        if parentErr == .noValue || parentErr == .attributeUnsupported {
+            break
+        }
+        guard parentErr == .success,
+              let parentRef = rawParent,
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+            return ["status": "ineligible", "reason": "ancestor_unreadable", "role": role]
+        }
+        let parent = unsafeBitCast(parentRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(parent, 0.15)
+        let (parentRole, parentRoleErr) = axCopyStringAttr(parent, kAXRoleAttribute as CFString)
+        guard parentRoleErr == .success, !parentRole.isEmpty else {
+            return ["status": "ineligible", "reason": "ancestor_role_unreadable", "role": role]
+        }
+        let (parentSubrole, parentSubroleErr) = axCopyStringAttr(parent, kAXSubroleAttribute as CFString)
+        guard parentSubroleErr == .success || parentSubroleErr == .attributeUnsupported || parentSubroleErr == .noValue else {
+            return ["status": "ineligible", "reason": "ancestor_subrole_unreadable", "role": role]
+        }
+        if parentRole == "AXWebArea" || parentRole == "AXSecureTextField" || parentSubrole == "AXSecureTextField" || parentSubrole == "AXPasswordField" {
+            return ["status": "ineligible", "reason": "secure_or_web_area", "role": parentRole]
+        }
+        if parentRole == "AXWindow" {
+            if windowID > 0 {
+                var wid: CGWindowID = 0
+                if lingerCGQueryAXGetWindow(parent, &wid) != .success || wid != CGWindowID(windowID) {
+                    return ["status": "ineligible", "reason": "window_mismatch", "role": role]
+                }
+                matchedRequestedWindow = true
+            }
+            reachedNativeRoot = true
+            break
+        }
+        if parentRole == "AXApplication" {
+            reachedNativeRoot = true
+            break
+        }
+        ancestor = parent
+    }
+    guard reachedNativeRoot else {
+        return ["status": "ineligible", "reason": "ancestor_root_unreached", "role": role]
+    }
+    guard matchedRequestedWindow else {
+        return ["status": "ineligible", "reason": "window_mismatch", "role": role]
+    }
+
+    // Lock 3: Whole-value write semantics on native editable text controls only (fail-closed if existing value cannot be confirmed empty).
+    let allowedRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    guard allowedRoles.contains(role) else {
+        return ["status": "ineligible", "reason": "unsupported_role", "role": role]
+    }
+    var settable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(focused, kAXValueAttribute as CFString, &settable) == .success,
+          settable.boolValue else {
+        return ["status": "ineligible", "reason": "value_not_settable", "role": role]
+    }
+    if !replaceAll {
+        let (existing, existingErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+        let confirmedEmpty = (existingErr == .success && existing.isEmpty) || existingErr == .noValue
+        if !confirmedEmpty {
+            return ["status": "ineligible", "reason": "non_empty_or_unreadable_field", "role": role]
+        }
+    }
+
+    // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch or ambiguous error.
+    let setErr = AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, text as CFString)
+    if setErr != .success {
+        switch setErr {
+        case .attributeUnsupported, .actionUnsupported, .illegalArgument, .invalidUIElement, .notImplemented, .apiDisabled, .parameterizedAttributeUnsupported:
+            return ["status": "write_not_applied", "ax_error": Int(setErr.rawValue), "role": role]
+        default:
+            return ["status": "write_unknown", "ax_error": Int(setErr.rawValue), "role": role]
+        }
+    }
+    let (readback, readbackErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+    if readbackErr == .success && readback == text {
+        return ["status": "verified", "role": role]
+    }
+    return ["status": "readback_mismatch", "written": true, "role": role]
+}
+
+private func axElementFrame(_ element: AXUIElement) -> CGRect? {
+    var rawPos: CFTypeRef?
+    var rawSize: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &rawPos) == .success,
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &rawSize) == .success,
+          let posRef = rawPos, let sizeRef = rawSize,
+          CFGetTypeID(posRef) == AXValueGetTypeID(),
+          CFGetTypeID(sizeRef) == AXValueGetTypeID() else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &pt),
+          AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &sz),
+          sz.width > 0, sz.height > 0 else {
+        return nil
+    }
+    return CGRect(origin: pt, size: sz)
+}
+
+private func backgroundAXPress(
+    pid: Int,
+    windowID: Int64,
+    role: String,
+    identifier: String,
+    label: String,
+    hasPoint: Bool,
+    screenX: Double,
+    screenY: Double
+) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max),
+          windowID > 0, windowID <= Int64(UInt32.max),
+          !role.isEmpty,
+          (!identifier.isEmpty || !label.isEmpty),
+          AXIsProcessTrusted() else {
+        return ["status": "ineligible", "reason": "invalid_or_untrusted"]
+    }
+    let totalBudgetNs: UInt64 = 250_000_000
+    let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ totalBudgetNs
+    func remainingSec() -> Float? {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= deadlineNs { return nil }
+        let rem = Float(Double(deadlineNs - now) / 1_000_000_000.0)
+        return rem > 0 ? min(0.20, rem) : nil
+    }
+    guard let appT = remainingSec() else {
+        return ["status": "ineligible", "reason": "budget_exceeded"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, appT)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+          let axWindows = rawWindows as? [AXUIElement] else {
+        return ["status": "ineligible", "reason": "no_windows"]
+    }
+    var targetWindow: AXUIElement?
+    let wantWID = CGWindowID(windowID)
+    for axWin in axWindows {
+        guard let t = remainingSec() else { break }
+        AXUIElementSetMessagingTimeout(axWin, t)
+        var wid: CGWindowID = 0
+        if lingerCGQueryAXGetWindow(axWin, &wid) == .success, wid == wantWID {
+            targetWindow = axWin
+            break
+        }
+    }
+    guard let rootWin = targetWindow else {
+        return ["status": "ineligible", "reason": "window_not_found"]
+    }
+
+    // Walk native AX descendants of targetWindow, skipping AXWebArea and AXMenuBar.
+    var queue: [AXUIElement] = [rootWin]
+    var head = 0
+    var visited = 0
+    let maxNodes = 512
+    var truncated = false
+    var matches: [AXUIElement] = []
+    while head < queue.count && visited < maxNodes {
+        guard let t = remainingSec() else {
+            return ["status": "ineligible", "reason": "walk_timeout"]
+        }
+        let el = queue[head]
+        head += 1
+        visited += 1
+        AXUIElementSetMessagingTimeout(el, t)
+        let elRole = axStringAttr(el, kAXRoleAttribute as CFString)
+        if elRole == "AXWebArea" || elRole == "AXMenuBar" {
+            continue
+        }
+        if elRole == role {
+            let subrole = axStringAttr(el, kAXSubroleAttribute as CFString)
+            if subrole == "AXCloseButton" || subrole == "AXMinimizeButton" || subrole == "AXZoomButton" || subrole == "AXFullScreenButton" {
+                continue
+            }
+            var matched = false
+            if !identifier.isEmpty {
+                let elID = axStringAttr(el, kAXIdentifierAttribute as CFString)
+                matched = (elID == identifier)
+            } else {
+                let title = axStringAttr(el, kAXTitleAttribute as CFString)
+                let desc = axStringAttr(el, kAXDescriptionAttribute as CFString)
+                matched = (title == label || desc == label)
+            }
+            if matched {
+                matches.append(el)
+            }
+        }
+        var rawKids: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &rawKids) == .success,
+           let kids = rawKids as? [AXUIElement] {
+            for kid in kids {
+                if queue.count < maxNodes {
+                    queue.append(kid)
+                } else {
+                    truncated = true
+                }
+            }
+        }
+    }
+    if head < queue.count {
+        truncated = true
+    }
+    if matches.isEmpty {
+        return ["status": "ineligible", "reason": truncated ? "tree_truncated" : "not_found"]
+    }
+    // Always verify label when both identifier and label are provided (including single-match)
+    // so a stale or truncated snapshot never presses an unrelated button sharing an identifier.
+    if !identifier.isEmpty && !label.isEmpty {
+        matches = matches.filter { el in
+            axStringAttr(el, kAXTitleAttribute as CFString) == label ||
+                axStringAttr(el, kAXDescriptionAttribute as CFString) == label
+        }
+        if matches.isEmpty {
+            return ["status": "ineligible", "reason": "label_mismatch"]
+        }
+    }
+    // Always verify frame geometry whenever a snapshot screen point is present,
+    // including single-match, so truncated or mutated trees cannot click the wrong control.
+    var frameVerified = false
+    if hasPoint {
+        let pt = CGPoint(x: screenX, y: screenY)
+        matches = matches.filter { el in
+            guard let frame = axElementFrame(el) else { return false }
+            return frame.insetBy(dx: -4, dy: -4).contains(pt)
+        }
+        if matches.isEmpty {
+            return ["status": "ineligible", "reason": "point_mismatch"]
+        }
+        frameVerified = true
+    }
+    if truncated && !frameVerified {
+        return ["status": "ineligible", "reason": "tree_truncated"]
+    }
+    guard matches.count == 1, let target = matches.first else {
+        return ["status": "ineligible", "reason": "ambiguous_match", "count": matches.count]
+    }
+    var rawEnabled: CFTypeRef?
+    if AXUIElementCopyAttributeValue(target, kAXEnabledAttribute as CFString, &rawEnabled) == .success,
+       let enabled = rawEnabled as? Bool, !enabled {
+        return ["status": "ineligible", "reason": "disabled"]
+    }
+    var rawActions: CFArray?
+    guard AXUIElementCopyActionNames(target, &rawActions) == .success,
+          let actions = rawActions as? [String],
+          actions.contains(kAXPressAction as String) else {
+        return ["status": "ineligible", "reason": "no_press_action"]
+    }
+    AXUIElementSetMessagingTimeout(target, 0.5)
+    let pressErr = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    if pressErr == .success {
+        return ["status": "pressed", "role": role]
+    }
+    switch pressErr {
+    case .actionUnsupported, .attributeUnsupported, .illegalArgument, .invalidUIElement, .notImplemented, .apiDisabled, .parameterizedAttributeUnsupported:
+        return ["status": "press_not_applied", "ax_error": Int(pressErr.rawValue), "role": role]
+    default:
+        return ["status": "press_unknown", "ax_error": Int(pressErr.rawValue), "role": role]
+    }
+}
+
 private func runMacCGQueryDaemon() {
     emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
     while let line = readLine(strippingNewline: true) {
@@ -708,6 +1184,46 @@ private func runMacCGQueryDaemon() {
                     "ok": true,
                     "result": isAXTrustedForWindows(probePID: probePID),
                 ])
+            case "enable_electron_ax":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": enableElectronAccessibility(pid: pid),
+                ])
+            case "background_ax_type":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let wid = (object["window_id"] as? NSNumber)?.int64Value ?? 0
+                let text = (object["text"] as? String) ?? ""
+                let replaceAll = (object["replace_all"] as? Bool) == true
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": backgroundAXTypeText(pid: pid, windowID: wid, text: text, replaceAll: replaceAll),
+                ])
+            case "background_ax_press":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let wid = (object["window_id"] as? NSNumber)?.int64Value ?? 0
+                let role = (object["role"] as? String) ?? ""
+                let identifier = (object["identifier"] as? String) ?? ""
+                let label = (object["label"] as? String) ?? ""
+                let hasPoint = (object["has_point"] as? Bool) == true
+                let screenX = sanitizeFiniteDouble((object["screen_x"] as? NSNumber)?.doubleValue ?? 0.0)
+                let screenY = sanitizeFiniteDouble((object["screen_y"] as? NSNumber)?.doubleValue ?? 0.0)
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": backgroundAXPress(
+                        pid: pid,
+                        windowID: wid,
+                        role: role,
+                        identifier: identifier,
+                        label: label,
+                        hasPoint: hasPoint,
+                        screenX: screenX,
+                        screenY: screenY
+                    ),
+                ])
             default:
                 emitMacCGQueryJSON([
                     "id": reqID,
@@ -720,55 +1236,72 @@ private func runMacCGQueryDaemon() {
 }
 // END LINGER_MAC_CG_QUERY
 
-if CommandLine.arguments.dropFirst().contains("--query-daemon") {
-    signal(SIGPIPE, SIG_IGN)
-    _ = CGMainDisplayID()
-    runMacCGQueryDaemon()
-    exit(0)
-}
-
-if #available(macOS 14.0, *) {
-    signal(SIGPIPE, SIG_IGN)
-    // Initialize the CoreGraphics / AppKit WindowServer connection on the main
-    // thread before ScreenCaptureKit touches CGS (prevents CGS_REQUIRE_INIT
-    // SIGABRT) while keeping the helper hidden from the Dock and Cmd+Tab.
-    _ = CGMainDisplayID()
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-
-    let manager = WindowShareManager()
-    DispatchQueue.global(qos: .userInitiated).async {
-        while let line = readLine(strippingNewline: true) {
-            guard let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
-            if let raw = object["watch"] as? NSNumber {
-                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
-                let appName = (object["app_name"] as? String) ?? ""
-                let bundleID = (object["bundle_id"] as? String) ?? ""
-                manager.watch(
-                    windowID: raw.uint32Value,
-                    pid: pid,
-                    appName: appName,
-                    bundleID: bundleID
-                )
-            } else if let raw = object["stop"] as? NSNumber {
-                manager.stop(windowID: raw.uint32Value)
-            } else if let stopApp = object["stop_app"] as? [String: Any] {
-                let pid = (stopApp["pid"] as? NSNumber)?.intValue ?? 0
-                let bundleID = (stopApp["bundle_id"] as? String) ?? ""
-                manager.stopApp(pid: pid, bundleID: bundleID)
-            } else if (object["stop_all"] as? Bool) == true {
-                manager.stopAll(wait: false)
-            }
+@main
+enum LingerWindowShareMain {
+    static func main() {
+        if CommandLine.arguments.dropFirst().contains("--query-daemon") {
+            signal(SIGPIPE, SIG_IGN)
+            _ = CGMainDisplayID()
+            runMacCGQueryDaemon()
+            exit(0)
         }
-        manager.stopAll(wait: true)
-        DispatchQueue.main.async {
-            app.terminate(nil)
+
+        if #available(macOS 14.0, *) {
+            signal(SIGPIPE, SIG_IGN)
+            // Initialize the CoreGraphics / AppKit WindowServer connection on the main
+            // thread before ScreenCaptureKit touches CGS (prevents CGS_REQUIRE_INIT
+            // SIGABRT) while keeping the helper hidden from the Dock and Cmd+Tab.
+            _ = CGMainDisplayID()
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+
+            let pipEnabled = CommandLine.arguments.dropFirst().contains("--pip")
+            let manager = WindowShareManager(pipEnabled: pipEnabled)
+            DispatchQueue.global(qos: .userInitiated).async {
+                while let line = readLine(strippingNewline: true) {
+                    guard let data = line.data(using: .utf8),
+                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        continue
+                    }
+                    if let raw = object["watch"] as? NSNumber {
+                        let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                        let appName = (object["app_name"] as? String) ?? ""
+                        let bundleID = (object["bundle_id"] as? String) ?? ""
+                        manager.watch(
+                            windowID: raw.uint32Value,
+                            pid: pid,
+                            appName: appName,
+                            bundleID: bundleID
+                        )
+                    } else if let activity = object["activity"] as? [String: Any],
+                              let rawWID = activity["window_id"] as? NSNumber {
+                        let nx = (activity["nx"] as? NSNumber)?.doubleValue ?? 0.5
+                        let ny = (activity["ny"] as? NSNumber)?.doubleValue ?? 0.5
+                        let sx = (activity["sx"] as? NSNumber)?.doubleValue
+                        let sy = (activity["sy"] as? NSNumber)?.doubleValue
+                        manager.handleActivity(windowID: rawWID.uint32Value, nx: nx, ny: ny, sx: sx, sy: sy)
+                    } else if let paused = object["paused"] as? Bool {
+                        manager.setPaused(paused)
+                    } else if let visible = object["pip_visible"] as? Bool {
+                        manager.setPiPVisible(visible)
+                    } else if let raw = object["stop"] as? NSNumber {
+                        manager.stop(windowID: raw.uint32Value)
+                    } else if let stopApp = object["stop_app"] as? [String: Any] {
+                        let pid = (stopApp["pid"] as? NSNumber)?.intValue ?? 0
+                        let bundleID = (stopApp["bundle_id"] as? String) ?? ""
+                        manager.stopApp(pid: pid, bundleID: bundleID)
+                    } else if (object["stop_all"] as? Bool) == true {
+                        manager.stopAll(wait: false)
+                    }
+                }
+                manager.stopAll(wait: true)
+                DispatchQueue.main.async {
+                    app.terminate(nil)
+                }
+            }
+            app.run()
+        } else {
+            exit(0)
         }
     }
-    app.run()
-} else {
-    exit(0)
 }

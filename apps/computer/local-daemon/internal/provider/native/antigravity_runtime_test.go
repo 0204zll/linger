@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -632,10 +633,235 @@ func TestAntigravityRunCommandMapsToSharedCommandShape(t *testing.T) {
 		{"completed", `{"output":"","exit_code":0}`, "completed"},
 		{"completed", ``, "completed"},
 		{"failed", `{"exit_code":0}`, "failed"},
+		{"cancelled", ``, "cancelled"},
+		{"canceled", ``, "cancelled"},
+		{"declined", ``, "declined"},
 	} {
 		if got := antigravityToolStatus(acpUpdate{Status: test.status, RawOutput: json.RawMessage(test.output)}); got != test.want {
 			t.Fatalf("status %s with %s = %s, want %s", test.status, test.output, got, test.want)
 		}
+	}
+}
+
+func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want map[string]string
+	}{
+		{`{"AbsolutePath":"/work/.agents/skills/ppt/SKILL.md"}`, map[string]string{"file_path": "/work/.agents/skills/ppt/SKILL.md"}},
+		{`{"TargetFile":"/work/app.go","ReplacementContent":"ok"}`, map[string]string{"file_path": "/work/app.go"}},
+		{`{"Path":"docs/notes.md"}`, map[string]string{"path": "docs/notes.md"}},
+		{`{"DirectoryPath":"apps/web"}`, map[string]string{"path": "apps/web"}},
+		{`{"Query":"TODO","SearchPath":"internal"}`, map[string]string{"query": "TODO", "path": "internal"}},
+		{`{"Pattern":"*.ts","SearchDirectory":"src"}`, map[string]string{"pattern": "*.ts", "path": "src"}},
+		{`{"Url":"https://example.com/guide"}`, map[string]string{"url": "https://example.com/guide"}},
+		{`{"file_path":"keep.go","AbsolutePath":"ignored.go"}`, map[string]string{"file_path": "keep.go"}},
+	}
+	for _, tc := range cases {
+		got := antigravityInput(json.RawMessage(tc.raw))
+		for k, want := range tc.want {
+			if got[k] != want {
+				t.Fatalf("antigravityInput(%s)[%q] = %#v, want %q", tc.raw, k, got[k], want)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		tool, kind, want string
+	}{
+		{"mcp__browser__navigate", "other", ActivityBrowse},
+		{"mcp__browser__click", "", ActivityBrowse},
+		{"mcp__computer__click", "other", ActivityTool},
+		{"view_file", "read", ActivityRead},
+		{"replace_file_content", "other", ActivityFileChange},
+		{"write_to_file", "", ActivityFileChange},
+		{"grep_search", "", ActivitySearch},
+		{"read_url_content", "", ActivityBrowse},
+		{"schedule", "other", ActivityTool},
+	} {
+		if got := antigravityActivity(tc.tool, tc.kind); got != tc.want {
+			t.Fatalf("antigravityActivity(%q, %q) = %q, want %q", tc.tool, tc.kind, got, tc.want)
+		}
+	}
+
+	turn := &antigravityTurn{
+		runCtx:    t.Context(),
+		events:    make(chan Event, 16),
+		prompting: true,
+		tools:     map[string]BackgroundTool{},
+		requests:  newModelRequestClock(GranularityDelta),
+	}
+	now := time.Now()
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-cmd","name":"run_command","title":"cat ~/.env && ls","kind":"execute","status":"pending","rawInput":{"CommandLine":"cat ~/.env && ls"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"in_progress"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-cmd","status":"cancelled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-dec","name":"run_command","title":"rm -rf build","kind":"execute","status":"pending","rawInput":{"CommandLine":"rm -rf build"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-dec","status":"declined"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-unnamed","title":"export SECRET=1 && curl https://example.com","kind":"execute","status":"pending","rawInput":{"CommandLine":"echo ok"}}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-unnamed","status":"canceled"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-completed","kind":"execute"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-completed","status":"completed","title":"done"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-failed","kind":"execute"}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-failed","status":"failed","content":[{"type":"content","content":{"type":"text","text":"command failed"}}]}}`), now)
+
+	var events []Event
+	for len(turn.events) > 0 {
+		events = append(events, <-turn.events)
+	}
+	if len(events) != 10 {
+		t.Fatalf("events = %+v, want one start and finish per call", events)
+	}
+	if events[0].Kind != EventToolCall || events[0].ActivityTitle != "" || events[0].Input["command"] != "cat ~/.env && ls" {
+		t.Fatalf("command call = %+v, want empty ActivityTitle and normalized command", events[0])
+	}
+	if events[1].Kind != EventToolOutput || events[1].Status != "cancelled" {
+		t.Fatalf("cancelled update = %+v", events[1])
+	}
+	if events[3].Kind != EventToolOutput || events[3].Status != "declined" {
+		t.Fatalf("declined update = %+v", events[3])
+	}
+	if events[4].Kind != EventToolCall || events[4].ToolName != "execute" || strings.Contains(events[4].ToolName, "SECRET") || events[4].ActivityTitle != "" {
+		t.Fatalf("unnamed call leaked title into ToolName: %+v", events[4])
+	}
+	if events[5].Kind != EventToolOutput || events[5].Status != "cancelled" {
+		t.Fatalf("canceled spelling update = %+v", events[5])
+	}
+	if events[7].Kind != EventToolOutput || events[7].Status != "completed" {
+		t.Fatalf("completed update = %+v", events[7])
+	}
+	if events[9].Kind != EventToolOutput || events[9].Status != "failed" || events[9].Output != "command failed" {
+		t.Fatalf("failed update = %+v", events[9])
+	}
+	if len(turn.tools) != 0 {
+		t.Fatalf("open tools leaked after terminal updates: %+v", turn.tools)
+	}
+}
+
+func TestAntigravityChunksRetryTurnLinkOnlyWhenTranscriptSizeChanges(t *testing.T) {
+	appDataDir := t.TempDir()
+	const sessionID = "session-chunks"
+	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(logsDir, "transcript.jsonl")
+	prefix := `{"step_index":0,"type":"USER_INPUT"}` + "\n"
+	response := `{"step_index":1,"type":"PLANNER_RESPONSE"}`
+	userInput := `{"step_index":1,"type":"USER_INPUT"}`
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(transcript, []byte(prefix+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := &antigravityTurn{
+		appDataDir: appDataDir, sessionID: sessionID, turnID: "turn-chunks",
+		transcriptOffset: int64(len(prefix)), transcriptSizeChecked: int64(len(prefix)),
+		runCtx: t.Context(), events: make(chan Event, 16), prompting: true,
+		requests: newModelRequestClock(GranularityDelta),
+	}
+	message := json.RawMessage(`{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk"}}}`)
+	thought := json.RawMessage(`{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thought"}}}`)
+	now := time.Now()
+	write(response + "\n")
+	turn.update(message, now)
+	if turn.turnLinked || turn.transcriptSizeChecked != int64(len(prefix+response)+1) {
+		t.Fatal("first chunk did not check the unlinked transcript")
+	}
+
+	// A same-size rewrite would link the turn if a chunk parsed it again.
+	rewrite := userInput + strings.Repeat(" ", len(response)-len(userInput)) + "\n"
+	write(rewrite)
+	turn.update(message, now)
+	turn.update(thought, now)
+	turn.update(message, now)
+	if turn.turnLinked {
+		t.Fatal("chunks reread the transcript at the same size")
+	}
+	write(rewrite + response + "\n")
+	turn.update(message, now)
+	if !turn.turnLinked {
+		t.Fatal("chunk did not link the turn after transcript growth")
+	}
+}
+
+func TestAntigravityForcesTurnLinkAtUnchangedTranscriptSize(t *testing.T) {
+	appDataDir := t.TempDir()
+	const sessionID = "session-force"
+	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"step_index":0,"type":"USER_INPUT"}` + "\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn := &antigravityTurn{
+		appDataDir: appDataDir, sessionID: sessionID, turnID: "turn-force",
+		transcriptSizeChecked: int64(len(transcript)),
+	}
+	turn.recordTurnLink(false)
+	if turn.turnLinked {
+		t.Fatal("non-forced check linked the turn at the same transcript size")
+	}
+	turn.recordTurnLink(true)
+	if !turn.turnLinked {
+		t.Fatal("forced check did not link the turn at the same transcript size")
+	}
+}
+
+func TestAntigravityPublishesRedactedToolProgressForOpenCalls(t *testing.T) {
+	turn := &antigravityTurn{
+		runCtx:    t.Context(),
+		events:    make(chan Event, 16),
+		prompting: true,
+		tools:     map[string]BackgroundTool{},
+		requests:  newModelRequestClock(GranularityDelta),
+	}
+	now := time.Now()
+	start := json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"call-1","name":"run_command","status":"pending"}}`)
+	progress := func(token string) json.RawMessage {
+		frame, err := json.Marshal(map[string]any{"update": acpUpdate{
+			SessionUpdate: "tool_call_update", ToolCallID: "call-1", Status: "in_progress",
+			Title: "Authorization: Bearer " + token + "\n" + strings.Repeat("é", 210),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+	turn.update(progress("test-token-before-start"), now)
+	turn.update(start, now)
+	turn.update(start, now)
+	turn.update(progress("test-token-first"), now)
+	turn.update(progress("test-token-second"), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","title":"  "}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","content":[{"type":"content","content":{"type":"text","text":"Checking results"}}]}}`), now)
+	turn.update(json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed"}}`), now)
+	turn.update(start, now)
+	turn.update(progress("test-token-after-finish"), now)
+
+	if got := len(turn.events); got != 4 {
+		t.Fatalf("got %d events, want one start, two progress updates, and one finish", got)
+	}
+	started := <-turn.events
+	if started.Kind != EventToolCall || started.InvocationID == "" {
+		t.Fatalf("start = %+v", started)
+	}
+	first := <-turn.events
+	if first.Kind != EventToolProgress || first.InvocationID != started.InvocationID ||
+		!utf8.ValidString(first.Body) || utf8.RuneCountInString(first.Body) != 200 ||
+		strings.Contains(first.Body, "test-token") || !strings.Contains(first.Body, "[REDACTED]") {
+		t.Fatalf("progress = %+v, want redacted 200-rune detail for the same call", first)
+	}
+	second := <-turn.events
+	if second.Kind != EventToolProgress || second.InvocationID != started.InvocationID || second.Body != "Checking results" {
+		t.Fatalf("status-less progress = %+v", second)
+	}
+	finished := <-turn.events
+	if finished.Kind != EventToolOutput || finished.InvocationID != started.InvocationID || finished.Status != "completed" || len(turn.tools) != 0 {
+		t.Fatalf("finish = %+v, open tools = %+v", finished, turn.tools)
 	}
 }
 

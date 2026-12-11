@@ -16,7 +16,7 @@ import (
 )
 
 func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
-	claude, pi := httpapi.ModelSourceRuntimeClaude, httpapi.ModelSourceRuntimePi
+	claude, pi, antigravity := httpapi.ModelSourceRuntimeClaude, httpapi.ModelSourceRuntimePi, httpapi.ModelSourceRuntimeAntigravity
 	unknown := httpapi.ModelSourceRuntime("gemini")
 	model := "qwen3-4b:Q4_K_M"
 	badModel := "../qwen"
@@ -50,6 +50,7 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		{"byok endpoint with query", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Endpoint = "/chat?x=1" })}, false},
 		{"byok unknown protocol", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Protocol = "gemini" })}, false},
 		{"subscription", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &claude}, true},
+		{"subscription on antigravity", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &antigravity}, true},
 		{"subscription on pi", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &pi}, false},
 		{"subscription with endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &claude, Byok: byok}, false},
 		{"local", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeLocal, LocalModelId: &model}, true},

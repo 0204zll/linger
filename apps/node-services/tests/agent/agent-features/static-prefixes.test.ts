@@ -184,10 +184,10 @@ describe("renderStaticPrefixBundle", () => {
     expect(bundle.minimal_max_context_tokens).toBe(
       MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
     );
-    expect(bundle.minimal_max_context_tokens).toBe(16 * 1024);
+    expect(bundle.minimal_max_context_tokens).toBe(32 * 1024);
   });
 
-  it("pins the 16K minimal threshold to the Daemon Pi skills threshold", () => {
+  it("pins the 32K minimal threshold to the Daemon Pi skills threshold", () => {
     const goFile = path.resolve(
       import.meta.dirname,
       "../../../../computer/local-daemon/internal/provider/native/pi_skills.go",

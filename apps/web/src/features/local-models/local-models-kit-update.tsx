@@ -491,12 +491,14 @@ export function LocalModelsKitUpdateBanner({
     <section
       aria-label={t(m.kitUpdateBannerRegion)}
       className={cn(
-        "mt-4 rounded-2xl border px-4 py-3",
+        // An outer ring, like the Settings card outline, so the banner and a
+        // card in the same place share their edges.
+        "mt-4 rounded-2xl px-4 py-3 ring-1",
         isFailure
-          ? "border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)]"
+          ? "bg-[var(--app-status-danger-surface)] ring-[var(--app-status-danger-border)]"
           : isWarning
-            ? "border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)]"
-            : "border-border/80 bg-muted/50",
+            ? "bg-[var(--app-status-warning-surface)] ring-[var(--app-status-warning-border)]"
+            : "bg-muted/50 ring-border/80",
       )}
       data-kit-update-banner={status.state}
     >

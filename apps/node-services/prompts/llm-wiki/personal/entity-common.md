@@ -32,8 +32,11 @@ and sections.
   heard from an entity is not one of them; a dated entry in the page's items
   sections shows it.
 - Write section text and item entries in the main language of the source
-  evidence. Keep section names, JSON keys, and the field labels shown in each
-  section template as given; translate only the values.
+  evidence. Keep section names, JSON keys, and every `Label: value` field label
+  in structured `Basic Info` lists (both template labels and any additional
+  supported details such as `Email`, `Work Email`, `Phone`, `Mobile`, `Office`,
+  or `Department`) in concise English; write only the values in the source
+  evidence's language so one list never mixes label languages.
 
 ## Section Update Rules
 

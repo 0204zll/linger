@@ -16,6 +16,7 @@ import {
   updateVoiceSettings,
   voiceSettingsQueryKey,
 } from "./voice-settings-queries";
+import { sortLocalTtsVoices } from "./voice-tts-copy";
 
 const localTtsPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts";
@@ -157,7 +158,10 @@ export async function activateLocalTtsModel(
   model: Pick<TeamHubLocalTtsModel, "default_voice" | "id" | "voices">,
   queryClient?: QueryClient,
 ) {
-  const nextVoice = model.voices?.[0]?.id ?? model.default_voice ?? null;
+  const nextVoice =
+    sortLocalTtsVoices(model.voices ?? [])[0]?.id ??
+    model.default_voice ??
+    null;
   const settings = await updateVoiceSettings(client, tenantId, {
     local_computer_id: computerId,
     tts_engine: "local",

@@ -169,6 +169,9 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if request.Mode == "" {
 			return sendFailed("MODEL_SOURCE_INVALID", "Target model source mode is required.", false)
 		}
+		if request.Runtime == "antigravity" && !d.antigravityModelSource.Load() {
+			return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Upgrade Linger to manage Antigravity model source state.", false)
+		}
 		if request.Byok != nil && !validByokProtocol(request.Byok.Protocol) {
 			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint with a supported wire format is required.", false)
 		}
@@ -198,6 +201,11 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 	}
 
 	if status != nil {
+		if status.Runtime == "antigravity" && !d.antigravityModelSource.Load() {
+			// An Agent Service that predates antigravity_model_source rejects
+			// status.runtime "antigravity" and closes the connection with 1002.
+			return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Upgrade Linger to manage Antigravity model source state.", false)
+		}
 		if !d.byokEndpoint.Load() {
 			// An Agent Service that predates BYOK paths rejects the unknown keys.
 			status.Byok.Path, status.Byok.Endpoint = "", ""

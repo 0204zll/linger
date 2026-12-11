@@ -34,8 +34,9 @@ fork's, a local or a self-hosted build, hides Send Diagnostics.
 The Mobile App sends to the same receiver from Settings, Send Diagnostics,
 with `client.name` `linger-mobile`: a zip of the phone's own log (events,
 codes and timings, never content). Its builds
-take the receiver from `LINGER_DIAGNOSTICS_UPLOAD_URL` on EAS; without one
-only Save Diagnostics, the share sheet, shows.
+take the receiver from `LINGER_DIAGNOSTICS_UPLOAD_URL` on EAS. Settings shows
+Save Diagnostics and Send Diagnostics. If the build has no receiver,
+Send Diagnostics offers to save the ZIP instead.
 
 ## Protocol `linger.diagnostics-upload/v1`
 
@@ -106,8 +107,10 @@ Answer the first request with the repository's error envelope,
 | `5xx`  | Receiver failure          | Try Again                                |
 | other  | Refused                   | No Try Again                             |
 
-A `403` or `5xx` on the upload offers Try Again with the same zip and a new
-first request. The app refuses zips over 50 MB itself.
+On the desktop, a `403` or `5xx` on the upload offers Try Again with the
+same zip and a new first request. On mobile, a `403` can be retried. A
+storage `5xx` or lost response leaves the upload unconfirmed because storage
+may have accepted the archive. Both clients refuse zips over 50 MB.
 
 ## Running a receiver
 

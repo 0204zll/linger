@@ -2,11 +2,13 @@ import type { InfiniteData } from "@tanstack/react-query";
 import type {
   TeamHubMessage,
   TeamHubMessagePage,
+  TeamHubRoom,
   TeamHubRoomListItem,
   TeamHubSession,
 } from "@/features/teamhub/teamhub-types";
 import {
   roomMessagesQueryKey,
+  roomQueryKey,
   teamHubSessionQueryKey,
   tenantRoomsQueryKey,
 } from "../../../room-queries";
@@ -72,6 +74,16 @@ function roomOnScreen(context: VoiceCommandContext) {
 /** "This message": the newest one on screen that someone else wrote. */
 export function latestOtherMessage(context: VoiceCommandContext) {
   const roomId = roomOnScreen(context);
+  const room =
+    context.queryClient?.getQueryData<TeamHubRoom>(
+      roomQueryKey(context.tenantId, roomId),
+    ) ??
+    context.queryClient
+      ?.getQueryData<{
+        items: TeamHubRoomListItem[];
+      }>(tenantRoomsQueryKey(context.tenantId))
+      ?.items.find((item) => item.id === roomId);
+  if (room?.channel) return undefined;
   const myActorIds = new Set(
     context.queryClient
       ?.getQueryData<TeamHubSession>(teamHubSessionQueryKey)

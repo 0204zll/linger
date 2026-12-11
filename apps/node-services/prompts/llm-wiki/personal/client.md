@@ -160,7 +160,13 @@ existing durable record before writing. Maintain the record as a time series:
 - Current Phase: <supported phase>
 - Relationship Health: <supported fact>
 
-Leave out a line the evidence does not support.
+Leave out a line the evidence does not support. Keep every `Basic Info` field
+label in concise English matching the template above (including any additional
+supported details) and write only the values in the evidence's language. Record
+only durable organization profile and relationship attributes as `Label: value`
+entries here; never put dated events, one-off transactions, billing/card payment
+receipts, or meeting logs in `Basic Info` (material completed outcomes belong in
+`Closed Items`, and routine payment receipts do not belong on the page).
 
 Preserve the distinction between relationship lifecycle and the Wiki page status. A named external relationship may start as prospect/review; active collaboration requires explicit evidence.
 

@@ -69,6 +69,7 @@ const (
 	KindLocalTtsStream     = "local_tts_stream"
 	KindModelSource        = "model_source"
 	KindDownloadSource     = "download_source"
+	KindRuntimeSetup       = "runtime_setup"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
 	KindSessionCompact     = "session_compact"
@@ -116,6 +117,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalTtsStreamExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_stream"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
+	{Name: "CapabilityRuntimeSetup", Type: "execute", Match: map[string]string{"kind": "runtime_setup"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompact", Type: "execute", Match: map[string]string{"kind": "session_compact"}},
@@ -170,6 +172,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
 	{Name: "CapabilityDownloadSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "succeeded"}},
 	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
+	{Name: "CapabilityRuntimeSetupSucceeded", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "succeeded"}},
+	{Name: "CapabilityRuntimeSetupFailed", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepared", Type: "prepared", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompacted", Type: "executed", Match: map[string]string{"kind": "session_compact"}},
@@ -262,6 +266,7 @@ type RuntimeDiagnostic struct {
 	Protocol          string                  `json:"protocol"`
 	CheckedAt         string                  `json:"checked_at"`
 	Version           string                  `json:"version,omitempty"`
+	AvailableVersion  string                  `json:"available_version,omitempty"`
 	Models            []RuntimeModel          `json:"models"`
 	ModelCatalogError string                  `json:"model_catalog_error,omitempty"`
 	Preferred         *bool                   `json:"preferred,omitempty"`
@@ -1201,6 +1206,116 @@ func (CapabilityDownloadSourceFailed) FixedFields() map[string]string {
 // RequiredFields lists the keys a CapabilityDownloadSourceFailed must carry.
 func (CapabilityDownloadSourceFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
+}
+
+// RuntimeSetupProgress mirrors the RuntimeSetupProgress schema shape.
+type RuntimeSetupProgress struct {
+	Completed uint64  `json:"completed"`
+	Total     *uint64 `json:"total,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RuntimeSetupProgress.
+func (RuntimeSetupProgress) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a RuntimeSetupProgress must carry.
+func (RuntimeSetupProgress) RequiredFields() []string { return []string{"completed"} }
+
+// RuntimeSetupStatus mirrors the RuntimeSetupStatus schema shape.
+type RuntimeSetupStatus struct {
+	Runtime     string                `json:"runtime"`
+	Phase       string                `json:"phase"`
+	AuthURL     string                `json:"auth_url,omitempty"`
+	UserCode    string                `json:"user_code,omitempty"`
+	AcceptsCode *bool                 `json:"accepts_code,omitempty"`
+	Progress    *RuntimeSetupProgress `json:"progress,omitempty"`
+	Error       *AgentRunnerError     `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RuntimeSetupStatus.
+func (RuntimeSetupStatus) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a RuntimeSetupStatus must carry.
+func (RuntimeSetupStatus) RequiredFields() []string { return []string{"runtime", "phase"} }
+
+// CapabilityRuntimeSetup mirrors the CapabilityRuntimeSetup schema shape.
+type CapabilityRuntimeSetup struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Runtime         string `json:"runtime"`
+	Action          string `json:"action"`
+	Method          string `json:"method,omitempty"`
+	Code            string `json:"code,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityRuntimeSetup.
+func (CapabilityRuntimeSetup) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "runtime_setup"}
+}
+
+// RequiredFields lists the keys a CapabilityRuntimeSetup must carry.
+func (CapabilityRuntimeSetup) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "runtime", "action"}
+}
+
+// CapabilityRuntimeSetupSucceeded mirrors the CapabilityRuntimeSetupSucceeded schema shape.
+type CapabilityRuntimeSetupSucceeded struct {
+	ProtocolVersion string             `json:"protocol_version"`
+	CommandID       string             `json:"command_id"`
+	RunnerID        string             `json:"runner_id"`
+	TenantID        string             `json:"tenant_id"`
+	OwnerActorID    string             `json:"owner_actor_id"`
+	ConnectionEpoch uint64             `json:"connection_epoch"`
+	ExpiresAt       string             `json:"expires_at"`
+	Type            string             `json:"type"`
+	Kind            string             `json:"kind"`
+	Runtime         string             `json:"runtime"`
+	Action          string             `json:"action"`
+	Status          RuntimeSetupStatus `json:"status"`
+	Outcome         string             `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityRuntimeSetupSucceeded.
+func (CapabilityRuntimeSetupSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "runtime_setup", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityRuntimeSetupSucceeded must carry.
+func (CapabilityRuntimeSetupSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "runtime", "action", "status", "outcome"}
+}
+
+// CapabilityRuntimeSetupFailed mirrors the CapabilityRuntimeSetupFailed schema shape.
+type CapabilityRuntimeSetupFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Runtime         string           `json:"runtime"`
+	Action          string           `json:"action"`
+	Error           AgentRunnerError `json:"error"`
+	Outcome         string           `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityRuntimeSetupFailed.
+func (CapabilityRuntimeSetupFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "runtime_setup", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityRuntimeSetupFailed must carry.
+func (CapabilityRuntimeSetupFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "runtime", "action", "error", "outcome"}
 }
 
 // ComputerPermissionStatusSubjectsItemPermissionsItem mirrors the ComputerPermissionStatusSubjectsItemPermissionsItem schema shape.

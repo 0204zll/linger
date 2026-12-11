@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("Wiki Profile sources", () => {
-  it("opens the source picker from the empty Profile", async () => {
+  it("opens the source picker on the pane the empty Profile names", async () => {
     const runtime = await testRuntime();
     vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
       connections: [],
@@ -58,14 +58,18 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
 
     fireEvent.click(
-      await screen.findByText("Add source", { selector: "button" }),
+      await screen.findByRole("button", { name: /Upload files/ }),
     );
-    expect(
-      await screen.findByRole("dialog", { name: "Add to your profile" }),
-    ).toBeVisible();
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add to your profile",
+    });
+    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 
-  it("still offers Add source on the empty Profile when the app catalog is empty", async () => {
+  it("offers files in the empty Profile intro, and another AI in its dialog, when the app catalog is empty", async () => {
     const runtime = await testRuntime();
     const catalog = await runtime.client.listExternalApps();
     vi.spyOn(runtime.client, "listExternalApps").mockResolvedValue({
@@ -81,9 +85,17 @@ describe("Wiki Profile sources", () => {
     });
     renderProfile(runtime);
 
-    fireEvent.click(
-      await screen.findByText("Add source", { selector: "button" }),
-    );
+    expect(
+      await screen.findByRole("button", { name: /Upload files/ }),
+    ).toBeVisible();
+    // No account can be connected, so the intro does not offer one.
+    expect(
+      screen.queryByRole("button", { name: /Connect an account/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Import from another AI/ }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Upload files/ }));
     const dialog = await screen.findByRole("dialog", {
       name: "Add to your profile",
     });
@@ -103,7 +115,9 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
 
     await screen.findByRole("button", { name: /Gmail .*connected$/i });
-    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Let Linger get to know you" }),
+    ).toBeNull();
   });
 
   it("does not prompt for a first source when the only account needs reconnecting", async () => {
@@ -122,7 +136,9 @@ describe("Wiki Profile sources", () => {
     expect(
       await screen.findByRole("button", { name: "Reconnect Gmail" }),
     ).toBeVisible();
-    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Let Linger get to know you" }),
+    ).toBeNull();
   });
 
   it("shows a single Outlook account as its sign-in name", async () => {

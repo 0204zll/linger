@@ -113,7 +113,7 @@ describe("Account login email change", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("handles 409 conflict, updates email, hides Default tag, and syncs desktop credentials on a remote workspace", async () => {
+  it("handles 409 conflict, updates email, and syncs desktop credentials on a remote workspace", async () => {
     const syncEmail = vi.fn(async () => undefined);
     Object.assign(window, {
       lingerDesktop: {
@@ -183,7 +183,6 @@ describe("Account login email change", () => {
     );
 
     expect(await screen.findByText("admin@gmail.com")).toBeVisible();
-    expect(screen.getAllByText("Default")).toHaveLength(2);
 
     fireEvent.click(screen.getByRole("button", { name: "Change account" }));
     const dialog = screen.getByRole("dialog", {
@@ -221,7 +220,6 @@ describe("Account login email change", () => {
       await screen.findByText("Sign-in account updated to yunhe@linger.ai"),
     ).toBeVisible();
     expect(screen.getByText("yunhe@linger.ai")).toBeVisible();
-    expect(screen.getAllByText("Default")).toHaveLength(1);
     expect(syncEmail).toHaveBeenCalledOnce();
     expect(change).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -247,7 +245,7 @@ describe("Account login email change", () => {
     );
   });
 
-  it("hides the credential plate and username caption in pure local desktop mode while keeping Edit name", async () => {
+  it("hides the credential plate and username caption in pure local desktop mode while keeping the editable name", async () => {
     Object.assign(window, {
       lingerDesktop: {
         localServer: {
@@ -296,7 +294,9 @@ describe("Account login email change", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "yunhe" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Edit name" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "yunhe" }),
+    ).toHaveAccessibleDescription("Edit name");
     expect(screen.queryByText("admin@gmail.com")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Change account" }),

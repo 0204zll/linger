@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -135,7 +136,17 @@ type uiExecution struct {
 	noActionStreak   int
 	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
-	guideInjected bool
+	guideInjected    bool
+	injectedAppHints map[string]bool
+	lastAppHintKey   string
+	pendingAppHints  []string
+	appHintPIDLookup func(context.Context, int) (string, string, bool)
+	features         computerconfig.UIFeatures
+	saveReceipts     saveReceiptTracker
+	ledger           uiStateLedger
+	pauseGate        *pauseGate
+	lastPauseRev     uint64
+	onPauseResumed   func()
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -151,7 +162,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return errors.New("managed UI JavaScript runtime is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, goos: m.goos}
+	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
+	if op := m.operationForIdentity(identity); op != nil && op.pauseGate != nil {
+		u.pauseGate = op.pauseGate
+		u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
+	}
 	for _, endpoint := range endpoints {
 		if endpoint.Name != "computer" && endpoint.Name != "browser" {
 			cancel()
@@ -160,13 +175,17 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
+	maxWall := 9 * time.Minute
+	if u.pauseGate != nil {
+		maxWall = 9*time.Minute + defaultMaxPauseBudget
+	}
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: maxWall, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
 	}
 	u.engine = engine
-	server, err := openToolServer(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout)
+	server, err := openToolServerWithPauseGate(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout, u.pauseGate)
 	if err != nil {
 		return errors.Join(err, u.close())
 	}
@@ -174,7 +193,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if err = set.PrivatizeComputerTools(identity, spec.PermissionReview); err != nil {
 		return errors.Join(err, u.close())
 	}
-	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: unifiedToolTimeout}); err != nil {
+	bindingTimeout := unifiedToolTimeout
+	if u.pauseGate != nil {
+		bindingTimeout = unifiedToolTimeout + defaultMaxPauseBudget
+	}
+	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout}); err != nil {
 		return errors.Join(err, u.close())
 	}
 	return nil
@@ -201,9 +224,9 @@ func unifiedUIToolsForOS(goos string) []tool {
 
 var (
 	leadingJSCommentsPattern = regexp.MustCompile(`^(?:\s*(?://[^\r\n\x{2028}\x{2029}]*|/\*[\s\S]*?\*/))+`)
-	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?$`)
-	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
-	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
+	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?$`)
+	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
+	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
 )
 
 func isPureUIHelpScript(code string) bool {
@@ -233,10 +256,55 @@ func (u *uiExecution) targetOS() string {
 	return runtime.GOOS
 }
 
+func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
+	return map[string]bool{
+		"guide_v2":     f.GuideV2,
+		"settle_v2":    f.SettleV2,
+		"save_v2":      f.SaveV2,
+		"ax_boost":     f.AXBoost,
+		"browser_fast": f.BrowserFast,
+		"mask":         f.Mask,
+		"think_gears":  f.ThinkGears,
+		"micro_prefix": f.MicroPrefix,
+		"app_hints":    f.AppHints,
+		"pip":          f.PiP,
+	}
+}
+
 func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
+	if u.features.GuideV2 {
+		return buildUIPlaybookV2WithAppHints(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints)
+	}
 	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
+}
+
+func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
+	if !u.features.AppHints {
+		return
+	}
+	resolver := u.appHintPIDLookup
+	if resolver == nil {
+		resolver = pidAppIdentity
+	}
+	canonicalID := extractCanonicalAppID(ctx, u.targetOS(), callArgs, result, resolver)
+	if canonicalID == "" {
+		return
+	}
+	key, hint, ok := lookupAppHint(u.targetOS(), canonicalID)
+	if !ok {
+		return
+	}
+	u.lastAppHintKey = key
+	if u.injectedAppHints == nil {
+		u.injectedAppHints = map[string]bool{}
+	}
+	if u.injectedAppHints[key] {
+		return
+	}
+	u.injectedAppHints[key] = true
+	u.pendingAppHints = append(u.pendingAppHints, hint)
 }
 
 func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
@@ -262,6 +330,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		u.syncImageGeneration(u.engine.Generation(), false)
 		u.guideInjected = false
+		u.injectedAppHints = nil
+		u.lastAppHintKey = ""
+		u.pendingAppHints = nil
+		u.saveReceipts.Reset()
+		u.ledger.Reset()
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
 	if name != "ui_exec" {
@@ -294,11 +367,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		// receives the full requested script time before dispatch stops.
 		budget = min(time.Duration(*input.TimeoutMS)*time.Millisecond+uiDispatchReserve, 9*time.Minute)
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := pauseAwareBudgetContext(ctx, budget, defaultMaxPauseBudget, u.pauseGate)
 	defer cancel()
 	scheduling, stop := schedulingContext(ctx)
 	defer stop()
 	u.receipts = nil
+	u.pendingAppHints = nil
 	u.helpCalled = false
 	u.driverFailed = false
 	u.lastDriverErr = nil
@@ -343,6 +417,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if !u.guideInjected && !(isZeroAction && err != nil) {
 		summary["ui_guide"] = u.playbook()
 		u.guideInjected = true
+	}
+	if u.features.AppHints && len(u.pendingAppHints) > 0 {
+		summary["app_hint"] = strings.Join(u.pendingAppHints, "\n")
 	}
 	if len(u.unknown) > 0 {
 		summary["unknown_actions"] = u.unknown
@@ -495,6 +572,14 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
+	}
+	if u.features.Mask {
+		if ledgerBlock := u.ledger.FormatBlock(u.saveReceipts.LastVerified()); ledgerBlock != "" {
+			summary["ui_state_ledger"] = ledgerBlock
+			if shown != nil {
+				shown["ui_state_ledger"] = ledgerBlock
+			}
+		}
 	}
 	encoded, _ := marshalJSONNoEscapeHTML(shown)
 	text, _ := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": string(encoded)})
@@ -1624,11 +1709,19 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	if call.Namespace == "help" {
 		u.helpCalled = true
-		return u.help(ctx, call.Method)
+		return u.helpWithArgs(ctx, call.Method, call.Arguments)
 	}
 	if call.Namespace == "visual" {
 		skipDriverFailed = true
 		return u.handleVisualCall(call.Method, call.Arguments)
+	}
+	if call.Namespace == "save_receipt" {
+		skipDriverFailed = true
+		return u.handleSaveReceiptCall(call.Method, call.Arguments)
+	}
+	if call.Namespace == "memo" {
+		skipDriverFailed = true
+		return u.handleMemoCall(call.Method, call.Arguments)
 	}
 	endpoint, ok := u.endpoints[call.Namespace]
 	if !ok {
@@ -1641,6 +1734,20 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	var object map[string]json.RawMessage
 	validObject := json.Unmarshal(call.Arguments, &object) == nil && object != nil
 	name := call.Method
+	if u.pauseGate != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
+	}
 	if call.Namespace == "browser" {
 		name = "browser_" + name
 	}
@@ -1667,8 +1774,12 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if call.Namespace == "browser" && validObject {
 		if rawScope, hasScope := object["scope"]; hasScope {
 			var scopeVal string
-			if json.Unmarshal(rawScope, &scopeVal) == nil && (scopeVal == "viewport" || scopeVal == "full") {
-				if !catalogMethodSupportsStringEnumValue(methods, name, "scope", scopeVal) {
+			if json.Unmarshal(rawScope, &scopeVal) == nil && (scopeVal == "viewport" || scopeVal == "full" || scopeVal == "none") {
+				unsupported := !catalogMethodSupportsStringEnumValue(methods, name, "scope", scopeVal)
+				if scopeVal == "none" && !u.features.BrowserFast {
+					unsupported = true
+				}
+				if unsupported {
 					delete(object, "scope")
 					if encodedArgs, marshalErr := json.Marshal(object); marshalErr == nil {
 						call.Arguments = encodedArgs
@@ -1687,9 +1798,25 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 		}
 	}
+	if u.pauseGate != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
+	}
+	browserBound := false
 	if call.Namespace == "browser" {
 		rawCallArgs := call.Arguments
 		token, bound := object["expectedObservation"]
+		browserBound = bound
 		if call.Method == "mouse_click_xy" && !bound {
 			if u.viewportObservation == "" || !u.viewportDelivered {
 				u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
@@ -1756,6 +1883,24 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if err = schedulingError(ctx); err != nil {
 		return nil, err
 	}
+	if u.pauseGate != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+			if call.Namespace == "browser" && (call.Method == "mouse_click_xy" || browserBound) {
+				u.receipts[index].Status = "not_dispatched"
+				return nil, errViewportExpired
+			}
+		}
+	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: permission review exhausted the response budget")
 	}
@@ -1774,8 +1919,11 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
-		Structured json.RawMessage                      `json:"structuredContent"`
-		Meta       struct{ ViewportObservation string } `json:"_meta"`
+		Structured json.RawMessage `json:"structuredContent"`
+		Meta       struct {
+			ViewportObservation string `json:"viewportObservation"`
+			PageURL             string `json:"pageURL"`
+		} `json:"_meta"`
 	}
 	if json.Unmarshal(result, &envelope) != nil || envelope.Content == nil {
 		u.markUnknown(index, write)
@@ -1840,6 +1988,25 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	retained, err := u.retainImages(result, call)
 	if err == nil && call.Namespace == "browser" {
 		u.viewportObservation = envelope.Meta.ViewportObservation
+		if envelope.Meta.PageURL != "" {
+			u.ledger.RecordPageURL(envelope.Meta.PageURL)
+		}
+	}
+	if err == nil && call.Namespace == "computer" && validObject {
+		var target struct {
+			PID      float64 `json:"pid"`
+			WindowID float64 `json:"window_id"`
+			App      string  `json:"app"`
+			Name     string  `json:"name"`
+		}
+		if json.Unmarshal(call.Arguments, &target) == nil && (target.PID > 0 || target.WindowID > 0) {
+			appName := target.App
+			if appName == "" {
+				appName = target.Name
+			}
+			u.ledger.RecordDesktopWindow(int(target.PID), int64(target.WindowID), appName)
+		}
+		u.observeAppHint(ctx, call.Arguments, retained)
 	}
 	if err == nil && len(retained) <= 262144 {
 		u.lastResults[endpoint.Name] = retained
@@ -2107,21 +2274,49 @@ func (u *uiExecution) availableNamespaces() []string {
 }
 
 func (u *uiExecution) help(ctx context.Context, topic string) (json.RawMessage, error) {
+	return u.helpWithArgs(ctx, topic, nil)
+}
+
+func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs json.RawMessage) (json.RawMessage, error) {
+	var opts struct {
+		Method string `json:"method"`
+		Full   bool   `json:"full"`
+	}
+	if len(rawArgs) > 0 {
+		_ = json.Unmarshal(rawArgs, &opts)
+	}
+	methodName := strings.TrimSpace(opts.Method)
+	if methodName == "" {
+		if ns, meth, ok := strings.Cut(strings.TrimSpace(topic), "."); ok && ns != "" && meth != "" {
+			topic = ns
+			methodName = meth
+		}
+	}
 	if topic == "" {
 		return json.Marshal(map[string]any{
 			"namespaces": u.availableNamespaces(),
 			"topics":     append([]string{"guide"}, u.availableNamespaces()...),
-			"state":      "Only properties of the global state object persist across calls. Await each method. Use ui.emit(result) for native images and selected output. Call ui.help('guide') for the full OS-scoped UI playbook, or ui.help('<namespace>') for method schemas. Methods return original MCP content and optional structuredContent. Errors throw; unknown effects cannot be retried.",
+			"state":      "Only properties of the global state object persist across calls. Await each method. Use ui.emit(result) for native images and selected output. Call ui.help('guide') for the full OS-scoped UI playbook, ui.help('<namespace>') for a method index, or ui.help('<namespace>', '<method>') for one method's schema. Methods return original MCP content and optional structuredContent. Errors throw; unknown effects cannot be retried.",
 			"scope":      "This Operation and execution lease only; resets invalidate state and image handles.",
 		})
 	}
 	if topic == "guide" {
-		return json.Marshal(map[string]any{
+		resp := map[string]any{
 			"topic":    "guide",
 			"os":       u.targetOS(),
 			"surfaces": u.availableNamespaces(),
 			"guide":    u.playbook(),
-		})
+		}
+		// Reset injected hints so reloading the guide after compaction/masking
+		// re-emits the active canonical app hint once.
+		u.injectedAppHints = nil
+		if u.features.AppHints && u.lastAppHintKey != "" {
+			if hint, ok := lookupAppHintByKey(u.targetOS(), u.lastAppHintKey); ok {
+				resp["app_hint"] = hint
+				u.injectedAppHints = map[string]bool{u.lastAppHintKey: true}
+			}
+		}
+		return json.Marshal(resp)
 	}
 	endpoint, ok := u.endpoints[topic]
 	if !ok {
@@ -2145,6 +2340,36 @@ func (u *uiExecution) help(ctx context.Context, topic string) (json.RawMessage, 
 		return nil, err
 	}
 	listed := compactHelpMethods(topic, methods)
+	if methodName != "" {
+		lookup := methodName
+		if topic == "browser" {
+			lookup = strings.TrimPrefix(lookup, "browser_")
+		}
+		for _, item := range listed {
+			if item.Name == lookup {
+				return json.Marshal(map[string]any{"namespace": topic, "method": item})
+			}
+		}
+		names := make([]string, 0, len(listed))
+		for _, item := range listed {
+			names = append(names, item.Name)
+		}
+		return nil, fmt.Errorf("UI method %s.%s not found; available: %s", topic, lookup, strings.Join(names, ", "))
+	}
+	if u.features.GuideV2 && !opts.Full {
+		index := make([]map[string]string, 0, len(listed))
+		for _, item := range listed {
+			index = append(index, map[string]string{
+				"name":    item.Name,
+				"summary": compactHelpText(item.Description, 72),
+			})
+		}
+		return json.Marshal(map[string]any{
+			"namespace": topic,
+			"methods":   index,
+			"hint":      fmt.Sprintf("Call ui.help(%q, '<method>') for one method's full schema.", topic),
+		})
+	}
 	return json.Marshal(map[string]any{"namespace": topic, "methods": listed})
 }
 

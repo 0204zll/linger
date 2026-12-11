@@ -50,6 +50,7 @@ import {
   localSpeechQueryOptions,
   refreshLocalComputerSpeech,
   refreshVoiceMediaPolicy,
+  visibleLocalSpeechModels,
   updateVoiceSettings,
   voiceSettingsQueryKey,
   voiceSettingsQueryOptions,
@@ -632,7 +633,7 @@ export function VoiceLocalModelsSection({
     );
   }
 
-  const models = view?.models ?? [];
+  const models = visibleLocalSpeechModels(view?.models ?? []);
   const capabilityLabels = voiceModelCapabilityLabels(models, t);
   const labelOf = (model: TeamHubLocalSpeechModel) =>
     capabilityLabels.get(model.id) ?? model.name;
@@ -703,7 +704,7 @@ export function VoiceLocalModelsSection({
 
       <div
         aria-label={t(m.speechModelHeading)}
-        className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
+        className="divide-inset overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
         role="radiogroup"
       >
         {models.map((model) => {

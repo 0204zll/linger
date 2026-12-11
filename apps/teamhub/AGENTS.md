@@ -23,8 +23,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
 - Connector authorization defaults to the public Web callback. For a desktop
-  request, pass only a validated one-time loopback address to Composio.
-  TeamHub verifies connection status independently under the signed-in Account.
+  request, pass only a validated one-time loopback address to Composio. For a
+  paired phone session, omit loopback callbacks so Composio renders its own
+  completion page instead of redirecting the phone to `localhost`. TeamHub
+  verifies connection status independently under the signed-in Account.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
   date of an all-day occurrence.
@@ -101,7 +103,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
-  `voice` (voice features), and the older feature packages.
+  `voice` (voice features), `imchannel` (network IM channel bindings, sealed
+  credentials via `secretbox`, interactive pairing, and inbound/outbound Another
+  Me routing), and the older feature packages.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.
@@ -689,6 +693,9 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   either already points at `baseRevisionID` or lags behind only via earlier
   `activity-sync-v1` revisions (never swallowing pending human edits or Profile
   generations).
+- Runtime presentation event reads include the Room ID of a bound output
+  Message. An Agent can publish into the Run's Room, its parent, or a Thread
+  in the same collaboration Room.
 - Same-Run duplicate visible message guard (`internal/messagecreation/duplicate.go`):
   for an Agent send whose `X-TeamHub-Run-Id` resolves to an active `running`
   Local Run in the target collaboration Room (`POST /api/agent/v1/messages/commit`,

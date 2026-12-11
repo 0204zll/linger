@@ -746,12 +746,14 @@ WITH authority AS (
   JOIN active_room_members membership
     ON membership.room_id=room.id AND membership.actor_id=caller.id
   WHERE room.id=$2::text AND room.deleted_at IS NULL
+    -- External IM Channel Rooms are view-only mirrors and never host voice.
+    AND room.channel_kind IS NULL
     -- Dictation sends ordinary chat Messages, so any member Room accepts it
     -- except an Agent direct Room whose Agent is no longer active.
     AND ($5::text='hardware_control'
-      OR room.direct_agent_actor_id IS NULL
+      OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
       OR EXISTS (SELECT 1 FROM agent_registrations registration
-        WHERE registration.actor_id=room.direct_agent_actor_id
+        WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
           AND registration.tenant_id=room.tenant_id AND registration.status='active'))
 )
 INSERT INTO voice_sessions(
@@ -1882,11 +1884,13 @@ JOIN actors actor
 JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=$1 AND voice.status IN ('provisioning','connected','reconnecting','closing')
-  AND (voice.purpose='hardware_control' OR room.direct_agent_actor_id IS NULL OR EXISTS (
-    SELECT 1 FROM agent_registrations registration
-    WHERE registration.actor_id=room.direct_agent_actor_id
-      AND registration.tenant_id=room.tenant_id AND registration.status='active'
-  ))
+  AND (voice.purpose='hardware_control'
+    OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
+    OR EXISTS (
+      SELECT 1 FROM agent_registrations registration
+      WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
+        AND registration.tenant_id=room.tenant_id AND registration.status='active'
+    ))
 `
 
 type GetVoiceRuntimeSessionContextRow struct {
@@ -1965,11 +1969,13 @@ JOIN active_room_members membership
   ON membership.room_id=voice.room_id AND membership.actor_id=caller.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=$2::text
-  AND (voice.purpose='hardware_control' OR room.direct_agent_actor_id IS NULL OR EXISTS (
-    SELECT 1 FROM agent_registrations registration
-    WHERE registration.actor_id=room.direct_agent_actor_id
-      AND registration.tenant_id=room.tenant_id AND registration.status='active'
-  ))
+  AND (voice.purpose='hardware_control'
+    OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
+    OR EXISTS (
+      SELECT 1 FROM agent_registrations registration
+      WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
+        AND registration.tenant_id=room.tenant_id AND registration.status='active'
+    ))
 `
 
 type GetVoiceSessionForAccountParams struct {

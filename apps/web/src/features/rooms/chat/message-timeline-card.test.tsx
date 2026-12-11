@@ -17,8 +17,10 @@ import type {
   TeamHubRuntimePresentationEventRecord,
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
-import { translate } from "@/i18n/language";
+import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
+import { RuntimeActivityPath } from "../runtime-status/runtime-activity-path-view";
 import { tenantAgentsQueryKey } from "../room-queries";
 import {
   AgentStreamingStatusDock,
@@ -45,6 +47,7 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 describe("Room Message timeline cards", () => {
   afterEach(() => {
     vi.useRealTimers();
+    resetLanguageForTest();
   });
 
   it("keeps a bubble for a Human's text and for an Agent's reply", () => {
@@ -1388,7 +1391,7 @@ describe("Room Message timeline cards", () => {
       "Fetch the fares",
     ],
     ["search", { pattern: "activity" }, "Searching"],
-    ["tool", { server: "computer", arguments: {} }, "Using tools"],
+    ["tool", { server: "computer", arguments: {} }, "Running step"],
   ] as const)(
     "names the %s action in the streaming dock",
     (kind, input, text) => {
@@ -1461,6 +1464,176 @@ describe("Room Message timeline cards", () => {
     expect(
       screen.queryByRole("dialog", { name: "Agents working" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      { status_actions: [{ id: "git_check_changes" }] },
+      "Checking changes",
+    ],
+    [
+      "zh-CN",
+      { status_actions: [{ id: "git_check_changes" }] },
+      zhCN.runtimeStatus.git_check_changes,
+    ],
+    ["en", { status_steps: ["Checking changes"] }, "Checking changes"],
+    [
+      "zh-CN",
+      { status_steps: ["Checking changes"] },
+      zhCN.runtimeStatus.git_check_changes,
+    ],
+  ] as const)(
+    "shares the active step between the Dock and Activity in %s",
+    async (language, input, label) => {
+      await setLanguage(language);
+      const records = [
+        runtimeActivityStartedRecord(
+          "1",
+          "git",
+          "command",
+          "exec_command",
+          "segment-1",
+          inputBlock(input),
+        ),
+      ];
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+          <RuntimeActivityPath embedded records={records} />
+        </MemoryRouter>,
+      );
+      expect(
+        within(screen.getByTestId("agent-streaming-status-dock")).getByText(
+          label,
+        ),
+      ).toBeVisible();
+      expect(within(screen.getByRole("list")).getByText(label)).toBeVisible();
+    },
+  );
+
+  it.each([
+    ["thinking to tool", "Thinking", "Reading notes.md"],
+    ["tool to thinking", "Reading notes.md", "Thinking"],
+    ["tool to tool", "Reading notes.md", "Searching"],
+  ] as const)(
+    "keeps the same stationary icon slot through a %s roll",
+    (direction, from, to) => {
+      vi.useFakeTimers();
+      const thinking = runtimeStatusRecord("1", "thinking");
+      const tool = runtimeActivityStartedRecord(
+        "2",
+        "reader",
+        "read",
+        "Read",
+        "segment-1",
+        inputBlock({ file_path: "notes.md" }),
+      );
+      const finalEvent =
+        direction === "tool to thinking"
+          ? runtimeStatusRecord("3", "thinking")
+          : runtimeActivityStartedRecord("3", "searcher", "search", "Search");
+      const before = direction === "thinking to tool" ? [thinking] : [tool];
+      const after =
+        direction === "thinking to tool"
+          ? [thinking, tool]
+          : [tool, finalEvent];
+      const view = (records: TeamHubRuntimePresentationEventRecord[]) => (
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+        </MemoryRouter>
+      );
+      const { rerender } = render(view(before));
+      expect(screen.getByText(from)).toBeVisible();
+      const stack = screen
+        .getByText(from)
+        .closest(".town-status-roll-in")?.parentElement;
+      const iconSlot = stack?.previousElementSibling;
+      expect(stack).toHaveClass("grid-cols-1");
+      expect(stack?.parentElement).toHaveClass("gap-[7px]");
+      expect(iconSlot).toHaveClass(
+        "size-[15px]",
+        "shrink-0",
+        "text-app-activity-muted",
+      );
+      expect(iconSlot).toHaveAttribute("aria-hidden", "true");
+      const expectStationaryIcon = () => {
+        expect(stack?.previousElementSibling).toBe(iconSlot);
+        expect(stack?.parentElement?.children).toHaveLength(2);
+        expect(stack?.querySelectorAll("svg")).toHaveLength(0);
+        expect(iconSlot?.querySelectorAll("svg")).toHaveLength(1);
+        expect(iconSlot?.querySelector("svg")).toHaveAttribute("width", "14");
+      };
+      expectStationaryIcon();
+      const fromGlyph = iconSlot?.querySelector("svg")?.innerHTML;
+      rerender(view(after));
+      expectStationaryIcon();
+      act(() => {
+        vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.minShowMs);
+      });
+
+      const incoming = screen.getByText(to).closest(".town-status-roll-in");
+      const outgoing = screen.getByText(from).closest(".town-status-roll-out");
+      expect(incoming).toHaveClass("col-start-1", "row-start-1");
+      expect(outgoing).toHaveClass("col-start-1", "row-start-1");
+      expect(incoming?.parentElement).toBe(stack);
+      expect(outgoing?.parentElement).toBe(stack);
+      expectStationaryIcon();
+      expect(iconSlot?.querySelector("svg")?.innerHTML).not.toBe(fromGlyph);
+
+      act(() => {
+        vi.advanceTimersByTime(
+          AGENT_STATUS_LINE_TIMING.rollMs + AGENT_STATUS_LINE_TIMING.tickMs,
+        );
+      });
+      expect(screen.queryByText(from)).toBeNull();
+      expect(
+        screen.getByText(to).closest(".town-status-roll-in")?.parentElement,
+      ).toBe(stack);
+      expectStationaryIcon();
+    },
+  );
+
+  it.each([
+    ["Thinking", { status: "thinking" }],
+    [
+      "Loading local model…",
+      { status: "queued", stage: "loading_local_model" },
+    ],
+    ["Waiting for background task", { status: "waiting_background" }],
+  ] as const)("uses the Activity Sidebar glyph for %s", (label, status) => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      {
+        event: { type: "status.changed", ...status },
+        event_ordinal: "1",
+        segment_id: "segment-1",
+      },
+    ];
+    render(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus({ visibility_kind: "starting" })]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath embedded records={records} />
+      </MemoryRouter>,
+    );
+    const dock = within(screen.getByTestId("agent-streaming-status-dock"));
+    const text = dock.getByText(label);
+    const stack = text.closest(".grid-cols-1");
+    const glyph = stack?.previousElementSibling?.querySelector("svg");
+    const sidebarGlyph = screen.getByRole("listitem").querySelector("svg");
+    expect(text).toHaveClass("town-status-shimmer");
+    expect(stack?.querySelectorAll("svg")).toHaveLength(0);
+    expect(glyph).toBeInTheDocument();
+    expect(sidebarGlyph).toBeInTheDocument();
+    expect(glyph?.innerHTML).toBe(sidebarGlyph?.innerHTML);
   });
 
   describe("server Run state", () => {
@@ -1690,7 +1863,7 @@ describe("Room Message timeline cards", () => {
       rerender(view(true));
       passLineHolds();
       expect(shownStatus()).toBe(
-        hasReplayedActivity ? "Codex: Using tools" : "Codex: Working",
+        hasReplayedActivity ? "Codex: Running step" : "Codex: Working",
       );
     },
   );
@@ -2230,7 +2403,7 @@ describe("Room Message timeline cards", () => {
     expect(resend()).toBeNull();
     rerender(notices(failedWith(["follow-up"])));
     expect(screen.getByRole("alert")).toHaveTextContent(
-      /^Codex: Couldn't finish/,
+      /^Codex: Couldn't finish\. Your follow-up may not have arrived\./,
     );
     expect(resend()).toBeInTheDocument();
   });
@@ -2332,33 +2505,94 @@ describe("Room Message timeline cards", () => {
     expect(shownStatus()).toBe("Codex: Waiting for you to answer its request");
   });
 
-  it("renders an interrupted Run in the timeline as a stop, not a failure", () => {
+  it("rotates from a working Agent to a clickable decision wait on another Agent", () => {
+    vi.useFakeTimers();
+    const working = runStatus({
+      id: "working-status",
+      agent: { id: "worker", display_name: "Reviewer", kind: "agent" },
+    });
+    const waiting = runStatus({ status: "aborted" });
+    const records = {
+      [working.id]: [runtimeStatusRecord("1", "thinking", "Reviewing")],
+      [waiting.id]: [runtimeTerminalStatusRecord("1", "failed")],
+    };
+    const since = new Map([[waiting.agent.id, waiting.created_at]]);
+    const onViewActivity = vi.fn();
     render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <AgentTerminalRunNotices
-            runStatuses={[runStatus({ status: "aborted" })]}
-            runtimePresentationEventsByRunStatusId={{
-              "run-status-1": [
-                {
-                  ...runtimeTerminalStatusRecord("2", "failed"),
-                  event: {
-                    type: "status.changed",
-                    status: "stopped",
-                    outcome: "failed",
-                    failure: { code: "interrupted", runtime_type: "claude" },
-                  },
-                },
-              ],
-            }}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <MemoryRouter>
+        <AgentTerminalRunNotices
+          runStatuses={[working, waiting]}
+          runtimePresentationEventsByRunStatusId={records}
+          waitingDecisionSince={since}
+        />
+        <AgentStreamingStatusDock
+          runStatuses={[working, waiting]}
+          runtimePresentationEventsByRunStatusId={records}
+          waitingDecisionSince={since}
+          onViewActivity={onViewActivity}
+        />
+      </MemoryRouter>,
     );
-    const notice = screen.getByRole("status");
-    expect(notice).toHaveTextContent(/^Codex: The run was interrupted/);
-    expect(notice).not.toHaveTextContent(/Claude:|Couldn't finish/);
+    expect(shownStatus()).toBe("Reviewer: Reviewing");
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.turnMs);
+    });
+    expect(shownStatus()).toBe("Codex: Waiting for you to answer its request");
+    const decision = screen.getByText("Waiting for you to answer its request");
+    const decisionLine = decision.closest(".town-status-roll-in");
+    expect(decisionLine?.parentElement?.previousElementSibling).toBeNull();
+    expect(decisionLine?.querySelector(".bg-app-warning")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Agent status activity" }),
+    );
+    expect(onViewActivity).toHaveBeenCalledExactlyOnceWith(
+      waiting.id,
+      waiting.agent,
+      waiting.run_id,
+    );
+    act(() => {
+      vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.turnMs);
+    });
+    expect(shownStatus()).toBe("Reviewer: Reviewing");
   });
+
+  it.each([
+    ["interrupted", "status", "warning", /^Codex: The run was interrupted/],
+    ["execution_failed", "alert", "danger", /^Codex: Couldn't finish/],
+  ] as const)(
+    "renders %s with its timeline dot and no Dock icon",
+    (code, role, dotTone, expected) => {
+      const props: ComponentProps<typeof AgentStreamingStatusDock> = {
+        runStatuses: [runStatus({ status: "aborted" })],
+        runtimePresentationEventsByRunStatusId: {
+          "run-status-1": [
+            {
+              ...runtimeTerminalStatusRecord("2", "failed"),
+              event: {
+                type: "status.changed",
+                status: "stopped",
+                outcome: "failed",
+                failure: { code, runtime_type: "claude" },
+              },
+            },
+          ],
+        },
+      };
+      render(
+        <MemoryRouter>
+          <AgentTerminalRunNotices {...props} />
+          <AgentStreamingStatusDock {...props} />
+        </MemoryRouter>,
+      );
+      const notice = screen.getByRole(role);
+      expect(notice).toHaveTextContent(expected);
+      expect(notice).not.toHaveTextContent("Claude:");
+      expect(notice.querySelector(`.bg-app-${dotTone}`)).toBeInTheDocument();
+      expect(notice.querySelector("svg")).toBeNull();
+      expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
+    },
+  );
 
   it("tells an interrupted Run with an unconfirmed follow-up to resend it", () => {
     render(
@@ -2521,6 +2755,68 @@ describe("Room Message timeline cards", () => {
     );
     expect(shownStatus()).toBe("Codex: Starting");
     expect(screen.queryByText(/Run failed/)).not.toBeInTheDocument();
+  });
+
+  it("switches the status text, Activity and Stop to the same Agent's new Run within 200ms", async () => {
+    vi.useFakeTimers();
+    const first = runStatus({ id: "status-a", run_id: "run-a" });
+    const second = runStatus({ id: "status-b", run_id: "run-b" });
+    const onViewActivity = vi.fn();
+    const cancelRoomRun = vi.fn().mockResolvedValue({
+      run_id: second.run_id,
+      status: "cancel_requested",
+      agent_actor_id: second.agent.id,
+      message_ids: [],
+    });
+    const queryClient = new QueryClient();
+    const view = (status: TeamHubRunStatus, title: string) => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[status]}
+            runtimePresentationEventsByRunStatusId={{
+              [status.id]: [runtimeStatusRecord("1", "thinking", title)],
+            }}
+            onViewActivity={onViewActivity}
+            cancelRoomRun={cancelRoomRun}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(first, "Planning Run 1"));
+    expect(screen.getByText("Planning Run 1")).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    rerender(view(second, "Planning Run 2"));
+    expect(screen.queryByText("Planning Run 1")).toBeNull();
+    expect(screen.getByText("Planning Run 2")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Agents working activity" }),
+    );
+    expect(onViewActivity).toHaveBeenCalledExactlyOnceWith(
+      second.id,
+      second.agent,
+      second.run_id,
+    );
+    await act(async () => fireEvent.click(stopButton("Stop Codex's task")));
+    expect(cancelRoomRun).toHaveBeenCalledExactlyOnceWith(
+      "run-b",
+      expect.any(String),
+    );
+
+    rerender(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          typingAgent={{ id: second.agent.id, display_name: "Codex" }}
+        />
+      </MemoryRouter>,
+    );
+    const typing = screen.getByRole("button", {
+      name: "Open Agents working activity",
+    });
+    expect(typing).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
   });
 
   it("starts the same Agent's next task with a fresh Stop", async () => {
@@ -3015,6 +3311,9 @@ describe("Room Message timeline cards", () => {
     );
     expect(container.querySelector(".town-dots")).not.toBeNull();
     expect(screen.getByText("Queued · 2 ahead")).toBeVisible();
+    const queued = screen.getByText("Queued · 2 ahead").closest(".grid-cols-1");
+    expect(queued?.previousElementSibling).toBeNull();
+    expect(queued?.querySelector(".town-dots")).toBeInTheDocument();
 
     rerender(
       renderDockView(
@@ -3068,7 +3367,11 @@ describe("Room Message timeline cards", () => {
     rerender(
       renderDockView([runStatus({ visibility_kind: "background_routine" })]),
     );
-    expect(screen.getByText("Checking scheduled reminder…")).toBeVisible();
+    const routine = screen.getByText("Checking scheduled reminder…");
+    expect(routine).toBeVisible();
+    const mutedLine = routine.closest(".town-status-roll-in");
+    expect(mutedLine?.parentElement?.previousElementSibling).toBeNull();
+    expect(mutedLine?.querySelectorAll("svg")).toHaveLength(1);
 
     advanceStatusRoll();
     rerender(
@@ -4070,6 +4373,7 @@ describe("Runtime timeline projection reuse", () => {
       t: translate,
     });
     expect(view?.line).toEqual({
+      indicator: "clock",
       text: "Loading local model…",
       tone: "live",
     });

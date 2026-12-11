@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -460,6 +462,177 @@ func TestSearchCustomHubBoundsMalformedAndOversizedResponses(t *testing.T) {
 			t.Fatalf("limit = %s", limit)
 		}
 	})
+}
+
+func TestResolveSearchRegionConsultsInstallerRegionAndResolvesOnce(t *testing.T) {
+	writeRegion := func(t *testing.T, path string, payload map[string]any) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+	installerPath := InstallerRegionFile(stateDir)
+	legacyPath := LegacyRuntimeRegionFile(stateDir)
+	localmodelsPath := filepath.Join(stateDir, "region.json")
+	now := time.Now().UTC()
+
+	// $LOCALMODELS_STATE/region.json and non-user legacy runtime/region.json are ignored.
+	writeRegion(t, localmodelsPath, map[string]any{
+		"schema":      legacyRegionSchema,
+		"region":      "cn",
+		"resolved_at": now.Format(time.RFC3339Nano),
+		"method":      "probe",
+	})
+	writeRegion(t, legacyPath, map[string]any{
+		"schema":      legacyRegionSchema,
+		"region":      "cn",
+		"resolved_at": now.Format(time.RFC3339Nano),
+		"method":      "probe",
+	})
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		Env: map[string]string{"LINGER_LOCALMODELS_STATE": stateDir},
+	}); got != "global" {
+		t.Fatalf("localmodels + legacy probe = %q, want global", got)
+	}
+
+	// Relative LINGER_LOCALMODELS_STATE is rejected rather than walking relative to cwd.
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		Env: map[string]string{"LINGER_LOCALMODELS_STATE": "relative/runtime/localmodels/state"},
+	}); got != "global" {
+		t.Fatalf("relative state dir = %q, want global", got)
+	}
+
+	// Linger's installer/region.json resolves cn for explicit RegionFile or absolute stateDir.
+	writeRegion(t, installerPath, map[string]any{
+		"schema":      installerRegionSchema,
+		"region":      "cn",
+		"resolved_at": now.Format(time.RFC3339Nano),
+		"method":      "probe",
+	})
+	if got := resolveSearchRegion(CustomHubSearchRequest{RegionFile: installerPath}); got != "cn" {
+		t.Fatalf("RegionFile probe = %q, want cn", got)
+	}
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		Region:     "auto",
+		RegionFile: installerPath,
+		Env:        map[string]string{"SIMPLEX_REGION": "auto"},
+	}); got != "cn" {
+		t.Fatalf("auto + RegionFile = %q, want cn", got)
+	}
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		Env: map[string]string{"LINGER_LOCALMODELS_STATE": stateDir},
+	}); got != "cn" {
+		t.Fatalf("LINGER_LOCALMODELS_STATE = %q, want cn", got)
+	}
+
+	// Explicit req.Region and Env["SIMPLEX_REGION"] override installer/region.json.
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		Region:     "global",
+		RegionFile: installerPath,
+	}); got != "global" {
+		t.Fatalf("explicit req.Region = %q, want global", got)
+	}
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		RegionFile: installerPath,
+		Env:        map[string]string{"SIMPLEX_REGION": "global"},
+	}); got != "global" {
+		t.Fatalf("explicit SIMPLEX_REGION = %q, want global", got)
+	}
+
+	// Installer probe cache remains usable when daemon proxy env vars are set.
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		RegionFile: installerPath,
+		Env:        map[string]string{"HTTPS_PROXY": "http://127.0.0.1:7890"},
+	}); got != "cn" {
+		t.Fatalf("proxied daemon probe = %q, want cn", got)
+	}
+
+	// Explicit req.RegionFile must not pull a legacy file from an ambient foreign LINGER_LOCALMODELS_STATE.
+	foreignHome := t.TempDir()
+	foreignState := filepath.Join(foreignHome, "runtime", "localmodels", "state")
+	writeRegion(t, LegacyRuntimeRegionFile(foreignState), map[string]any{
+		"schema":      legacyRegionSchema,
+		"region":      "global",
+		"resolved_at": now.Add(-24 * time.Hour).Format(time.RFC3339Nano),
+		"method":      "user",
+	})
+	if got := resolveSearchRegion(CustomHubSearchRequest{
+		RegionFile: installerPath,
+		Env:        map[string]string{"LINGER_LOCALMODELS_STATE": foreignState},
+	}); got != "cn" {
+		t.Fatalf("explicit RegionFile with foreign LINGER_LOCALMODELS_STATE = %q, want cn", got)
+	}
+
+	// Legacy method:user in runtime/region.json outranks installer probe and drives SearchCustomHub once.
+	writeRegion(t, installerPath, map[string]any{
+		"schema":      installerRegionSchema,
+		"region":      "global",
+		"resolved_at": now.Format(time.RFC3339Nano),
+		"method":      "probe",
+	})
+	writeRegion(t, legacyPath, map[string]any{
+		"schema":      legacyRegionSchema,
+		"region":      "cn",
+		"resolved_at": now.Add(-48 * time.Hour).Format(time.RFC3339Nano),
+		"method":      "user",
+	})
+	var hosts []string
+	var hostsMu sync.Mutex
+	_, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
+		Hub:    "all",
+		Query:  "qwen",
+		Format: "gguf",
+		Env: map[string]string{
+			"LINGER_LOCALMODELS_STATE": stateDir,
+			"HTTPS_PROXY":              "http://127.0.0.1:7890",
+		},
+		roundTripper: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			// Mutate legacy file mid-search to prove SearchCustomHub resolved region once up front.
+			_ = os.Remove(legacyPath)
+			hostsMu.Lock()
+			hosts = append(hosts, r.URL.Hostname())
+			hostsMu.Unlock()
+			if r.URL.Hostname() == "modelscope.cn" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"Code":200,"Data":{"Model":{"Models":[]}}}`)),
+					Header:     make(http.Header),
+					Request:    r,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`[]`)),
+				Header:     make(http.Header),
+				Request:    r,
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundMirror := false
+	for _, host := range hosts {
+		if host == "hf-mirror.com" {
+			foundMirror = true
+		}
+		if host == "huggingface.co" {
+			t.Fatalf("unexpected direct huggingface.co call under resolved cn region: hosts=%v", hosts)
+		}
+	}
+	if !foundMirror {
+		t.Fatalf("expected hf-mirror.com under resolved cn region, got hosts=%v", hosts)
+	}
 }
 
 type atomicAuth struct {

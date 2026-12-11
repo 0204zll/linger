@@ -2876,6 +2876,7 @@ func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob)
 				DoneBytes:      job.Done,
 				TotalBytes:     job.Total,
 				BytesPerSecond: ratePtr,
+				Source:         job.Source,
 			})
 			if model.State == "downloading" &&
 				modelDownloadProgressEqual(model.Download, merged) &&

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 )
 
 // maxStatusSteps is how many steps of one tool call the Room status line
@@ -20,8 +21,9 @@ const maxStatusSteps = 3
 // Runtime's own description of it, or else the steps the Daemon reads from
 // its input. Neither is set when nothing could be recognized.
 type activityStatus struct {
-	title string
-	steps []string
+	title   string
+	steps   []string
+	actions []statusAction
 }
 
 // activityPresentation completes the kind an adapter gave a tool call and
@@ -33,8 +35,8 @@ func activityPresentation(message native.Event) (string, map[string]any, activit
 	if kind == "" {
 		kind = native.ActivityTool
 	}
-	key, command := inputCommand(input)
-	if script := shellScript(command); script != command {
+	key, command, normalized := inputCommand(input)
+	if script := shellScript(command); script != command || normalized {
 		input = maps.Clone(input)
 		input[key], command = script, script
 	}
@@ -58,24 +60,61 @@ func activityPresentation(message native.Event) (string, map[string]any, activit
 	status := activityStatus{}
 	for _, step := range shown[max(0, len(shown)-maxStatusSteps):] {
 		status.steps = append(status.steps, step.phrase())
+		status.actions = append(status.actions, step.action())
 	}
 	return kind, input, status
 }
 
 // inputCommand is the shell command a tool call's input runs, under the key
-// its Runtime uses.
-func inputCommand(input map[string]any) (key, command string) {
+// its Runtime uses. Array-shaped commands are unwrapped when they invoke a
+// shell wrapper (such as ["zsh", "-lc", script]) or joined into one string.
+func inputCommand(input map[string]any) (key, command string, normalized bool) {
 	for _, key := range []string{"command", "cmd"} {
-		if command, _ := input[key].(string); command != "" {
-			return key, command
+		switch typed := input[key].(type) {
+		case string:
+			if typed != "" {
+				return key, typed, false
+			}
+		case []string:
+			if command := commandWordsText(typed); command != "" {
+				return key, command, true
+			}
+		case []any:
+			words := make([]string, 0, len(typed))
+			for _, part := range typed {
+				if text, ok := part.(string); ok {
+					words = append(words, text)
+				}
+			}
+			if command := commandWordsText(words); command != "" {
+				return key, command, true
+			}
 		}
 	}
-	return "command", ""
+	return "command", "", false
+}
+
+func commandWordsText(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	if len(words) == 3 && slices.Contains([]string{"bash", "sh", "zsh"}, filepath.Base(words[0])) && (words[1] == "-c" || words[1] == "-lc") {
+		return words[2]
+	}
+	return strings.Join(words, " ")
+}
+
+type statusAction struct {
+	ID     string `json:"id"`
+	Target string `json:"target,omitempty"`
+	Count  int    `json:"count,omitempty"`
 }
 
 // step is one thing a tool call does, as the Room status line names it.
 type step struct {
-	kind string
+	kind   string
+	id     string
+	target string
 	// text is a fixed phrase. Without it, the phrase names the step's
 	// objects after verb ("Reading notes.md", "Reading 2 files"), or is
 	// general when they cannot be named.
@@ -93,12 +132,26 @@ func (s step) phrase() string {
 	switch {
 	case s.text != "":
 		return s.text
+	case len(s.objects) == 1 && (s.id == "search_text" || s.id == "search_web"):
+		return s.verb + " \"" + s.objects[0] + "\""
 	case len(s.objects) == 1:
 		return s.verb + " " + s.objects[0]
 	case len(s.objects) > 1 && s.plural != "":
 		return fmt.Sprintf("%s %d %s", s.verb, len(s.objects), s.plural)
 	}
 	return s.general
+}
+
+func (s step) action() statusAction {
+	action := statusAction{ID: s.id, Target: s.target}
+	switch len(s.objects) {
+	case 0:
+	case 1:
+		action.Target = s.objects[0]
+	default:
+		action.Count = len(s.objects)
+	}
+	return action
 }
 
 // appendStep adds next, merging it into the last step when both do the same:
@@ -111,7 +164,7 @@ func appendStep(steps []step, next step) []step {
 	if last.quiet != next.quiet {
 		return append(steps, next)
 	}
-	if last.verb != "" && last.verb == next.verb && last.text == "" && next.text == "" {
+	if last.verb != "" && last.id == next.id && last.text == "" && next.text == "" {
 		if len(last.objects) > 0 && len(next.objects) > 0 {
 			for _, object := range next.objects {
 				if !slices.Contains(last.objects, object) {
@@ -124,7 +177,7 @@ func appendStep(steps []step, next step) []step {
 		last.kind = next.kind
 		return steps
 	}
-	if last.phrase() == next.phrase() {
+	if last.id == next.id && last.target == next.target && last.text == next.text && last.verb == "" {
 		last.kind = next.kind
 		return steps
 	}
@@ -132,10 +185,10 @@ func appendStep(steps []step, next step) []step {
 }
 
 // listingTools list files by name patterns rather than search contents.
-var listingTools = map[string]bool{"Glob": true, "find": true, "ls": true}
+var listingTools = map[string]bool{"Glob": true, "find": true, "ls": true, "list_dir": true, "find_by_name": true}
 
 // webSearchTools search the web, never the workspace.
-var webSearchTools = map[string]bool{"web_search": true, "WebSearch": true}
+var webSearchTools = map[string]bool{"web_search": true, "WebSearch": true, "search_web": true}
 
 // toolStep names a classified tool call that is not a shell command by what
 // it works on. MCP tools keep their kind's general phrase.
@@ -147,18 +200,22 @@ func toolStep(kind, tool string, input map[string]any) (step, bool) {
 	case native.ActivityRead:
 		return readStep(inputPaths(input)), true
 	case native.ActivityFileChange:
-		if tool == "Write" || tool == "write" {
+		if tool == "Write" || tool == "write" || tool == "write_file" || tool == "write_to_file" {
 			return writeStep(inputPaths(input)), true
 		}
 		return editStep(inputPaths(input)), true
 	case native.ActivitySearch:
 		query, _ := firstValue(input, "query", "pattern", "q").(string)
 		if query != "" && !listingTools[tool] {
-			return searchStep(query), true
+			search := searchStep(query)
+			if webSearchTools[tool] {
+				search.id = "search_web"
+			}
+			return search, true
 		}
 		// Codex starts a web search before it reports the query.
 		if webSearchTools[tool] {
-			return step{kind: native.ActivitySearch, text: "Searching the web"}, true
+			return step{kind: native.ActivitySearch, id: "search_web", text: "Searching the web"}, true
 		}
 		return listStep(inputPaths(input)), true
 	case native.ActivityBrowse:
@@ -166,34 +223,34 @@ func toolStep(kind, tool string, input map[string]any) (step, bool) {
 		return fetchStep(address), true
 	}
 	if tool == "Skill" {
-		return step{kind: kind, text: "Using a skill"}, true
+		return step{kind: kind, id: "use_skill", text: "Using a skill"}, true
 	}
 	return step{}, false
 }
 
 func readStep(paths []string) step {
-	return step{kind: native.ActivityRead, verb: "Reading", objects: fileNames(paths), plural: "files", general: "Reading files"}
+	return step{kind: native.ActivityRead, id: "read_files", verb: "Reading", objects: fileNames(paths), plural: "files", general: "Reading files"}
 }
 
 func writeStep(paths []string) step {
-	return step{kind: native.ActivityFileChange, verb: "Writing", objects: fileNames(paths), plural: "files", general: "Writing files"}
+	return step{kind: native.ActivityFileChange, id: "write_files", verb: "Writing", objects: fileNames(paths), plural: "files", general: "Writing files"}
 }
 
 func editStep(paths []string) step {
-	return step{kind: native.ActivityFileChange, verb: "Editing", objects: fileNames(paths), plural: "files", general: "Editing files"}
+	return step{kind: native.ActivityFileChange, id: "edit_files", verb: "Editing", objects: fileNames(paths), plural: "files", general: "Editing files"}
 }
 
 func listStep(paths []string) step {
-	return step{kind: native.ActivitySearch, verb: "Looking through", objects: folderNames(paths), plural: "folders", general: "Looking through files"}
+	return step{kind: native.ActivitySearch, id: "list_files", verb: "Looking through", objects: folderNames(paths), plural: "folders", general: "Looking through files"}
 }
 
 // searchStep quotes what is searched for. A regular expression or two
 // searches are just searching.
 func searchStep(query string) step {
 	query = strings.Join(strings.Fields(query), " ")
-	search := step{kind: native.ActivitySearch, verb: "Searching for", general: "Searching"}
+	search := step{kind: native.ActivitySearch, id: "search_text", verb: "Searching for", general: "Searching"}
 	if query != "" && !strings.ContainsAny(query, `[]\^$*+{}|()<>`) {
-		search.objects = []string{`"` + clip(query, 30) + `"`}
+		search.objects = []string{clip(redact.Text(query), 30)}
 	}
 	return search
 }
@@ -206,7 +263,7 @@ func fetchStep(addresses ...string) step {
 			hosts = append(hosts, host)
 		}
 	}
-	return step{kind: native.ActivityBrowse, verb: "Fetching", objects: hosts, plural: "pages", general: "Fetching web pages"}
+	return step{kind: native.ActivityBrowse, id: "fetch_web", verb: "Fetching", objects: hosts, plural: "pages", general: "Fetching web pages"}
 }
 
 // inputPaths are the files a tool input names.
@@ -251,7 +308,7 @@ func fileNames(paths []string) []string {
 		if name == "." || name == "/" || name == "~" || strings.ContainsAny(name, "*?[$") {
 			continue
 		}
-		if name = clip(name, 40); !slices.Contains(names, name) {
+		if name = clip(filepath.Base(redact.Text(strings.TrimRight(path, "/"))), 40); !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
@@ -279,7 +336,7 @@ func siteName(address string) string {
 	if err != nil || parsed.Hostname() == "" || strings.Contains(parsed.Hostname(), "$") {
 		return ""
 	}
-	return clip(strings.TrimPrefix(parsed.Hostname(), "www."), 40)
+	return clip(redact.Text(strings.TrimPrefix(parsed.Hostname(), "www.")), 40)
 }
 
 func clip(value string, limit int) string {

@@ -113,24 +113,16 @@ export function cascadedInstructions(
 ): string {
   const has = (name: string) => tools.some((tool) => tool.name === name);
   const directPersonalReads = [
-    has("recall_memory") &&
-      "recall_memory (personal memory, Wiki/knowledge base, project pages, past chats/meetings, daily/weekly reports, and today's notes/messages when dates include today)",
-    has("check_reminders") &&
-      "check_reminders (open tracked to-dos, follow-ups, and items waiting on someone)",
-    has("search_meetings") &&
-      "search_meetings (recorded meetings: Quick Notes first, then Wiki summary, then transcript)",
-    has("read_pocket_notes") &&
-      "read_pocket_notes (Pocket Notes by calendar date)",
+    has("recall_memory") && "recall_memory",
+    has("check_reminders") && "check_reminders",
+    has("search_meetings") && "search_meetings",
+    has("read_pocket_notes") && "read_pocket_notes",
     has("search_messages") &&
-      "search_messages (earlier messages in this room from before this call with an empty query, or searched room discussions)",
-    has("read_document") &&
-      "read_document (body of a document, file, or email canvas)",
-    has("search_mail") &&
-      "search_mail / read_mail (connected email inbox and sent mail)",
-    has("list_calendar") &&
-      "list_calendar / find_free_time (connected calendar events)",
-    has("search_slack") &&
-      "slack_inbox / search_slack / read_slack (connected Slack messages)",
+      "search_messages (earlier messages in this room from before this call with an empty query)",
+    has("read_document") && "read_document",
+    has("search_mail") && "search_mail/read_mail",
+    has("list_calendar") && "list_calendar/find_free_time",
+    has("search_slack") && "slack_inbox/search_slack/read_slack",
   ].filter(Boolean);
 
   const flowLines: string[] = [
@@ -139,33 +131,33 @@ export function cascadedInstructions(
 
   if (directPersonalReads.length > 0) {
     flowLines.push(
-      `- Holistic recall and personal lookups (answer on the spot, NEVER via start_task): start with what the user said in this call, supplied notes, and prior tool results. For earlier chat in this room from before this call or any gap about the user's work, life, past decisions, recent follow-ups, Wiki, meetings, reminders, notes, mail, calendar, or Slack, call the matching direct read tools right away: ${directPersonalReads.join("; ")}.`,
+      `- Holistic recall and personal lookups (answer on the spot, NEVER via start_task): use call context, supplied notes, and prior tool results first; for earlier chat in this room from before this call or gaps in work, Wiki, reminders, meetings, notes, mail, calendar, or Slack, call directly: ${directPersonalReads.join("; ")}.`,
     );
     flowLines.push(
-      "- Multi-source recall: when a question spans sources (for example, what needs follow-up or what changed on a project), combine the relevant direct read tools silently in foreground turns (such as recall_memory + check_reminders, or recall_memory + search_mail/search_meetings). Follow the same person, event, and time across sources; on a weak or empty recall_memory result, retry once with a shorter person/project keyword, and only set event_from/event_to when the user names a time window. Never open a page to read Wiki or document text, and never delegate personal recall or quick lookups to start_task.",
+      "- Multi-source recall: combine direct read tools silently when a question spans sources; retry weak/empty recall_memory once with a shorter keyword; never open pages to read Wiki/docs.",
     );
   }
 
   if (has("computer_browser")) {
     flowLines.push(
-      "- Websites to open, browse, search, or read together right now (or a site the user names): use computer_browser directly; use start_task with surface web only for long multi-page research or comparisons.",
+      "- Named websites to open/browse together right now: use computer_browser directly (start_task surface web only for long multi-page research).",
     );
   }
 
   flowLines.push(
-    "- When a tool result leads to another tool, call it without a word: never narrate intermediate steps such as reading more results. Once the request is fulfilled, say the result itself in a few lines.",
+    "- When a tool result leads to another tool, call it silently: never narrate intermediate steps. Once fulfilled, state the result concisely.",
   );
 
   if (has("page_action")) {
     const chain = pageChainRule(tools).trim();
     flowLines.push(
-      `- This app's window: page_action to operate it and read_page to inspect what is on screen; never use page_action to read document or Wiki bodies.${chain ? ` ${chain}` : ""}`,
+      `- App window: page_action to operate it, read_page to inspect screen; never use page_action to read document/Wiki bodies.${chain ? ` ${chain}` : ""}`,
     );
   }
 
   const directWrites = [
     has("open_email_canvas") &&
-      `email drafts (${[
+      [
         "open_email_canvas",
         has("edit_email_canvas") && "edit_email_canvas",
         has("attach_email_file") && "attach_email_file",
@@ -173,7 +165,7 @@ export function cascadedInstructions(
         has("send_email_canvas") && "send_email_canvas",
       ]
         .filter(Boolean)
-        .join("/")})`,
+        .join("/"),
     has("create_document") && "create_document",
     has("edit_document") &&
       "rename_document/replace_document_text/edit_document",
@@ -187,13 +179,13 @@ export function cascadedInstructions(
 
   if (directWrites.length > 0) {
     flowLines.push(
-      `- Direct in-app actions (run on the spot, not via start_task): ${directWrites.join("; ")}.`,
+      `- Direct in-app actions (never start_task): ${directWrites.join("; ")}.`,
     );
   }
 
   if (has("start_task")) {
     flowLines.push(
-      "- Background tasks (start_task) ONLY for work that genuinely takes time or cannot be done with direct tools: web research, live public news, or multi-page comparisons when no direct tool answers it (surface web), desktop apps or local files (surface desktop), connected-app writes not covered by direct tools (surface apps, never for reading mail/calendar/Slack), or multi-step workspace reports, coding, or designed files (surface workspace). Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
+      "- start_task ONLY for slow/external work (web research, desktop apps/files, connected-app writes, multi-step reports/coding/decks). Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
     );
     flowLines.push(
       `- Running tasks: reply_to_task, cancel_task, list_tasks${has("check_task") ? ", check_task" : ""}${has("decide_approval") ? ", decide_approval" : ""}.`,
@@ -202,7 +194,7 @@ export function cascadedInstructions(
 
   if (has("end_voice_mode")) {
     flowLines.push(
-      "- When the user wants to hang up or says goodbye: call end_voice_mode with a brief goodbye in the same reply.",
+      "- Hang up/goodbye: call end_voice_mode with a brief goodbye in the same reply.",
     );
   }
 

@@ -150,13 +150,21 @@ func (t *piTurn) review(payload string) piVerdict {
 		return piVerdict{Allow: true}
 	}
 	var call struct {
-		ToolName string         `json:"toolName"`
-		Input    map[string]any `json:"input"`
+		ToolCallID string         `json:"toolCallId"`
+		ToolName   string         `json:"toolName"`
+		Input      map[string]any `json:"input"`
 	}
 	if json.Unmarshal([]byte(payload), &call) != nil || call.ToolName == "" {
 		return piVerdict{Message: "The tool call could not be read for permission review"}
 	}
 	isCommand := call.ToolName == "bash" || call.ToolName == "powershell"
 	verdict := t.reviewer.Review(t.runCtx, toolReview("pi", call.ToolName, isCommand, call.Input, t.dir))
+	if verdict.Decision != permission.Allow {
+		reason := verdict.Message
+		if reason == "" {
+			reason = call.ToolName + " was not approved"
+		}
+		t.recordDeniedCall(call.ToolCallID, call.ToolName, reason)
+	}
 	return piVerdict{Allow: verdict.Decision == permission.Allow, Message: verdict.Message}
 }

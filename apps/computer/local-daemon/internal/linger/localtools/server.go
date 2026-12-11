@@ -32,14 +32,19 @@ type toolServer struct {
 	callsMu   sync.Mutex
 	calls     map[string]context.CancelFunc
 	timeout   time.Duration
+	pauseGate *pauseGate
 }
 
 func openToolServer(ctx context.Context, identity mcpproxy.OperationIdentity, tools []tool, call func(context.Context, string, json.RawMessage) (json.RawMessage, error), timeout time.Duration) (*toolServer, error) {
+	return openToolServerWithPauseGate(ctx, identity, tools, call, timeout, nil)
+}
+
+func openToolServerWithPauseGate(ctx context.Context, identity mcpproxy.OperationIdentity, tools []tool, call func(context.Context, string, json.RawMessage) (json.RawMessage, error), timeout time.Duration, gate *pauseGate) (*toolServer, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	s := &toolServer{path: "/mcp/" + rand.Text(), tools: tools, identity: identity, ctx: ctx, call: call, ready: make(chan struct{}), slots: make(chan struct{}, 16), calls: make(map[string]context.CancelFunc), timeout: timeout}
+	s := &toolServer{path: "/mcp/" + rand.Text(), tools: tools, identity: identity, ctx: ctx, call: call, ready: make(chan struct{}), slots: make(chan struct{}, 16), calls: make(map[string]context.CancelFunc), timeout: timeout, pauseGate: gate}
 	s.url = "http://" + listener.Addr().String() + s.path
 	s.server = &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.server.Serve(listener) }()
@@ -158,7 +163,15 @@ func (s *toolServer) handle(w http.ResponseWriter, r *http.Request) {
 			err = budgetErr
 			break
 		}
-		ctx, cancel := context.WithDeadline(s.ctx, started.Add(budget))
+		var (
+			ctx    context.Context
+			cancel context.CancelFunc
+		)
+		if s.pauseGate != nil {
+			ctx, cancel = pauseAwareBudgetContext(s.ctx, budget, defaultMaxPauseBudget, s.pauseGate)
+		} else {
+			ctx, cancel = context.WithDeadline(s.ctx, started.Add(budget))
+		}
 		defer cancel()
 		scheduling, stopScheduling := context.WithCancel(ctx)
 		defer stopScheduling()

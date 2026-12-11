@@ -1,16 +1,32 @@
-import { ArrowRight01Icon, SparklesIcon } from "@hugeicons/core-free-icons";
-import { useMemo } from "react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { Fragment, useId, useMemo, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import type { Translate } from "@/i18n/language";
-import { formatMessageParts } from "@/i18n/messages";
-import { RichMessage, useTranslation } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 import {
+  activityDetailFields,
+  activityJSONInputText,
+  copyActivityFields,
+  displayActivityPath,
+  type ActivityDetailField,
+} from "@/features/rooms/runtime-status/runtime-activity-details";
+import {
+  ActivityFieldRows,
+  ActivityPureCard,
+  ActivityStatusBadge,
+  countDiffLines,
+  DiffLinesBody,
+} from "@/features/rooms/runtime-status/runtime-activity-entries";
+import { ActivityAccordion } from "@/features/rooms/runtime-status/runtime-activity-morph";
+import {
+  nativeToolKind,
   toolAppearance,
   toolNameLabel,
 } from "@/features/rooms/runtime-status/runtime-tool-presentation";
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
+import type { Translate } from "@/i18n/language";
+import { formatMessageParts } from "@/i18n/messages";
+import { RichMessage, useTranslation } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { MessageMarkdown } from "../../chat/message-markdown";
 import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messages";
@@ -21,10 +37,12 @@ import {
   indexToolCalls,
   isAssistantMessage,
   isEventRecord,
+  isOmittedTooLarge,
   nativeCommand,
   nativeContentBlock,
   nativeOutput,
   nativePayload,
+  nativeToolResultFailed,
   parseObject,
   reasoningText,
   stringValue,
@@ -47,28 +65,42 @@ type CallVerb = (typeof m)[
 
 type TrajectoryItem =
   | { key: string; kind: "reasoning"; text: string }
+  | { key: string; kind: "note"; text: string }
   | { key: string; kind: "reply"; text: string }
+  | { key: string; kind: "omitted" }
   | { key: string; kind: "call"; call: TrajectoryCall };
 
 interface TrajectoryCall {
   /** What the call acted on: a command, a path, a query. */
   detail: string;
-  /** Lines added and removed, shown as a diff in place of the output. */
+  /** Lines added and removed, shown as a diff on succeeded edits or as attempted changes on failed edits. */
   diff?: string;
+  /** Whether the native result reported failure, denial, or cancellation. */
+  failed: boolean;
   /** The full input, when it says more than the detail. */
   input?: string;
+  fields?: ActivityDetailField[];
   /** The Runtime-neutral tool kind that picks the row's icon. */
   kind: string;
   output?: string;
+  paths?: string[];
   pending: boolean;
   verb: CallVerb;
 }
 
+/** Reports whether native history records produce at least one visible trajectory row. */
+export function hasVisibleTrajectoryItems(
+  t: Translate,
+  records: TeamHubMessageActivityRecord[],
+  live: boolean,
+): boolean {
+  return trajectoryItems(t, records, live).length > 0;
+}
+
 /**
- * A Runtime's native turn, one row per step: what it thought, each command
- * or tool call with what it acted on, and what it replied. A call opens to
- * its full input and output. Reads Codex, Claude Code, Pi, and Antigravity
- * records.
+ * A Runtime's native turn, one row per step: full stage narrative prose, each
+ * quiet command or tool call with silky accordion pure-white card disclosure,
+ * and the assistant reply. Reads Codex, Claude Code, Pi, and Antigravity records.
  */
 export function RuntimeTrajectoryView({
   live,
@@ -86,20 +118,31 @@ export function RuntimeTrajectoryView({
   return (
     <ol
       aria-label={t(runtimeStatusMessages.activityLog)}
-      className="space-y-1 text-xs leading-5 font-normal text-app-body"
+      className="flex flex-col gap-2 text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
     >
       {items.map((item) =>
         item.kind === "reasoning" ? (
           <li
-            className="flex min-h-8 items-start gap-2 py-1.5 text-app-muted"
+            className="activity-stage-enter mb-1 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink"
             key={item.key}
           >
-            <Icon className="mt-0.5 shrink-0" icon={SparklesIcon} size={14} />
-            <p className="min-w-0 flex-1">{item.text}</p>
+            {item.text}
+          </li>
+        ) : item.kind === "note" ? (
+          <li
+            className="py-1 text-[14px] leading-[1.6] text-app-activity-muted"
+            data-phase="commentary"
+            key={item.key}
+          >
+            <MessageMarkdown authorKind="agent" body={item.text} />
           </li>
         ) : item.kind === "reply" ? (
-          <li className="py-2" key={item.key}>
+          <li className="py-1.5 text-app-ink" key={item.key}>
             <MessageMarkdown authorKind="agent" body={item.text} />
+          </li>
+        ) : item.kind === "omitted" ? (
+          <li className="py-1 text-xs text-app-muted" key={item.key}>
+            {t(m.recordOmittedTooLarge)}
           </li>
         ) : (
           <TrajectoryCallRow call={item.call} key={item.key} />
@@ -111,96 +154,196 @@ export function RuntimeTrajectoryView({
 
 function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
   const { catalog, language, t } = useTranslation();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
   const { glyph } = toolAppearance(call.kind);
-  const output = call.diff ?? call.output;
+  const output = call.failed ? call.output : (call.diff ?? call.output);
+  const hasDetails = Boolean(
+    call.input?.trim() ||
+    call.fields?.length ||
+    call.output?.trim() ||
+    call.diff?.trim(),
+  );
+  const isFile = call.kind === "read" || call.kind === "file_change";
+  const isCommand = call.kind === "command";
+  const headerText = isFile
+    ? (call.paths ?? [call.detail]).map(displayActivityPath).join(", ")
+    : call.detail;
   const values = { detail: call.detail };
+  const titleText = formatMessageParts(call.verb, language, catalog, values)
+    .map((part) => part.text)
+    .join("");
   const label = (
     <span
-      className={cn(
-        "min-w-0 flex-1 truncate",
-        call.pending && "town-shimmer-text",
-      )}
-      title={formatMessageParts(call.verb, language, catalog, values)
-        .map((part) => part.text)
-        .join("")}
+      className={cn("min-w-0 truncate", call.pending && "activity-shimmer")}
+      title={titleText}
     >
       <RichMessage
         message={call.verb}
         tags={{
-          detail: (text) => <span className="text-app-body">{text}</span>,
+          detail: (text) => (
+            <span
+              className={
+                call.pending ? undefined : "text-app-activity-muted-hover"
+              }
+            >
+              {text}
+            </span>
+          ),
         }}
         values={values}
       />
     </span>
   );
-  if (!output && !call.input)
+  const failedBadge = call.failed ? (
+    <ActivityStatusBadge label={t(runtimeStatusMessages.outcomeFailed)} />
+  ) : null;
+
+  if (!hasDetails) {
     return (
-      <li className="flex min-h-8 items-center gap-2 py-1.5 text-app-muted">
-        <Icon className="shrink-0" icon={glyph} size={14} />
-        {label}
-      </li>
-    );
-  return (
-    <li>
-      <details className="group">
-        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 py-1.5 text-app-muted hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden">
-          <span className="relative inline-flex size-[14px] shrink-0 items-center justify-center">
-            <span className="absolute inset-0 group-hover:hidden group-focus-within:hidden group-open:hidden">
-              <Icon icon={glyph} size={14} />
-            </span>
-            <span className="absolute inset-0 hidden group-hover:block group-focus-within:block group-open:block group-open:rotate-90 motion-reduce:transition-none">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
+      <li className="min-w-0">
+        <div
+          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
+          title={isFile || isCommand ? call.detail : undefined}
+        >
+          <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted">
+            <Icon icon={glyph} size={14} />
           </span>
           {label}
-        </summary>
-        <div className="space-y-2 pb-2 pl-[1.4rem]">
-          {call.input ? (
-            <TrajectoryText label={t(m.input)} text={call.input} />
-          ) : null}
-          {output ? (
-            <TrajectoryText
-              diff={Boolean(call.diff)}
-              label={t(call.diff ? m.changes : m.output)}
-              text={output}
-            />
-          ) : null}
+          {failedBadge}
         </div>
-      </details>
+      </li>
+    );
+  }
+
+  const diffStats =
+    !call.failed && call.diff ? countDiffLines(call.diff) : undefined;
+  const input = call.fields ? copyActivityFields(call.fields) : call.input;
+  const copyPayload = [
+    isFile || isCommand ? call.detail : undefined,
+    input,
+    output,
+    call.failed ? call.diff : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const isSearchCard = call.kind === "search" || call.kind === "browse";
+
+  return (
+    <li className="min-w-0">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        onClick={() => setOpen((current) => !current)}
+        type="button"
+      >
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+          <Icon icon={glyph} size={14} />
+        </span>
+        {label}
+        {failedBadge}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+            open && "rotate-180",
+          )}
+        >
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+      <ActivityAccordion id={panelId} open={open}>
+        <ActivityPureCard
+          ariaLabel={t(call.diff ? m.changes : output ? m.output : m.input)}
+          copyText={isSearchCard ? undefined : copyPayload || undefined}
+          diffStats={diffStats}
+          headerText={headerText}
+          headerTitle={call.detail}
+          monoHeader={isFile || isCommand}
+          wrapHeader={isCommand}
+        >
+          {call.fields?.length ? (
+            <div className="workspace-scrollbar max-h-[248px] overflow-y-auto border-b border-app-activity-hairline-inner px-4 py-[14px] text-[12px] leading-[1.7] text-app-body last:border-b-0">
+              <ActivityFieldRows fields={call.fields} />
+            </div>
+          ) : null}
+          {call.input ? (
+            <div className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body last:border-b-0">
+              {call.input.replace(/\n+$/, "")}
+            </div>
+          ) : null}
+          {call.failed ? (
+            <>
+              {call.output ? (
+                <pre className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.65] whitespace-pre-wrap break-words text-app-activity-muted last:border-b-0">
+                  {call.output.replace(/\n+$/, "")}
+                </pre>
+              ) : null}
+              {call.diff ? (
+                <div>
+                  <p className="border-b border-app-activity-hairline-inner px-4 py-1.5 text-[11px] font-medium text-app-muted">
+                    {t(m.attemptedChanges)}
+                  </p>
+                  <DiffLinesBody diff={call.diff} />
+                </div>
+              ) : null}
+            </>
+          ) : call.diff ? (
+            <DiffLinesBody diff={call.diff} />
+          ) : output ? (
+            call.kind === "read" &&
+            /\.(?:md|mdx|markdown)$/i.test(call.detail) ? (
+              <MarkdownSourceBody content={output} />
+            ) : (
+              <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
+                {output.replace(/\n+$/, "")}
+              </pre>
+            )
+          ) : null}
+        </ActivityPureCard>
+      </ActivityAccordion>
     </li>
   );
 }
 
-function TrajectoryText({
-  diff = false,
-  label,
-  text,
-}: {
-  diff?: boolean;
-  label: string;
-  text: string;
-}) {
-  return (
-    <section aria-label={label}>
-      <p className="pb-1 text-app-muted">{label}</p>
-      <pre className="workspace-scrollbar max-h-72 overflow-auto rounded-md bg-app-surface-soft px-3 py-2 font-mono text-[11px] leading-[17px] break-words whitespace-pre-wrap text-app-body">
-        {diff
-          ? text.split("\n").map((line, index) => (
-              <span className={cn("block", diffTone(line))} key={index}>
-                {line || " "}
-              </span>
-            ))
-          : text.replace(/\n+$/, "")}
-      </pre>
-    </section>
-  );
-}
+const markdownHeading = /^ {0,3}#{1,6}(?:[ \t]|$)/m;
 
-function diffTone(line: string) {
-  if (line.startsWith("+") && !line.startsWith("+++"))
-    return "text-app-success";
-  if (line.startsWith("-") && !line.startsWith("---")) return "text-app-danger";
-  return undefined;
+function MarkdownSourceBody({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  return (
+    <pre className="workspace-scrollbar max-h-[248px] overflow-y-auto px-4 py-4 font-mono text-[12.5px] leading-[1.85] whitespace-pre-wrap break-words text-app-body">
+      {lines.map((line, index) => {
+        const marker = /^([ \t]*\d+\.)(?=[ \t])/.exec(line)?.[1] ?? "";
+        const text = line.slice(marker.length);
+        return (
+          <Fragment key={index}>
+            {marker ? (
+              <span className="text-app-activity-md-heading">{marker}</span>
+            ) : null}
+            <span
+              className={
+                markdownHeading.test(line)
+                  ? "font-medium text-app-activity-md-heading"
+                  : undefined
+              }
+            >
+              {text.split(/(\*\*.+?\*\*)/).map((part, partIndex) =>
+                partIndex % 2 ? (
+                  <span className="text-app-activity-md-bold" key={partIndex}>
+                    {part}
+                  </span>
+                ) : (
+                  part
+                ),
+              )}
+            </span>
+            {index < lines.length - 1 ? "\n" : null}
+          </Fragment>
+        );
+      })}
+    </pre>
+  );
 }
 
 function trajectoryItems(
@@ -216,6 +359,10 @@ function trajectoryItems(
   const seenReasoning = new Set<string>();
   for (const record of ordered) {
     const key = `${record.ordinal}:${items.length}`;
+    if (isOmittedTooLarge(record)) {
+      items.push({ key, kind: "omitted" });
+      continue;
+    }
     if (record.category === "reasoning") {
       const text = reasoningSummary(t, record);
       if (!text || seenReasoning.has(text)) continue;
@@ -226,7 +373,11 @@ function trajectoryItems(
       isAssistantMessage(record) &&
       !isEventRecord(record)
     ) {
-      items.push({ key, kind: "reply", text: activityMessageText(t, record) });
+      items.push({
+        key,
+        kind: record.phase === "commentary" ? "note" : "reply",
+        text: activityMessageText(t, record),
+      });
     } else if (record.category === "tool_call") {
       const pair = record.tool_call_id
         ? pairs.get(record.tool_call_id)
@@ -270,17 +421,24 @@ function trajectoryCall(
     stringValue(block?.name) ??
     stringValue(payload?.name) ??
     nativeKind;
-  const rawInput =
-    stringValue(payload?.input) ?? stringValue(payload?.arguments);
+  const nativeInput = stringValue(payload?.input);
+  const jsonArguments = stringValue(payload?.arguments);
+  const rawInput = nativeInput ?? jsonArguments;
   const args =
     asObject(block?.input) ??
     asObject(block?.arguments) ??
     asObject(payload?.args) ??
     parseObject(payload?.arguments) ??
-    asObject(payload?.action);
+    asObject(payload?.action) ??
+    parseObject(rawInput);
   // A hosted search reports its own completion and has no result record.
-  const settled = Boolean(pair?.result) || payload?.status === "completed";
+  const failed = pair?.result
+    ? nativeToolResultFailed(pair.result)
+    : nativeToolResultFailed(record);
+  const settled =
+    Boolean(pair?.result) || payload?.status === "completed" || failed;
   const base = {
+    failed,
     output: pair?.result ? nativeOutput(pair.result) : undefined,
     pending: live && !settled,
   };
@@ -291,6 +449,7 @@ function trajectoryCall(
     [
       "exec_command",
       "shell",
+      "shell_command",
       "local_shell",
       "local_shell_call",
       "bash",
@@ -300,21 +459,40 @@ function trajectoryCall(
   )
     return { ...base, detail: command, kind: "command", verb: m.ran };
   const path = stringValue(
-    args?.AbsolutePath ??
+    args?.TargetFile ??
+      args?.AbsolutePath ??
       args?.Path ??
       args?.path ??
       args?.file_path ??
+      args?.notebook_path ??
       args?.filePath,
   );
-  if (["read", "read_file", "view", "view_file"].includes(tool) && path)
+  if (
+    [
+      "read",
+      "read_file",
+      "view",
+      "view_file",
+      "view_file_outline",
+      "view_code_item",
+    ].includes(tool) &&
+    path
+  )
     return { ...base, detail: path, kind: "read", verb: m.read };
-  if (tool === "apply_patch") {
-    const patch = stringValue(args?.input) ?? rawInput ?? "";
+  if (tool === "apply_patch" || tool === "patch_apply") {
+    const patch = stringValue(args?.input) ?? (args ? "" : (rawInput ?? ""));
+    const changes = Array.isArray(args?.changes) ? args.changes : undefined;
+    const patchPaths = patchFiles(patch);
+    const paths = patchPaths.length ? patchPaths : changeListFiles(changes);
+    const diff =
+      (patch ? patchLines(patch) : "") ||
+      (changes ? changeListLines(changes) : "");
     return {
       ...base,
-      detail: patchFiles(patch) || t(m.files),
-      diff: patchLines(patch),
+      detail: paths.join(", ") || t(m.files),
+      ...(diff ? { diff } : {}),
       kind: "file_change",
+      ...(paths.length ? { paths } : {}),
       verb: m.edited,
     };
   }
@@ -325,6 +503,10 @@ function trajectoryCall(
       "multiedit",
       "write",
       "write_file",
+      "write_to_file",
+      "replace_file_content",
+      "multi_replace_file_content",
+      "notebookedit",
       "str_replace_based_edit_tool",
     ].includes(tool) &&
     path
@@ -334,7 +516,10 @@ function trajectoryCall(
       detail: path,
       diff: editLines(args) || undefined,
       kind: "file_change",
-      verb: tool === "write" || tool === "write_file" ? m.wrote : m.edited,
+      verb:
+        tool === "write" || tool === "write_file" || tool === "write_to_file"
+          ? m.wrote
+          : m.edited,
     };
   const query = stringValue(
     args?.Query ?? args?.Pattern ?? args?.query ?? args?.pattern,
@@ -344,6 +529,7 @@ function trajectoryCall(
       "web_search",
       "web_search_call",
       "websearch",
+      "search_web",
       "grep",
       "grep_search",
       "glob",
@@ -369,26 +555,57 @@ function trajectoryCall(
       kind: "read",
       verb: m.listed,
     };
-  const url = stringValue(args?.url);
-  if (["web_fetch", "webfetch"].includes(tool) && url)
+  const url = stringValue(args?.Url ?? args?.url);
+  if (["web_fetch", "webfetch", "read_url_content"].includes(tool) && url)
     return { ...base, detail: url, kind: "browse", verb: m.fetched };
   const task = stringValue(args?.description);
   if (["task", "agent"].includes(tool) && task)
     return { ...base, detail: task, kind: "delegation", verb: m.delegated };
-  const input = args ? JSON.stringify(args, null, 2) : rawInput;
+  const fields = args ? activityDetailFields(t, args) : undefined;
+  const input = args
+    ? undefined
+    : (nativeInput ?? (jsonArguments && activityJSONInputText(jsonArguments)));
   return {
     ...base,
     detail: toolNameLabel(name),
+    ...(fields?.length ? { fields } : {}),
     ...(input ? { input } : {}),
-    kind: "tool",
+    kind: nativeToolKind(name),
     verb: m.called,
   };
 }
 
+function changeListFiles(changes: readonly unknown[] = []) {
+  return changes.flatMap((entry) => {
+    const path = stringValue(asObject(entry)?.path);
+    return path ? [path] : [];
+  });
+}
+
+function changeListLines(changes: readonly unknown[]) {
+  const prefix = (text: string, mark: string) =>
+    text
+      .split("\n")
+      .map((line) => mark + line)
+      .join("\n");
+  return changes
+    .flatMap((entry) => {
+      const change = asObject(entry);
+      if (!change) return [];
+      const diff = stringValue(change.diff);
+      if (diff) return [diff];
+      const content = stringValue(change.content);
+      if (!content) return [];
+      const mark = change.kind === "delete" ? "-" : "+";
+      return [prefix(content, mark)];
+    })
+    .join("\n\n");
+}
+
 function patchFiles(patch: string) {
-  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
-    .map((match) => match[1]!.trim())
-    .join(", ");
+  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(
+    (match) => match[1]!.trim(),
+  );
 }
 
 /** A Codex patch's lines; its envelope only repeats the files the row names. */
@@ -406,22 +623,36 @@ function patchLines(patch: string) {
 
 /**
  * An edit tool's input as removed and added lines: Claude Code's
- * `old_string`/`new_string` (or `edits` of them, or `content` to write),
- * Pi's `oldText`/`newText`, and Antigravity's `Target`/`Replacement`/`Content`.
+ * `old_string`/`new_string` (or `edits` of them, or `content`/`new_source` to
+ * write), Pi's `oldText`/`newText`, and Antigravity's `Target`/`Replacement`/
+ * `Content`/`CodeContent`/`TargetContent`/`ReplacementContent`/`ReplacementChunks`.
  */
 function editLines(args: Record<string, unknown> | undefined) {
   const prefix = (text: unknown, mark: string) =>
     typeof text === "string" ? text.split("\n").map((line) => mark + line) : [];
-  const content = args?.content ?? args?.Content;
+  const content =
+    args?.content ?? args?.Content ?? args?.CodeContent ?? args?.new_source;
   if (typeof content === "string") return prefix(content, "+").join("\n");
-  const listed = args?.edits;
+  const listed = args?.edits ?? args?.ReplacementChunks;
   const edits = Array.isArray(listed) ? listed : [args];
   return edits
     .flatMap((value) => {
       const edit = asObject(value);
       const lines = [
-        ...prefix(edit?.old_string ?? edit?.oldText ?? edit?.Target, "-"),
-        ...prefix(edit?.new_string ?? edit?.newText ?? edit?.Replacement, "+"),
+        ...prefix(
+          edit?.old_string ??
+            edit?.oldText ??
+            edit?.Target ??
+            edit?.TargetContent,
+          "-",
+        ),
+        ...prefix(
+          edit?.new_string ??
+            edit?.newText ??
+            edit?.Replacement ??
+            edit?.ReplacementContent,
+          "+",
+        ),
       ];
       return lines.length ? [lines.join("\n")] : [];
     })

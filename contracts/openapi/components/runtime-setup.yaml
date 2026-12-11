@@ -1,0 +1,128 @@
+components:
+  schemas:
+    ManagedSetupRuntime:
+      description: Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+      type: string
+      enum: [codex, claude, antigravity]
+      x-enum-varnames:
+        [
+          ManagedSetupRuntimeCodex,
+          ManagedSetupRuntimeClaude,
+          ManagedSetupRuntimeAntigravity,
+        ]
+    RuntimeSetupAction:
+      description: >-
+        Action requested for a managed runtime setup flow on an owned Local
+        Computer. install downloads and installs the pinned CLI when missing or
+        incompatible, update installs the latest pinned CLI even when an older
+        compatible version is already ready, login starts its browser or device
+        OAuth flow and returns the authorization URL, submit_code delivers a
+        manual authorization code to an awaiting sign-in process, and cancel
+        stops an active install, update, or login job.
+      type: string
+      enum: [install, update, login, submit_code, cancel]
+      x-enum-varnames:
+        [
+          RuntimeSetupActionInstall,
+          RuntimeSetupActionUpdate,
+          RuntimeSetupActionLogin,
+          RuntimeSetupActionSubmitCode,
+          RuntimeSetupActionCancel,
+        ]
+    RuntimeSetupLoginMethod:
+      description: Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+      type: string
+      enum: [browser, device]
+      x-enum-varnames:
+        [RuntimeSetupLoginMethodBrowser, RuntimeSetupLoginMethodDevice]
+    RuntimeSetupPhase:
+      description: Current lifecycle phase of a managed runtime setup job on the Local Computer.
+      type: string
+      enum:
+        [idle, installing, installed, awaiting_oauth, completing, ready, failed]
+      x-enum-varnames:
+        [
+          RuntimeSetupPhaseIdle,
+          RuntimeSetupPhaseInstalling,
+          RuntimeSetupPhaseInstalled,
+          RuntimeSetupPhaseAwaitingOauth,
+          RuntimeSetupPhaseCompleting,
+          RuntimeSetupPhaseReady,
+          RuntimeSetupPhaseFailed,
+        ]
+    RuntimeSetupProgress:
+      description: Byte-level download progress reported while installing a runtime.
+      type: object
+      additionalProperties: false
+      required: [completed]
+      properties:
+        completed:
+          type: integer
+          format: int64
+          minimum: 0
+        total:
+          type: integer
+          format: int64
+          minimum: 1
+    RuntimeSetupError:
+      description: Structured failure reported by the Local Computer during runtime setup.
+      type: object
+      additionalProperties: false
+      required: [code, message, retryable]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 128
+        message:
+          type: string
+          minLength: 1
+          maxLength: 512
+        retryable:
+          type: boolean
+    RuntimeSetupRequest:
+      description: Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
+      type: object
+      additionalProperties: false
+      required: [runtime, action]
+      properties:
+        runtime:
+          $ref: "#/components/schemas/ManagedSetupRuntime"
+        action:
+          $ref: "#/components/schemas/RuntimeSetupAction"
+        method:
+          $ref: "#/components/schemas/RuntimeSetupLoginMethod"
+        code:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.
+    RuntimeSetupStatus:
+      description: Current installation and OAuth sign-in state for one managed local runtime on a Computer.
+      type: object
+      additionalProperties: false
+      required: [runtime, phase]
+      properties:
+        runtime:
+          $ref: "#/components/schemas/ManagedSetupRuntime"
+        phase:
+          $ref: "#/components/schemas/RuntimeSetupPhase"
+        auth_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          pattern: "^https://"
+          description: HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in.
+        user_code:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Device authorization code when the provider uses an RFC 8628 device-code flow.
+        accepts_code:
+          type: boolean
+          description: True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code.
+        progress:
+          $ref: "#/components/schemas/RuntimeSetupProgress"
+        error:
+          $ref: "#/components/schemas/RuntimeSetupError"

@@ -10,6 +10,7 @@
   they reuse the shared BlockNote visual language but do not become Room
   Documents or bypass Wiki source versioning.
 - A Wiki page is a read-only Markdown file Document: open it with the file preview and the knowledge presentation, never a collaboration session.
+- Knowledge reading presentation (`knowledge-reading-extension.ts`, `knowledge-document.css`, `read-only-markdown-presentation.ts`, and `room-document-knowledge-presentation.ts`) shares the Profile typography scale (`28px` title, `18px` H2 and Open/Closed item tabs, `14px` body, subheadings, attributes, relations, items, and dates) in unified dark body ink with compact refined bullet lists and no section divider rules: `Change Log` and empty entity sections (`None observed.`) are hidden from readers without mutating stored Markdown or collaborative Y.Docs; `Project Directions` strips the raw `Direction:` prefix and aligns `Last updated` on the heading row; non-empty `Open Items` + `Closed Items` combine into a text-only tab switcher ordered newest first and showing the newest five entries until View more (matching `Interaction History`); and fixed English entity section headings, `Basic Info` template keys, and `Owner:` / `Outcome:` / `Current goal:` labels localize to the active UI language (`knowledge-reading.messages.ts`) on display only without changing stored Markdown.
 - Web observes generation state. It does not call LLM Wiki directly or orchestrate compilation.
 
 - Wiki navigation owns Profile, Timeline, Projects, Topics, People, and Companies. Timeline, People
@@ -23,7 +24,7 @@
   with `features/memory`). Filter displayed graph nodes and edges only; never issue
   backend mutations for these decisions.
 
-- The Wiki landing shows its page title. An empty, idle Profile offers Add source once the source list confirms there are no connected accounts or accounts needing reconnection. The action opens the same picker as the Sources row.
+- The Wiki landing shows its page title. An empty, idle Profile shows an intro once the source list confirms there are no connected accounts or accounts needing reconnection; its choices (accounts when the catalog has any, files) open the same picker as the Sources row, on that pane. The Wiki tab is the Daily report as a timeline column beside four equal cards (Projects, Topics, People, Companies), each with its first three pages. Before anything is written (and no refresh runs), the same cards lead with their section's cover and open its intro, followed by the ways to feed the Wiki; each collection and Daily report likewise show an intro (`wiki-get-started.tsx`) with what will appear and links to what feeds it, in place of empty lists and search. Only the Profile intro links the “How your Wiki learns” guide. Until the data that decides between content and an intro loads, these views draw nothing below their title (a first Wiki build still says it is generating), so they do not flash a loading layout that then turns into an intro.
 
 - Profile timeline renders newest first (ongoing `Present` entries first, then
   finished entries from most recent to oldest) in a Swiss editorial two-column

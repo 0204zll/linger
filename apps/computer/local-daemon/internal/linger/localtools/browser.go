@@ -50,6 +50,15 @@ var browserReadTools = map[string]bool{
 	"browser_network_requests": true,
 }
 
+// browserCallTiming splits one Playwright MCP call into transport round-trip
+// and local snapshot file-inline phases for latency attribution.
+type browserCallTiming struct {
+	stdioMs           int64
+	diskInlineMs      int64
+	snapshotBytes     int
+	inlineSkippedDisk bool
+}
+
 // nativeBrowserCall runs one browser tool in the Agent Chrome profile or in
 // the owner's connected Chrome. It never depends on the desktop driver and
 // runs in its Agent's browser lane, beside desktop input and other Agents'
@@ -58,8 +67,19 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	started := time.Now()
 	reused := false
 	isUserChrome := false
+	var timing browserCallTiming
 	defer func() {
-		slog.Info("browser.call.timing", "tool", name, "user_chrome", isUserChrome, "reused", reused, "total_ms", time.Since(started).Milliseconds(), "failed", callErr != nil)
+		slog.Info("browser.call.timing",
+			"tool", name,
+			"user_chrome", isUserChrome,
+			"reused", reused,
+			"stdio_ms", timing.stdioMs,
+			"disk_inline_ms", timing.diskInlineMs,
+			"snapshot_bytes", timing.snapshotBytes,
+			"inline_skipped_disk", timing.inlineSkippedDisk,
+			"total_ms", time.Since(started).Milliseconds(),
+			"failed", callErr != nil,
+		)
 	}()
 	args, err := op.rewriteWorkspaceFileNavigate(name, args)
 	if err != nil {
@@ -167,7 +187,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}()
 	if chrome != nil {
 		reused = op.browser != nil
-		return op.userChromeCall(ctx, chrome, name, args, &confirmed)
+		return op.userChromeCallTimed(ctx, chrome, name, args, &confirmed, &timing)
 	}
 	if op.nativeBrowser == nil {
 		op.nativeBrowser, err = op.manager.nativeBrowserFor(ctx, op.spec.AgentID)
@@ -205,7 +225,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
-	result, err := op.requestBrowser(ctx, name, args)
+	result, err := op.requestBrowserTimed(ctx, name, args, &timing)
 	confirmed = !errors.Is(err, errOutcomeUnknown)
 	if err == nil {
 		result = op.annotateBotWall(result, botWallChannelAgentCDP, requestedURL)
@@ -218,6 +238,10 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 // which later tasks of the same Agent reuse.
 // A rejected token fails the call: it never falls back to the Agent profile.
 func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool) (json.RawMessage, error) {
+	return op.userChromeCallTimed(ctx, chrome, name, args, confirmed, nil)
+}
+
+func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool, timing *browserCallTiming) (json.RawMessage, error) {
 	if name == "browser_file_upload" && uploadsFiles(args) {
 		if chrome.effectiveExtensionKind() == browserExtensionLinger {
 			if op.manager.lingerFileAccessOff(chrome) {
@@ -243,7 +267,7 @@ func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnecti
 			return nil, err
 		}
 	}
-	result, err := op.requestBrowser(ctx, name, args)
+	result, err := op.requestBrowserTimed(ctx, name, args, timing)
 	outcomeUnknown := errors.Is(err, errOutcomeUnknown)
 	*confirmed = !outcomeUnknown
 	if op.userChromeSession != nil && op.userChromeSession.disconnectedByOwner.Load() {
@@ -771,7 +795,7 @@ func (op *operation) retryClose() {
 // page snapshot after an action: the line right under the Snapshot heading.
 var snapshotLink = regexp.MustCompile(`### Snapshot\n- \[Snapshot\]\(([^)\n]+\.yml)\)`)
 
-// requestBrowser calls one Playwright tool. After an action, Playwright
+// requestBrowserTimed calls one Playwright tool. After an action, Playwright
 // saves the page snapshot to a file and links it. The result carries the
 // snapshot itself instead, so the model sees the changed page without
 // spending a call on browser_snapshot.
@@ -785,13 +809,24 @@ func (op *operation) activeBrowserOutput() string {
 	return op.browserOutput()
 }
 
-func (op *operation) requestBrowser(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+func (op *operation) requestBrowserTimed(ctx context.Context, name string, args json.RawMessage, timing *browserCallTiming) (json.RawMessage, error) {
+	stdioStarted := time.Now()
 	result, err := op.browser.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
+	if timing != nil {
+		timing.stdioMs = time.Since(stdioStarted).Milliseconds()
+	}
 	if err != nil {
 		return result, err
 	}
 	output := op.activeBrowserOutput()
+	inlineStarted := time.Now()
+	hadLink := strings.Contains(string(result), "[Snapshot](")
 	result = inlineSnapshot(result, op.spec.WorkingDirectory, output)
+	if timing != nil {
+		timing.diskInlineMs = time.Since(inlineStarted).Milliseconds()
+		timing.snapshotBytes = len(result)
+		timing.inlineSkippedDisk = !hadLink
+	}
 	op.pages.observe(result)
 	return result, nil
 }

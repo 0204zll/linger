@@ -1,0 +1,53 @@
+import { defineMessages } from "@/i18n/messages";
+
+/** Settings › Channels: chatting with Another Me from Messages on this Mac. */
+export const desktopIMessageMessages = defineMessages("desktopIMessage", {
+  label: "iMessage",
+  useIMessage: "Use iMessage",
+  statusAttention: "Needs attention",
+  connecting: "Connecting…",
+  connected: "Connected",
+  setupNeeded: "Setup needed",
+  signedOut: "Sign in to Linger to use iMessage.",
+  noAnotherMe: "Set up Another Me to use iMessage.",
+  unreachable: "Cannot reach Linger. Retrying…",
+  introTitle: "A second Apple ID is required",
+  introBody:
+    "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone. If Messages here uses your own, switch it in <link>Messages</link> › Settings › iMessage.",
+  continue: "Continue",
+  setup: "Setup",
+  component: "Install the iMessage component",
+  downloadFailed: "Download failed. Check your network and retry.",
+  checksumMismatch: "Download damaged. Retry.",
+  extractFailed: "Could not unpack component. Retry.",
+  executableMissing: "Download incomplete. Retry.",
+  retry: "Retry",
+  fullDisk: "Allow Full Disk Access",
+  messagesNotSetUp: "Open Messages on this Mac once, then check again.",
+  openSettings: "Open Settings",
+  controlMessages: "Allow Linger to control Messages",
+  allow: "Allow",
+  signInAgentAccount: "Sign in to Messages with Another Me's Apple ID",
+  pairingTitle: "Scan with your iPhone and tap Send",
+  pairingAccount: "Make sure your iPhone isn't signed in with {account}.",
+  pairingSameAppleId:
+    "You are sending messages to yourself! Sign in with a separate Apple ID for Linger in <link>Messages</link> › Settings › iMessage.",
+  pairingText: "Hey Linger! Sign code: {code}",
+  qrAlt: "QR code to message Another Me",
+  refreshCode: "Refresh",
+  addManually: "Add a number instead",
+  ownAccount:
+    "This is Another Me's own Apple ID. Remove it and add the number you message from.",
+  handlesLabel: "Your numbers",
+  handlesHint:
+    "Another Me only reads messages from these numbers or Apple IDs.",
+  addNumber: "Add number",
+  addSender: "Add sender",
+  removeHandle: "Remove {handle}",
+  handleInput: "Phone number or email",
+  handlePlaceholder: "+1 415 555 0100 or name@icloud.com",
+  add: "Add",
+  invalidHandle: "Enter a phone number with country code (+…) or an email.",
+  tooManyHandles: "At most 10 numbers.",
+  failed: "Something went wrong. Try again.",
+});

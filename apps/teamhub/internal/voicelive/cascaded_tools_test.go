@@ -51,10 +51,52 @@ func TestCascadedDescriptionsAreCompactAndPreserveToolContracts(t *testing.T) {
 		}
 	}
 	t.Logf("total CascadedDescription chars across %d tools = %d", len(served), totalChars)
-	if totalChars > 22000 {
-		t.Fatalf("total CascadedDescription chars across %d tools = %d (> 22000)", len(served), totalChars)
+	if totalChars > 14500 {
+		t.Fatalf("total CascadedDescription chars across %d tools = %d (> 14500)", len(served), totalChars)
 	}
 	if got := CascadedDescription(Tool{Name: "custom_unlisted", Description: "Fallback text."}); got != "Fallback text." {
 		t.Fatalf("fallback = %q", got)
+	}
+}
+
+func TestCascadedParametersPreserveSchemaAndStripVerboseDescriptions(t *testing.T) {
+	served := slices.Concat(Tools, []Tool{BrowserTool}, AppTools)
+	for _, tool := range served {
+		compact := CascadedParameters(tool)
+		origProps, hasOrigProps := tool.Parameters["properties"].(map[string]any)
+		compactProps, hasCompactProps := compact["properties"].(map[string]any)
+		if hasOrigProps != hasCompactProps {
+			t.Fatalf("tool %q properties presence mismatch: got %v want %v", tool.Name, hasCompactProps, hasOrigProps)
+		}
+		if len(origProps) != len(compactProps) {
+			t.Fatalf("tool %q property count = %d, want %d", tool.Name, len(compactProps), len(origProps))
+		}
+		for propName, rawOrig := range origProps {
+			origProp, ok := rawOrig.(map[string]any)
+			if !ok {
+				continue
+			}
+			compactProp, ok := compactProps[propName].(map[string]any)
+			if !ok {
+				t.Fatalf("tool %q missing compacted property %q", tool.Name, propName)
+			}
+			if _, hasDesc := compactProp["description"]; hasDesc {
+				t.Errorf("tool %q property %q kept verbose description in CascadedParameters", tool.Name, propName)
+			}
+			for _, schemaKey := range []string{"type", "enum", "items", "minimum", "maximum", "minItems", "maxItems", "maxLength"} {
+				_, origHas := origProp[schemaKey]
+				_, compactHas := compactProp[schemaKey]
+				if origHas != compactHas {
+					t.Errorf("tool %q property %q schema key %q presence mismatch: got %v want %v", tool.Name, propName, schemaKey, compactHas, origHas)
+				}
+			}
+		}
+		// Ensure the source tool schema was not mutated in place.
+		if tool.Name == ToolOpenEmailCanvas {
+			toProp := origProps["to"].(map[string]any)
+			if _, ok := toProp["description"]; !ok {
+				t.Fatalf("CascadedParameters mutated original tool %q in place", tool.Name)
+			}
+		}
 	}
 }

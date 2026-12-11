@@ -421,6 +421,49 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/runtime-setup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Install, update, start web OAuth sign-in, submit an authorization code, or cancel setup for a managed local runtime on an owned Local Computer */
+    post: operations["actOnLocalComputerRuntimeSetup"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/runtime-setup/{runtimeType}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        runtimeType: components["schemas"]["ManagedSetupRuntime"];
+      };
+      cookie?: never;
+    };
+    /** Read the installation and web OAuth setup state of a managed local runtime on an owned Local Computer */
+    get: operations["getLocalComputerRuntimeSetup"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/agents/{agentId}/registration-changes": {
     parameters: {
       query?: never;
@@ -910,6 +953,95 @@ export interface paths {
      * @description TeamHub calls this after it commits a trash or a permission change. The Runtime closes the Document's connections, or only the named Actor's, so each reconnects with a token signed under the current permission count. A failed call only delays the close until the token expires.
      */
     post: operations["disconnectDocumentConnections"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/channels:reconcile": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Reconcile running IM channel adapters against TeamHub's enabled bindings. */
+    post: operations["reconcileIMChannels"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/channels:wake": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Wake IM channel bindings watching a Room so outbound replies deliver without waiting for the fallback poll. */
+    post: operations["wakeIMChannels"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/channels/pairings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start an interactive IM channel pairing flow on Node Services. */
+    post: operations["startNodeIMChannelPairing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/channels/pairings/{pairingId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    /** Poll an active IM channel pairing session and return credentials once confirmed. */
+    get: operations["pollNodeIMChannelPairing"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/channels/pairings/{pairingId}/verify-code": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Forward a verification code to an active IM channel pairing session. */
+    post: operations["submitNodeIMChannelPairingVerifyCode"];
     delete?: never;
     options?: never;
     head?: never;
@@ -2130,7 +2262,7 @@ export interface components {
      * @description Agent runtime harness driving turns on the Computer.
      * @enum {string}
      */
-    ModelSourceRuntime: "claude" | "codex" | "pi";
+    ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
     AgentReasoningEffort: string;
     /**
      * @description Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
@@ -2318,6 +2450,72 @@ export interface components {
       subject: components["schemas"]["ComputerPermissionSubject"];
       /** @description Required for prompt and open_settings. */
       permission?: components["schemas"]["ComputerPermissionId"];
+    };
+    /**
+     * @description Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+     * @enum {string}
+     */
+    ManagedSetupRuntime: "codex" | "claude" | "antigravity";
+    /**
+     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+     * @enum {string}
+     */
+    RuntimeSetupAction:
+      | "install"
+      | "update"
+      | "login"
+      | "submit_code"
+      | "cancel";
+    /**
+     * @description Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+     * @enum {string}
+     */
+    RuntimeSetupLoginMethod: "browser" | "device";
+    /** @description Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime. */
+    RuntimeSetupRequest: {
+      runtime: components["schemas"]["ManagedSetupRuntime"];
+      action: components["schemas"]["RuntimeSetupAction"];
+      method?: components["schemas"]["RuntimeSetupLoginMethod"];
+      /** @description Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged. */
+      code?: string;
+    };
+    /**
+     * @description Current lifecycle phase of a managed runtime setup job on the Local Computer.
+     * @enum {string}
+     */
+    RuntimeSetupPhase:
+      | "idle"
+      | "installing"
+      | "installed"
+      | "awaiting_oauth"
+      | "completing"
+      | "ready"
+      | "failed";
+    /** @description Byte-level download progress reported while installing a runtime. */
+    RuntimeSetupProgress: {
+      /** Format: int64 */
+      completed: number;
+      /** Format: int64 */
+      total?: number;
+    };
+    /** @description Structured failure reported by the Local Computer during runtime setup. */
+    RuntimeSetupError: {
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
+    /** @description Current installation and OAuth sign-in state for one managed local runtime on a Computer. */
+    RuntimeSetupStatus: {
+      runtime: components["schemas"]["ManagedSetupRuntime"];
+      phase: components["schemas"]["RuntimeSetupPhase"];
+      /** @description HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in. */
+      auth_url?: string;
+      /** @description Device authorization code when the provider uses an RFC 8628 device-code flow. */
+      user_code?: string;
+      /** @description True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code. */
+      accepts_code?: boolean;
+      progress?: components["schemas"]["RuntimeSetupProgress"];
+      error?: components["schemas"]["RuntimeSetupError"];
     };
     /**
      * @description Client-generated key scoped to the authenticated principal and operation.
@@ -2691,6 +2889,48 @@ export interface components {
     DisconnectDocumentConnectionsRequest: {
       actor_id?: components["schemas"]["DocumentInternalId"];
     };
+    InternalIMChannelReconcileResult: {
+      active_bindings: number;
+    };
+    InternalIMChannelWakeRequest: {
+      room_id: components["schemas"]["Id"];
+    };
+    /**
+     * @description Network IM channel provider identifier.
+     * @enum {string}
+     */
+    IMChannelProvider: "wechat";
+    InternalIMChannelPairingStartRequest: {
+      provider: components["schemas"]["IMChannelProvider"];
+    };
+    /**
+     * @description Lifecycle state of an interactive IM channel pairing session.
+     * @enum {string}
+     */
+    IMChannelPairingStatus:
+      | "waiting_scan"
+      | "scanned"
+      | "need_verify_code"
+      | "verify_code_blocked"
+      | "confirmed"
+      | "expired"
+      | "failed";
+    InternalIMChannelPairingPollResult: {
+      pairing_id: string;
+      provider: components["schemas"]["IMChannelProvider"];
+      status: components["schemas"]["IMChannelPairingStatus"];
+      qr_code_url?: string;
+      error_code?: string;
+      credentials?: {
+        [key: string]: unknown;
+      };
+      config?: {
+        [key: string]: unknown;
+      };
+    };
+    IMChannelPairingVerifyRequest: {
+      verify_code: string;
+    };
     DocumentDurableHead: {
       document_id: components["schemas"]["DocumentInternalId"];
       schema_version: components["schemas"]["SchemaVersion"];
@@ -2789,6 +3029,15 @@ export interface components {
       };
       content: {
         "application/json": components["schemas"]["DocumentInternalError"];
+      };
+    };
+    /** @description Uploaded content exceeds the configured V0 limit. */
+    PayloadTooLarge: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ErrorResponse"];
       };
     };
   };
@@ -3633,6 +3882,71 @@ export interface operations {
       503: components["responses"]["ServiceUnavailable"];
     };
   };
+  actOnLocalComputerRuntimeSetup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RuntimeSetupRequest"];
+      };
+    };
+    responses: {
+      /** @description Runtime setup state after the step. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuntimeSetupStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerRuntimeSetup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        runtimeType: components["schemas"]["ManagedSetupRuntime"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current runtime setup state. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuntimeSetupStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
   notifyAgentRegistrationChanged: {
     parameters: {
       query?: never;
@@ -4429,6 +4743,134 @@ export interface operations {
         content?: never;
       };
       default: components["responses"]["DocumentInternalError"];
+    };
+  };
+  reconcileIMChannels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Reconcile completed. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelReconcileResult"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  wakeIMChannels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InternalIMChannelWakeRequest"];
+      };
+    };
+    responses: {
+      /** @description Wake accepted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      413: components["responses"]["PayloadTooLarge"];
+    };
+  };
+  startNodeIMChannelPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InternalIMChannelPairingStartRequest"];
+      };
+    };
+    responses: {
+      /** @description Pairing session started. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelPairingPollResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      413: components["responses"]["PayloadTooLarge"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  pollNodeIMChannelPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current pairing session state. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelPairingPollResult"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  submitNodeIMChannelPairingVerifyCode: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["IMChannelPairingVerifyRequest"];
+      };
+    };
+    responses: {
+      /** @description Pairing status after submitting the verification code. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelPairingPollResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
     };
   };
 }

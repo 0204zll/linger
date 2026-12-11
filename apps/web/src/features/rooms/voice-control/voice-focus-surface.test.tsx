@@ -1451,9 +1451,10 @@ describe("VoiceFocusSurface", () => {
       });
       fireEvent.click(cta);
 
-      expect(
-        await screen.findByRole("radio", { name: "Local" }),
-      ).toHaveAttribute("aria-checked", "true");
+      expect(await screen.findByRole("tab", { name: "Local" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
     });
 
     it.each([

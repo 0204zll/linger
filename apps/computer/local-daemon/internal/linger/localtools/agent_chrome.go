@@ -295,6 +295,10 @@ func (c *cuaSession) agentChromeLoad(ctx context.Context, b agentBrowser, pid in
 	if err := step(c.agentChromeKey(ctx, pid, window, "press_key", map[string]any{"key": "return"})); err != nil {
 		return err
 	}
+	if c.uiFeatures().SettleV2 {
+		c.settler.DeferApp(pid, inputSettle)
+		return c.settler.Wait(ctx, pid, uint32(window), sleepContext, nil)
+	}
 	return sleepContext(ctx, inputSettle)
 }
 

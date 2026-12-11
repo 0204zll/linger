@@ -169,11 +169,14 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		t.markSettled(event.Aborted)
 	case "message_start":
 		// A steered user message is an input of the next request.
-		if message := piMessageOf(event); message.Role == "user" {
+		message := piMessageOf(event)
+		if message.Role == "user" {
 			t.requests.ready("", observed)
 			t.consumeSteer(piUserText(message.Content))
+			t.recordTurnLink(true)
 		}
-		if piMessageOf(event).Role == "assistant" {
+		if message.Role == "assistant" {
+			t.recordTurnLink(false)
 			t.mu.Lock()
 			t.textID = "pi-text-" + piRandomHex(12)
 			t.filter = piMarkupFilter{}
@@ -195,15 +198,20 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		t.emit(Event{Kind: EventToolCall, ObservedAt: observed, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Input: input, ActivityKind: activityForNamedTool(event.ToolName, piToolActivities)})
 	case "tool_execution_end":
 		t.requests.ready("", observed)
+		output := piText(event.Result)
 		status := "completed"
 		if event.IsError {
-			status = "failed"
+			if t.consumeDeniedCall(event.ToolCallID, event.ToolName, output) {
+				status = "declined"
+			} else {
+				status = "failed"
+			}
 		} else if event.ToolName == "tool_search" && piToolSearchLoadedAny(event.Result) {
 			t.mu.Lock()
 			t.deferredToolsLoaded = true
 			t.mu.Unlock()
 		}
-		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: piText(event.Result)})
+		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: output})
 	case "auto_retry_end":
 		if !event.Success {
 			t.noteFailure(piText(event.FinalError))
@@ -485,14 +493,15 @@ func piMessageText(content json.RawMessage) string {
 // piToolActivities classifies Pi's built-in tools; MCP tools follow their
 // server and anything else is a generic tool.
 var piToolActivities = map[string]string{
-	"read":       ActivityRead,
-	"edit":       ActivityFileChange,
-	"write":      ActivityFileChange,
-	"grep":       ActivitySearch,
-	"find":       ActivitySearch,
-	"ls":         ActivitySearch,
-	"bash":       ActivityCommand,
-	"powershell": ActivityCommand,
+	"read":        ActivityRead,
+	"edit":        ActivityFileChange,
+	"write":       ActivityFileChange,
+	"grep":        ActivitySearch,
+	"find":        ActivitySearch,
+	"ls":          ActivitySearch,
+	"bash":        ActivityCommand,
+	"powershell":  ActivityCommand,
+	"tool_search": ActivityNone,
 }
 
 // piInvocationID hashes the whole native call id, so composite ids that

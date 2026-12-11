@@ -57,7 +57,8 @@ SELECT
                 SELECT 1 FROM rooms direct
                 WHERE direct.id=sqlc.narg(room_id)::text
                   AND direct.tenant_id=registration.tenant_id
-                  AND direct.direct_agent_actor_id IS NOT NULL
+                  AND (direct.direct_agent_actor_id IS NOT NULL
+                    OR direct.channel_agent_actor_id IS NOT NULL)
             ) THEN 'direct' ELSE 'collaboration' END
         ELSE NULL
     END,
@@ -207,6 +208,12 @@ SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind
     document_id, room_kind, task_archive_suspended, compaction_state
 FROM agent_execution_contexts
 WHERE context_key=sqlc.arg(context_key)::text;
+
+-- name: ListRoomChannelsByIDs :many
+SELECT id, channel_kind::text AS channel_kind
+FROM rooms
+WHERE id = ANY(sqlc.arg(room_ids)::text[])
+  AND channel_kind IS NOT NULL;
 
 -- name: LockMetaContextsForRoomMemberships :exec
 -- Meta Contexts are locked in context_key order before any membership write
@@ -1056,12 +1063,13 @@ RETURNING context_key, session, session_provider_kind, session_schema_version,
     session_revision, session_updated_at;
 
 -- name: ListPublishedAgentRuntimePresentationEvents :many
-SELECT *
-FROM agent_runtime_status_events
-WHERE local_run_id=sqlc.arg(local_run_id)::text
-  AND event_ordinal>sqlc.arg(after_ordinal)::bigint
-  AND event_ordinal<=sqlc.arg(published_through_ordinal)::bigint
-ORDER BY event_ordinal
+SELECT event.*, coalesce(message.room_id, '')::text AS message_room_id
+FROM agent_runtime_status_events event
+LEFT JOIN messages message ON message.id=event.message_id
+WHERE event.local_run_id=sqlc.arg(local_run_id)::text
+  AND event.event_ordinal>sqlc.arg(after_ordinal)::bigint
+  AND event.event_ordinal<=sqlc.arg(published_through_ordinal)::bigint
+ORDER BY event.event_ordinal
 LIMIT sqlc.arg(result_limit)::integer;
 
 -- name: ListPublishedRuntimeActivityIDs :many

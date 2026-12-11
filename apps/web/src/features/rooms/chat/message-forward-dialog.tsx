@@ -58,6 +58,7 @@ export function MessageForwardDialog({
     const values: Array<{ id: string; label: string }> = [];
     if (kind === "room") {
       for (const room of rooms.data?.items ?? []) {
+        if (room.channel) continue;
         values.push({ id: room.id, label: room.name });
       }
     } else {

@@ -311,12 +311,38 @@ type claudeMessage struct {
 type claudeBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	Summary   json.RawMessage `json:"summary"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
 	IsError   bool            `json:"is_error"`
+}
+
+func claudeThinkingSummary(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(trimmed, &text) == nil {
+		return strings.TrimSpace(text)
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(trimmed, &parts) == nil {
+		out := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if s := strings.TrimSpace(part.Text); s != "" {
+				out = append(out, s)
+			}
+		}
+		return strings.Join(out, "\n\n")
+	}
+	return ""
 }
 
 func (t *claudeTurn) dispatchFrame(line []byte, observed time.Time) {
@@ -406,10 +432,17 @@ func (t *claudeTurn) onAssistantFrame(frame claudeFrame, observed time.Time) {
 				t.emit(Event{Kind: EventText, ID: message.ID, ModelMessageID: message.ID, Body: block.Text, ObservedAt: observed})
 			}
 		case "thinking":
-			if block.Text != "" {
-				t.emit(Event{Kind: EventReasoning, ModelMessageID: message.ID, Body: block.Text, Complete: true, ObservedAt: observed})
+			if summary := claudeThinkingSummary(block.Summary); summary != "" {
+				t.emit(Event{Kind: EventReasoning, ModelMessageID: message.ID, Title: summary, Complete: true, ObservedAt: observed})
+			} else if block.Thinking != "" || block.Text != "" {
+				// Raw Claude thinking is private and redacted in native history;
+				// emit an untitled thinking signal instead of publishing raw text.
+				t.emit(Event{Kind: EventReasoning, ModelMessageID: message.ID, ObservedAt: observed})
 			}
-		case "tool_use":
+		case "redacted_thinking":
+			// Private encrypted thinking has no displayable summary, but it is
+			// a valid block and must not mark the assistant message unreadable.
+		case "tool_use", "server_tool_use":
 			hasTool = true
 			t.counts.toolCalls++
 			// A sub-agent this call starts makes its first request from here.
@@ -420,13 +453,24 @@ func (t *claudeTurn) onAssistantFrame(frame claudeFrame, observed time.Time) {
 				ModelMessageID: message.ID, ObservedAt: observed, ActivityKind: activityForNamedTool(block.Name, claudeActivityKinds),
 				ActivityTitle: claudeActivityTitle(block.Name, input),
 			})
-			if block.Name == claudeTodoTool {
+			if block.Type == "tool_use" && block.Name == claudeTodoTool {
 				if steps, ok := claudeTodoSteps(input); ok {
 					t.emit(Event{Kind: EventPlan, Input: map[string]any{"steps": steps}})
 				}
 			}
 		default:
-			understood = false
+			if strings.HasSuffix(block.Type, "_tool_result") {
+				if block.ToolUseID != "" {
+					t.flushResponse(block.ToolUseID)
+					status := "completed"
+					if block.IsError || claudeServerToolResultIsError(block.Content) {
+						status = "failed"
+					}
+					t.emit(Event{Kind: EventToolOutput, InvocationID: block.ToolUseID, Output: string(block.Content), Status: status, ObservedAt: observed})
+				}
+			} else {
+				understood = false
+			}
 		}
 	}
 	if !understood {

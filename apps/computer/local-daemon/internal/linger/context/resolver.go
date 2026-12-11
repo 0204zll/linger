@@ -122,12 +122,19 @@ func PiDaemonStaticGuides(serviceCommand []string, toolGuide, hostEnvironmentGui
 }
 
 func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool) []string {
+	return daemonStaticGuidesForOptions(hostAccess, runtimeType, goos, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI, windowsGitBash, "")
+}
+
+func daemonStaticGuidesForOptions(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool, codexDirectGuide string) []string {
 	var guides []string
 	if hostAccess == "trusted" {
 		guides = append(guides, trustedHostServiceInstructions, boundServiceInstructions(serviceCommand))
 	}
 	if toolGuide != "" {
 		guides = append(guides, toolGuide)
+		if strings.TrimSpace(codexDirectGuide) != "" && runtimeType == "codex" {
+			guides = append(guides, codexDirectGuide)
+		}
 	}
 	if hostEnvironmentGuide != "" {
 		if goos == "windows" && (runtimeType == "claude" || (runtimeType == "pi" && windowsGitBash)) && hostEnvironmentGuide == WindowsHostEnvironmentGuide {
@@ -202,6 +209,7 @@ type ExecutionResolver struct {
 	TeamHubCLIBin        string
 	TeamHubCLINodePath   string
 	ToolGuide            string // describes the Computer's local tools to every Operation
+	CodexDirectGuide     string // injected from localtools.CodexUIExecDirectGuide when guide_v2 is enabled
 	HostEnvironmentGuide string // describes host OS environment caveats to every Operation
 	// WindowsGitBash reports whether a usable non-WSL Git Bash binary is
 	// available for Windows Pi Runs, enabling dual bash+powershell guidance.
@@ -312,7 +320,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 	if err != nil {
 		return provider.OperationSpec{}, err
 	}
-	daemonStaticGuides := daemonStaticGuidesFor(
+	daemonStaticGuides := daemonStaticGuidesForOptions(
 		command.HostAccess,
 		command.RuntimeType,
 		r.targetOS(),
@@ -323,6 +331,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		installation.ModelGateway,
 		cliInstalled && r.TeamHubCLIBin != "",
 		r.windowsGitBashEnabled(),
+		r.CodexDirectGuide,
 	)
 	resolvedBase, resolvedDeveloper, systemPrompt, baseHadMarker, devHadMarker := assembleResolvedInstructions(
 		instructionValue(request.SessionOptions.BaseInstructions),

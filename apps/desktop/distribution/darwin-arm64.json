@@ -2,16 +2,29 @@
   "platform": "darwin",
   "arch": "arm64",
   "localmodelsTool": {
-    "version": "0.1.0.dev116",
-    "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/darwin-arm64.tgz",
+    "version": "0.2.0",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.1.0-dev.116.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.1.0-dev.116/localmodels-darwin-arm64-0.1.0-dev.116.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.2.0.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.2.0/localmodels-darwin-arm64-0.2.0.tgz"
     ],
-    "sha256": "ed55e2d7771cf1e8a6af23c532dc2dfac04069438403772df0a6b2ef25005a63",
-    "bytes": 15518339,
-    "sourceCommit": "1189436d40ed6430e969c7896f64c91a30aeb838",
-    "manifestSha256": "e3445a63b95ab7991d29f54590fdca9e372f72e37deb9621b9b0ed5e7fff9bec",
+    "sha256": "21c557883377a377b1c77fe9cc085d71a144e0618606181c2e3f307086e7069e",
+    "bytes": 2189594,
+    "sourceCommit": "2b2e3b266ec72c7258579f3344592817fd67c82c",
+    "manifestSha256": "4530538f52a51084b95b3581abde8c400288955a70877d1081ec053ad3620e7c",
+    "pythonRuntime": {
+      "package": "@simplexai/localmodels-python-darwin-arm64",
+      "version": "3.12.16-r20261026.h82f48b18154f",
+      "url": "https://releases.heylinger.com/cli/localmodels/python/3.12.16-r20261026.h82f48b18154f/darwin-arm64.tgz",
+      "mirrors": [
+        "https://registry.npmjs.org/@simplexai/localmodels-python-darwin-arm64/-/localmodels-python-darwin-arm64-3.12.16-r20261026.h82f48b18154f.tgz",
+        "https://cdn.npmmirror.com/packages/@simplexai/localmodels-python-darwin-arm64/3.12.16-r20261026.h82f48b18154f/localmodels-python-darwin-arm64-3.12.16-r20261026.h82f48b18154f.tgz"
+      ],
+      "sha256": "cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7",
+      "bytes": 11374357,
+      "manifestSha256": "9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d",
+      "python": "python/bin/python3.12"
+    },
     "runtimeVersions": {
       "antigravity": "1.5.20",
       "claude": "2.1.326",

@@ -76,9 +76,10 @@ export function formatRegionDownloadEvent(event: RegionDownloadEvent): string {
   return `Download region fallback: ${event.fromRegion} -> ${event.toRegion} (${event.host}).`;
 }
 
-// The record localmodels shares: see scripts/installs/README.md.
-export const REGION_SCHEMA = "simplex.region/v1";
-/** A probe stays usable for this long, matching localmodels STALE_AFTER. */
+// Private Linger installer download-region cache: see scripts/installs/README.md.
+export const REGION_SCHEMA = "linger.installer-region/v1";
+export const LEGACY_REGION_SCHEMA = "simplex.region/v1";
+/** A probe stays usable for this long. */
 export const PROBE_TTL_MS = 6 * 60 * 60_000;
 /** A fallback is a transient miss, not a day-long lock. */
 export const FALLBACK_TTL_MS = 60 * 60_000;
@@ -90,17 +91,26 @@ const NETWORK_SWITCH_REASONS = new Set([
   "HTTP 408",
   "HTTP 504",
 ]);
+const ACCEPTED_REGION_SCHEMAS = new Set<string>([
+  REGION_SCHEMA,
+  LEGACY_REGION_SCHEMA,
+]);
 
 export interface RegionRecord {
-  schema: typeof REGION_SCHEMA;
+  schema: typeof REGION_SCHEMA | typeof LEGACY_REGION_SCHEMA;
   region: Region;
   /** ISO 8601 UTC. */
   resolved_at: string;
   method: RegionRecordMethod;
 }
 
-/** Where a home keeps its resolved download region. */
+/** Where a home keeps the Linger installer's private download region cache. */
 export function regionFile(home: string): string {
+  return path.join(path.resolve(home), "installer", "region.json");
+}
+
+/** Legacy shared region cache path checked only for an explicit user choice. */
+export function legacyRuntimeRegionFile(home: string): string {
   return path.join(path.resolve(home), "runtime", "region.json");
 }
 
@@ -144,14 +154,21 @@ async function readRecord(
   if (!value || typeof value !== "object" || Array.isArray(value))
     return undefined;
   const record = value as Record<string, unknown>;
-  // Unknown keys such as host_net_fp stay on the object so a rewrite can
-  // keep them; they never decide whether the record is valid.
-  return record.schema === REGION_SCHEMA &&
+  // Unknown keys are tolerated on read for forward compatibility across versions.
+  return typeof record.schema === "string" &&
+    ACCEPTED_REGION_SCHEMAS.has(record.schema) &&
     isRegion(record.region) &&
     isRecordMethod(record.method) &&
     typeof record.resolved_at === "string"
     ? (record as StoredRegionRecord)
     : undefined;
+}
+
+async function readLegacyUserRecord(
+  home: string,
+): Promise<StoredRegionRecord | undefined> {
+  const legacy = await readRecord(legacyRuntimeRegionFile(home));
+  return legacy?.method === "user" ? legacy : undefined;
 }
 
 function fresh(record: RegionRecord, now: number): boolean {
@@ -162,27 +179,34 @@ function fresh(record: RegionRecord, now: number): boolean {
 }
 
 /**
- * Returns the cached download region saved in `<home>/runtime/region.json`
+ * Returns the cached download region saved in `<home>/installer/region.json`
+ * (or a legacy `method: "user"` preference in `<home>/runtime/region.json`)
  * without performing any network probe. A user record does not expire. A
- * probe expires after 6 hours and a fallback after 1 hour. A method:env
- * record is ignored unless the process environment still forces that region.
+ * probe expires after 6 hours and a fallback after 1 hour. A method:env record
+ * is ignored unless the process environment still forces that region.
  */
 export async function readCachedRegion(
   home: string,
+  environment: NodeJS.ProcessEnv = process.env,
 ): Promise<Region | undefined> {
+  const saved = await readRecord(regionFile(home));
+  if (saved?.method === "user") return saved.region;
+  const legacyUser = await readLegacyUserRecord(home);
+  if (legacyUser) return legacyUser.region;
   // A leftover method:env record is not a preference. The live environment
   // is checked by forcedRegion; this read must not keep it after unset.
-  return usableSaved(await readRecord(regionFile(home)), Date.now())?.region;
+  return usableSaved(saved, Date.now(), environment)?.region;
 }
 
 function usableSaved(
   saved: StoredRegionRecord | undefined,
   now: number,
+  environment: NodeJS.ProcessEnv = process.env,
 ): StoredRegionRecord | undefined {
   if (!saved || !fresh(saved, now)) return undefined;
   // env is re-read from the process environment; a leftover file must not
   // skip a probe after that variable is unset.
-  if (saved.method === "env" && !forcedRegion()) return undefined;
+  if (saved.method === "env" && !forcedRegion(environment)) return undefined;
   return saved;
 }
 
@@ -195,8 +219,7 @@ async function save(
 ) {
   const existing = await readRecord(file);
   if (existing?.method === "user") return;
-  const record: StoredRegionRecord = {
-    ...(existing ?? {}),
+  const record: RegionRecord = {
     schema: REGION_SCHEMA,
     region,
     resolved_at: new Date().toISOString(),
@@ -226,13 +249,26 @@ interface Resolution {
 const resolutions = new Map<string, Resolution>();
 
 async function settlementUsable(
+  home: string,
   file: string,
   settled: SettledResolution,
+  environment: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const saved = await readRecord(file);
+  if (saved?.method === "user") {
+    return (
+      saved.region === settled.info.region && settled.recordMethod === "user"
+    );
+  }
+  const legacyUser = await readLegacyUserRecord(home);
+  if (legacyUser) {
+    return (
+      legacyUser.region === settled.info.region &&
+      settled.recordMethod === "user"
+    );
+  }
   if (saved) {
-    if (!fresh(saved, Date.now())) return false;
-    if (saved.method === "env" && !forcedRegion()) return false;
+    if (!usableSaved(saved, Date.now(), environment)) return false;
     return (
       saved.region === settled.info.region &&
       saved.method === settled.recordMethod
@@ -249,6 +285,7 @@ function forget(file: string) {
 }
 
 async function resolveDetail(
+  home: string,
   file: string,
   signal: AbortSignal,
   fetcher: typeof fetch,
@@ -268,12 +305,25 @@ async function resolveDetail(
       recordMethod: "env",
     };
   }
+  if (saved?.method === "user") {
+    return {
+      info: { region: saved.region, method: "user", ms: elapsed() },
+      recordMethod: "user",
+    };
+  }
+  const legacyUser = await readLegacyUserRecord(home);
+  if (legacyUser) {
+    return {
+      info: { region: legacyUser.region, method: "user", ms: elapsed() },
+      recordMethod: "user",
+    };
+  }
   const cached = usableSaved(saved, Date.now());
   if (cached)
     return {
       info: {
         region: cached.region,
-        method: cached.method === "user" ? "user" : "cache",
+        method: "cache",
         ms: elapsed(),
       },
       recordMethod: cached.method,
@@ -304,11 +354,15 @@ async function resolveDetail(
   };
 }
 
-function startResolution(file: string, fetcher: typeof fetch): Resolution {
+function startResolution(
+  home: string,
+  file: string,
+  fetcher: typeof fetch,
+): Resolution {
   const existing = resolutions.get(file);
   if (existing) return existing;
   const controller = new AbortController();
-  const detail = resolveDetail(file, controller.signal, fetcher);
+  const detail = resolveDetail(home, file, controller.signal, fetcher);
   const resolution: Resolution = {
     promise: Promise.resolve({
       region: "global",
@@ -396,7 +450,7 @@ export async function cachedRegion(
   }
   const pending = resolutions.get(file);
   if (pending?.settled) {
-    const ok = await settlementUsable(file, pending.settled);
+    const ok = await settlementUsable(home, file, pending.settled);
     signal?.throwIfAborted();
     if (ok && resolutions.get(file) === pending) {
       options.onResolved?.(pending.settled.info);
@@ -405,12 +459,31 @@ export async function cachedRegion(
     if (resolutions.get(file) === pending) forget(file);
   }
   // A probe still running must not hide a region.json another writer saved.
-  const saved = usableSaved(await readRecord(file), Date.now());
+  const rawSaved = await readRecord(file);
   signal?.throwIfAborted();
+  if (rawSaved?.method === "user") {
+    options.onResolved?.({
+      region: rawSaved.region,
+      method: "user",
+      ms: elapsed(),
+    });
+    return rawSaved.region;
+  }
+  const legacyUser = await readLegacyUserRecord(home);
+  signal?.throwIfAborted();
+  if (legacyUser) {
+    options.onResolved?.({
+      region: legacyUser.region,
+      method: "user",
+      ms: elapsed(),
+    });
+    return legacyUser.region;
+  }
+  const saved = usableSaved(rawSaved, Date.now());
   if (saved) {
     options.onResolved?.({
       region: saved.region,
-      method: saved.method === "user" ? "user" : "cache",
+      method: "cache",
       ms: elapsed(),
     });
     return saved.region;
@@ -420,9 +493,10 @@ export async function cachedRegion(
 
 /**
  * The download region of `home`: SIMPLEX_REGION when it names one, else a
- * fresh region.json (user does not expire; probe lasts 6 hours; fallback
- * lasts 1 hour), else the npm registry probe (cn when the China mirror wins).
- * A settled result is reused only while that file is still fresh.
+ * fresh installer/region.json (user does not expire; probe lasts 6 hours;
+ * fallback lasts 1 hour) or a legacy runtime/region.json user preference, else
+ * the npm registry probe (cn when the China mirror wins). A settled result is
+ * reused only while that file is still fresh.
  */
 export async function resolveRegion(
   home: string,
@@ -439,12 +513,12 @@ export async function resolveRegion(
   const settled = pending?.settled;
   if (pending && settled) {
     const current = pending;
-    const ok = await settlementUsable(file, settled);
+    const ok = await settlementUsable(home, file, settled);
     signal?.throwIfAborted();
     if (resolutions.get(file) === current && !ok) resolutions.delete(file);
     pending = resolutions.get(file);
   }
-  if (!pending) pending = startResolution(file, options.fetcher ?? fetch);
+  if (!pending) pending = startResolution(home, file, options.fetcher ?? fetch);
   return joinResolution(pending, file, signal, options.onResolved);
 }
 
@@ -461,7 +535,9 @@ export async function recordRegionFallback(
   const file = regionFile(home);
   const saved = await readRecord(file);
   if (saved?.method === "user") return false;
-  if (saved?.region === region && saved.method === "fallback") return false;
+  if (await readLegacyUserRecord(home)) return false;
+  const usable = usableSaved(saved, Date.now());
+  if (usable?.region === region && usable.method === "fallback") return false;
   const info: RegionResolutionInfo = { region, method: "fallback", ms: 0 };
   resolutions.set(file, {
     promise: Promise.resolve(info),
@@ -478,8 +554,9 @@ export async function recordRegionFallback(
 }
 
 /**
- * Region passed to a localmodels child: an explicit env or a user preference,
- * otherwise auto so the child can probe and invalidate its own cache.
+ * Region passed to a localmodels child: an explicit env or a user preference
+ * (from installer/region.json or legacy runtime/region.json), otherwise auto
+ * so the child owns its private cache in $LOCALMODELS_STATE/region.json.
  */
 export async function localmodelsRegionValue(
   home: string,
@@ -488,7 +565,9 @@ export async function localmodelsRegionValue(
   const forced = forcedRegion(environment);
   if (forced) return forced;
   const saved = await readRecord(regionFile(home));
-  return saved?.method === "user" ? saved.region : "auto";
+  if (saved?.method === "user") return saved.region;
+  const legacyUser = await readLegacyUserRecord(home);
+  return legacyUser ? legacyUser.region : "auto";
 }
 
 function networkSwitch(reason: string): boolean {

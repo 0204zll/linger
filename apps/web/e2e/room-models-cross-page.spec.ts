@@ -418,14 +418,12 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       await expect(
         dialog.getByRole("combobox", { name: "Agent model", exact: true }),
       ).toContainText(expectedModelLabel);
-      const thinkingGroup = dialog.getByRole("radiogroup", {
-        name: "Agent thinking depth",
-        exact: true,
-      });
-      await expect(thinkingGroup).toBeVisible();
       await expect(
-        thinkingGroup.getByRole("radio", { name: "Extra", exact: true }),
-      ).toBeChecked();
+        dialog.getByRole("combobox", {
+          name: "Agent thinking depth",
+          exact: true,
+        }),
+      ).toContainText("Extra");
       await expect(dialog).not.toContainText(ABSENT_MODEL_DISPLAY_NAME);
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toHaveCount(0);

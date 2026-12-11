@@ -9,9 +9,11 @@ export const runPanelMessages = defineMessages("runPanel", {
   input: "Input",
   output: "Output",
   changes: "Changes",
+  attemptedChanges: "Attempted changes",
   toolCall: "Tool call",
   noMessageText: "No message text recorded",
   thinkingHidden: "Thinking recorded · private content hidden",
+  recordOmittedTooLarge: "An oversized record was omitted from this view.",
   // One step of a Run: <detail> wraps what it acted on (a command, a path,
   // a search, a URL or a tool name), which keeps its own text.
   ran: "Ran <detail>{detail}</detail>",

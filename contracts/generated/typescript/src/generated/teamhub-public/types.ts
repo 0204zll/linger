@@ -505,6 +505,29 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/another-me/channels/{channel}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        channel: components["parameters"]["RoomChannel"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open or create the Human's Another Me channel Room for an external messaging channel.
+     * @description Returns the isolated Room shared by the current Human and their Another Me for the named channel, creating it on first use. Messages in this Room keep a separate Agent session from the primary Another Me Chat while remaining visible to Another Me, Memory, and Wiki.
+     */
+    post: operations["openAnotherMeChannel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/agents/{agentId}/avatar-image": {
     parameters: {
       query?: never;
@@ -1064,6 +1087,47 @@ export interface paths {
      * @description The prompt or pane opens on that Computer, so the owner must be at it. The response settles waiting cards like a read.
      */
     post: operations["actOnLocalComputerPermission"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Install, update, start web OAuth sign-in, submit an authorization code, or cancel setup for a managed local runtime. */
+    post: operations["actOnLocalComputerRuntimeSetup"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup/{runtimeType}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        runtimeType: components["schemas"]["ManagedSetupRuntime"];
+      };
+      cookie?: never;
+    };
+    /** Read the current installation and web OAuth setup state of a managed local runtime. */
+    get: operations["getLocalComputerRuntimeSetup"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -4468,6 +4532,100 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/channels": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List network IM channel bindings for the signed-in Human. */
+    get: operations["listIMChannels"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/channels/{provider}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        provider: components["schemas"]["IMChannelProvider"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Disconnect and remove an IM channel binding. */
+    delete: operations["disconnectIMChannel"];
+    options?: never;
+    head?: never;
+    /** Enable or disable an IM channel binding. */
+    patch: operations["updateIMChannel"];
+    trace?: never;
+  };
+  "/v0/channels/{provider}/pairings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        provider: components["schemas"]["IMChannelProvider"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start an interactive pairing session (such as QR scan) for an IM channel. */
+    post: operations["startIMChannelPairing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/channels/pairings/{pairingId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    /** Poll an active IM channel pairing session and persist the binding once confirmed. */
+    get: operations["getIMChannelPairing"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/channels/pairings/{pairingId}/verify-code": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Submit a verification code requested during interactive IM channel pairing. */
+    post: operations["submitIMChannelPairingVerifyCode"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5041,6 +5199,42 @@ export interface components {
       background_failure?: components["schemas"]["AnotherMeBackgroundFailure"];
       placement_blocker?: components["schemas"]["AnotherMePlacementBlocker"];
     };
+    /**
+     * @description External messaging channel bridged to this Room.
+     * @enum {string}
+     */
+    RoomChannel: "imessage" | "wechat";
+    /**
+     * @description Personal Room participation; leaving preserves membership and its role.
+     * @enum {string}
+     */
+    RoomParticipationStatus: "joined" | "left";
+    /** @enum {string} */
+    RoomKind: "room" | "direct" | "thread";
+    /** @description A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID. */
+    Room: {
+      /**
+       * Format: int64
+       * @description Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
+       */
+      snapshot_room_seq?: number;
+      participation?: components["schemas"]["RoomParticipationStatus"];
+      id: components["schemas"]["Id"];
+      tenant_id: components["schemas"]["Id"];
+      kind: components["schemas"]["RoomKind"];
+      channel?: components["schemas"]["RoomChannel"];
+      name: string;
+      description?: string;
+      created_by: components["schemas"]["ActorRef"];
+      created_at: components["schemas"]["Timestamp"];
+      updated_at: components["schemas"]["Timestamp"];
+      direct_peer?: components["schemas"]["ActorRef"];
+      direct_peer_active?: boolean;
+      /** @description Parent Collaboration Room when kind is thread. Omitted otherwise. */
+      parent_room_id?: components["schemas"]["Id"];
+      /** @description Parent-timeline Message this Thread is rooted at. Present only when kind is thread. */
+      root_message_id?: components["schemas"]["Id"];
+    };
     TenantAgentAvatarUpdateRequest: {
       avatar_key: string;
       /** @description JPEG, PNG, or WebP data URL. An empty string removes the uploaded image; omitting it keeps the current image. */
@@ -5068,6 +5262,8 @@ export interface components {
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       /** @description Observed diagnostic value; never a compatibility gate. */
       version?: string;
+      /** @description Newer pinned version available for one-click update on this Computer when strictly higher than the active version. */
+      available_version?: string;
       error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
       message?: string;
       models: components["schemas"]["AgentModel"][];
@@ -6335,7 +6531,7 @@ export interface components {
      * @description Agent runtime harness driving turns on the Computer.
      * @enum {string}
      */
-    ModelSourceRuntime: "claude" | "codex" | "pi";
+    ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
     /**
      * @description Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
      * @enum {string}
@@ -6525,6 +6721,72 @@ export interface components {
       /** @description Required for prompt and open_settings. */
       permission?: components["schemas"]["ComputerPermissionId"];
     };
+    /**
+     * @description Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+     * @enum {string}
+     */
+    ManagedSetupRuntime: "codex" | "claude" | "antigravity";
+    /**
+     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+     * @enum {string}
+     */
+    RuntimeSetupAction:
+      | "install"
+      | "update"
+      | "login"
+      | "submit_code"
+      | "cancel";
+    /**
+     * @description Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+     * @enum {string}
+     */
+    RuntimeSetupLoginMethod: "browser" | "device";
+    /** @description Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime. */
+    RuntimeSetupRequest: {
+      runtime: components["schemas"]["ManagedSetupRuntime"];
+      action: components["schemas"]["RuntimeSetupAction"];
+      method?: components["schemas"]["RuntimeSetupLoginMethod"];
+      /** @description Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged. */
+      code?: string;
+    };
+    /**
+     * @description Current lifecycle phase of a managed runtime setup job on the Local Computer.
+     * @enum {string}
+     */
+    RuntimeSetupPhase:
+      | "idle"
+      | "installing"
+      | "installed"
+      | "awaiting_oauth"
+      | "completing"
+      | "ready"
+      | "failed";
+    /** @description Byte-level download progress reported while installing a runtime. */
+    RuntimeSetupProgress: {
+      /** Format: int64 */
+      completed: number;
+      /** Format: int64 */
+      total?: number;
+    };
+    /** @description Structured failure reported by the Local Computer during runtime setup. */
+    RuntimeSetupError: {
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
+    /** @description Current installation and OAuth sign-in state for one managed local runtime on a Computer. */
+    RuntimeSetupStatus: {
+      runtime: components["schemas"]["ManagedSetupRuntime"];
+      phase: components["schemas"]["RuntimeSetupPhase"];
+      /** @description HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in. */
+      auth_url?: string;
+      /** @description Device authorization code when the provider uses an RFC 8628 device-code flow. */
+      user_code?: string;
+      /** @description True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code. */
+      accepts_code?: boolean;
+      progress?: components["schemas"]["RuntimeSetupProgress"];
+      error?: components["schemas"]["RuntimeSetupError"];
+    };
     LocalComputerEnrollmentCreateRequest: {
       computer_id?: components["schemas"]["Id"];
       /** @description SHA-256 of the local Daemon Ed25519 public key in base64url. When supplied, TeamHub renews a live Computer already bound to this Daemon Identity for the same owner and rejects claims by another owner with 409 DAEMON_IDENTITY_IN_USE. */
@@ -6607,13 +6869,6 @@ export interface components {
       package: string;
     };
     /**
-     * @description Personal Room participation; leaving preserves membership and its role.
-     * @enum {string}
-     */
-    RoomParticipationStatus: "joined" | "left";
-    /** @enum {string} */
-    RoomKind: "room" | "direct" | "thread";
-    /**
      * Format: int64
      * @description Monotonically increasing sequence allocated within one Room.
      * @example 42
@@ -6632,6 +6887,7 @@ export interface components {
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       kind: components["schemas"]["RoomKind"];
+      channel?: components["schemas"]["RoomChannel"];
       name: string;
       description?: string;
       created_by: components["schemas"]["ActorRef"];
@@ -6665,29 +6921,6 @@ export interface components {
     HumanRoomCreateRequest: {
       name: string;
       description?: string;
-    };
-    /** @description A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID. */
-    Room: {
-      /**
-       * Format: int64
-       * @description Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
-       */
-      snapshot_room_seq?: number;
-      participation?: components["schemas"]["RoomParticipationStatus"];
-      id: components["schemas"]["Id"];
-      tenant_id: components["schemas"]["Id"];
-      kind: components["schemas"]["RoomKind"];
-      name: string;
-      description?: string;
-      created_by: components["schemas"]["ActorRef"];
-      created_at: components["schemas"]["Timestamp"];
-      updated_at: components["schemas"]["Timestamp"];
-      direct_peer?: components["schemas"]["ActorRef"];
-      direct_peer_active?: boolean;
-      /** @description Parent Collaboration Room when kind is thread. Omitted otherwise. */
-      parent_room_id?: components["schemas"]["Id"];
-      /** @description Parent-timeline Message this Thread is rooted at. Present only when kind is thread. */
-      root_message_id?: components["schemas"]["Id"];
     };
     /**
      * @description Product-level Message rendering and behavior category. conversation is Human-visible and Agent-inbox material. agent_runtime is Agent Inbox material and must not appear in the Human timeline, unread, latest_message, or room summary. room_notice is a Human-only timeline line about an Agent creation, a new member, or an Agent identity change; it never reaches an Agent and is not counted as unread or shown as latest_message.
@@ -7238,6 +7471,7 @@ export interface components {
       id: components["schemas"]["Id"];
       name: string;
       kind: components["schemas"]["RoomKind"];
+      channel?: components["schemas"]["RoomChannel"];
       /** @description Present for thread Rooms; the Room whose membership authorizes the Message. */
       parent_room_id?: components["schemas"]["Id"];
       /** @description Present for thread Rooms; the parent Room Message that opens this thread. */
@@ -8092,6 +8326,8 @@ export interface components {
       event: components["schemas"]["AgentRuntimePersistedPresentationEvent"];
       /** @description Optional placement binding for a formal Message created by this Segment. Segment identity and history do not depend on this field. */
       message_id?: components["schemas"]["Id"];
+      /** @description The Room containing the bound Message, which can differ from the Run's Room. */
+      message_room_id?: components["schemas"]["Id"];
     };
     /** @description published_through_ordinal is the Run's last committed event ordinal when the page was read. */
     RuntimePresentationEventPage: {
@@ -9937,6 +10173,69 @@ export interface components {
       calendars: components["schemas"]["GoogleCalendar"][];
       next_page_token?: string;
     };
+    /**
+     * @description Network IM channel provider identifier.
+     * @enum {string}
+     */
+    IMChannelProvider: "wechat";
+    /**
+     * @description Live operational state of one IM channel binding.
+     * @enum {string}
+     */
+    IMChannelRuntimeStatus:
+      | "starting"
+      | "connected"
+      | "cooldown"
+      | "conflict"
+      | "auth_expired"
+      | "disconnected"
+      | "error";
+    IMChannelBinding: {
+      id: components["schemas"]["Id"];
+      provider: components["schemas"]["IMChannelProvider"];
+      enabled: boolean;
+      display_label?: string;
+      remote_user_id?: string;
+      runtime_status: components["schemas"]["IMChannelRuntimeStatus"];
+      runtime_error_code?: string;
+      cooldown_until?: components["schemas"]["Timestamp"];
+      last_inbound_at?: components["schemas"]["Timestamp"];
+      last_outbound_at?: components["schemas"]["Timestamp"];
+      created_at: components["schemas"]["Timestamp"];
+      updated_at: components["schemas"]["Timestamp"];
+    };
+    IMChannelListResponse: {
+      /** @description True when secret storage and Node Services channel supervision are available. */
+      available: boolean;
+      supported_providers: components["schemas"]["IMChannelProvider"][];
+      bindings: components["schemas"]["IMChannelBinding"][];
+    };
+    IMChannelUpdateRequest: {
+      enabled: boolean;
+    };
+    /**
+     * @description Lifecycle state of an interactive IM channel pairing session.
+     * @enum {string}
+     */
+    IMChannelPairingStatus:
+      | "waiting_scan"
+      | "scanned"
+      | "need_verify_code"
+      | "verify_code_blocked"
+      | "confirmed"
+      | "expired"
+      | "failed";
+    IMChannelPairingSession: {
+      pairing_id: string;
+      provider: components["schemas"]["IMChannelProvider"];
+      status: components["schemas"]["IMChannelPairingStatus"];
+      qr_code_url?: string;
+      error_code?: string;
+      binding?: components["schemas"]["IMChannelBinding"];
+    };
+    IMChannelPairingVerifyRequest: {
+      verify_code: string;
+    };
     /** @description WebRTC audio statistics the browser observed since its previous audio_stats report, as deltas rather than cumulative totals. Reply fields come from the reply track's inbound-rtp stats and packets_sent from the microphone's outbound-rtp stats; a field is absent when the browser does not report it, a replaced reply or microphone track counts from zero, and a counter that went down (packets_lost after late packets) reports 0. No audio or text. */
     VoiceLiveAudioStats: {
       interval_ms: number;
@@ -10153,6 +10452,7 @@ export interface components {
     DocumentAssetId: components["schemas"]["Id"];
     SkillId: components["schemas"]["SkillIdentifier"];
     ManifestVersionPath: components["schemas"]["ManifestVersion"];
+    RoomChannel: components["schemas"]["RoomChannel"];
     Cursor: components["schemas"]["Cursor"];
     Limit: number;
     /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
@@ -10996,6 +11296,42 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  openAnotherMeChannel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        channel: components["parameters"]["RoomChannel"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Existing channel Room returned. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Room"];
+        };
+      };
+      /** @description Channel Room created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Room"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
     };
   };
   getTenantAgentAvatarImage: {
@@ -12048,6 +12384,69 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ComputerPermissionStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  actOnLocalComputerRuntimeSetup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RuntimeSetupRequest"];
+      };
+    };
+    responses: {
+      /** @description Current setup state after starting or cancelling the action. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuntimeSetupStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerRuntimeSetup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        runtimeType: components["schemas"]["ManagedSetupRuntime"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current runtime setup state. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuntimeSetupStatus"];
         };
       };
       400: components["responses"]["BadRequest"];
@@ -15868,6 +16267,8 @@ export interface operations {
         headers: {
           /** @description Lowercase SHA-256 of the complete source file bytes after HTTP content decoding; independent of cache ETag transformations. */
           "X-Content-SHA256"?: string;
+          /** @description Whether the response bytes are a rendered projection of a native online Document (`true`) or an immutable uploaded file version (`false`). */
+          "X-Linger-Document-Projection"?: "true" | "false";
           /** @description Latest is user-specific and mutable; clients must not reuse a stored response. */
           "Cache-Control"?: "private, no-store";
           "Accept-Ranges"?: "bytes";
@@ -15897,6 +16298,8 @@ export interface operations {
         headers: {
           /** @description Lowercase SHA-256 of the complete source file, not the partial range. */
           "X-Content-SHA256"?: string;
+          /** @description Whether the response bytes are a rendered projection of a native online Document (`true`) or an immutable uploaded file version (`false`). */
+          "X-Linger-Document-Projection"?: "true" | "false";
           "Cache-Control"?: "private, no-store";
           "Accept-Ranges"?: "bytes";
           "Content-Length"?: number;
@@ -17865,6 +18268,162 @@ export interface operations {
           "application/json": components["schemas"]["GoogleCalendarPage"];
         };
       };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  listIMChannels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Supported network IM providers and the Human's current bindings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelListResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  disconnectIMChannel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        provider: components["schemas"]["IMChannelProvider"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Channel disconnected. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  updateIMChannel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        provider: components["schemas"]["IMChannelProvider"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["IMChannelUpdateRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated IM channel binding. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelBinding"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  startIMChannelPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        provider: components["schemas"]["IMChannelProvider"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Pairing session started. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelPairingSession"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getIMChannelPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current pairing status, with the saved binding once confirmed. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelPairingSession"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  submitIMChannelPairingVerifyCode: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pairingId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["IMChannelPairingVerifyRequest"];
+      };
+    };
+    responses: {
+      /** @description Pairing status after submitting the verification code. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelPairingSession"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];

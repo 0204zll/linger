@@ -88,7 +88,7 @@ describe("Wiki knowledge reading projection", () => {
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><text>Outreach diagram</text></svg>',
     ),
   );
-  it.each(["Sources"])(
+  it.each(["Sources", "Change Log"])(
     "hides %s and its nested file blocks without changing the document",
     (heading) => {
       const blocks = parse(
@@ -133,6 +133,33 @@ describe("Wiki knowledge reading projection", () => {
       expect(knowledgeHiddenBlockIds(blocks, "Project").size).toBe(0);
     },
   );
+
+  it("hides empty entity sections while keeping Pattern", () => {
+    const blocks = parse(
+      [
+        "## Project Summary",
+        "",
+        "Active voice work.",
+        "",
+        "## Closed Items",
+        "",
+        "None observed.",
+        "",
+        "## Pattern",
+        "",
+        "None observed.",
+      ].join("\n"),
+    );
+    const original = JSON.stringify(blocks);
+    const hidden = knowledgeHiddenBlockIds(blocks, "Project");
+    const visible = JSON.stringify(
+      blocks.filter((block) => !hidden.has(block.id)),
+    );
+    expect(visible).toContain("Active voice work.");
+    expect(visible).not.toContain("Closed Items");
+    expect(visible).toContain("Pattern");
+    expect(JSON.stringify(blocks)).toBe(original);
+  });
 
   it("hides repeated related pages", () => {
     const blocks = parse(
@@ -402,4 +429,82 @@ Readable body.`;
       await session.destroy();
     }
   });
+
+  it.each([
+    {
+      name: "empty Open Items and populated Closed Items",
+      openBody: "None observed.",
+      closedBody: "- 2026-12-10: Shipped compaction.",
+      visibleText: "Shipped compaction.",
+    },
+    {
+      name: "populated Open Items and empty Closed Items",
+      openBody: "- Follow up on latency budget.",
+      closedBody: "None observed.",
+      visibleText: "Follow up on latency budget.",
+    },
+    {
+      name: "both Open Items and Closed Items empty",
+      openBody: "None observed.",
+      closedBody: "None observed.",
+      visibleText: "Active project summary.",
+    },
+  ])(
+    "omits the combined Open/Closed tab bar in collaborative reading mode when $name",
+    async ({ openBody, closedBody, visibleText }) => {
+      const runtime = createDocumentTestRuntime();
+      const markdown = [
+        "# Northstar",
+        "",
+        "## Project Summary",
+        "",
+        "Active project summary.",
+        "",
+        "## Open Items",
+        "",
+        openBody,
+        "",
+        "## Closed Items",
+        "",
+        closedBody,
+      ].join("\n");
+      const doc = seedRoomDocument(runtime, "wiki-empty-items");
+      localDocumentMarkdown.set(doc.id, markdown);
+      const session = await openLocalDocumentSession({
+        documentId: doc.id,
+        schemaVersion: 1,
+        stateHashVersion: 1,
+        user: { actorId: "human-jenny", name: "Jenny", color: "#336699" },
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RoomDocumentBlockNoteEditor
+              client={runtime.client}
+              canComment={false}
+              currentActorId="human-jenny"
+              documentId={doc.id}
+              editable={false}
+              knowledgeDocumentTitle="Northstar"
+              session={session}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      try {
+        expect(
+          await screen.findByText(visibleText, { exact: false }),
+        ).toBeVisible();
+        expect(screen.queryByRole("tablist")).toBeNull();
+      } finally {
+        view.unmount();
+        queryClient.clear();
+        await session.destroy();
+      }
+    },
+  );
 });

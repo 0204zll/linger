@@ -587,13 +587,14 @@ describe("Library Documents", () => {
   });
 
   it.each([
-    ["Recent", null, "recent", "No recently updated documents"],
-    ["My pages", "My pages", "owned", "No documents created by you"],
+    // An empty My pages shows the built-in guides in place of empty lists.
+    ["Recent", null, "recent", "Getting started with Linger"],
+    ["My pages", "My pages", "owned", "Getting started with Linger"],
     [
       "Shared with me",
       "Shared with me",
       "shared",
-      "No documents shared with you",
+      "Nothing shared with you yet",
     ],
   ] as const)(
     "loads the %s Workspace list through the canonical Document list",
@@ -619,6 +620,75 @@ describe("Library Documents", () => {
       );
     },
   );
+
+  it("shows the built-in guides as example pages while My pages is empty", async () => {
+    const runtime = await signedInRuntime();
+    runtime.server.on("GET", "/v0/library/documents", () => ({
+      items: [],
+      page: { has_more: false },
+    }));
+    renderPage(runtime);
+
+    const examples = await screen.findByLabelText("Example pages");
+    const recent = screen.getByRole("region", { name: "Recent" });
+    for (const place of [examples, recent]) {
+      expect(
+        within(place).getByRole("link", {
+          name: /Getting started with Linger/,
+        }),
+      ).toHaveAttribute(
+        "href",
+        "/t/tenant-northstar/library/guides/getting-started",
+      );
+      expect(
+        within(place).getByRole("link", { name: /How your Wiki learns/ }),
+      ).toHaveAttribute(
+        "href",
+        "/t/tenant-northstar/library/guides/how-your-wiki-learns",
+      );
+    }
+    expect(within(examples).getAllByText("Example")).toHaveLength(2);
+    // New above is the one way to create; the bar only points to it.
+    expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
+    expect(screen.queryByText("No documents created by you")).toBeNull();
+    // Neither filter nor sort applies to the examples, so neither shows.
+    expect(screen.queryByRole("combobox", { name: "File type" })).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Sort documents" }),
+    ).toBeNull();
+  });
+
+  it("keeps the guides in Recent on Shared with me while nothing is owned", async () => {
+    const runtime = await signedInRuntime();
+    runtime.server.on("GET", "/v0/library/documents", () => ({
+      items: [],
+      page: { has_more: false },
+    }));
+    renderPage(runtime);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Shared with me" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Nothing shared with you yet",
+      }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByRole("region", { name: "Recent" })).getByRole("link", {
+        name: /Getting started with Linger/,
+      }),
+    ).toBeVisible();
+  });
+
+  it("lists My pages without the guides once it holds a Document", async () => {
+    const runtime = await signedInRuntime();
+    seedNativeDocument(runtime, "first-page");
+    renderPage(runtime);
+
+    expect(await screen.findByLabelText("My pages documents")).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: /Getting started with Linger/ }),
+    ).toBeNull();
+  });
 
   it("does not expose Favorite controls or views", async () => {
     const runtime = await signedInRuntime();

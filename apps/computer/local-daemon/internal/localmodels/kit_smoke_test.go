@@ -293,9 +293,18 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("fails on unsupported cliContract major", func(t *testing.T) {
+	t.Run("accepts cliContract major 4", func(t *testing.T) {
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			CapabilitiesJSON: `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"4.0"}}`,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err != nil {
+			t.Fatalf("expected cliContract 4.0 to pass smoke tests, got %v", err)
+		}
+	})
+
+	t.Run("fails on unsupported cliContract major", func(t *testing.T) {
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			CapabilitiesJSON: `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"5.0"}}`,
 		})
 		err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second})
 		if err == nil || !strings.Contains(err.Error(), "cliContract") {

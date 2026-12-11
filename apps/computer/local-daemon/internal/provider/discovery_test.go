@@ -1179,7 +1179,7 @@ func TestDiscoverFallsBackAcrossManagedAndBundledPiCandidatesAndPreservesFirstFa
 		}
 		userDir := filepath.Join(root, "user-bin")
 		userPi := filepath.Join(userDir, "pi")
-		writeFakePiScript(t, userPi, "1.3.0")
+		writeFakePiScript(t, userPi, "1.6.0")
 		managedPi := filepath.Join(root, "managed", "pi")
 		writeFakePiScript(t, managedPi, "1.6.0")
 		bundledPi := filepath.Join(root, "bundled", "pi")
@@ -1300,4 +1300,295 @@ func TestValidRuntimeModelConcurrencyAndStrip(t *testing.T) {
 	if changedAgain {
 		t.Fatal("StripRuntimeModelConcurrency reported changed=true on already stripped input")
 	}
+}
+
+func writeFakeCodexScript(t *testing.T, target, version string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case "$1 $2" in
+  "--version ") echo "codex-cli ` + version + `" ;;
+  "app-server --disable")
+    [ "$3 $4 $5 $6 $7" = "plugins --disable goals --listen stdio://" ] || exit 2
+    read line
+    echo '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-test"}}'
+    if read initialized && read account; then
+      case "$account" in
+        *'"method":"model/list"'*)
+          echo '{"id":2,"result":{"data":[{"id":"fixture-model","model":"fixture-model","displayName":"Fixture model","isDefault":true,"supportedReasoningEfforts":[]}]}}'
+          exit 0 ;;
+      esac
+      echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(target, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiscoverPrefersHigherVersionBetweenPathAndManagedAndReportsAvailableVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fake")
+	}
+
+	t.Run("newer managed candidate wins over older compatible PATH candidate", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "bin")
+		writeFakeCodexScript(t, filepath.Join(pathDir, "codex"), "0.170.0")
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"codex"},
+			ManagedPaths:   map[string]string{"codex": managedCodex},
+			PinnedVersions: map[string]string{"codex": "0.175.0"},
+			Environment:    map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalManaged, err := filepath.EvalSymlinks(managedCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "codex-cli 0.175.0" || got.ExecutablePath != canonicalManaged {
+			t.Fatalf("codex diagnostic = %+v, want newer managed %s", got, canonicalManaged)
+		}
+		if got.AvailableVersion != "" {
+			t.Fatalf("AvailableVersion = %q, want empty when already at pinned version", got.AvailableVersion)
+		}
+	})
+
+	t.Run("newer user PATH candidate beats older managed candidate and suppresses available_version", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "bin")
+		pathCodex := filepath.Join(pathDir, "codex")
+		writeFakeCodexScript(t, pathCodex, "0.180.0")
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"codex"},
+			ManagedPaths:   map[string]string{"codex": managedCodex},
+			PinnedVersions: map[string]string{"codex": "0.175.0"},
+			Environment:    map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalPath, err := filepath.EvalSymlinks(pathCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "codex-cli 0.180.0" || got.ExecutablePath != canonicalPath {
+			t.Fatalf("codex diagnostic = %+v, want newer PATH %s", got, canonicalPath)
+		}
+		if got.AvailableVersion != "" {
+			t.Fatalf("AvailableVersion = %q, want empty when PATH exceeds pinned version", got.AvailableVersion)
+		}
+	})
+
+	t.Run("explicit ConfiguredPaths stays exclusive and suppresses managed AvailableVersion", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		configuredCodex := filepath.Join(root, "configured", "codex")
+		writeFakeCodexScript(t, configuredCodex, "0.170.0")
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:        []string{"codex"},
+			ConfiguredPaths: map[string]string{"codex": configuredCodex},
+			ManagedPaths:    map[string]string{"codex": managedCodex},
+			PinnedVersions:  map[string]string{"codex": "0.175.0"},
+			Environment:     map[string]string{"PATH": "", "HOME": home},
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalConfigured, err := filepath.EvalSymlinks(configuredCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "codex-cli 0.170.0" || got.ExecutablePath != canonicalConfigured {
+			t.Fatalf("codex diagnostic = %+v, want explicit ConfiguredPaths %s", got, canonicalConfigured)
+		}
+		if got.AvailableVersion != "" {
+			t.Fatalf("AvailableVersion = %q, want empty when ConfiguredPaths is active", got.AvailableVersion)
+		}
+	})
+
+	t.Run("Desktop-persisted host PATH binary in ConfiguredPaths still surfaces AvailableVersion and yields to newer managed copy", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "homebrew", "bin")
+		hostCodex := filepath.Join(pathDir, "codex")
+		writeFakeCodexScript(t, hostCodex, "0.170.0")
+
+		before, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:        []string{"codex"},
+			ConfiguredPaths: map[string]string{"codex": hostCodex},
+			PinnedVersions:  map[string]string{"codex": "0.175.0"},
+			Environment:     map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := before.Diagnostics[0]; got.Status != "ready" || got.AvailableVersion != "0.175.0" {
+			t.Fatalf("before update = %+v, want ready with AvailableVersion=0.175.0", got)
+		}
+
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+		canonicalManaged, err := filepath.EvalSymlinks(managedCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:        []string{"codex"},
+			ConfiguredPaths: map[string]string{"codex": hostCodex},
+			ManagedPaths:    map[string]string{"codex": managedCodex},
+			PinnedVersions:  map[string]string{"codex": "0.175.0"},
+			Environment:     map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := after.Diagnostics[0]; got.Status != "ready" || got.Version != "codex-cli 0.175.0" || got.ExecutablePath != canonicalManaged || got.AvailableVersion != "" {
+			t.Fatalf("after update = %+v, want newer managed %s with empty AvailableVersion", got, canonicalManaged)
+		}
+	})
+
+	t.Run("older ready PATH runtime surfaces pinned AvailableVersion", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "pathbin")
+		pathCodex := filepath.Join(pathDir, "codex")
+		writeFakeCodexScript(t, pathCodex, "0.170.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"codex"},
+			PinnedVersions: map[string]string{"codex": "0.175.0"},
+			Environment:    map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "codex-cli 0.170.0" {
+			t.Fatalf("codex diagnostic = %+v, want ready 0.170.0", got)
+		}
+		if got.AvailableVersion != "0.175.0" {
+			t.Fatalf("AvailableVersion = %q, want 0.175.0", got.AvailableVersion)
+		}
+	})
+
+	t.Run("managed Pi never surfaces runtime-setup AvailableVersion", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bundledPi := filepath.Join(root, "bundled", "pi")
+		writeFakePiScript(t, bundledPi, "1.5.2")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"pi"},
+			BundledPaths:   map[string]string{"pi": bundledPi},
+			PinnedVersions: map[string]string{"pi": "1.8.0"},
+			Environment:    map[string]string{"PATH": "", "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.AvailableVersion != "" {
+			t.Fatalf("pi AvailableVersion = %q, want empty", got.AvailableVersion)
+		}
+	})
+
+	t.Run("ResolveExecutable prioritizes newer ManagedPaths over older PATH binary", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "pathbin")
+		pathCodex := filepath.Join(pathDir, "codex")
+		writeFakeCodexScript(t, pathCodex, "0.170.0")
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+
+		resolved, err := ResolveExecutable(context.Background(), "codex", DiscoveryOptions{
+			ManagedPaths: map[string]string{"codex": managedCodex},
+			Environment:  map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:      5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ResolveExecutable err=%v", err)
+		}
+		if resolved != managedCodex {
+			t.Fatalf("ResolveExecutable = %q, want newer managed %q", resolved, managedCodex)
+		}
+	})
+
+	t.Run("ResolveExecutable preserves explicit ConfiguredPaths when PATH and ManagedPaths coexist", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		configuredCodex := filepath.Join(root, "custom", "codex")
+		writeFakeCodexScript(t, configuredCodex, "0.171.0")
+		pathDir := filepath.Join(root, "pathbin")
+		pathCodex := filepath.Join(pathDir, "codex")
+		writeFakeCodexScript(t, pathCodex, "0.170.0")
+		managedCodex := filepath.Join(root, "managed", "codex")
+		writeFakeCodexScript(t, managedCodex, "0.175.0")
+
+		resolved, err := ResolveExecutable(context.Background(), "codex", DiscoveryOptions{
+			ConfiguredPaths: map[string]string{"codex": configuredCodex},
+			ManagedPaths:    map[string]string{"codex": managedCodex},
+			Environment:     map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ResolveExecutable err=%v", err)
+		}
+		if resolved != configuredCodex {
+			t.Fatalf("ResolveExecutable = %q, want explicit configured %q", resolved, configuredCodex)
+		}
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -289,10 +290,10 @@ done
 		t.Fatal(err)
 	}
 
-	previous := resolveProbeBundledPaths
-	t.Cleanup(func() { resolveProbeBundledPaths = previous })
-	resolveProbeBundledPaths = func() map[string]string {
-		return map[string]string{"pi": bundledPi}
+	previous := resolveProbeBundled
+	t.Cleanup(func() { resolveProbeBundled = previous })
+	resolveProbeBundled = func() (map[string]string, string) {
+		return map[string]string{"pi": bundledPi}, "1.5.2"
 	}
 
 	env := map[string]string{
@@ -354,5 +355,48 @@ done
 	}
 	if got := fallbackReport.Runtimes[0]; got.Type != "pi" || !got.Installed || got.Executable != bundledPi {
 		t.Fatalf("dangling --pi-path fallback entry = %+v, want installed pi at %q", got, bundledPi)
+	}
+
+	// With --include-bundled and --harness-root, an older or equal harness Pi
+	// must not shadow the newer bundled Pi, while a strictly newer harness Pi
+	// takes precedence.
+	harnessRoot := filepath.Join(root, "harness")
+	writeVersionedPi := func(ver string) string {
+		dir := filepath.Join(harnessRoot, "tools", "pi", ver)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(dir, "pi")
+		script := strings.Replace(piScript, "1.5.2", ver, 1)
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return exe
+	}
+	writeVersionedPi("1.2.0")
+	writeVersionedPi("1.5.2")
+	var olderHarnessOut bytes.Buffer
+	if err := runProbeRuntimes(t.Context(), []string{"--json", "--include-bundled", "--harness-root", harnessRoot, "--runtime", "pi"}, env, &olderHarnessOut); err != nil {
+		t.Fatalf("older harness runProbeRuntimes failed: %v", err)
+	}
+	var olderHarnessReport runtimeProbeReport
+	if err := json.Unmarshal(olderHarnessOut.Bytes(), &olderHarnessReport); err != nil {
+		t.Fatalf("decode older harness report: %v", err)
+	}
+	if got := olderHarnessReport.Runtimes[0]; got.Type != "pi" || !got.Installed || got.Version != "1.5.2" || got.Executable != bundledPi {
+		t.Fatalf("older/equal harness pi should lose to bundled 1.5.2, got %+v", got)
+	}
+
+	newerHarnessPi := writeVersionedPi("1.7.0")
+	var newerHarnessOut bytes.Buffer
+	if err := runProbeRuntimes(t.Context(), []string{"--json", "--include-bundled", "--harness-root", harnessRoot, "--runtime", "pi"}, env, &newerHarnessOut); err != nil {
+		t.Fatalf("newer harness runProbeRuntimes failed: %v", err)
+	}
+	var newerHarnessReport runtimeProbeReport
+	if err := json.Unmarshal(newerHarnessOut.Bytes(), &newerHarnessReport); err != nil {
+		t.Fatalf("decode newer harness report: %v", err)
+	}
+	if got := newerHarnessReport.Runtimes[0]; got.Type != "pi" || !got.Installed || got.Version != "1.7.0" || got.Executable != newerHarnessPi {
+		t.Fatalf("strictly newer harness pi 1.7.0 should beat bundled 1.5.2, got %+v", got)
 	}
 }

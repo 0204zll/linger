@@ -2,6 +2,8 @@ package collaboration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"testing"
 
@@ -178,6 +180,112 @@ func TestMessageActivityHistoryKeepsLinkedCallsAnOlderDaemonLeftWithoutTurn(t *t
 	if want := []int{1, 2, 3, 5}; fmt.Sprint(ordinals) != fmt.Sprint(want) {
 		t.Fatalf("ordinals=%v want=%v", ordinals, want)
 	}
+}
+
+func TestMessageActivityHistoryLinksPiAndAntigravityHashedCallsAndMultiTurnIsolation(t *testing.T) {
+	hashActivity := func(opID, prefix, rawCallID string) string {
+		callDigest := sha256.Sum256([]byte(rawCallID))
+		invocationID := prefix + hex.EncodeToString(callDigest[:])
+		localDigest := sha256.Sum256([]byte(opID + "\x00" + invocationID))
+		return "activity-" + hex.EncodeToString(localDigest[:16])
+	}
+
+	t.Run("pi hashed call links in-flight toolCall without waiting for toolResult", func(t *testing.T) {
+		inspector := &messageActivityInspectorStub{pages: map[string]roomagent.RuntimeHistory{
+			"": {Status: "available", ProviderKind: "pi", Records: []roomagent.RuntimeHistoryRecord{
+				{Ordinal: 1, TurnID: "u1", Category: "message", Role: "user"},
+				{
+					Ordinal: 2, TurnID: "u1", Category: "message", Role: "assistant",
+					NativeRecord: map[string]any{
+						"type": "message",
+						"message": map[string]any{
+							"role": "assistant",
+							"content": []any{
+								map[string]any{"type": "toolCall", "id": "pi_native_call_1", "name": "read"},
+							},
+						},
+					},
+				},
+				{Ordinal: 3, TurnID: "u2", Category: "message", Role: "user"},
+				{Ordinal: 4, TurnID: "u2", Category: "message", Role: "assistant"},
+			}},
+		}}
+		activities := map[string]struct{}{hashActivity("op-pi", "pi-call-", "pi_native_call_1"): {}}
+		identity, err := findMessageActivityIdentity(context.Background(), inspector, roomagent.RuntimeContextTarget{}, activities, nil, []string{"op-pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, _, err := readMessageActivityRecords(context.Background(), inspector, roomagent.RuntimeContextTarget{}, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 2 || records[0].Ordinal != 1 || records[1].Ordinal != 2 {
+			t.Fatalf("pi in-flight records = %+v, want ordinals [1, 2]", records)
+		}
+	})
+
+	t.Run("antigravity hashed call links planner tool_calls and isolates turns", func(t *testing.T) {
+		inspector := &messageActivityInspectorStub{pages: map[string]roomagent.RuntimeHistory{
+			"": {Status: "available", ProviderKind: "antigravity", Records: []roomagent.RuntimeHistoryRecord{
+				{Ordinal: 0, TurnID: "step-0", Category: "message", Role: "user"},
+				{
+					Ordinal: 1, TurnID: "step-0", Category: "tool_call", ToolCallID: "agy_call_first",
+					NativeRecord: map[string]any{
+						"type": "PLANNER_RESPONSE",
+						"tool_calls": []any{
+							map[string]any{"id": "agy_call_first", "name": "view_file"},
+							map[string]any{"id": "agy_call_second", "name": "run_command"},
+						},
+					},
+				},
+				{Ordinal: 2, TurnID: "step-0", Category: "tool_result", ToolCallID: "agy_call_second"},
+				{Ordinal: 3, TurnID: "step-3", Category: "message", Role: "user"},
+				{Ordinal: 4, TurnID: "step-3", Category: "message", Role: "assistant"},
+			}},
+		}}
+		activities := map[string]struct{}{hashActivity("op-agy", "antigravity-call-", "agy_call_second"): {}}
+		identity, err := findMessageActivityIdentity(context.Background(), inspector, roomagent.RuntimeContextTarget{}, activities, nil, []string{"op-agy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, _, err := readMessageActivityRecords(context.Background(), inspector, roomagent.RuntimeContextTarget{}, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 3 || records[0].Ordinal != 0 || records[2].Ordinal != 2 {
+			t.Fatalf("antigravity records = %+v, want ordinals [0, 1, 2]", records)
+		}
+	})
+
+	t.Run("unmatched run never inherits neighboring turn records", func(t *testing.T) {
+		inspector := &messageActivityInspectorStub{pages: map[string]roomagent.RuntimeHistory{
+			"": {Status: "available", ProviderKind: "antigravity", Records: []roomagent.RuntimeHistoryRecord{
+				{Ordinal: 0, TurnID: "antigravity-turn-1", Category: "message", Role: "user"},
+				{Ordinal: 1, TurnID: "antigravity-turn-1", Category: "tool_call"},
+				{Ordinal: 2, TurnID: "antigravity-turn-1", Category: "tool_result"},
+				{Ordinal: 3, TurnID: "antigravity-turn-2", Category: "message", Role: "user"},
+				{Ordinal: 4, TurnID: "antigravity-turn-2", Category: "message", Role: "assistant"},
+			}},
+		}}
+		// Matching run 2 (no-tool turn) selects only ordinals 3 and 4.
+		identity2, err := findMessageActivityIdentity(context.Background(), inspector, roomagent.RuntimeContextTarget{}, nil, []string{"antigravity-turn-2"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records2, _, err := readMessageActivityRecords(context.Background(), inspector, roomagent.RuntimeContextTarget{}, identity2)
+		if err != nil || len(records2) != 2 || records2[0].Ordinal != 3 || records2[1].Ordinal != 4 {
+			t.Fatalf("run 2 records = %+v err=%v, want ordinals [3, 4]", records2, err)
+		}
+		// Unmatched run 3 returns 0 records.
+		identity3, err := findMessageActivityIdentity(context.Background(), inspector, roomagent.RuntimeContextTarget{}, nil, []string{"antigravity-turn-missing"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records3, _, err := readMessageActivityRecords(context.Background(), inspector, roomagent.RuntimeContextTarget{}, identity3)
+		if err != nil || len(records3) != 0 {
+			t.Fatalf("unmatched run inherited neighbor records: %+v err=%v", records3, err)
+		}
+	})
 }
 
 type messageActivityInspectorStub struct {

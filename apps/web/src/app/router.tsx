@@ -446,6 +446,12 @@ async function loadLibraryDocumentsPage() {
   return { Component: LibraryDocumentsPage };
 }
 
+async function loadLibraryGuidePage() {
+  const { LibraryGuidePage } =
+    await import("@/features/library/guides/library-guide-page");
+  return { Component: LibraryGuidePage };
+}
+
 async function loadWikiPreviewPage() {
   const { WikiPreviewPage } = await import("@/features/wiki/wiki-preview-page");
   return { Component: WikiPreviewPage };
@@ -715,6 +721,11 @@ function createLibraryRoute(): RouteObject {
         path: "wiki/:collection?",
       },
       {
+        ErrorBoundary: PanelRouteErrorSurface,
+        lazy: loadLibraryGuidePage,
+        path: "guides/:guideId",
+      },
+      {
         // One meeting opens by `entry`; the list is the Workspace Meetings tab.
         ErrorBoundary: PanelRouteErrorSurface,
         lazy: loadMeetingPage,
@@ -799,6 +810,14 @@ function createSettingsRoute(): RouteObject {
             .ComputersPage,
         }),
         path: "computers",
+      },
+      {
+        lazy: async () => ({
+          Component: (
+            await import("@/features/settings/channels-settings-page")
+          ).ChannelsSettingsPage,
+        }),
+        path: "channels",
       },
       {
         lazy: async () => ({

@@ -36,10 +36,12 @@ export const VoiceMaterialsContext = createContext<VoiceMaterials | undefined>(
 
 /**
  * Voice materials follow the Voice Mode entry: every Room's main composer,
- * group or direct, but not a Thread.
+ * group or direct, except Threads and view-only external Channel Rooms.
  */
-export function roomOffersVoiceMaterials(room: Pick<TeamHubRoom, "kind">) {
-  return room.kind !== "thread";
+export function roomOffersVoiceMaterials(
+  room: Pick<TeamHubRoom, "kind" | "channel">,
+) {
+  return room.kind !== "thread" && !room.channel;
 }
 
 interface VoiceMaterialsProviderProps {

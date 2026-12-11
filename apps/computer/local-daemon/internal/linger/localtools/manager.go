@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -44,7 +45,9 @@ type Options struct {
 	// WindowShareHelperPath optionally points to the macOS ScreenCaptureKit
 	// window-share watcher helper; empty auto-discovers next to the daemon.
 	WindowShareHelperPath string
-	Environment           map[string]string
+	// UIFeatures overrides rollout toggles; nil resolves from Environment.
+	UIFeatures  *computerconfig.UIFeatures
+	Environment map[string]string
 }
 
 type Manager struct {
@@ -52,6 +55,7 @@ type Manager struct {
 	liveSlot     chan struct{}
 	liveSessions map[string]*liveBrowserSession
 	options      Options
+	uiFeatures   computerconfig.UIFeatures
 	// goos overrides runtime.GOOS in tests.
 	goos               string
 	env                []string
@@ -148,7 +152,11 @@ func New(options Options) (*Manager, error) {
 	if !filepath.IsAbs(options.StateDirectory) {
 		return nil, errors.New("local tools require a state directory")
 	}
-	m := &Manager{options: options, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}, noEverydayChrome: runtime.GOOS == "linux"}
+	features := computerconfig.UIFeaturesFromEnv(options.Environment)
+	if options.UIFeatures != nil {
+		features = *options.UIFeatures
+	}
+	m := &Manager{options: options, uiFeatures: features, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}, noEverydayChrome: runtime.GOOS == "linux"}
 	// In particular, do not inherit NODE_OPTIONS, Playwright MCP overrides,
 	// model keys, Gateway credentials, or ambient browser profiles.
 	m.env = childEnvironment(options.Environment)
@@ -168,6 +176,26 @@ func New(options Options) (*Manager, error) {
 		}
 	}
 	return m, nil
+}
+
+// pauseGateEnabled reports whether this Manager enables mid-operation PiP pause
+// coordination (macOS only, when the pip rollout flag is active).
+func (m *Manager) pauseGateEnabled() bool {
+	if m == nil || !m.features().PiP {
+		return false
+	}
+	if m.goos != "" {
+		return m.goos == "darwin"
+	}
+	return runtime.GOOS == "darwin" && !m.localLinux()
+}
+
+// features returns the resolved UI rollout toggle set for this Manager.
+func (m *Manager) features() computerconfig.UIFeatures {
+	if m == nil {
+		return computerconfig.DefaultUIFeatures()
+	}
+	return m.uiFeatures
 }
 
 type operation struct {
@@ -263,6 +291,7 @@ type operation struct {
 	// client.
 	cuaMu          sync.Mutex
 	cuaUnconfirmed bool
+	pauseGate      *pauseGate
 	unknown        bool
 	// chromeInputs counts the inputs this task sent the Computer's own
 	// Chrome, chromeBlocked names the check it reported there, and
@@ -300,7 +329,11 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 		return err
 	}
 	opCtx, cancel := context.WithCancel(ctx)
-	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text()}
+	var gate *pauseGate
+	if m.pauseGateEnabled() {
+		gate = newPauseGate(defaultMaxPauseBudget)
+	}
+	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text(), pauseGate: gate}
 	var err error
 	// The owner's saved connection, read now, applies to this whole task.
 	// Capture the owner's disconnect generation under browserMu so a disconnect
@@ -344,7 +377,7 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 		{"computer", computerTools, computerCall, op.computerEvidence, nil, computerResolveTarget},
 		{"browser", browserTools, browserCall, op.browserEvidence, op.browserAllowed, nil},
 	} {
-		server, err := openToolServer(opCtx, identity, binding.tools, op.wrap(binding.call), mcpproxy.LocalToolTimeout)
+		server, err := openToolServerWithPauseGate(opCtx, identity, binding.tools, op.wrap(binding.call), mcpproxy.LocalToolTimeout, op.pauseGate)
 		if err != nil {
 			return errors.Join(err, op.close())
 		}
@@ -361,6 +394,32 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	m.operations[op] = true
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *Manager) operationForIdentity(identity mcpproxy.OperationIdentity) *operation {
+	if m == nil || identity.OperationID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for op := range m.operations {
+		if op.identity.OperationID == identity.OperationID && op.identity.ExecutionLeaseID == identity.ExecutionLeaseID {
+			return op
+		}
+	}
+	return nil
+}
+
+func (op *operation) invalidateCuaSnapshotsAfterPause() {
+	if op == nil {
+		return
+	}
+	op.cuaMu.Lock()
+	session := op.cua
+	op.cuaMu.Unlock()
+	if session != nil {
+		session.invalidateSnapshotsAfterPause()
+	}
 }
 
 // Prewarm discovers the tool catalog outside any Operation, so the first Bind
@@ -818,6 +877,9 @@ func (op *operation) close() error {
 		}
 		op.manager.mu.Unlock()
 		op.manager.clearComputerUseOperation(op)
+		if op.pauseGate != nil {
+			op.pauseGate.Close()
+		}
 		op.cancel()
 		for _, server := range op.servers {
 			_ = server.server.Close()

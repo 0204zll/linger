@@ -1001,7 +1001,7 @@ func TestTtsStreamingDownloadAndLoadTailJSONLWithZeroMidFlightStatusPolls(t *tes
 		lib2 := NewTts(TtsOptions{
 			Tool:             &fake2.tool,
 			Environment:      fakeSpeechEnv(),
-			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			JobDirectory:     filepath.Join(filepath.Dir(fake2.state), "jobs"),
 			ProgressInterval: 10 * time.Second,
 			Publish: func(wire.LocalTtsSnapshot) {
 				closeMu.Lock()

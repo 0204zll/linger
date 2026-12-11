@@ -1,7 +1,7 @@
 import { createViewer, officePlugin } from "@open-file-viewer/core";
 import officeViewerStyles from "@open-file-viewer/core/style.css?inline";
 
-import { normalizeOfficePreviewOnce } from "./office-preview-normalization";
+import { observeOfficePreviewNormalization } from "./office-preview-normalization";
 import {
   officePreviewProtocol,
   isOfficeScrollPosition,
@@ -25,6 +25,7 @@ style.textContent = `${officeViewerStyles}\n${frameStyles}`;
 document.head.append(style);
 
 let removeScrollListener: (() => void) | undefined;
+let stopNormalizationObserver: (() => void) | undefined;
 let activeViewer: ReturnType<typeof createViewer> | undefined;
 
 window.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -51,6 +52,8 @@ function renderOfficeFile(message: OfficePreviewRenderMessage) {
   }
 
   removeScrollListener?.();
+  stopNormalizationObserver?.();
+  stopNormalizationObserver = undefined;
   activeViewer?.destroy();
   activeViewer = createViewer({
     className: "linger-office-preview",
@@ -68,7 +71,10 @@ function renderOfficeFile(message: OfficePreviewRenderMessage) {
       postError(message.requestId, "render-failed", error.message);
     },
     onLoad() {
-      normalizeOfficePreviewOnce(container, message.filename);
+      stopNormalizationObserver = observeOfficePreviewNormalization(
+        container,
+        message.filename,
+      );
       const viewport = container.querySelector<HTMLElement>(".ofv-viewport");
       if (viewport) {
         if (isOfficeScrollPosition(message.scrollPosition)) {

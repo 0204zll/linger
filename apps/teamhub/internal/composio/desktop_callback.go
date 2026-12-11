@@ -3,11 +3,15 @@ package composio
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 type desktopCallbackKey struct{}
+type omitLoopbackCallbackKey struct{}
 
 var desktopCallbackPattern = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9][0-9]{0,4})/oauth/connector/[a-f0-9]{48}$`)
 
@@ -24,4 +28,26 @@ func WithDesktopOAuthCallback(ctx context.Context, callback *string) (context.Co
 		}
 	}
 	return nil, errors.New("invalid desktop OAuth callback")
+}
+
+// WithoutLoopbackOAuthCallback prevents CreateConnectionLink from sending a
+// loopback callback_url to Composio. Remote clients such as a paired phone open
+// the Connect Link in their own browser where localhost refers to the phone
+// rather than the host; omitting callback_url lets Composio render its own
+// completion page instead of redirecting to an unreachable loopback address.
+func WithoutLoopbackOAuthCallback(ctx context.Context) context.Context {
+	return context.WithValue(ctx, omitLoopbackCallbackKey{}, true)
+}
+
+func isLoopbackCallbackURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }

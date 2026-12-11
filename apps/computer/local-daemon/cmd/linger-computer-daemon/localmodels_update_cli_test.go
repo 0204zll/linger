@@ -391,12 +391,16 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	}
 
 	rawEnv := map[string]string{
-		"LINGER_APP_VERSION": "0.2.2",
-		"HTTPS_PROXY":        "",
+		"LINGER_APP_VERSION":              "0.2.2",
+		"LINGER_LOCALMODELS_KIT_FEED_URL": "https://releases.heylinger.com/cli/localmodels/0.2.0rc1/manifest.json",
+		"HTTPS_PROXY":                     "",
 	}
 	providerEnv := computerconfig.RuntimeEnvironment(rawEnv, "")
 	if providerEnv["LINGER_APP_VERSION"] != "" {
 		t.Fatalf("expected RuntimeEnvironment to strip LINGER_APP_VERSION, got %q", providerEnv["LINGER_APP_VERSION"])
+	}
+	if providerEnv["LINGER_LOCALMODELS_KIT_FEED_URL"] != "" {
+		t.Fatalf("expected RuntimeEnvironment to strip LINGER_LOCALMODELS_KIT_FEED_URL, got %q", providerEnv["LINGER_LOCALMODELS_KIT_FEED_URL"])
 	}
 
 	handle, _ := resolveStartupLocalModelsTool(bundledTool, rawEnv, false)
@@ -407,6 +411,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 		bundledTool,
 		lmState,
 		resolveLingerAppVersion(rawEnv),
+		resolveKitFeedURL(rawEnv),
 		providerEnv,
 		nil,
 		nil,
@@ -414,6 +419,9 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	)
 	if opts.LingerVersion != "0.2.2" {
 		t.Fatalf("expected LingerVersion=0.2.2 from raw env, got %q", opts.LingerVersion)
+	}
+	if opts.FeedBaseURL != "https://releases.heylinger.com/cli/localmodels/0.2.0rc1/manifest.json" {
+		t.Fatalf("expected FeedBaseURL from raw env, got %q", opts.FeedBaseURL)
 	}
 
 	// Verify the built updater rejects a kit requiring minLingerVersion 0.3.0.
@@ -482,9 +490,9 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/cli/localmodels/channels/next/manifest.json":
+		case "/cli/localmodels/0.2.0rc1/manifest.json":
 			_, _ = w.Write(rawManifest)
-		case "/cli/localmodels/channels/next/manifest.json.sig":
+		case "/cli/localmodels/0.2.0rc1/manifest.json.sig":
 			_, _ = w.Write([]byte(sig))
 		default:
 			http.NotFound(w, r)

@@ -209,7 +209,7 @@ func RunKitSmokeTests(ctx context.Context, pythonPath, moduleDir string, opts Ki
 		return fmt.Errorf("smoke capabilities unexpected schema %q", capDoc.Schema)
 	}
 	cliMajor, _, ok := parseMajorMinor(capDoc.Compatibility.CLIContract)
-	if !ok || cliMajor != SupportedKitCLIContractMajor {
+	if !ok || !isSupportedKitCLIContractMajor(cliMajor) {
 		return fmt.Errorf("smoke capabilities unsupported cliContract %q", capDoc.Compatibility.CLIContract)
 	}
 

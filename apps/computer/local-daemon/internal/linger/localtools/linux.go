@@ -563,6 +563,9 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 			opened, waitErr = awaitWindow(lease, mark)
 		} else {
 			pause := batchPause
+			if op.manager.features().SettleV2 && action.name == "click_element" && pause > 20*time.Millisecond {
+				pause = 20 * time.Millisecond
+			}
 			if action.isOverviewEscapeKey() && overviewSettle > pause {
 				pause = overviewSettle
 			}
@@ -787,35 +790,6 @@ func (op *operation) checkWindow(lease *localLinuxLease, action desktopAction) e
 		return errWindowChanged
 	}
 	return nil
-}
-
-// actionSettler tracks a deferred settle deadline from the last completed
-// Linux desktop action so observations wait only for the remaining delta.
-type actionSettler struct {
-	deadline time.Time
-}
-
-func (s *actionSettler) deferSettle(duration time.Duration) {
-	if duration <= 0 {
-		s.deadline = time.Time{}
-		return
-	}
-	target := time.Now().Add(duration)
-	if target.After(s.deadline) {
-		s.deadline = target
-	}
-}
-
-func (s *actionSettler) wait(ctx context.Context, sleep func(context.Context, time.Duration) error) error {
-	if s == nil || s.deadline.IsZero() {
-		return nil
-	}
-	remaining := time.Until(s.deadline)
-	s.deadline = time.Time{}
-	if remaining <= 0 {
-		return nil
-	}
-	return sleep(ctx, remaining)
 }
 
 // observe reads the window after input that was sent. An application

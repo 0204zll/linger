@@ -63,4 +63,48 @@ describe("emoji-reaction feature", () => {
     );
     expect(EMOJI_REACTION_INSTRUCTIONS_MINIMAL.length).toBeLessThanOrEqual(420);
   });
+
+  it("preserves the static prefix in external channel Rooms while dynamic instructions override reactions", () => {
+    const baseline = composeContextFeatures({
+      context: makeTestFeatureContext({
+        ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+        roomKind: "direct",
+      }).context,
+      features: [
+        createContextInstructionsFeature(),
+        createToolApprovalFeature(),
+        createEmojiReactionFeature(),
+      ],
+    }).contextInstructions({
+      connectedApps: true,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      instructionTier: "full",
+    })!;
+    const { context } = makeTestFeatureContext({
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-wx" },
+      roomKind: "direct",
+      roomChannel: "wechat",
+    });
+    const composed = composeContextFeatures({
+      context,
+      features: [
+        createContextInstructionsFeature(),
+        createToolApprovalFeature(),
+        createEmojiReactionFeature(),
+      ],
+    });
+    const full = composed.contextInstructions({
+      connectedApps: true,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      instructionTier: "full",
+    })!;
+    expect(full.split("<!-- LINGER_STATIC_PREFIX_END -->")[0]).toBe(
+      baseline.split("<!-- LINGER_STATIC_PREFIX_END -->")[0],
+    );
+    expect(full).toContain(
+      "Do not use teamhub message emoji; WeChat cannot display message emoji reactions.",
+    );
+  });
 });

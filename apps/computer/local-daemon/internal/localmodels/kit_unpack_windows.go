@@ -47,7 +47,7 @@ func setSourceFileMtimeNoFollow(path string, info os.FileInfo, mtime time.Time) 
 // finalizeStagedKitPermissions protects the staged kit directory with
 // owner-only Windows ACLs via privatefs and aligns .py source mtimes with .pyc
 // PEP 552 headers.
-func finalizeStagedKitPermissions(kitDir, _ string) error {
+func finalizeStagedKitPermissions(kitDir, _, manifestName string) error {
 	if err := privatefs.EnsureDir(kitDir); err != nil {
 		return err
 	}
@@ -75,7 +75,10 @@ func finalizeStagedKitPermissions(kitDir, _ string) error {
 			return err
 		}
 	}
-	if err := privatefs.ProtectFile(filepath.Join(kitDir, "tool.json")); err != nil {
+	if manifestName == "" {
+		manifestName = "tool.json"
+	}
+	if err := privatefs.ProtectFile(filepath.Join(kitDir, manifestName)); err != nil {
 		return err
 	}
 	return nil

@@ -12,11 +12,12 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
+import { SettingsCard } from "./settings-ui";
 
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
-/** The connector provider key on Settings › Services; voice providers are managed in Voice settings. */
+/** The connector provider key on Settings › Third party; voice providers are managed in Voice settings. */
 export function ApiKeysSettings() {
   const t = useT();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -27,14 +28,14 @@ export function ApiKeysSettings() {
   }
 
   return (
-    // The Services page heading names the list, so it carries no heading.
+    // The page heading names the list, so it carries no heading.
     <section
       aria-label={t(accountSettingsMessages.apiKeys)}
       className="flex flex-col gap-3"
     >
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+      <SettingsCard>
         <ComposioKeyRow onOpen={open} />
-      </div>
+      </SettingsCard>
 
       {keySaved ? (
         <p
@@ -67,21 +68,66 @@ export function ApiKeysSettings() {
   );
 }
 
-/** Where a server key comes from: its environment, a saved key, or nowhere. */
-function KeySourcePill({
+/** Where a server key comes from; a missing key needs no label beside Add key. */
+export function KeySourcePill({
   source,
 }: {
-  source: "environment" | "stored" | "none";
+  source: "environment" | "stored";
 }) {
   const t = useT();
-  return source === "environment" ? (
-    <StatusPill>{t(accountSettingsMessages.keySetByServer)}</StatusPill>
-  ) : source === "stored" ? (
-    <StatusPill tone="success">
-      {t(accountSettingsMessages.keyActive)}
+  return (
+    <StatusPill>
+      {t(
+        source === "environment"
+          ? accountSettingsMessages.keySetByServer
+          : accountSettingsMessages.keyActive,
+      )}
     </StatusPill>
-  ) : (
-    <StatusPill>{t(accountSettingsMessages.keyNotSet)}</StatusPill>
+  );
+}
+
+/** Shared provider API key row used across Settings › Third party and Settings › Voice. */
+export function ProviderKeySettingRow({
+  canSave,
+  dataProvider,
+  detail,
+  logoUrl,
+  name,
+  onOpen,
+  source,
+}: {
+  canSave: boolean;
+  dataProvider?: string;
+  detail: string;
+  logoUrl?: string;
+  name: string;
+  onOpen: () => void;
+  source?: "environment" | "stored" | "none";
+}) {
+  const t = useT();
+  return (
+    <div
+      className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center"
+      data-voice-provider-key={dataProvider}
+    >
+      <AppLogoTile name={name} url={logoUrl} />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+          {name}
+          {source && source !== "none" ? (
+            <KeySourcePill source={source} />
+          ) : null}
+        </p>
+        <p className="text-xs text-muted-foreground">{detail}</p>
+      </div>
+      {canSave ? (
+        <Button onClick={onOpen} size="compact" tone="subtle">
+          {source === "stored"
+            ? t(accountSettingsMessages.replaceKey)
+            : t(accountSettingsMessages.addKey)}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -98,22 +144,13 @@ function ComposioKeyRow({ onOpen }: { onOpen: () => void }) {
         : accountSettingsMessages.composioDetail,
   );
   return (
-    <div className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center">
-      <AppLogoTile name="Composio" url={composioLogoUrl} />
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-sm text-foreground">
-          Composio
-          {key ? <KeySourcePill source={key.source} /> : null}
-        </p>
-        <p className="text-sm text-muted-foreground">{detail}</p>
-      </div>
-      {key?.can_save ? (
-        <Button onClick={onOpen}>
-          {key.source === "stored"
-            ? t(accountSettingsMessages.replaceKey)
-            : t(accountSettingsMessages.addKey)}
-        </Button>
-      ) : null}
-    </div>
+    <ProviderKeySettingRow
+      canSave={Boolean(key?.can_save)}
+      detail={detail}
+      logoUrl={composioLogoUrl}
+      name="Composio"
+      onOpen={onOpen}
+      source={key?.source}
+    />
   );
 }

@@ -31,10 +31,14 @@ const (
 	DefaultKitPublicKeySPKIBase64 = "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0="
 	// MaxKitManifestBytes bounds raw manifest.json payloads before verification.
 	MaxKitManifestBytes = 256 * 1024
-	// SupportedKitCLIContractMajor is the only CLI contract major version accepted.
+	// SupportedKitCLIContractMajor is the minimum CLI contract major version accepted.
 	SupportedKitCLIContractMajor = 3
-	// SupportedKitArchiveLayout is the only unpacked archive layout accepted.
+	// SupportedKitCLIContractMajorV4 is the CLI contract major version for npm-package-v2 kits.
+	SupportedKitCLIContractMajorV4 = 4
+	// SupportedKitArchiveLayout is the legacy single-archive kit layout.
 	SupportedKitArchiveLayout = "npm-package-v1"
+	// SupportedKitArchiveLayoutV2 is the dual-layer thin kit + shared Python runtime layout.
+	SupportedKitArchiveLayoutV2 = "npm-package-v2"
 	// DefaultMaxKitCatalogModels matches TeamHub and OpenAPI's catalog row limit.
 	DefaultMaxKitCatalogModels = 1024
 	// MaxKitArchiveBytes bounds declared kit tarball sizes (5 GiB).
@@ -149,14 +153,28 @@ type KitManifestEngine struct {
 	Platforms []string `json:"platforms"`
 }
 
-// KitManifestTarget describes one platform-specific localmodels kit tarball.
-type KitManifestTarget struct {
+// KitManifestPythonRuntime describes the shared content-addressed Python runtime
+// paired with an npm-package-v2 thin localmodels kit.
+type KitManifestPythonRuntime struct {
+	Package        string   `json:"package"`
+	Version        string   `json:"version"`
 	URL            string   `json:"url"`
 	Mirrors        []string `json:"mirrors,omitempty"`
 	SHA256         string   `json:"sha256"`
 	Bytes          int64    `json:"bytes"`
-	SourceCommit   string   `json:"sourceCommit"`
 	ManifestSHA256 string   `json:"manifestSha256"`
+	Python         string   `json:"python"`
+}
+
+// KitManifestTarget describes one platform-specific localmodels kit tarball.
+type KitManifestTarget struct {
+	URL            string                    `json:"url"`
+	Mirrors        []string                  `json:"mirrors,omitempty"`
+	SHA256         string                    `json:"sha256"`
+	Bytes          int64                     `json:"bytes"`
+	SourceCommit   string                    `json:"sourceCommit"`
+	ManifestSHA256 string                    `json:"manifestSha256"`
+	PythonRuntime  *KitManifestPythonRuntime `json:"pythonRuntime,omitempty"`
 }
 
 // KitManifestV2 is the verified Schema v2 signed manifest published by localmodels.
@@ -469,14 +487,59 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 		if !kitTargetKeyPattern.MatchString(target) {
 			return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("invalid kit target key %q", target)}
 		}
-		if err := validateKitTargetEntry(kit); err != nil {
+		if err := validateKitTargetEntry(target, kit, m.Compatibility.ArchiveLayout); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateKitTargetEntry(kit KitManifestTarget) error {
+func isSupportedKitCLIContractMajor(major int) bool {
+	return major == SupportedKitCLIContractMajor || major == SupportedKitCLIContractMajorV4
+}
+
+func isSupportedKitArchiveLayout(layout string) bool {
+	return layout == SupportedKitArchiveLayout || layout == SupportedKitArchiveLayoutV2
+}
+
+func validateKitPythonRuntimeEntry(target string, rt *KitManifestPythonRuntime) error {
+	if rt == nil {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime is required for npm-package-v2"}
+	}
+	expectedPkg := "@simplexai/localmodels-python-" + target
+	if rt.Package != expectedPkg {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("kit pythonRuntime package %q does not match %q", rt.Package, expectedPkg)}
+	}
+	if !IsValidSemver(rt.Version) {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime version must be valid semver"}
+	}
+	if err := validatePublicHTTPSURL(rt.URL); err != nil {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("kit pythonRuntime url: %v", err)}
+	}
+	if len(rt.Mirrors) > MaxKitMirrors {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("kit pythonRuntime mirrors exceed maximum of %d", MaxKitMirrors)}
+	}
+	for _, mirror := range rt.Mirrors {
+		if err := validatePublicHTTPSURL(mirror); err != nil {
+			return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("kit pythonRuntime mirror url: %v", err)}
+		}
+	}
+	if !kitHex64Pattern.MatchString(rt.SHA256) {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime sha256 must be 64 lowercase hex characters"}
+	}
+	if !kitHex64Pattern.MatchString(rt.ManifestSHA256) {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime manifestSha256 must be 64 lowercase hex characters"}
+	}
+	if rt.Bytes <= 0 || rt.Bytes > MaxKitArchiveBytes {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime bytes must be positive and within bounds"}
+	}
+	if !isSafeKitRelativePath(rt.Python) {
+		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit pythonRuntime python path is invalid"}
+	}
+	return nil
+}
+
+func validateKitTargetEntry(target string, kit KitManifestTarget, archiveLayout string) error {
 	if err := validatePublicHTTPSURL(kit.URL); err != nil {
 		return &KitManifestError{Code: ErrCodeInvalidKit, Message: fmt.Sprintf("kit url: %v", err)}
 	}
@@ -499,6 +562,25 @@ func validateKitTargetEntry(kit KitManifestTarget) error {
 	}
 	if kit.Bytes <= 0 || kit.Bytes > MaxKitArchiveBytes {
 		return &KitManifestError{Code: ErrCodeInvalidKit, Message: "kit bytes must be positive and within bounds"}
+	}
+	switch archiveLayout {
+	case SupportedKitArchiveLayoutV2:
+		if err := validateKitPythonRuntimeEntry(target, kit.PythonRuntime); err != nil {
+			return err
+		}
+	case SupportedKitArchiveLayout:
+		if kit.PythonRuntime != nil {
+			return &KitManifestError{
+				Code:    ErrCodeInvalidKit,
+				Message: fmt.Sprintf("kit pythonRuntime is not allowed for archiveLayout %q", archiveLayout),
+			}
+		}
+	default:
+		if kit.PythonRuntime != nil {
+			if err := validateKitPythonRuntimeEntry(target, kit.PythonRuntime); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -625,13 +707,13 @@ func isFakeIPProxyAddr(addr netip.Addr) bool {
 func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOptions) (KitManifestTarget, error) {
 	compat := m.Compatibility
 	cliMajor, _, ok := parseMajorMinor(compat.CLIContract)
-	if !ok || cliMajor != SupportedKitCLIContractMajor {
+	if !ok || !isSupportedKitCLIContractMajor(cliMajor) {
 		return KitManifestTarget{}, &KitManifestError{
 			Code:    ErrCodeIncompatibleCLIContract,
-			Message: fmt.Sprintf("cliContract %q is not supported (requires major %d)", compat.CLIContract, SupportedKitCLIContractMajor),
+			Message: fmt.Sprintf("cliContract %q is not supported (requires major %d or %d)", compat.CLIContract, SupportedKitCLIContractMajor, SupportedKitCLIContractMajorV4),
 		}
 	}
-	if compat.ArchiveLayout != SupportedKitArchiveLayout {
+	if !isSupportedKitArchiveLayout(compat.ArchiveLayout) {
 		return KitManifestTarget{}, &KitManifestError{
 			Code:    ErrCodeIncompatibleArchiveLayout,
 			Message: fmt.Sprintf("archiveLayout %q is not supported", compat.ArchiveLayout),
@@ -789,7 +871,7 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 			Message: fmt.Sprintf("manifest has no kit for target %q", target),
 		}
 	}
-	if err := validateKitTargetEntry(kit); err != nil {
+	if err := validateKitTargetEntry(target, kit, compat.ArchiveLayout); err != nil {
 		return KitManifestTarget{}, err
 	}
 	return kit, nil

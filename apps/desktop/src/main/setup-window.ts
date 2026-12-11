@@ -19,6 +19,7 @@ import logoPng from "../../resources/logo-horizontal.png";
 import claudeSvg from "../../resources/harnesses/claude.svg";
 import codexSvg from "../../resources/harnesses/codex.svg";
 import piSvg from "../../resources/harnesses/pi.svg";
+import antigravitySvg from "../../resources/harnesses/antigravity.svg";
 // The setup window's welcome scene artwork.
 import scenePng from "../../resources/welcome-scene.png";
 // OpenAI's Codex mark for the Codex runtime row, unchanged from the official
@@ -87,6 +88,7 @@ const HARNESS_ICONS: Readonly<Record<string, Uint8Array>> = {
   "/harness-claude.svg": claudeSvg,
   "/harness-codex.svg": codexSvg,
   "/harness-pi.svg": piSvg,
+  "/harness-antigravity.svg": antigravitySvg,
 };
 // Its own session: the setup page never sees the server's cookies.
 const PARTITION = "linger-setup";

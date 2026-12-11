@@ -324,6 +324,11 @@ func targetMembers(
 	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return store.Actor{}, store.Actor{}, err
 	}
+	if channel, err := queries.IsChannelRoom(ctx, roomID); err != nil {
+		return store.Actor{}, store.Actor{}, err
+	} else if channel {
+		return store.Actor{}, store.Actor{}, ErrRoomUnavailable
+	}
 	active, err := queries.LockActiveRoomForMutation(ctx, roomID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && active != roomID {
 		return store.Actor{}, store.Actor{}, ErrRoomUnavailable

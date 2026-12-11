@@ -257,11 +257,7 @@ export function RecordingAnswers({
               />
             ) : (
               <>
-                <p
-                  className={`whitespace-pre-wrap text-sm leading-5 ${
-                    item.answered ? "text-app-body" : "text-app-muted"
-                  }`}
-                >
+                <p className="whitespace-pre-wrap text-sm leading-5 text-app-body">
                   {item.answer}
                 </p>
                 <p className="text-[12px] leading-[18px] text-app-muted">

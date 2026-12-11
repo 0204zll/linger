@@ -7,6 +7,7 @@ import {
   AGENT_AVATAR_KEYS,
   AGENT_FIGURE_NAMES,
   agentAvatarAppearance,
+  avatarKeyFromSeed,
   figureKey,
   imageKey,
   randomAgentAvatarKey,
@@ -77,6 +78,26 @@ describe("Agent avatar appearance", () => {
     for (let draw = 0; draw < 20; draw += 1) {
       expect(AGENT_AVATAR_KEYS).toContain(randomAgentAvatarKey());
     }
+  });
+
+  it("derives an avatar that no starter Agent already has", () => {
+    let stepped = 0;
+    for (let n = 0; n < 300; n += 1) {
+      const seed = `actor_${n}`;
+      let hash = 0;
+      for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+      const plain = AGENT_AVATAR_KEYS[hash % AGENT_AVATAR_KEYS.length]!;
+      const derived = avatarKeyFromSeed(seed);
+      const figure = agentAvatarAppearance(derived).figure;
+      expect(["crane", "fox"]).not.toContain(figure);
+      if (["crane", "fox"].includes(agentAvatarAppearance(plain).figure)) {
+        stepped += 1;
+      } else {
+        // Every other seed keeps the avatar it derived before.
+        expect(derived).toBe(plain);
+      }
+    }
+    expect(stepped).toBeGreaterThan(0);
   });
 });
 

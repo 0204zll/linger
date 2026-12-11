@@ -21,6 +21,8 @@ import {
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
+  type LocalRuntimeSetupCommand,
+  type LocalRuntimeSetupStatus,
   type LocalRuntimeType,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
@@ -105,8 +107,9 @@ import {
 import { RunnerOperations } from "./runner-operations.js";
 import {
   endpointConcurrency,
-  endpointForegroundQuietWindowMs,
+  endpointLocality,
   ModelQueue,
+  resolveQueueEndpoint,
   type ModelEndpoint,
   type ModelWork,
 } from "./model-queue.js";
@@ -225,6 +228,7 @@ export class RunnerGateway
             )
             ? connection.localModelsSnapshot
             : undefined,
+          endpoint.model,
         );
       },
       options.now ?? Date.now,
@@ -236,11 +240,7 @@ export class RunnerGateway
         )
           this.#operations.yieldFor(endpoint, priority);
       },
-      (endpoint) =>
-        this.#operations.describeHolders(
-          endpoint.computerId,
-          endpoint.runtimeType,
-        ),
+      (endpoint) => this.#operations.describeHolders(endpoint),
       (endpoint) => {
         const connection = this.#connections.getConnection(endpoint.computerId);
         return (
@@ -251,17 +251,14 @@ export class RunnerGateway
           )
         );
       },
-      ({ computerId, runtimeType }) => {
-        if (runtimeType !== "pi") return 0;
+      ({ computerId, runtimeType, model }) => {
         const connection = this.#connections.getConnection(computerId);
-        if (
-          !connection?.connected ||
-          !connection.localModelsSnapshot?.available
-        )
-          return 0;
-        return endpointForegroundQuietWindowMs(
+        return endpointLocality(
           this.runtimeModels(computerId, runtimeType),
-          connection.localModelsSnapshot,
+          runtimeType === "pi" && connection?.connected
+            ? connection.localModelsSnapshot
+            : undefined,
+          model,
         );
       },
     );
@@ -488,6 +485,12 @@ export class RunnerGateway
     return this.#capabilities.downloadSource(command);
   }
 
+  async runtimeSetup(
+    command: LocalRuntimeSetupCommand,
+  ): Promise<LocalRuntimeSetupStatus> {
+    return this.#capabilities.runtimeSetup(command);
+  }
+
   async runLocalComputerMutation<T>(
     computerId: string,
     operation: () => Promise<T>,
@@ -608,7 +611,13 @@ export class RunnerGateway
     work: ModelWork,
     signal: AbortSignal,
   ): Promise<ModelLease> {
-    return this.#queue.acquire(endpoint, work, signal);
+    const resolved = resolveQueueEndpoint(
+      endpoint.computerId,
+      endpoint.runtimeType,
+      endpoint.model,
+      this.#preparation.runtimeModelsForComputer(endpoint.computerId),
+    );
+    return this.#queue.acquire(resolved, work, signal);
   }
 
   callComputerTool(request: ComputerToolRequest) {

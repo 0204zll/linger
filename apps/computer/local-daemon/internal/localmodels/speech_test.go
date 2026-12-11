@@ -899,7 +899,7 @@ func TestSpeechStreamingDownloadAndLoadTailJSONLWithZeroMidFlightStatusPolls(t *
 		lib2 := NewSpeech(SpeechOptions{
 			Tool:             &fake2.tool,
 			Environment:      fakeSpeechEnv(),
-			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			JobDirectory:     filepath.Join(filepath.Dir(fake2.state), "jobs"),
 			ProgressInterval: 10 * time.Second,
 			Publish: func(wire.LocalSpeechSnapshot) {
 				closeMu.Lock()
@@ -1234,7 +1234,7 @@ func TestSpeechDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
 	lib := NewSpeech(SpeechOptions{
 		Tool:             &fake.tool,
 		Environment:      fakeSpeechEnv(),
-		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		JobDirectory:     filepath.Join(filepath.Dir(fake.state), "jobs"),
 		ProgressInterval: 20 * time.Millisecond,
 		Publish: func(s wire.LocalSpeechSnapshot) {
 			pubMu.Lock()
@@ -1346,4 +1346,10 @@ func TestSpeechDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
 		return false
 	})
 	_ = os.Remove(gateSecond)
+	waitFor(t, "second speech download reaches idle", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		last := published[len(published)-1]
+		return len(last.Models) == 1 && last.Models[0].State == "idle"
+	})
 }

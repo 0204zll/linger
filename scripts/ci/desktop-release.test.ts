@@ -831,6 +831,75 @@ describe("desktop-release.sh build", () => {
       ),
     ).toBe(false);
   });
+
+  it("fetch-kit and compile stage and verify bundled-localmodels-runtime.tgz when pythonRuntime is pinned", () => {
+    const fixture = setupCompileFixture({});
+    const rtBytes = Buffer.from("fake-shared-python-runtime-tgz");
+    const rtSha = createHash("sha256").update(rtBytes).digest("hex");
+    const distPath = join(
+      fixture.root,
+      "apps/desktop/distribution/linux-x64.json",
+    );
+    const dist = JSON.parse(readFileSync(distPath, "utf8")) as {
+      localmodelsTool: Record<string, unknown>;
+    };
+    dist.localmodelsTool.pythonRuntime = {
+      package: "@simplexai/localmodels-python-linux-x64",
+      version: "3.12.16-r20260325.1a2b3c4d",
+      url: "https://example.com/python/linux-x64.tgz",
+      sha256: rtSha,
+      bytes: rtBytes.length,
+      manifestSha256: "d".repeat(64),
+      python: "python/bin/python3.12",
+    };
+    writeFileSync(distPath, `${JSON.stringify(dist, null, 2)}\n`);
+    writeFileSync(join(fixture.kitDir, "linux-x64.tgz"), fixture.kitBytes);
+
+    // Missing runtime archive fails closed.
+    const missingRt = run(
+      ["compile", "linux-x64"],
+      {
+        DESKTOP_VERSION: "1.2.3",
+        RELEASE_OUT: fixture.out,
+        RECORD_FILE: fixture.record,
+        LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir,
+      },
+      fixture.script,
+    );
+    expect(missingRt.status).toBe(1);
+    expect(missingRt.stderr).toContain("Python runtime");
+
+    mkdirSync(join(fixture.kitDir, "runtimes"), { recursive: true });
+    writeFileSync(join(fixture.kitDir, "runtimes/linux-x64.tgz"), rtBytes);
+
+    const fetched = run(
+      ["fetch-kit", "linux-x64"],
+      { LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir },
+      fixture.script,
+    );
+    expect(fetched.status).toBe(0);
+    expect(fetched.stdout).toContain(
+      "localmodels Python runtime for linux-x64 is cached",
+    );
+
+    const compiled = run(
+      ["compile", "linux-x64"],
+      {
+        DESKTOP_VERSION: "1.2.3",
+        RELEASE_OUT: fixture.out,
+        RECORD_FILE: fixture.record,
+        LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir,
+      },
+      fixture.script,
+    );
+    expect(compiled.status).toBe(0);
+    const stagedRt = join(
+      fixture.root,
+      "apps/desktop/dist/installer/bundled-localmodels-runtime.tgz",
+    );
+    expect(existsSync(stagedRt)).toBe(true);
+    expect(readFileSync(stagedRt)).toEqual(rtBytes);
+  });
 });
 
 describe("desktop-release.sh gitlab-upload", () => {

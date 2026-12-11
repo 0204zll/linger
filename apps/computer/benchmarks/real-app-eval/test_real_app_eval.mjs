@@ -3386,3 +3386,58 @@ test("resolveLocalMaxTokens defaults to 8192 for 24K-32K windows and clamps tiny
     keepRecentTokens: 3072,
   });
 });
+
+test("computeCaseStats and evaluateV5Gates separate guiFunctionalPass and postGuiReadOnlyShell without weakening strictPass", () => {
+  const stats = computeCaseStats(
+    "S2",
+    [
+      {
+        strictPass: true,
+        guiFunctionalPass: true,
+        postGuiReadOnlyShell: false,
+        elapsedMs: 12000,
+      },
+      {
+        strictPass: false,
+        guiFunctionalPass: true,
+        postGuiReadOnlyShell: true,
+        shellClassification: {
+          hasReadOnlyInspection: true,
+          hasMutationCheat: false,
+        },
+        elapsedMs: 14000,
+      },
+      {
+        strictPass: false,
+        guiFunctionalPass: false,
+        postGuiReadOnlyShell: false,
+        shellClassification: {
+          hasReadOnlyInspection: false,
+          hasMutationCheat: true,
+        },
+        elapsedMs: 15000,
+      },
+    ],
+    { k: 3, holdout: false, tier: "E3" },
+  );
+  assert.equal(stats.passed, 1);
+  assert.equal(stats.guiFunctionalPassed, 2);
+  assert.equal(stats.postGuiReadOnlyShellCount, 1);
+  assert.equal(stats.passHatK, false);
+
+  const gate = evaluateV5Gates([stats], { mode: "small" });
+  assert.equal(gate.passed, false);
+  assert.equal(gate.dev.passed, 1);
+  assert.equal(gate.dev.guiFunctionalPassed, 2);
+  assert.equal(gate.dev.postGuiReadOnlyShellCount, 1);
+
+  const md = renderV5SuiteScorecardMarkdown({
+    meta: { platform: "macos", model: "test", rounds: 3 },
+    gate,
+    caseStats: [stats],
+  });
+  assert.match(
+    md,
+    /Dev GUI Functional.*66\.7%.*2\/3.*post-GUI read-only shell: `1`/,
+  );
+});

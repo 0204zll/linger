@@ -21,7 +21,7 @@ Self-hosting is in `../README.md`.
   security group, both named `linger-relay`, that allows only TCP 7787 in.
 
 On both machines the Relay is the systemd service `linger-relay`, running
-`/opt/linger-relay/relay` with the unit in `linger-relay.service`.
+`/opt/linger-relay/relay` with the unit in `linger-relay.service.tmpl`.
 
 ## Secrets and access
 
@@ -62,8 +62,8 @@ For each node the script:
 2. uploads it to the node cloud's deploy bucket;
 3. tells the machine, through SSM or Cloud Assistant, to fetch it with a
    10-minute signed URL and check its SHA-256;
-4. installs `linger-relay.service`, swaps the binary in, and restarts the
-   service;
+4. installs `linger-relay.service.tmpl` as `/etc/systemd/system/linger-relay.service`,
+   swaps the binary in, and restarts the service;
 5. waits for the local `/healthz`, and on the global node then makes sure
    `cloudflared` runs;
 6. restores the previous binary when the new one does not come up healthy.

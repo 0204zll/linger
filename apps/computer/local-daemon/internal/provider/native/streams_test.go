@@ -377,6 +377,7 @@ func TestCodexErrorDiagnostics(t *testing.T) {
 		`{"httpConnectionFailed":{"httpStatusCode":503}}`:   {Code: "httpConnectionFailed", StatusCode: intPointer(503)},
 		`{"responseStreamConnectionFailed":{}}`:             {Code: "responseStreamConnectionFailed"},
 		`"unauthorized"`:                                    {Code: "unauthorized"},
+		`"modelNotFound"`:                                   {Code: "modelNotFound"},
 		`{"responseStreamFailed":{"httpStatusCode":"503"}}`: {Code: "responseStreamFailed"},
 		`{"other":{"httpStatusCode":42.5}}`:                 {Code: "other"},
 		`{"a":1,"b":2}`:                                     {},

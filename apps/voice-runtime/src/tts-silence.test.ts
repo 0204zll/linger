@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   capLongSilences,
+  ensureLeadingReplySilence,
   LongSilenceCapper,
   remainingInterSegmentPauseMs,
 } from "./tts-silence.js";
@@ -29,8 +30,8 @@ function join(...parts: Int16Array[]): Int16Array {
 }
 
 describe("long TTS silence cap", () => {
-  it("keeps speech and natural pauses up to 400 ms untouched", () => {
-    const input = join(tone(300), new Int16Array(ms(400)), tone(200));
+  it("keeps speech and natural pauses up to 500 ms untouched", () => {
+    const input = join(tone(300), new Int16Array(ms(500)), tone(200));
     const { pcm, trimmedSamples, trailingQuietSamples } = capLongSilences(
       input,
       rate,
@@ -45,32 +46,32 @@ describe("long TTS silence cap", () => {
     const resumed = tone(200);
     const input = join(tone(300), noise, resumed);
     const { pcm, trimmedSamples } = capLongSilences(input, rate);
-    expect(trimmedSamples).toBe(ms(2_100));
-    expect(pcm.length).toBe(ms(300 + 400 + 200));
+    expect(trimmedSamples).toBe(ms(2_000));
+    expect(pcm.length).toBe(ms(300 + 500 + 200));
 
-    // Leading tone and first 380 ms of quiet pass through untouched.
+    // Leading tone and first 480 ms of quiet pass through untouched.
     expect(pcm.subarray(0, ms(300))).toEqual(tone(300));
-    expect(pcm.subarray(ms(300), ms(680))).toEqual(noise.subarray(0, ms(380)));
+    expect(pcm.subarray(ms(300), ms(780))).toEqual(noise.subarray(0, ms(480)));
 
-    // 380..390 ms fades smoothly out to zero at the cut point.
-    const fadeOut = pcm.subarray(ms(680), ms(690));
+    // 480..490 ms fades smoothly out to zero at the cut point.
+    const fadeOut = pcm.subarray(ms(780), ms(790));
     expect(Math.abs(fadeOut[0]!)).toBeGreaterThan(250);
     expect(fadeOut[fadeOut.length - 1]).toBe(0);
 
-    // 390..400 ms restores the pre-voice window faded smoothly in from zero.
-    const fadeIn = pcm.subarray(ms(690), ms(700));
+    // 490..500 ms restores the pre-voice window faded smoothly in from zero.
+    const fadeIn = pcm.subarray(ms(790), ms(800));
     expect(fadeIn[0]).toBe(0);
     expect(Math.abs(fadeIn[fadeIn.length - 1]!)).toBeGreaterThan(250);
 
     // Resumed voiced audio continues naturally without clipping its attack.
-    expect(pcm.subarray(ms(700))).toEqual(resumed);
+    expect(pcm.subarray(ms(800))).toEqual(resumed);
   });
 
   it("ramps in the opening of resumed speech when pre-voice silence was digital zero", () => {
     const stepSpeech = new Int16Array(ms(100)).fill(3_000);
     const input = join(tone(100), new Int16Array(ms(1_500)), stepSpeech);
     const { pcm } = capLongSilences(input, rate);
-    const recoveryStart = ms(100 + 400);
+    const recoveryStart = ms(100 + 500);
     expect(pcm[recoveryStart]).toBe(0);
     expect(pcm[recoveryStart + ms(2.5)]).toBeGreaterThan(1_000);
     expect(pcm[recoveryStart + ms(2.5)]).toBeLessThan(2_000);
@@ -86,10 +87,10 @@ describe("long TTS silence cap", () => {
       new Int16Array(ms(7_000)),
     );
     const { pcm, trailingQuietSamples } = capLongSilences(input, rate);
-    // Resumed stretches keep 400 ms (390 ms head + 10 ms pre-voice recovery);
-    // trailing run-on fades smoothly out at 390 ms.
-    expect(pcm.length).toBe(ms(400 + 100 + 400 + 100 + 390));
-    expect(trailingQuietSamples).toBe(ms(390));
+    // Resumed stretches keep 500 ms (490 ms head + 10 ms pre-voice recovery);
+    // trailing run-on fades smoothly out at 490 ms.
+    expect(pcm.length).toBe(ms(500 + 100 + 500 + 100 + 490));
+    expect(trailingQuietSamples).toBe(ms(490));
   });
 
   it("gives the same output however the stream is split", () => {
@@ -131,8 +132,8 @@ describe("long TTS silence cap", () => {
     expect(capper.rawSamples).toBe(ms(1_750));
     expect(capper.voicedSamples).toBe(ms(250));
     expect(capper.currentQuietSamples).toBe(ms(1_500));
-    expect(capper.emittedTrailingQuietSamples).toBe(ms(390));
-    expect(capper.trimmedSamples).toBe(ms(1_110));
+    expect(capper.emittedTrailingQuietSamples).toBe(ms(490));
+    expect(capper.trimmedSamples).toBe(ms(1_010));
     expect(
       remainingInterSegmentPauseMs(
         360,
@@ -147,7 +148,7 @@ describe("long TTS silence cap", () => {
     expect(capper.voicedSamples).toBe(ms(350));
     expect(capper.currentQuietSamples).toBe(0);
     expect(capper.emittedTrailingQuietSamples).toBe(0);
-    expect(capper.trimmedSamples).toBe(ms(1_100));
+    expect(capper.trimmedSamples).toBe(ms(1_000));
     expect(
       remainingInterSegmentPauseMs(
         360,
@@ -155,5 +156,31 @@ describe("long TTS silence cap", () => {
         rate,
       ),
     ).toBe(360);
+  });
+
+  it("pads cold-start voiced audio to 100 ms of leading silence without altering already-padded audio", () => {
+    const abrupt = new Int16Array(ms(40)).fill(4_000);
+    const padded = ensureLeadingReplySilence(abrupt, rate);
+    expect(padded.length).toBe(ms(100 + 40));
+    expect(padded.subarray(0, ms(100)).every((sample) => sample === 0)).toBe(
+      true,
+    );
+    // Abrupt sample-0 onset gets a 5 ms fade-in to avoid clicks.
+    expect(padded[ms(100)]).toBe(0);
+    expect(padded[ms(100 + 2.5)]).toBeGreaterThan(1_500);
+    expect(padded[ms(100 + 2.5)]).toBeLessThan(2_500);
+    expect(padded[ms(100 + 5)]).toBe(4_000);
+
+    // Partial 40 ms leading silence only adds the missing 60 ms.
+    const partial = join(
+      new Int16Array(ms(40)),
+      new Int16Array(ms(40)).fill(4_000),
+    );
+    const toppedUp = ensureLeadingReplySilence(partial, rate);
+    expect(toppedUp.length).toBe(ms(60) + partial.length);
+
+    // Audio that already begins with >= 100 ms of quiet passes through untouched.
+    const alreadyQuiet = join(new Int16Array(ms(120)), tone(40));
+    expect(ensureLeadingReplySilence(alreadyQuiet, rate)).toBe(alreadyQuiet);
   });
 });

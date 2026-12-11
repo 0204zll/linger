@@ -23,7 +23,33 @@ build:assets` to check the initial JS budget.
 - `src/app`: routes, providers, route error boundaries, and global CSS.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb and centered luminous porcelain macOS-style single-version Software Update sheet (plus `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` bridge for `AccountMenu`). Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
-- `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI.
+- `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
+  The Dock and Activity Sidebar localize tool steps from the same action IDs,
+  with a compatibility parser for English steps from older Computers. The
+  Sidebar shows untitled thinking, queued and background waits only at the
+  live frontier, and preserves follow-up delivery warnings after a Run stops.
+  For an active Run with no activity rows, the Sidebar shows Starting before
+  the first event and Working after a working status event, with queue and
+  background labels taking precedence.
+  Dock text and controls follow the same Run. A stationary icon keeps live Dock
+  text aligned as it rolls between thinking and tool steps. Pending decision
+  cards rotate alongside working Agents and appear as a wait in the pinned
+  Activity view.
+  Published outputs stay visible with a summary when their Messages are
+  outside the loaded pages. Reply and card links open the Message in its Room
+  chat, including when the Run published it to a different Room or Thread.
+  Task activity and conversation views pause their
+  live indicators while the Task waits for approval.
+  Input-only single-file reads and shell commands stay quiet with hover tooltips.
+  Expanded Activity cards abbreviate absolute home directory prefixes to `~`
+  and keep full paths in tooltips and copy. Shell-backed reads with a known
+  file path show and copy that path. Commands wrap without body duplication.
+  Structured tool input hides protocol metadata from display and copy.
+  Failed, canceled, and declined steps
+  show one muted outcome chip beside the step title and render card errors in
+  muted monospace. Native reads of `.md`, `.mdx`, and `.markdown` files
+  preserve the source and highlight headings, list markers, and bold spans.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list
   with `include_quota=false`, so it never makes TeamHub call a provider; the
@@ -32,7 +58,7 @@ build:assets` to check the initial JS budget.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
   Its tabs read and switch the Computer's model source (Local model, BYOK);
   Voice models live only in Settings › Voice, and service API keys live on
-  Settings › Services (`settings/services`, `ApiKeysSettings`), with an old
+  Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
   `models?tab=keys` link redirecting there,
   through TeamHub's `model-source` API, which asks the Computer live; the page
   offers no switch to Subscription, and a Computer already on one opens on
@@ -41,8 +67,8 @@ build:assets` to check the initial JS budget.
   manual model ID entry even when endpoints list models, and disabling BYOK
   edits while offline). BYOK addresses requests as base URL + path + endpoint
   and sends the format the address's ending names (else the Runtime's own);
-  it lists models only on request and shows a Test result as a floating
-  message, with the Computer's own message for endpoint refusals; switch
+  it edits the saved endpoint in place, lists models only on request, and
+  shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint
   refusals. A switch
@@ -177,9 +203,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   pill, and reads no local model library state itself.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
   place voice models live; Settings › Models has no voice tab or
-  sections. One `Voice mode` choice, a `Cloud` | `Local` radio switch
-  (`[data-voice-source]`), decides how every voice feature runs, and the page
-  shows that source's setup (`[data-voice-source-panel]`) after waiting for
+  sections. One `Voice mode` segmented control (`SegmentedTabs`, `Local` |
+  `Cloud`, wrapped with `[data-voice-source]` and a neutral active dot matching
+  Settings › Models' `ModelSourceTabs`) sits directly under the page heading,
+  decides how every voice feature runs, and shows that source's setup
+  (`[data-voice-source-panel]`) after waiting for
   both `voice-settings` and `voice-media-policy` so Local users see a loading
   skeleton instead of a Cloud panel flash. The choice is `speech_provider`
   (`cloud` or `local`, saved with `local_computer_id`; `auto` reads as what
@@ -195,30 +223,27 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `configure` to local speech and local TTS. Sections are labelled regions built
   from `voice-settings-layout.tsx`:
   1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
-     `Meeting recording` (`Soniox`) — each with its own card and one provider
-     row (`[data-voice-provider-key]`) showing Ready, Set by your server, or
-     Not set, and an identical muted icon tile.
-     Each provider starts collapsed; its header toggles a panel with one key
-     field. Stored keys are strictly write-only / replace-only: a saved key
-     stays read-only with a masked placeholder and a pencil button as the only
-     way to enter edit mode (no stored-key reveal endpoint or eye button).
-     Clicking the pencil unlocks the field with the paste placeholder, an eye
-     toggle for the unsaved draft only, and inline cancel and save icons; Enter
-     saves and Escape cancels. Cancelling, collapsing (`useProviderKeyForm.hide`),
-     or saving clears any draft, edit mode, visibility, and error and restores
-     the mask. Server-managed environment keys remain read-only without edit
-     controls. Saving uses `PUT /v0/voice-provider-keys/{provider}`. Missing
-     cloud keys lead here from `VoiceKeyDialog` through `?provider=xai` or
-     `?provider=soniox`, which opens the Cloud panel with that provider
-     expanded even when `speech_provider` is `local` (showing an info banner
-     with a `Switch to Cloud` action without mutating the saved source on
+     `Meeting recording` (`Soniox`) — each with its own card using the same
+     `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
+     Settings › Services: provider brand logo (`AppLogoTile`), `KeySourcePill`
+     (`Active` or `Set by your server`, omitted when unset), one-line description
+     (including the server environment variable when set by the server, or
+     `Not set on this server.` when storage is unavailable), and an `Add key` /
+     `Replace key` button when `can_save` is true. Clicking the button opens a
+     `ModalDialog` backed by `useProviderKeyForm` (`PUT
+/v0/voice-provider-keys/{provider}`), with a `Get a key` link to the
+     provider's console and a draft visibility toggle. Missing cloud keys lead
+     here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
+     which shows the Cloud panel and opens that provider's key dialog when
+     editable even if `speech_provider` is `local` (showing an info banner with
+     a `Switch to Cloud` action without mutating the saved source on
      navigation). `ApiKeysSettings` manages only Composio; voice keys have no
-     second form there or in the setup dialog. Get a key links to the provider's
-     console from the missing-key field. Cloud shows `Language` and microphone
-     `Input` together in one card below the provider sections, without a
-     `Speaking` section.
-  2. Local: `Listening` (`VoiceLocalModelsSection` listed inline, then one card
-     with `Language` and microphone `Input`) and `Speaking` (`VoiceTtsSection`:
+     second form there or in the setup dialog. Cloud shows `Language` and
+     microphone `Input` together in one card below the provider sections,
+     without a `Text to speech` section.
+  2. Local: `Speech to text` (`VoiceLocalModelsSection` listed inline, then one
+     card with `Language` and microphone `Input`) and `Text to speech`
+     (`VoiceTtsSection`:
      `VoiceTtsModelRow` listing local TTS models inline without a `System speech`
      option, then `Voice` with `Preview`; switching voices stops active preview,
      fallback notices render once, and idle local TTS pre-warming runs only when
@@ -234,10 +259,15 @@ computer` group. An absent model is downloadable unless the Computer refuses
      (`voice-model-choice.tsx`); the row itself is the radio that picks the
      model. Rows carry no brand icon or model name: the title is a capability
      label from structured fields only (`quality_rating`, `language_count`,
-     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard; models sharing a
-     label read Higher or Best quality by size) and the one line under it is
-     `{count} languages · {size}`, replaced by download, loading or failure
-     status while one applies. Download, Cancel, Retry, and (once downloaded) a
+     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard, Legacy;
+     `visibleLocalSpeechModels` soft-retires absent `fast-cjk` rows once a
+     compact multilingual `< 550 MiB` replacement takes the `Tiny` slot, while
+     keeping already-downloaded `fast-cjk` rows usable and deletable as `Legacy`;
+     remaining same-tier collisions read Higher or Best quality by size) and the
+     one line under it names
+     up to two known languages (e.g. `English and Chinese · {size}`) or falls
+     back to `{count} languages · {size}`, replaced by download, loading or
+     failure status while one applies. Download, Cancel, Retry, and (once
      direct Delete icon button sit at the row's end, with no expandable details
      drawer. The delete and runtime-failure dialogs name the model by its label.
      TTS lists put MOSS first without changing the selected model or default
@@ -309,6 +339,16 @@ computer` group. An absent model is downloadable unless the Computer refuses
 
 ## Important Conventions
 
+- Every Settings page is built from `src/features/settings/settings-ui.tsx`:
+  `SettingsPage` (width, heading, actions, body spacing; or
+  `SettingsPageHeader` where the heading depends on state the page loads),
+  `SettingsSection`, `SettingsCard` (or `settingsCardClassName` /
+  `settingsSurfaceClassName` on a non-`div`), `SettingRow`,
+  `SettingsEmptyState` and `SettingsStatusBadge`, and segmented choices use
+  `SegmentedTabs` or its `segmentedTrackClassName` / `segmentedItemClassName`.
+  A page does not restyle its own copy of these; a variation changes the shared
+  piece for every page. Settings shows no success color: a thing that works
+  says nothing, and only what needs the owner's attention is colored.
 - The first-visit Agent introduction uses its display name from TeamHub,
   including the default `Linger` name and any name the Human chooses.
 - The login page keeps Linger's headline and day timeline on the left,
@@ -532,9 +572,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Use Tailwind and local components; do not add a broad UI library. Render UI icons
   only through `Icon` from `src/components/ui/icon.tsx` with
   `@hugeicons/core-free-icons` (14px in rows and menus, 16px in buttons and the
-  rail); `lucide-react` remains only in the Runtime activity views
-  (`src/features/rooms/task-sidebar/adapters/runtime-history-view.tsx` and
-  `src/features/rooms/runtime-status/runtime-tool-presentation.ts`).
+  rail).
 - Styling: Tailwind utilities plus design tokens are the standard. Use token
   classes (Town semantic tokens such as `text-muted-foreground`, or
   `--color-app-*` roles such as `text-app-ink`) instead of hex arbitrary values;

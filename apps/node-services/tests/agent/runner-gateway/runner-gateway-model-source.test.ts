@@ -189,4 +189,64 @@ describe("Runner Gateway model source", () => {
       await expect(pending).resolves.toEqual({});
     }
   });
+
+  it("advertises antigravity_model_source in runner.welcome and gates runtime antigravity at 0.79.0", async () => {
+    const legacy = await connect("0.78.0");
+    const legacyWelcome = legacy.sent.find(
+      (frame) => frame.type === "runner.welcome",
+    );
+    expect(
+      legacyWelcome && "service_features" in legacyWelcome
+        ? legacyWelcome.service_features
+        : [],
+    ).toContain("antigravity_model_source");
+
+    await expect(
+      legacy.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "subscription",
+        runtime: "antigravity",
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(legacy.sent.some(isModelSourceCommand)).toBe(false);
+
+    for (const version of ["0.79.0", "dev"]) {
+      const current = await connect(version);
+      const pending = current.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "subscription",
+        runtime: "antigravity",
+      });
+      await vi.waitFor(() =>
+        expect(current.sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = current.sent.find(isModelSourceCommand);
+      if (!request) throw new Error("Missing model source command");
+      expect(request.runtime).toBe("antigravity");
+      await current.connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "apply",
+        status: {
+          mode: "subscription",
+          runtime: "antigravity",
+          runtime_model: "",
+          byok: { configured: false, key_saved: false },
+        },
+      });
+      await expect(pending).resolves.toMatchObject({
+        status: { mode: "subscription", runtime: "antigravity" },
+      });
+    }
+  });
 });

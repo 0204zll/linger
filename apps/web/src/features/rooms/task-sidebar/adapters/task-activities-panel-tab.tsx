@@ -19,7 +19,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import {
   isTaskActivityNotFound,
-  taskExecutionStopped,
+  taskExecutionLifecycle,
   useTaskActivities,
 } from "@/features/work-items/use-task-activities";
 import { roomMessagesInfiniteQueryOptions } from "../../room-queries";
@@ -27,7 +27,6 @@ import { ActorAvatar } from "../../members/actor-avatar";
 import { MessageMarkdown } from "../../chat/message-markdown";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
 import { useTaskActivityEvents } from "../../runtime-status/use-task-activity-events";
-import { RunningDots } from "../running-dots";
 import { PanelLoading } from "../panel-loading";
 import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messages";
 import { sidePanelMessages } from "../side-panel.messages";
@@ -48,10 +47,12 @@ const tabLabels: Record<(typeof tabs)[number], Message<string>> = {
 
 export function TaskActivitiesPanelTab({
   hidden,
+  onSelectMessage,
   taskId,
   tenantId,
 }: {
   hidden: boolean;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   taskId: string;
   tenantId: string;
 }) {
@@ -60,19 +61,17 @@ export function TaskActivitiesPanelTab({
   const [tab, setTab] = useState<(typeof tabs)[number]>("Activity");
   const data = useTaskActivities({ tenantId, taskId, enabled: !hidden });
   const { client } = useTeamHubRuntime();
+  const execution = data.execution.data;
+  const { active, paused } = taskExecutionLifecycle(execution);
   const messages = useInfiniteQuery({
     ...roomMessagesInfiniteQueryOptions(client, tenantId, data.roomId ?? ""),
     enabled: !hidden && Boolean(data.roomId),
     refetchInterval:
-      !hidden && data.roomId && !taskExecutionStopped(data.execution.data)
-        ? 2_000
-        : false,
+      !hidden && data.roomId && (active || paused) ? 2_000 : false,
   });
   const publicMessages =
     messages.data?.pages.flatMap((page) => page.items) ?? [];
-  const execution = data.execution.data;
   const item = data.item.data;
-  const stopped = taskExecutionStopped(execution);
   const status = execution
     ? t(stageLabels[execution.status])
     : (item?.state.replaceAll("_", " ") ?? "");
@@ -182,11 +181,9 @@ export function TaskActivitiesPanelTab({
                             tenantId={tenantId}
                             roomId={data.roomId!}
                             visible={!hidden}
-                            stopped={stopped}
-                            paused={
-                              execution?.status === "waiting_for_approval"
-                            }
+                            execution={execution}
                             messages={publicMessages}
+                            onSelectMessage={onSelectMessage}
                           />
                         ))
                       : null}
@@ -294,23 +291,25 @@ function TaskActivityGroup({
   tenantId,
   roomId,
   visible,
-  stopped,
-  paused: taskPaused,
+  execution,
   messages,
+  onSelectMessage,
 }: {
   runStatus: TeamHubRunStatus;
   tenantId: string;
   roomId: string;
   visible: boolean;
-  stopped: boolean;
-  paused: boolean;
+  execution?: TeamHubTaskExecution | null;
   messages: TeamHubMessage[];
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
 }) {
   const { language, t } = useTranslation();
-  const active = runStatus.status === "active" && !stopped;
-  const paused = runStatus.status === "active" && taskPaused;
+  const { active, paused, stopped, lifecycle } = taskExecutionLifecycle(
+    execution,
+    runStatus,
+  );
   const [opened, setOpened] = useState<boolean>();
-  const expanded = opened ?? active;
+  const expanded = opened ?? (active || paused);
   const events = useTaskActivityEvents({
     tenantId,
     roomId,
@@ -318,17 +317,6 @@ function TaskActivityGroup({
     revision: runStatus.revision,
     enabled: visible && expanded,
   });
-  const interrupted =
-    (runStatus.status === "aborted" &&
-      runStatus.stop_reason !== "task_terminal") ||
-    (runStatus.status === "active" && stopped);
-  const lifecycle = active
-    ? "active"
-    : paused
-      ? "paused"
-      : interrupted
-        ? "interrupted"
-        : "ended";
   return (
     <div>
       <button
@@ -347,7 +335,13 @@ function TaskActivityGroup({
           <span className="block truncate text-xs font-medium text-app-body">
             {runStatus.agent.display_name}
           </span>
-          <span className="text-2xs text-app-muted">
+          <span
+            className={
+              active
+                ? "activity-shimmer text-2xs text-app-activity-muted"
+                : "text-2xs text-app-muted"
+            }
+          >
             {t(m.runStarted, {
               time: formatTime(runStatus.created_at, formatLocale(language)),
               state: t(
@@ -355,7 +349,7 @@ function TaskActivityGroup({
                   ? m.runWorking
                   : paused
                     ? m.runPaused
-                    : interrupted
+                    : stopped
                       ? m.runInterrupted
                       : m.runEnded,
               ),
@@ -363,13 +357,7 @@ function TaskActivityGroup({
           </span>
         </span>
         {active ? (
-          <span
-            aria-label={t(m.agentWorking)}
-            className="flex h-3.5 items-center text-app-info"
-            role="img"
-          >
-            <RunningDots />
-          </span>
+          <span aria-label={t(m.agentWorking)} className="sr-only" role="img" />
         ) : (
           <Icon
             className={expanded ? "rotate-90 text-app-muted" : "text-app-muted"}
@@ -387,7 +375,11 @@ function TaskActivityGroup({
           <RuntimeActivityPath
             records={events.data.items}
             messages={messages}
+            onSelectMessage={onSelectMessage}
+            roomId={roomId}
             lifecycle={lifecycle}
+            startedAt={runStatus.created_at}
+            updatedAt={runStatus.updated_at}
             embedded
           />
         )

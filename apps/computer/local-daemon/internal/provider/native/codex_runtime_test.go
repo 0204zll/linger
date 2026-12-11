@@ -934,6 +934,27 @@ func TestCodexFailedTurnCarriesErrorInfoDiagnostics(t *testing.T) {
 	}
 }
 
+// A refused model reaches the classifier as the codexErrorInfo value alone:
+// the adapter sets no failure code from the error text, so prose that names a
+// model under another value, or under none, stays unclassified.
+func TestCodexFailedTurnCarriesModelRefusalOnlyFromErrorInfo(t *testing.T) {
+	for _, tc := range []struct {
+		name, message, info, code string
+	}{
+		{"refused model", "The model is not available for this account", `"modelNotFound"`, "modelNotFound"},
+		{"prose about a model", "model_not_found: the model gpt-pro-only does not exist", `"other"`, "other"},
+		{"prose without error info", "model_not_found: the model gpt-pro-only does not exist", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newCodexFake(t, []codexFakeTurn{{Status: "failed", Error: tc.message, ErrorInfo: json.RawMessage(tc.info)}}, nil)
+			out, _ := codexDrain(t, fake.runtime(nil), "go", fake.spec())
+			if out.Status != statusFailed || out.FailureCode != "" || out.Diagnostics.Code != tc.code || out.Diagnostics.StatusCode != nil {
+				t.Fatalf("outcome = %+v", out)
+			}
+		})
+	}
+}
+
 // A steer counts as applied only once Codex shows the user message with the
 // steer's client id in the live turn. A turn that ends first did not apply
 // it, so the caller may run it again; an RPC refusal never depends on the

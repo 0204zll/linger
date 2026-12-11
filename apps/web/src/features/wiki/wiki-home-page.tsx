@@ -1,9 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowLeft02Icon,
-  ArrowRight02Icon,
-  Building03Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
@@ -22,6 +18,11 @@ import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { useWikiDocuments } from "./knowledge-sidebar-trees";
 import { formatReportDay, parseDailyReport } from "./wiki-daily-card";
+import {
+  WikiCardHeader,
+  WikiOverviewIntro,
+  wikiSectionIcons,
+} from "./wiki-get-started";
 import {
   wikiEntries,
   type WikiEntry,
@@ -259,135 +260,112 @@ function WikiOverview({
     entry.preview
       ? entry.preview.description
       : nodes.get(entry.key)?.description;
-  const card = { documentPath, tenantId };
+  const card = { description, documentPath, tenantId };
   const status = (empty: Message<string>) =>
-    collections.pending ? (
-      <p className="landing-empty">{t(commonMessages.loading)}</p>
-    ) : collections.error ? (
-      <p role="alert" className="landing-empty">
+    collections.error ? (
+      <p role="alert" className="wiki-card-note">
         {t(m.pagesUnavailable)}
       </p>
     ) : refreshing ? null : (
-      <p className="landing-empty">{t(empty)}</p>
+      <p className="wiki-card-note">{t(empty)}</p>
     );
+
+  // Nothing written and nothing being written: show what will appear here.
+  const nothingYet =
+    !refreshing &&
+    !collections.error &&
+    reports.isSuccess &&
+    daily.length === 0 &&
+    [projects, topics, people, companies].every((items) => !items.length);
 
   return (
     <>
       <div className="landing-notices">
         <WikiRefreshBanner {...refresh} agentActorId={anotherMe} />
       </div>
-      <div className="landing-grid">
-        <div className="landing-col landing-col-left">
-          <section className="landing-section landing-daily">
-            <SectionHeader
-              showViewAll={daily.length > 0}
+      {/* Until the pages, reports and Wiki status load it is unknown whether
+          the intro or the cards belong here; drawing either first would
+          flash. The intro keeps the cards' layout, each led by its section's
+          cover. */}
+      {collections.pending !== false ||
+      reports.isPending ||
+      refresh.statusPending ? null : nothingYet ? (
+        <WikiOverviewIntro tenantId={tenantId} />
+      ) : (
+        <div className="wiki-overview">
+          <section className="wiki-card">
+            <WikiCardHeader
+              count={daily.length}
+              icon={wikiSectionIcons.daily}
+              more={
+                daily.length
+                  ? { label: t(m.viewAll), to: `${base}/graph` }
+                  : undefined
+              }
               title={t(m.dailyReport)}
-              to={`${base}/graph`}
             />
-            {reports.isPending ? (
-              <p className="landing-empty">{t(m.loadingReports)}</p>
-            ) : reports.error ? (
-              <p role="alert" className="landing-empty">
+            {reports.error ? (
+              <p role="alert" className="wiki-card-note">
                 {t(m.reportsUnavailable)}
               </p>
             ) : daily.length ? (
-              <DailyReportPreview
-                entries={daily.slice(0, 3)}
+              <DailyTimeline
+                entries={daily.slice(0, 4)}
                 locale={locale}
                 onOpen={(day) =>
                   void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
                 }
               />
             ) : (
-              <p className="landing-empty">{t(m.noDailyReports)}</p>
+              <p className="wiki-card-note">{t(m.noDailyReports)}</p>
             )}
           </section>
-          <EntryCards
-            {...card}
-            className="landing-projects"
-            title={t(m.projects)}
-            to={`${base}/projects`}
-            entries={projects}
-            empty={status(m.noProjects)}
-            description={description}
-          />
-          <EntryCards
-            {...card}
-            className="landing-topics"
-            title={t(m.topics)}
-            to={`${base}/topics`}
-            entries={topics}
-            empty={status(m.noTopics)}
-            description={description}
-          />
-        </div>
-        <div className="landing-col landing-col-right">
-          <section className="landing-section landing-people">
-            <SectionHeader
-              showViewAll={people.length > 0}
+          <div className="wiki-overview-cards">
+            <EntryCard
+              {...card}
+              empty={status(m.noProjects)}
+              entries={projects}
+              kind="projects"
+              lead={() => <Icon icon={wikiSectionIcons.projects} size={14} />}
+              title={t(m.projects)}
+              to={`${base}/projects`}
+            />
+            <EntryCard
+              {...card}
+              empty={status(m.noTopics)}
+              entries={topics}
+              kind="topics"
+              lead={() => <Icon icon={wikiSectionIcons.topics} size={14} />}
+              title={t(m.topics)}
+              to={`${base}/topics`}
+            />
+            <EntryCard
+              {...card}
+              empty={status(m.noPeople)}
+              entries={people}
+              kind="contacts"
+              lead={(entry) => initials(entryName(entry))}
               title={t(m.people)}
               to={`${base}/contacts`}
             />
-            {people.length ? (
-              <div className="people-list">
-                {people.slice(0, 6).map((entry, index) => (
-                  <WikiEntryLink
-                    {...card}
-                    className="person-card"
-                    entry={entry}
-                    key={entry.key}
-                  >
-                    <span
-                      className="person-avatar"
-                      style={personAvatarStyle(index)}
-                    >
-                      {initials(entryName(entry))}
-                    </span>
-                    <span className="person-name">{entryName(entry)}</span>
-                  </WikiEntryLink>
-                ))}
-              </div>
-            ) : (
-              status(m.noPeople)
-            )}
-          </section>
-          <section className="landing-section landing-companies">
-            <SectionHeader
-              showViewAll={companies.length > 0}
+            <EntryCard
+              {...card}
+              empty={status(m.noCompanies)}
+              entries={companies}
+              kind="clients"
+              lead={() => <Icon icon={wikiSectionIcons.clients} size={14} />}
               title={t(m.companies)}
               to={`${base}/clients`}
             />
-            {companies.length ? (
-              <div className="companies-grid">
-                {companies.slice(0, 6).map((entry, index) => (
-                  <WikiEntryLink
-                    {...card}
-                    className="company-card"
-                    entry={entry}
-                    key={entry.key}
-                  >
-                    <span
-                      className="company-icon"
-                      style={{ color: entityColor(index) }}
-                    >
-                      <Icon icon={Building03Icon} size={16} />
-                    </span>
-                    <span className="company-name">{entryName(entry)}</span>
-                  </WikiEntryLink>
-                ))}
-              </div>
-            ) : (
-              status(m.noCompanies)
-            )}
-          </section>
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-/** Latest report on one quiet warm surface, followed by compact recent lines. */
-function DailyReportPreview({
+/** The latest reports as a timeline: the newest in full, earlier days short. */
+function DailyTimeline({
   entries,
   locale,
   onOpen,
@@ -399,66 +377,36 @@ function DailyReportPreview({
   const t = useT();
   // The buttons are named for what they open; the summaries describe them.
   const summaryId = useId();
-  const [latest, ...recent] = entries;
-  if (!latest) return null;
-  const latestDay = reportDate(latest)!;
-  const latestSummary = parseDailyReport(latest, t).summary;
-
   return (
-    <div className="mt-3 space-y-1">
-      <button
-        aria-describedby={`${summaryId}-latest`}
-        aria-label={t(m.openDaily, { day: latestDay })}
-        className="w-full cursor-pointer rounded-[var(--app-card-radius)] bg-muted/50 px-5 py-4 text-left transition-colors duration-150 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => onOpen(latestDay)}
-        type="button"
-      >
-        <time
-          className="block text-xs font-medium text-muted-foreground tabular-nums"
-          dateTime={latestDay}
-        >
-          {formatReportDay(latestDay)}
-        </time>
-        <span
-          className="mt-1.5 line-clamp-3 min-w-0 text-[15px] leading-relaxed font-medium text-foreground"
-          id={`${summaryId}-latest`}
-        >
-          {latestSummary}
-        </span>
-      </button>
-
-      {recent.length ? (
-        <div className="flex flex-col gap-0.5 pt-1">
-          {recent.map((entry) => {
-            const day = reportDate(entry)!;
-            const summary = parseDailyReport(entry, t).summary;
-            return (
-              <button
-                aria-describedby={`${summaryId}-${day}`}
-                aria-label={t(m.openDaily, { day })}
-                className="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-baseline gap-4 rounded-[var(--app-card-radius)] px-3 py-2 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                key={entry.id}
-                onClick={() => onOpen(day)}
-                type="button"
+    <ol className="wiki-timeline">
+      {entries.map((entry, index) => {
+        const day = reportDate(entry)!;
+        const latest = index === 0;
+        return (
+          <li data-latest={latest ? "" : undefined} key={entry.id}>
+            <button
+              aria-describedby={`${summaryId}-${day}`}
+              aria-label={t(m.openDaily, { day })}
+              className="wiki-timeline-open"
+              onClick={() => onOpen(day)}
+              type="button"
+            >
+              <time className="wiki-timeline-date" dateTime={day}>
+                {latest
+                  ? formatReportDay(day)
+                  : formatEntryShortDate(day, "daily", locale)}
+              </time>
+              <span
+                className="wiki-timeline-summary"
+                id={`${summaryId}-${day}`}
               >
-                <time
-                  className="w-12 shrink-0 text-xs text-muted-foreground tabular-nums"
-                  dateTime={day}
-                >
-                  {formatEntryShortDate(day, "daily", locale)}
-                </time>
-                <span
-                  className="min-w-0 flex-1 truncate text-sm text-foreground"
-                  id={`${summaryId}-${day}`}
-                >
-                  {summary}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
+                {parseDailyReport(entry, t).summary}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -495,45 +443,59 @@ export function WikiEntryLink({
   );
 }
 
-/** Projects and Topics: three flush-aligned frameless cards with a title and short description. */
-function EntryCards({
-  className,
+/** A collection's card: its first three pages, each opening the page. */
+function EntryCard({
+  description,
+  documentPath,
+  empty,
+  entries,
+  kind,
+  lead,
+  tenantId,
   title,
   to,
-  entries,
-  empty,
-  documentPath,
-  tenantId,
-  description,
 }: {
-  className: string;
+  description: (entry: WikiEntry) => string | undefined;
+  documentPath: (page: TeamHubDocument) => string;
+  empty: ReactNode;
+  entries: WikiEntry[];
+  kind: WikiCollection;
+  lead: (entry: WikiEntry) => ReactNode;
+  tenantId: string;
   title: string;
   to: string;
-  entries: WikiEntry[];
-  empty: ReactNode;
-  documentPath: (page: TeamHubDocument) => string;
-  tenantId: string;
-  description: (entry: WikiEntry) => string | undefined;
 }) {
+  const t = useT();
   return (
-    <section className={`landing-section ${className}`}>
-      <SectionHeader showViewAll={entries.length > 0} title={title} to={to} />
+    <section className="wiki-card">
+      <WikiCardHeader
+        count={entries.length}
+        icon={wikiSectionIcons[kind]}
+        more={entries.length ? { label: t(m.viewAll), to } : undefined}
+        title={title}
+      />
       {entries.length ? (
-        <div className="projects-grid">
+        <div className="wiki-card-rows">
           {entries.slice(0, 3).map((entry) => {
             const desc = description(entry);
             return (
               <WikiEntryLink
-                className="project-card"
+                className="wiki-card-row"
                 documentPath={documentPath}
                 entry={entry}
                 key={entry.key}
                 tenantId={tenantId}
               >
-                <span className="project-card-title">{entryName(entry)}</span>
-                {desc ? (
-                  <span className="project-card-desc">{desc}</span>
-                ) : null}
+                <span
+                  className="wiki-card-lead"
+                  data-round={kind === "contacts" ? "" : undefined}
+                >
+                  {lead(entry)}
+                </span>
+                <span className="wiki-card-text">
+                  <span className="wiki-card-name">{entryName(entry)}</span>
+                  {desc ? <span className="wiki-card-desc">{desc}</span> : null}
+                </span>
               </WikiEntryLink>
             );
           })}
@@ -542,29 +504,6 @@ function EntryCards({
         empty
       )}
     </section>
-  );
-}
-
-function SectionHeader({
-  title,
-  to,
-  showViewAll = true,
-}: {
-  title: string;
-  to: string;
-  showViewAll?: boolean;
-}) {
-  const t = useT();
-  return (
-    <header className="landing-section-header">
-      <h2 className="landing-section-title">{title}</h2>
-      {showViewAll ? (
-        <Link className="landing-view-all" to={to}>
-          {t(m.viewAll)}
-          <Icon icon={ArrowRight02Icon} size={13} />
-        </Link>
-      ) : null}
-    </header>
   );
 }
 

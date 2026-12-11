@@ -106,7 +106,16 @@ func TestAgentRoomHandoffWakesAnotherMeInItsHumansRoom(t *testing.T) {
 	refused("in a Run of another Room", http.StatusForbidden, "operation_forbidden", "not_direct_chat", otherRoomID, requested, roomID, "other-run")
 	refused("to a Room without the Human", http.StatusForbidden, "forbidden", "room_unavailable", direct.ID, requested, withoutAliceID, "without-alice")
 	refused("to the direct chat", http.StatusForbidden, "forbidden", "room_unavailable", direct.ID, requested, direct.ID, "direct")
-	if n := handoffs(withoutAliceID) + handoffs(direct.ID); n != 0 {
+	chStatus, _, chBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/another-me/channels/wechat", nil, "")
+	if chStatus != http.StatusOK && chStatus != http.StatusCreated {
+		t.Fatalf("open Channel Room=%d %s", chStatus, chBody)
+	}
+	var channelRoom struct {
+		ID string `json:"id"`
+	}
+	decode(t, chBody, &channelRoom)
+	refused("to a Channel Room", http.StatusForbidden, "forbidden", "room_unavailable", direct.ID, requested, channelRoom.ID, "channel")
+	if n := handoffs(withoutAliceID) + handoffs(direct.ID) + handoffs(channelRoom.ID); n != 0 {
 		t.Fatalf("refused handoffs persisted: %d", n)
 	}
 

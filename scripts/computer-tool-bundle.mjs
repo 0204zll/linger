@@ -21,6 +21,7 @@ import { stagePinnedNodeRuntime } from "./prepare-local-computer-release.mjs";
 export {
   COMPUTER_TOOL_VERSIONS,
   CUA_ARCHIVES,
+  PI_EXTENSION_ASSETS,
   QUICKJS_TOOL_ASSETS,
   piRuntimeEntry,
 } from "../apps/computer/scripts/bundle-computer-tools.mjs";

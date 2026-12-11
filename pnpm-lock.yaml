@@ -11,7 +11,7 @@ patchedDependencies:
   '@hocuspocus/server@4.3.0': c6b938c4b952964ade14a2e8099774cb3f489c06a7522ed2264f158b14387b70
   '@livekit/agents@1.7.1': c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895
   deepagents@1.12.0: 7a922549743b0a521c959c1d7400ddb6cad1ca8c43c7692e2dc8847bd3f2ea25
-  playwright-core@1.66.0-alpha-2026-11-18: b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1
+  playwright-core@1.66.0-alpha-2026-11-18: a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41
 
 importers:
 
@@ -536,9 +536,6 @@ importers:
       livekit-client:
         specifier: 2.22.2
         version: 2.22.2
-      lucide-react:
-        specifier: 1.21.0
-        version: 1.21.0(react@19.2.7)
       mermaid:
         specifier: ^11.16.0
         version: 11.16.0
@@ -5594,11 +5591,6 @@ packages:
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
 
-  lucide-react@1.21.0:
-    resolution: {integrity: sha512-reEZMXq8Qdd5jg5XYkQ5TR1fB/GiQ7ih4vcrthYDtgjSDwh0i6/YLiGjsWsIwgN49gpAnd4J2elSNzncMEEUUQ==}
-    peerDependencies:
-      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
-
   luxon@3.7.2:
     resolution: {integrity: sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew==}
     engines: {node: '>=12'}
@@ -9810,7 +9802,7 @@ snapshots:
   '@playwright/mcp@0.0.86':
     dependencies:
       playwright: 1.66.0-alpha-2026-11-18
-      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1)
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41)
 
   '@playwright/test@1.61.1':
     dependencies:
@@ -13103,10 +13095,6 @@ snapshots:
     dependencies:
       yallist: 3.1.1
 
-  lucide-react@1.21.0(react@19.2.7):
-    dependencies:
-      react: 19.2.7
-
   luxon@3.7.2: {}
 
   lz-string@1.5.0: {}
@@ -14177,7 +14165,7 @@ snapshots:
 
   playwright-core@1.61.1: {}
 
-  playwright-core@1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1): {}
+  playwright-core@1.66.0-alpha-2026-11-18(patch_hash=a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41): {}
 
   playwright@1.61.1:
     dependencies:
@@ -14187,7 +14175,7 @@ snapshots:
 
   playwright@1.66.0-alpha-2026-11-18:
     dependencies:
-      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1)
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41)
 
   pluralize@8.0.0: {}
 

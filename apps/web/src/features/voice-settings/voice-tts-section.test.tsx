@@ -21,7 +21,11 @@ import type {
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { VoiceSettingsPage } from "./voice-settings-page";
-import { resolveSelectedTtsModel } from "./voice-tts-copy";
+import {
+  formatTtsVoiceLabel,
+  resolveSelectedTtsModel,
+  sortLocalTtsVoices,
+} from "./voice-tts-copy";
 import { VoiceTtsModelRow } from "./voice-tts-model-row";
 
 const tenantId = "tenant-northstar";
@@ -338,7 +342,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       },
     });
     renderPage(fixture);
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     await findTtsRow(section, "kokoro-v1.0-int8");
     expect(
       Array.from(section.querySelectorAll("[data-tts-model]")).map((row) =>
@@ -389,7 +395,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     expect(
       within(section).getByRole("combobox", { name: "Voice" }),
     ).toBeDisabled();
@@ -406,7 +414,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect(fixture.settingsUpdates).toContainEqual({
         tts_engine: "local",
         tts_model_id: "moss-tts-nano-100m",
-        tts_voice: "Junhao",
+        tts_voice: "Ava",
       }),
     );
   });
@@ -449,7 +457,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const fixture = setupTtsFixture();
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
 
     await findTtsRow(section, "kokoro-v1.0-int8");
     expect(
@@ -512,7 +522,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       within(kokoroArticle).getByRole("radio", { name: "Tiny" }),
     ).toHaveAttribute("aria-checked", "true");
     expect(
-      within(kokoroArticle).getByText("2 languages · 129 MB"),
+      within(kokoroArticle).getByText("English and Chinese · 129 MB"),
     ).toBeInTheDocument();
 
     // Downloaded models expose Delete directly at the row's end with no details drawer.
@@ -537,13 +547,15 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
 
     const modal = section;
     const mossArticle = await findTtsRow(modal, "moss-tts-nano-100m");
     expect(
-      within(mossArticle).getByText("2 languages · 683 MB"),
+      within(mossArticle).getByText("English and Chinese · 683 MB"),
     ).toBeInTheDocument();
 
     // Download MOSS starts directly without a pre-download license modal
@@ -694,7 +706,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     expect(
       await within(section).findByText(/GB 45438-2025/u),
     ).toBeInTheDocument();
@@ -714,7 +728,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     expect(
       await within(section).findByText("Local TTS requires a newer kit"),
     ).toBeInTheDocument();
@@ -752,7 +768,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     const modal = section;
     const noticeRefreshButton = await within(modal).findByRole("button", {
       name: "Refresh",
@@ -848,7 +866,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     await findTtsRow(section, "kokoro-v1.0-int8");
 
     // Fallback notice must render exactly once (not duplicated inside VoiceTtsModelRow).
@@ -887,7 +907,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(systemFixture);
     const systemSection = await screen.findByRole("region", {
-      name: "Speaking",
+      name: "Text to speech",
     });
     await findTtsRow(systemSection, "kokoro-v1.0-int8");
     expect(systemFixture.actions).not.toContainEqual(
@@ -959,7 +979,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", { name: "Speaking" });
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
     const previewButton = within(section).getByRole("button", {
       name: "Preview",
     });
@@ -1009,7 +1031,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     renderPage(fixture);
 
     const section = await screen.findByRole("region", {
-      name: "Speaking",
+      name: "Text to speech",
     });
 
     const mossArticle = await waitFor(() => {
@@ -1155,5 +1177,30 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "aria-valuenow",
       "12",
     );
+  });
+
+  it("displays MOSS Japanese voice Mei as Yuki and places Japanese voices between English and Chinese", () => {
+    const raw = [
+      { id: "Ava", language: "en", name: "Ava" },
+      { id: "Peter", language: "en", name: "Peter" },
+      { id: "Xiaoyu", language: "zh", name: "Xiaoyu" },
+      { id: "Yuewen", language: "zh", name: "Yuewen" },
+      { id: "Mei", language: "ja", name: "Mei" },
+    ];
+    const sorted = sortLocalTtsVoices(raw);
+    expect(sorted.map((voice) => voice.id)).toEqual([
+      "Ava",
+      "Peter",
+      "Mei",
+      "Xiaoyu",
+      "Yuewen",
+    ]);
+    expect(sorted.map((voice) => formatTtsVoiceLabel(voice))).toEqual([
+      "Ava",
+      "Peter",
+      "Yuki",
+      "Xiaoyu",
+      "Yuewen",
+    ]);
   });
 });

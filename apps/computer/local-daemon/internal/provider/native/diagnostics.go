@@ -65,6 +65,9 @@ func (d RuntimeFailureDiagnostics) FailureCode() string {
 		return "authentication_required"
 	case "usageLimitExceeded", "rateLimitExceeded":
 		return "rate_limited"
+	case "modelNotFound":
+		// Codex names a model its account may not use in codexErrorInfo.
+		return "model_unavailable"
 	case "contextWindowExceeded":
 		return "context_too_long"
 	case "internalServerError", "serverOverloaded":

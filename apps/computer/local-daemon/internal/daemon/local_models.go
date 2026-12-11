@@ -36,6 +36,13 @@ const serviceFeatureByokConcurrency = "byok_concurrency"
 // absent.
 const serviceFeatureDirectPiModelSource = "direct_pi_model_source"
 
+// serviceFeatureAntigravityModelSource in runner.welcome's service_features
+// says the Agent Service accepts runtime "antigravity" on ModelSourceStatus.
+// Older services only allow claude/codex/pi and close the connection with 1002
+// on unknown enum values, so the Daemon returns MODEL_SOURCE_UNSUPPORTED when
+// absent.
+const serviceFeatureAntigravityModelSource = "antigravity_model_source"
+
 // serviceFeatureLocalModelsDiagnostics in runner.welcome's service_features says
 // the Agent Service accepts extended local-models diagnostic reasons, refusal
 // codes, and debug-mode metadata. Older services close the connection on them.
@@ -97,6 +104,11 @@ const serviceFeatureOperationBackgroundWait = "operation_background_wait"
 // says the Agent Service accepts reasoning effort tokens beyond the legacy
 // seven-value set in runtime diagnostics and model source status.
 const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
+
+// serviceFeatureRuntimeAvailableVersion in runner.welcome's service_features
+// says the Agent Service accepts available_version on RuntimeDiagnostic rows.
+// Older services enforce additionalProperties: false and close the connection.
+const serviceFeatureRuntimeAvailableVersion = "runtime_available_version"
 
 // serviceFeatureLocalModelsAdmissionV2 in runner.welcome's service_features
 // says the Agent Service accepts elastic admission metadata on LocalModel,

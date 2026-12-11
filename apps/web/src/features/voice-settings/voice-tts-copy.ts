@@ -73,8 +73,40 @@ export function ttsUnavailableMessage(
   return m.ttsUnavailableToolNotInstalled;
 }
 
+const JAPANESE_VOICE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  Mei: "Yuki",
+};
+
 export function formatTtsVoiceLabel(voice: TeamHubLocalTtsVoice): string {
+  if (
+    primaryLangSubtag(voice.language) === "ja" &&
+    Object.hasOwn(JAPANESE_VOICE_DISPLAY_NAMES, voice.id)
+  ) {
+    return JAPANESE_VOICE_DISPLAY_NAMES[voice.id]!;
+  }
   return voice.name;
+}
+
+function ttsVoiceLanguageRank(language: string | undefined): number {
+  const primary = primaryLangSubtag(language);
+  if (primary === "en") return 0;
+  if (primary === "ja") return 1;
+  if (primary === "zh") return 2;
+  return 3;
+}
+
+/**
+ * Orders local TTS voices with English first, Japanese next, and Chinese after,
+ * preserving each language group's original order.
+ */
+export function sortLocalTtsVoices(
+  voices: readonly TeamHubLocalTtsVoice[],
+): TeamHubLocalTtsVoice[] {
+  return [...voices].sort(
+    (left, right) =>
+      ttsVoiceLanguageRank(left.language) -
+      ttsVoiceLanguageRank(right.language),
+  );
 }
 
 /** Whether the active voice triggers the GB 45438-2025 voice cloning reminder. */

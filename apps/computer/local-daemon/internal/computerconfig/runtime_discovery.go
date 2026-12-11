@@ -31,7 +31,7 @@ func SelectedRuntimePath(environment map[string]string, runtimeType string) stri
 
 // RuntimeDiscoveryRequest configures a single-shot Runtime discovery call
 // shared between the local control CLI (`linger-computer`) and the daemon's
-// stateless `probe-runtimes` command.
+// stateless `probe-runtimes` and `runtime-setup` commands.
 type RuntimeDiscoveryRequest struct {
 	ConfiguredPaths  map[string]string
 	ManagedPaths     map[string]string

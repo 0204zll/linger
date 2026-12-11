@@ -112,7 +112,11 @@ it("shows the pages a refresh has written as ordinary cards that open as pages",
   expect(screen.getByRole("status")).toHaveTextContent(
     "Another Me is writing your Wiki",
   );
-  expect(screen.queryByText("No topics yet.")).toBeNull();
+  expect(
+    screen.queryByText(
+      "Topics appear as Linger learns from your chats, meetings and Library pages.",
+    ),
+  ).toBeNull();
 });
 
 it("shows the actionable failure reason when the latest Wiki refresh failed", async () => {
@@ -194,6 +198,12 @@ it("does not request the personal wiki graph before a Wiki generation is publish
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  expect(await screen.findByText("No projects yet.")).toBeVisible();
+  expect(
+    await screen.findByText("Give Linger something to read"),
+  ).toBeVisible();
+  expect(screen.getByRole("link", { name: /Projects/ })).toHaveAttribute(
+    "href",
+    "/t/tenant-northstar/library/wiki/projects",
+  );
   expect(getGraph).not.toHaveBeenCalled();
 });

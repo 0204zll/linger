@@ -312,6 +312,40 @@ return { ok: true, missDiffLen: softMiss.diff.length };
 				results["browser_expect_post_write_err"] = truncateBench(string(rawExpect), 300)
 			}
 
+			rawSkipFlow, skipFlowErr, skipFlowMs := execTimed(f1, fmt.Sprintf(`
+let p = await ui.page(%q);
+const noteRef = /textbox "Note"[^\n]*\[ref=([a-zA-Z0-9_-]+)\]/.exec(p.text)?.[1];
+const routeRef = /combobox "Route"[^\n]*\[ref=([a-zA-Z0-9_-]+)\]/.exec(p.text)?.[1];
+const saveRef = /button "Save #42"[^\n]*\[ref=([a-zA-Z0-9_-]+)\]/.exec(p.text)?.[1];
+if (!noteRef || !routeRef || !saveRef) throw new Error("missing form refs in: " + p.text.slice(0, 300));
+p = await p.type(noteRef, 'fast flow', { observe: false });
+p = await p.select(routeRef, 'East', { observe: false });
+p = await p.click(saveRef);
+const wf = await ui.browser.wait_for({text: 'Saved OK (East)'});
+return ui.text(wf);
+`, fixture.URL+"/next?skip=1"))
+			skipFlowSnapshots := -1
+			var skipFlowWrap struct {
+				Structured struct {
+					Receipts []uiDispatchReceipt `json:"receipts"`
+				} `json:"structuredContent"`
+			}
+			if !skipFlowErr && json.Unmarshal(rawSkipFlow, &skipFlowWrap) == nil {
+				snaps := 0
+				for _, rec := range skipFlowWrap.Structured.Receipts {
+					if rec.Method == "browser_snapshot" {
+						snaps++
+					}
+				}
+				skipFlowSnapshots = snaps
+			}
+			results["browser_skip_observe_flow_ms"] = skipFlowMs
+			results["browser_skip_observe_intermediate_snapshots"] = skipFlowSnapshots
+			results["browser_skip_observe_flow_ok"] = !skipFlowErr && skipFlowSnapshots == 0 && submits.Load() == 2 && strings.Contains(string(rawSkipFlow), "Saved OK (East)")
+			if results["browser_skip_observe_flow_ok"] != true {
+				results["browser_skip_observe_flow_err"] = truncateBench(string(rawSkipFlow), 300)
+			}
+
 			rawShot, shotErr, shotMs := execTimed(f1, `const p = await ui.page(); const s = await p.screenshot(); return s;`)
 			results["browser_page_screenshot_ms"] = shotMs
 			results["browser_page_screenshot_ok"] = !shotErr && strings.Contains(string(rawShot), `"type":"image"`)
@@ -851,6 +885,43 @@ return {hasImage: Array.isArray(v.content) && v.content.some(p => p.type === 'im
 			results["mac_observe_detail"] = wrap.Structured.Value
 		}
 	}
+
+	rawClickMany, clickManyErr, clickManyMs := execTimed(f, `
+const app = await ui.app("Calculator");
+let v = await app.observe();
+const byId = new Map();
+for (const line of v.text.split("\n")) {
+  const m = /\[(\d+)\]\s+AXButton[^\n]*\[id=([A-Za-z]+)/.exec(line);
+  if (m) byId.set(m[2], Number(m[1]));
+}
+const clearId = byId.has("AllClear") ? "AllClear" : "Clear";
+const seqIds = [clearId, "One", "Two", "Eight", "Multiply", "Three", "Seven", "Add", "Four", "Five", "Six", "Equals"];
+const targets = seqIds.map((id) => byId.get(id)).filter((idx) => Number.isInteger(idx));
+if (targets.length !== 12) return { skipped: true, matched: targets.length };
+const t0 = Date.now();
+v = await v.clickMany(targets);
+const batchMs = Date.now() - t0;
+return { skipped: false, steps: targets.length, batchMs, has5192: /5,?192/.test(v.text), textLen: v.text.length };
+`)
+	var clickManyWrap struct {
+		Structured struct {
+			Value struct {
+				Skipped bool  `json:"skipped"`
+				Steps   int   `json:"steps"`
+				BatchMs int64 `json:"batchMs"`
+				Has5192 bool  `json:"has5192"`
+			} `json:"value"`
+		} `json:"structuredContent"`
+	}
+	clickManyParsed := !clickManyErr && json.Unmarshal(rawClickMany, &clickManyWrap) == nil
+	results["click_many_12_ms"] = clickManyMs
+	results["click_many_12_batch_ms"] = clickManyWrap.Structured.Value.BatchMs
+	results["click_many_12_steps"] = clickManyWrap.Structured.Value.Steps
+	results["click_many_12_has_5192"] = clickManyWrap.Structured.Value.Has5192
+	results["click_many_12_ok"] = clickManyParsed && !clickManyWrap.Structured.Value.Skipped && clickManyWrap.Structured.Value.Steps == 12 && clickManyWrap.Structured.Value.Has5192
+	if results["click_many_12_ok"] != true {
+		results["click_many_12_err"] = truncateBench(string(rawClickMany), 300)
+	}
 }
 
 func truncateBench(s string, max int) string {
@@ -976,6 +1047,9 @@ func TestUIBenchmarkHost(t *testing.T) {
 		toolGuide = WindowsToolGuide
 	case "linux":
 		toolGuide = NativeLinuxToolGuide
+	}
+	if m.features().GuideV2 {
+		toolGuide = toolGuide + "\n\n" + CodexUIExecDirectGuide
 	}
 	info, _ := json.MarshalIndent(map[string]any{
 		"url":        url,

@@ -140,6 +140,12 @@ type RunSpec struct {
 	// TeamHub command whose text the shell would rewrite. Claude checks the
 	// same rule in its own tool policy. Empty runs no hook.
 	ShellTextHook string
+	// UIFeaturesJSON holds the pre-resolved canonical JSON boolean map from
+	// computerconfig.UIFeatures.EncodeJSON() forwarded to the managed Pi extension.
+	UIFeaturesJSON string
+	// DisableMicroPrefix reverts the local Pi compact skill-index cutoff from
+	// 32K back to 16K when the micro_prefix rollout flag is off.
+	DisableMicroPrefix bool
 	// ContextWindow is the model's context length in tokens; zero when
 	// unknown.
 	ContextWindow int

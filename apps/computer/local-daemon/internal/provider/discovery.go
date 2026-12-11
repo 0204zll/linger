@@ -25,6 +25,7 @@ type RuntimeDiagnostic struct {
 	Protocol          string         `json:"protocol"`
 	CheckedAt         time.Time      `json:"checked_at"`
 	Version           string         `json:"version,omitempty"`
+	AvailableVersion  string         `json:"available_version,omitempty"`
 	Models            []RuntimeModel `json:"models"`
 	ModelCatalogError string         `json:"model_catalog_error,omitempty"`
 	// Preferred marks the Runtime the person chose at installation.
@@ -101,6 +102,10 @@ type DiscoveryOptions struct {
 	// SkipModelCatalog skips model catalog listing after protocol and
 	// authentication verification (used by stateless setup/auth probes).
 	SkipModelCatalog bool
+	// PinnedVersions maps Runtime kind to the latest pinned release carried by
+	// the installed localmodels kit so discovery can report AvailableVersion
+	// when strictly newer than the active executable's Version.
+	PinnedVersions map[string]string
 }
 
 type runtimeDefinition struct {
@@ -121,6 +126,39 @@ func AllRuntimeTypes() []string {
 		types[i] = definition.Type
 	}
 	return types
+}
+
+// ResolveExecutable resolves the highest-priority executable path for kind
+// using the same search and newer-managed promotion order as Runtime discovery.
+func ResolveExecutable(ctx context.Context, kind string, options DiscoveryOptions) (string, error) {
+	for _, definition := range runtimeDefinitions {
+		if definition.Type != kind {
+			continue
+		}
+		candidates := resolveExecutableCandidates(ctx, definition.Type, definition.Command, options)
+		if len(candidates) == 0 {
+			return "", errors.New("Runtime executable not found")
+		}
+		budget := options.Timeout
+		if budget <= 0 {
+			budget = discoveryStageBudget
+		}
+		walk, cancel := context.WithTimeout(ctx, candidateWalkStages*budget)
+		candidates = prioritizeNewerManagedCandidate(walk, definition.Type, candidates, options, budget)
+		cancel()
+		selected := candidates[0]
+		for _, candidate := range candidates {
+			if !candidate.versionChecked || (candidate.versionErr == nil && native.RequireVersion(definition.Type, candidate.probedVersion) == nil) {
+				selected = candidate
+				break
+			}
+		}
+		if selected.entry != "" {
+			return selected.entry, nil
+		}
+		return selected.canonical, nil
+	}
+	return "", errors.New("Unsupported runtime type")
 }
 
 // MergeRuntimeDiagnostics combines base diagnostics with additions, replacing
@@ -218,9 +256,12 @@ func discoverResolved(ctx context.Context, options DiscoveryOptions) DiscoveryRe
 }
 
 type executableCandidate struct {
-	entry     string
-	canonical string
-	source    string
+	entry          string
+	canonical      string
+	source         string
+	probedVersion  string
+	versionChecked bool
+	versionErr     error
 }
 
 func diagnose(ctx context.Context, kind, executable, protocol string, options DiscoveryOptions, budget time.Duration) RuntimeDiagnostic {
@@ -248,6 +289,7 @@ func diagnose(ctx context.Context, kind, executable, protocol string, options Di
 	// lower-priority fallbacks spend only what earlier candidates left.
 	walk, cancel := context.WithTimeout(ctx, candidateWalkStages*budget)
 	defer cancel()
+	candidates = prioritizeNewerManagedCandidate(walk, kind, candidates, options, budget)
 	var firstFailure *RuntimeDiagnostic
 	for index, candidate := range candidates {
 		attempt, definitive := diagnoseCandidate(walk, kind, protocol, candidate, options, budget)
@@ -289,6 +331,97 @@ func diagnose(ctx context.Context, kind, executable, protocol string, options Di
 	return *firstFailure
 }
 
+// prioritizeNewerManagedCandidate compares a harness-managed candidate against
+// host PATH and app-bundle candidates when both exist, promoting the managed
+// binary ahead of an older compatible host binary so one-click pinned updates
+// take effect without modifying the user's global PATH, while newer
+// user-upgraded PATH binaries still win automatically. Explicit configured
+// overrides always remain first.
+func prioritizeNewerManagedCandidate(ctx context.Context, kind string, candidates []executableCandidate, options DiscoveryOptions, budget time.Duration) []executableCandidate {
+	managedIdx := slices.IndexFunc(candidates, func(c executableCandidate) bool {
+		return c.source == "managed"
+	})
+	if managedIdx <= 0 {
+		return candidates
+	}
+	firstHost := -1
+	for i := 0; i < managedIdx; i++ {
+		if candidates[i].source == "path" || candidates[i].source == "app_bundle" {
+			firstHost = i
+			break
+		}
+	}
+	if firstHost < 0 {
+		return candidates
+	}
+	versionEnv := options.Environment
+	if kind == "claude" {
+		versionEnv = native.ClaudeEnvironment(options.Environment)
+	}
+	probeOne := func(candidate *executableCandidate) (string, error) {
+		if candidate.versionChecked {
+			return candidate.probedVersion, candidate.versionErr
+		}
+		ver, err := discoverRuntimeVersion(ctx, native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv), budget)
+		candidate.versionChecked = true
+		candidate.versionErr = err
+		if err != nil {
+			return "", err
+		}
+		candidate.probedVersion = ver
+		return ver, nil
+	}
+	ordered := slices.Clone(candidates)
+	managedVer, managedErr := probeOne(&ordered[managedIdx])
+	if managedErr != nil || native.RequireVersion(kind, managedVer) != nil {
+		return ordered
+	}
+	for i := firstHost; i < managedIdx; i++ {
+		if ordered[i].source != "path" && ordered[i].source != "app_bundle" {
+			continue
+		}
+		hostVer, hostErr := probeOne(&ordered[i])
+		if hostErr != nil {
+			// A timeout/cancel says nothing about the candidate itself; stop
+			// promoting while preserving the cached error so diagnoseCandidate
+			// will not waste a second full timeout on the same binary.
+			if ctx.Err() != nil || errors.Is(hostErr, context.DeadlineExceeded) || errors.Is(hostErr, context.Canceled) {
+				return ordered
+			}
+			continue
+		}
+		if native.RequireVersion(kind, hostVer) != nil || native.VersionNewer(managedVer, hostVer) {
+			managed := ordered[managedIdx]
+			copy(ordered[i+1:managedIdx+1], ordered[i:managedIdx])
+			ordered[i] = managed
+		}
+		return ordered
+	}
+	return ordered
+}
+
+// StripAvailableVersions returns a copy of observations with AvailableVersion
+// cleared, along with whether any entry changed. Used before runner.welcome
+// reveals service_features and when talking to an Agent Service that has not
+// advertised runtime_available_version.
+func StripAvailableVersions(observations []RuntimeDiagnostic) ([]RuntimeDiagnostic, bool) {
+	changed := false
+	for _, observation := range observations {
+		if observation.AvailableVersion != "" {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return observations, false
+	}
+	filtered := slices.Clone(observations)
+	for i := range filtered {
+		filtered[i].AvailableVersion = ""
+	}
+	return filtered, true
+}
+
 // candidateWalkStages is one candidate's worst case in stage budgets: two
 // version attempts, the protocol phase, and the catalog phase.
 const candidateWalkStages = 4
@@ -309,20 +442,35 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	observation.executable, _ = os.Stat(candidate.canonical)
 	reject := func(status, code, message string) RuntimeDiagnostic {
 		observation.Status = status
+		if status == "error" {
+			observation.AvailableVersion = ""
+		}
 		observation.Error = &DiagnosticError{Code: code, Message: message}
 		return observation
 	}
-	versionEnv := options.Environment
-	if kind == "claude" {
-		versionEnv = native.ClaudeEnvironment(options.Environment)
-	}
-	command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
-	version, err := discoverRuntimeVersion(ctx, command, budget)
-	if err != nil {
-		interrupted := ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	version := candidate.probedVersion
+	if !candidate.versionChecked {
+		versionEnv := options.Environment
+		if kind == "claude" {
+			versionEnv = native.ClaudeEnvironment(options.Environment)
+		}
+		command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
+		var err error
+		version, err = discoverRuntimeVersion(ctx, command, budget)
+		if err != nil {
+			interrupted := ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Runtime version probe failed"), !interrupted
+		}
+	} else if candidate.versionErr != nil {
+		interrupted := ctx.Err() != nil || errors.Is(candidate.versionErr, context.DeadlineExceeded) || errors.Is(candidate.versionErr, context.Canceled)
 		return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Runtime version probe failed"), !interrupted
 	}
 	observation.Version = version
+	if kind != "pi" && candidate.source != "configured" {
+		if pinned := strings.TrimSpace(options.PinnedVersions[kind]); pinned != "" && native.VersionNewer(pinned, version) {
+			observation.AvailableVersion = pinned
+		}
+	}
 	if err := native.RequireVersion(kind, version); err != nil {
 		var old *native.VersionTooOldError
 		if errors.As(err, &old) {
@@ -696,17 +844,15 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 			source:    source,
 		})
 	}
-	if selected := options.ConfiguredPaths[kind]; selected != "" {
-		add(selected, "configured")
-		if options.ManagedPaths[kind] == "" && options.BundledPaths[kind] == "" {
-			// An explicit configured path without managed or bundled fallbacks
-			// stays exclusive so discovery does not silently switch to PATH.
-			return candidates
-		}
-	}
 	// Pi is strictly Linger-managed (bundled or harness .runtime) for local
 	// models and BYOK; never discover user-installed Pi binaries from PATH.
 	if kind == "pi" {
+		if selected := options.ConfiguredPaths[kind]; selected != "" {
+			add(selected, "configured")
+			if options.ManagedPaths[kind] == "" && options.BundledPaths[kind] == "" {
+				return candidates
+			}
+		}
 		add(options.ManagedPaths[kind], "managed")
 		add(options.BundledPaths[kind], "bundled")
 		return candidates
@@ -716,22 +862,59 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 	if pathValue == "" {
 		pathValue = os.Getenv("PATH")
 	}
-	for _, candidate := range executableCandidates(name, pathValue, env) {
-		add(candidate, "path")
-	}
+	pathCandidates := executableCandidates(name, pathValue, env)
+	var appBundleCandidates []string
 	switch runtime.GOOS {
 	case "darwin":
-		for _, candidate := range resolveMacApplicationBundleCandidates(kind, env["HOME"]) {
-			add(candidate, "app_bundle")
-		}
+		appBundleCandidates = resolveMacApplicationBundleCandidates(kind, env["HOME"])
 	case "windows":
-		for _, candidate := range resolveWindowsDesktopCLICandidates(kind, env["APPDATA"]) {
-			add(candidate, "app_bundle")
+		appBundleCandidates = resolveWindowsDesktopCLICandidates(kind, env["APPDATA"])
+	}
+	if selected := options.ConfiguredPaths[kind]; selected != "" {
+		source := configuredCandidateSource(selected, pathCandidates, appBundleCandidates)
+		add(selected, source)
+		if source == "configured" && options.ManagedPaths[kind] == "" && options.BundledPaths[kind] == "" {
+			// An explicit configured path outside host PATH/app bundles without
+			// managed or bundled fallbacks stays exclusive so discovery does not
+			// silently switch to PATH.
+			return candidates
 		}
+	}
+	for _, candidate := range pathCandidates {
+		add(candidate, "path")
+	}
+	for _, candidate := range appBundleCandidates {
+		add(candidate, "app_bundle")
 	}
 	add(options.ManagedPaths[kind], "managed")
 	add(options.BundledPaths[kind], "bundled")
 	return candidates
+}
+
+// configuredCandidateSource classifies a ConfiguredPaths entry as "path" or
+// "app_bundle" when it resolves to the same binary already discovered on the
+// host PATH or desktop app bundle (for example a host binary persisted into
+// computer.json during Desktop First-Run Setup). Only paths outside those
+// standard host locations remain "configured", preserving explicit overrides
+// while letting host-PATH installs surface AvailableVersion and adopt newer
+// ManagedPaths updates.
+func configuredCandidateSource(selected string, pathCandidates, appBundleCandidates []string) string {
+	canonicalSelected, err := canonicalExecutable(selected)
+	if err != nil {
+		return "configured"
+	}
+	selectedKey := candidateKey(canonicalSelected)
+	for _, candidate := range pathCandidates {
+		if canonical, candErr := canonicalExecutable(candidate); candErr == nil && candidateKey(canonical) == selectedKey {
+			return "path"
+		}
+	}
+	for _, candidate := range appBundleCandidates {
+		if canonical, candErr := canonicalExecutable(candidate); candErr == nil && candidateKey(canonical) == selectedKey {
+			return "app_bundle"
+		}
+	}
+	return "configured"
 }
 
 // Windows Claude Desktop stores versioned Claude Code binaries under

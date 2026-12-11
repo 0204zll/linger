@@ -37,7 +37,7 @@ describe("RuntimeHistoryView", () => {
     expect(screen.getByText("Inspecting Room context")).toBeVisible();
     expect(screen.queryByText("Recorded data")).not.toBeInTheDocument();
     expect(container.querySelector('[aria-label="Activity log"]')).toHaveClass(
-      "bg-white",
+      "bg-card",
     );
   });
 
@@ -93,7 +93,10 @@ describe("RuntimeHistoryView", () => {
 
     render(<RuntimeHistoryView records={records} />);
 
-    fireEvent.click(screen.getByText("Working through 2 steps"));
+    const summary = screen.getByRole("button", { name: "Read · 2 steps" });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summary);
+    expect(summary).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Read")).toBeVisible();
     expect(screen.getByText("Search")).toBeVisible();
     expect(screen.queryByText("Input")).not.toBeInTheDocument();
@@ -102,9 +105,13 @@ describe("RuntimeHistoryView", () => {
   });
 
   it("shows native tool names, not their arguments, in activity history", () => {
+    const worktreePath =
+      "/home/leo/repos/worktrees/linger/branch/docs/guide.md";
+    const command = "pnpm --filter @linger/web test src/i18n/catalog.test.ts";
+    const error = "Command exited with code 1";
     const tools = [
-      ["exec_command", { cmd: "rg needle src" }],
-      ["exec_command", { cmd: "cat README.md" }],
+      ["exec_command", { cmd: command, path: "/workspace" }],
+      ["exec_command", { cmd: `cat ${worktreePath}` }],
       ["send_message", {}],
     ] as const;
     const records = tools.map(([name, args], ordinal) =>
@@ -115,11 +122,26 @@ describe("RuntimeHistoryView", () => {
         native_record: { payload: { name, arguments: JSON.stringify(args) } },
       }),
     );
+    records.push(
+      claudeRecord(3, "tool_result", {
+        tool_name: "exec_command",
+        tool_call_id: "call-0",
+        native_type: "response_item.function_call_output",
+        native_record: { payload: { output: error, is_error: true } },
+      }),
+    );
     render(<RuntimeHistoryView records={records} />);
-    fireEvent.click(screen.getByText("Working through 3 steps"));
+    const group = screen.getByRole("button", {
+      name: "Exec command · 3 steps",
+    });
+    expect(group).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(group);
     expect(screen.getAllByText("exec_command")).toHaveLength(2);
     expect(screen.getByText("send_message")).toBeVisible();
-    expect(screen.queryByText("rg needle src")).not.toBeInTheDocument();
+    expect(screen.queryByText(command)).toBeNull();
+    expect(screen.queryByText(`cat ${worktreePath}`)).toBeNull();
+    expect(screen.queryByText(error)).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
   });
 
   it("names native MCP completions by the raw invocation's tool", () => {
@@ -140,8 +162,9 @@ describe("RuntimeHistoryView", () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByText("Exec command"));
-    expect(screen.getByText("exec_command")).toBeVisible();
+    expect(screen.getByText("Exec command")).toBeVisible();
+    expect(screen.getByTitle("exec_command")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Exec command" })).toBeNull();
     expect(screen.queryByText(/README/)).not.toBeInTheDocument();
   });
 
@@ -264,7 +287,7 @@ describe("RuntimeHistoryView", () => {
       screen.getByText("Thinking recorded · private content hidden"),
     ).toBeVisible();
     expect(screen.getByText("inspect").tagName).toBe("STRONG");
-    const group = screen.getByText("Working through 2 steps");
+    const group = screen.getByRole("button", { name: "Read · 2 steps" });
     fireEvent.click(group);
     expect(within(group.closest("li")!).getByText("Read")).toBeVisible();
     expect(within(group.closest("li")!).getByText("Search")).toBeVisible();
@@ -303,7 +326,9 @@ describe("RuntimeHistoryView", () => {
       );
       expect(screen.getByText("Check the workspace")).toBeVisible();
       expect(screen.getByText("checks").tagName).toBe("STRONG");
-      const group = screen.getByText("Working through 2 steps");
+      const group = screen.getByRole("button", {
+        name: "Run command · 2 steps",
+      });
       fireEvent.click(group);
       expect(
         within(group.closest("li")!).getByText("run_command"),
@@ -430,6 +455,86 @@ describe("RuntimeHistoryView", () => {
     expect(await screen.findByText("Finished")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open task Ship" }));
     expect(openTask).toHaveBeenCalledWith(created, "Ship");
+  });
+
+  it("assigns category-specific icons to native history tool calls across runtimes", () => {
+    render(
+      <RuntimeHistoryView
+        records={[
+          claudeRecord(0, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c1",
+            tool_name: "Read",
+            native_record: { type: "assistant" },
+          }),
+          claudeRecord(1, "tool_call", {
+            native_type: "response_item.function_call",
+            role: "assistant",
+            tool_call_id: "c2",
+            tool_name: "exec_command",
+            native_record: { type: "response_item" },
+          }),
+          claudeRecord(2, "tool_call", {
+            native_type: "PLANNER_RESPONSE",
+            role: "assistant",
+            tool_call_id: "c3",
+            tool_name: "replace_file_content",
+            native_record: { type: "GENERIC" },
+          }),
+          claudeRecord(3, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c4",
+            tool_name: "mcp__browser__navigate",
+            native_record: { type: "assistant" },
+          }),
+          claudeRecord(4, "tool_call", {
+            native_type: "assistant.tool_use",
+            role: "assistant",
+            tool_call_id: "c5",
+            tool_name: "Task",
+            native_record: { type: "assistant" },
+          }),
+        ]}
+      />,
+    );
+
+    const group = screen.getByRole("button", { name: "Read · 5 steps" });
+    fireEvent.click(group);
+    const list = group.closest("li")!;
+    expect(within(list).getByRole("img", { name: "Read file" })).toBeVisible();
+    expect(within(list).getByRole("img", { name: "Command" })).toBeVisible();
+    expect(within(list).getByRole("img", { name: "Edit files" })).toBeVisible();
+    expect(
+      within(list).getByRole("img", { name: "Web browsing" }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("img", { name: "Agent collaboration" }),
+    ).toBeVisible();
+  });
+
+  it("surfaces records omitted by page fitting", () => {
+    render(
+      <RuntimeHistoryView
+        records={[
+          {
+            category: "tool_result",
+            native_record: { byte_count: 120000, omitted_too_large: true },
+            native_type: "response_item.function_call_output",
+            ordinal: 0,
+            redacted_fields: [
+              { byte_count: 120000, path: "", reason: "omitted_too_large" },
+            ],
+            turn_id: "turn-codex",
+          },
+        ]}
+      />,
+    );
+
+    expect(
+      screen.getByText("An oversized record was omitted from this view."),
+    ).toBeVisible();
   });
 });
 

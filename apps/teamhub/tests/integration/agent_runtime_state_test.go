@@ -1429,12 +1429,15 @@ func testAgentRuntimeThreadReplyPublishesIntoParentStatus(t *testing.T) {
 	if replay.Recorded || replay.EventOrdinal != got.EventOrdinal {
 		t.Fatalf("Thread output replay: %+v", replay)
 	}
-	var linkedMessageID string
-	if err := env.pool.QueryRow(t.Context(), `SELECT message_id FROM agent_runtime_status_events WHERE local_run_id=$1 AND event_ordinal=$2`, submitted.RunID, got.EventOrdinal).Scan(&linkedMessageID); err != nil {
+	events, err := store.New(env.pool).ListPublishedAgentRuntimePresentationEvents(t.Context(), store.ListPublishedAgentRuntimePresentationEventsParams{
+		LocalRunID: submitted.RunID, AfterOrdinal: got.EventOrdinal - 1,
+		PublishedThroughOrdinal: got.EventOrdinal, ResultLimit: 1,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if linkedMessageID != boundMessageIDOne {
-		t.Fatalf("linked Message %s, want %s", linkedMessageID, boundMessageIDOne)
+	if len(events) != 1 || events[0].MessageID.String != boundMessageIDOne || events[0].MessageRoomID != threadID {
+		t.Fatalf("published output = %+v, want Message %s in Thread %s", events, boundMessageIDOne, threadID)
 	}
 }
 

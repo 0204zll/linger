@@ -87,8 +87,8 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 }
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
-const MAX_COMPACT_VIEW_ITEMS = 250;
-const MAX_COMPACT_VIEW_BYTES = 8200;
+const MAX_COMPACT_VIEW_ITEMS = limits?.features?.mask === true ? 120 : 250;
+const MAX_COMPACT_VIEW_BYTES = limits?.features?.mask === true ? 6000 : 8200;
 const COMPACT_BYPASS_LINES = 120;
 const COMPACT_BYPASS_BYTES = 6144;
 function wordSet(words) {
@@ -1803,10 +1803,12 @@ const bridgeBytecode =
     return __hostUtf8Bytes(str);
   };
   const platform = ${JSON.stringify(String(limits.platform || ""))};
+  const uiFeatures = ${JSON.stringify(limits.features && typeof limits.features === "object" ? limits.features : {})};
   const isDarwin = platform === 'darwin';
   const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
   const appHandleCache = new Map();
+  const appHandlesByPID = new Map();
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
   const rawReplyCompact = new WeakMap();
@@ -2085,7 +2087,7 @@ const bridgeBytecode =
       resourceFailure = true;
       return Promise.reject(new Error(failure));
     }
-    if (namespace !== 'help') lastHelpValue = undefined;
+    if (namespace !== 'help' && namespace !== 'save_receipt' && namespace !== 'memo') lastHelpValue = undefined;
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, {
@@ -3258,10 +3260,14 @@ const bridgeBytecode =
       const pollOpts = useWaitPoll
         ? { full: true, screenshot: false, wait_poll: true }
         : { full: true, screenshot: false };
+        const waitBackoff = uiFeatures.settle_v2 !== false ? [50, 75, 100, 150, 200, 250, 350, 500] : null;
       for (let poll = 0; poll < maxPolls; poll++) {
         const remaining = deadline - dateNow();
         if (remaining <= 0) break;
-        await sleepMs(owner, Math.min(intervalMs, remaining));
+        const stepMs = (opts && typeof opts === 'object' && opts.intervalMs !== undefined) || !waitBackoff
+          ? intervalMs
+          : Math.min(intervalMs, waitBackoff[Math.min(poll, waitBackoff.length - 1)]);
+        await sleepMs(owner, Math.min(stepMs, remaining));
         current = surfaceKind === 'desktop'
           ? await observeFn(pollOpts)
           : await observeFn();
@@ -4688,7 +4694,9 @@ const bridgeBytecode =
         return current;
       }
       if (opt.timeoutMs > 0) {
-        const backoff = [150, 200, 250, 300, 300, 300, 400, 500, 500, 750];
+        const backoff = uiFeatures.settle_v2 !== false
+          ? [50, 75, 100, 150, 200, 250, 350, 500]
+          : [150, 200, 250, 300, 300, 300, 400, 500, 500, 750];
         const maxPolls = 25;
         for (let poll = 0; poll < maxPolls; poll++) {
           assertRevisionCurrent();
@@ -4967,6 +4975,11 @@ const bridgeBytecode =
       const wantCompact = resolvedViewOpts.compact !== false;
       const capturedImageId = typeof resolvedViewOpts.capturedImageId === 'string' ? resolvedViewOpts.capturedImageId : '';
       const viewScope = normalizePageScope(resolvedViewOpts);
+      const isSkippedSnapshot = Boolean(resolvedViewOpts.snapshotSkipped === true || snapshot?._meta?.snapshotSkipped === true);
+      const refSnapshot = resolvedViewOpts.refSnapshot || snapshot;
+      const refNavGen = typeof resolvedViewOpts.navGeneration === 'number'
+        ? resolvedViewOpts.navGeneration
+        : (typeof snapshot?._meta?.navGeneration === 'number' ? snapshot._meta.navGeneration : null);
       const allowViewportWire = resolvedViewOpts.viewportWire !== false && viewScope !== 'full';
       const vpScope = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportScope, snapshot) ? wmGet(rawReplyViewportScope, snapshot) : null;
       const vpWire = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportWire, snapshot) ? wmGet(rawReplyViewportWire, snapshot) : null;
@@ -5010,9 +5023,22 @@ const bridgeBytecode =
       };
       const expectedObservation = snapshot._meta?.viewportObservation;
       const resolveTarget = (snap, roleOrRef, name) => {
-        if (isDirectPageRef(roleOrRef)) return verifyPageRef(snap, roleOrRef);
+        if (isDirectPageRef(roleOrRef)) return verifyPageRef(isSkippedSnapshot ? refSnapshot : snap, roleOrRef);
+        if (isSkippedSnapshot) {
+          throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+        }
         if (name === undefined && isRoleNameTuple(roleOrRef)) return ui.ref(snap, roleOrRef[0], roleOrRef[1]);
         return ui.ref(snap, roleOrRef, name);
+      };
+      const attachSkippedTextGuard = obj => {
+        Object.defineProperty(obj, 'text', {
+          enumerable: false,
+          configurable: false,
+          get() {
+            throw new Error('Snapshot was skipped via { observe: false }; call await v.observe() before reading v.text');
+          },
+        });
+        return Object.freeze(obj);
       };
       const wrapVisualPageFrame = (baseSnapshot, baseRevision, transformed, includeBaseText) => {
         const legend = textOf(transformed);
@@ -5179,15 +5205,21 @@ const bridgeBytecode =
         }
         return meta;
       };
-      const act = async (method, argumentsForView) => {
+      const act = async (method, argumentsForView, actOpts = null) => {
         checkRevision();
-        let activeSnap = snapshot;
-        let activeText = snapshotText;
+        const skipObserveAllowed = method === 'click' || method === 'type' || method === 'select_option' || method === 'fill_form';
+        const wantSkipObserve = Boolean(actOpts && typeof actOpts === 'object' && actOpts.observe === false);
+        if (wantSkipObserve && !skipObserveAllowed) {
+          throw new Error('{ observe: false } is only supported on ref-addressed click, type, select, and fill');
+        }
+        const effectiveSkipObserve = wantSkipObserve && uiFeatures.browser_fast !== false;
+        let activeSnap = isSkippedSnapshot ? refSnapshot : snapshot;
+        let activeText = isSkippedSnapshot ? ui.text(refSnapshot) : snapshotText;
         let callArgs;
         try {
           callArgs = argumentsForView(activeSnap);
         } catch (resolveErr) {
-          if (isViewportIncomplete && resolveErr && typeof resolveErr === 'object' && resolveErr.__targetMiss === true) {
+          if (!isSkippedSnapshot && isViewportIncomplete && resolveErr && typeof resolveErr === 'object' && resolveErr.__targetMiss === true) {
             // Escalate once to a full-page snapshot on the same revision before dispatching any write.
             const escalatePending = b.snapshot({ scope: 'full' });
             const escalateRev = revisions.browser;
@@ -5219,13 +5251,18 @@ const bridgeBytecode =
           }
         }
         const trackPopup = Boolean(
-          (method === 'type' && targetMeta?.isPopupTrigger) ||
-          (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
+          !effectiveSkipObserve && (
+            (method === 'type' && targetMeta?.isPopupTrigger) ||
+            (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
+          )
         );
         const prePopupCount = trackPopup ? countPopupItemsInText(activeText) : 0;
-        const dispatchArgs = viewScope && method !== 'mouse_wheel' && method !== 'fill_form'
-          ? { ...callArgs, scope: viewScope }
-          : callArgs;
+        let dispatchArgs = callArgs;
+        if (effectiveSkipObserve) {
+          dispatchArgs = { ...callArgs, scope: 'none' };
+        } else if (viewScope && method !== 'mouse_wheel' && method !== 'fill_form') {
+          dispatchArgs = { ...callArgs, scope: viewScope };
+        }
         const pending = b[method](dispatchArgs);
         const nextRevision = revisions.browser;
         let result;
@@ -5242,11 +5279,36 @@ const bridgeBytecode =
           });
         }
         if (nextRevision !== revisions.browser) throw new Error('Page changed during action; observe again');
+        if (result?._meta?.bot_wall?.detected) {
+          lastPageURL = '';
+          if (effectiveSkipObserve) {
+            throw new Error('COMPUTER_BOT_WALL: page navigated to an anti-bot or challenge wall; stop immediately and call reportBlocker.');
+          }
+        }
         // Some Playwright actions return delivery only. Read once, without replaying the input.
         const resultHasSnapshot = hasSnapshotBlock(result);
+        const resultNavGen = typeof result?._meta?.navGeneration === 'number' ? result._meta.navGeneration : null;
+        const navChangedDuringSkip = Boolean(
+          effectiveSkipObserve && (
+            result?._meta?.snapshotAutoUpgraded === true ||
+            (refNavGen !== null && resultNavGen !== null && resultNavGen !== refNavGen) ||
+            (pageURL && typeof result?._meta?.pageURL === 'string' && result._meta.pageURL.trim() && result._meta.pageURL.trim() !== pageURL)
+          )
+        );
+        const resultSkipped = Boolean(effectiveSkipObserve && !resultHasSnapshot && !navChangedDuringSkip && result?._meta?.snapshotSkipped === true);
         let finalResult = result;
         let currentSnap = result;
         let next;
+        if (resultSkipped) {
+          next = buildPageView(result, nextRevision, ui, {
+            compact: wantCompact,
+            scope: viewScope,
+            snapshotSkipped: true,
+            refSnapshot: activeSnap,
+            navGeneration: resultNavGen !== null ? resultNavGen : refNavGen,
+          });
+          return attachSkippedTextGuard({ ...finalResult, ...next });
+        }
         if (resultHasSnapshot) {
           next = buildPageView(result, nextRevision, ui, { compact: wantCompact, scope: viewScope });
         } else {
@@ -5299,9 +5361,21 @@ const bridgeBytecode =
         return read({ compact: nextCompact, scope: 'full' });
       };
       let pageView;
-      const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      const waitFor = async (target, opts) => {
+        if (isSkippedSnapshot) {
+          const fresh = await read();
+          return fresh.waitFor(target, opts);
+        }
+        return runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      };
       const expectObserve = viewScope === 'viewport' ? () => read({ scope: 'full' }) : read;
-      const expect = (target, opts) => runExpect(pageView, expectObserve, target, opts, 'page', ui, checkRevision, false);
+      const expect = async (target, opts) => {
+        if (isSkippedSnapshot) {
+          const fresh = await expectObserve();
+          return fresh.expect(target, opts);
+        }
+        return runExpect(pageView, expectObserve, target, opts, 'page', ui, checkRevision, false);
+      };
       const pageBotWallDetected = Boolean(snapshot?._meta?.bot_wall?.detected);
       const frozenPageMeta = snapshot?._meta?.bot_wall
         ? Object.freeze({
@@ -5309,9 +5383,9 @@ const bridgeBytecode =
             bot_wall: Object.freeze({ ...snapshot._meta.bot_wall }),
           })
         : null;
-      pageView = Object.freeze({
+      const pageViewRaw = {
         ...(frozenPageMeta ? { _meta: frozenPageMeta } : {}),
-        text: snapshotText,
+        ...(isSkippedSnapshot ? { snapshotSkipped: true } : { text: snapshotText }),
         url: pageURL,
         title: pageTitle,
         observe: read,
@@ -5355,67 +5429,120 @@ const bridgeBytecode =
             : overlay;
           return await runVisualTransform(extractImageIDFromResult(shot), null, effectiveOverlay, previewSurface);
         },
-        click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', snap => {
+        click: (roleOrRef, nameOrOpts, maybeOpts) => {
           const opts = (maybeOpts && typeof maybeOpts === 'object')
             ? maybeOpts
             : (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts) ? nameOrOpts : null);
           const name = opts === nameOrOpts ? undefined : nameOrOpts;
-          const args = {target: resolveTarget(snap, roleOrRef, name)};
-          if (opts?.force === true) args.force = true;
-          return args;
-        }),
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
+          }
+          return act('click', snap => {
+            const args = {target: resolveTarget(snap, roleOrRef, name)};
+            if (opts?.force === true) args.force = true;
+            return args;
+          }, opts);
+        },
         hover: (roleOrRef, name) => act('hover', snap => ({target: resolveTarget(snap, roleOrRef, name)})),
-        type: (roleOrRef, nameOrText, maybeText) => act('type', snap => {
-          if (maybeText === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snap, roleOrRef), text: normalizeTypeText(nameOrText)};
+        type: (roleOrRef, nameOrText, maybeText, maybeOpts) => {
+          const opts = maybeOpts && typeof maybeOpts === 'object'
+            ? maybeOpts
+            : (maybeText && typeof maybeText === 'object' && !Array.isArray(maybeText) ? maybeText : null);
+          const textArg = opts === maybeText ? undefined : maybeText;
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
           }
-          if (maybeText === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
+          return act('type', snap => {
+            if (textArg === undefined && isDirectPageRef(roleOrRef)) {
+              return {target: verifyPageRef(snap, roleOrRef), text: normalizeTypeText(nameOrText)};
+            }
+            if (isSkippedSnapshot) {
+              throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+            }
+            if (textArg === undefined && isRoleNameTuple(roleOrRef)) {
+              return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
+            }
+            return {target: ui.ref(snap, roleOrRef, nameOrText), text: normalizeTypeText(textArg)};
+          }, opts);
+        },
+        select: (roleOrRef, nameOrValues, maybeValues, maybeOpts) => {
+          const opts = maybeOpts && typeof maybeOpts === 'object'
+            ? maybeOpts
+            : (maybeValues && typeof maybeValues === 'object' && !Array.isArray(maybeValues) ? maybeValues : null);
+          const valuesArg = opts === maybeValues ? undefined : maybeValues;
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
           }
-          return {target: ui.ref(snap, roleOrRef, nameOrText), text: normalizeTypeText(maybeText)};
-        }),
-        select: (roleOrRef, nameOrValues, maybeValues) => act('select_option', snap => {
-          if (maybeValues === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snap, roleOrRef), values: normalizeSelectValues(nameOrValues)};
+          return act('select_option', snap => {
+            if (valuesArg === undefined && isDirectPageRef(roleOrRef)) {
+              return {target: verifyPageRef(snap, roleOrRef), values: normalizeSelectValues(nameOrValues)};
+            }
+            if (isSkippedSnapshot) {
+              throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+            }
+            if (valuesArg === undefined && isRoleNameTuple(roleOrRef)) {
+              return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
+            }
+            return {target: ui.ref(snap, roleOrRef, nameOrValues), values: normalizeSelectValues(valuesArg)};
+          }, opts);
+        },
+        press: (key, pressOpts) => {
+          if (pressOpts && typeof pressOpts === 'object' && pressOpts.observe === false) {
+            throw new Error('{ observe: false } is not supported on press; key presses can trigger navigation or modals');
           }
-          if (maybeValues === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
+          return act('press_key', () => {
+            const normalized = normalizePageKey(key);
+            if (!normalized) throw new Error('press requires a non-empty key name');
+            return {key: normalized};
+          });
+        },
+        scroll: (deltaY = 500, scrollOpts) => {
+          if (scrollOpts && typeof scrollOpts === 'object' && scrollOpts.observe === false) {
+            throw new Error('{ observe: false } is not supported on scroll');
           }
-          return {target: ui.ref(snap, roleOrRef, nameOrValues), values: normalizeSelectValues(maybeValues)};
-        }),
-        press: key => act('press_key', () => {
-          const normalized = normalizePageKey(key);
-          if (!normalized) throw new Error('press requires a non-empty key name');
-          return {key: normalized};
-        }),
-        scroll: (deltaY = 500) => act('mouse_wheel', () => {
-          if (deltaY && typeof deltaY === 'object') {
-            const dx = deltaY.deltaX ?? 0, dy = deltaY.deltaY ?? 500;
-            if (typeof dx !== 'number' || !Number.isFinite(dx) || typeof dy !== 'number' || !Number.isFinite(dy))
-              throw new Error('scroll requires finite numeric deltas');
-            return {deltaX: dx, deltaY: dy};
+          if (deltaY && typeof deltaY === 'object' && deltaY.observe === false) {
+            throw new Error('{ observe: false } is not supported on scroll');
           }
-          if (typeof deltaY !== 'number' || !Number.isFinite(deltaY))
-            throw new Error('scroll requires a finite numeric deltaY');
-          return {deltaX: 0, deltaY};
-        }),
+          return act('mouse_wheel', () => {
+            if (deltaY && typeof deltaY === 'object') {
+              const dx = deltaY.deltaX ?? 0, dy = deltaY.deltaY ?? 500;
+              if (typeof dx !== 'number' || !Number.isFinite(dx) || typeof dy !== 'number' || !Number.isFinite(dy))
+                throw new Error('scroll requires finite numeric deltas');
+              return {deltaX: dx, deltaY: dy};
+            }
+            if (typeof deltaY !== 'number' || !Number.isFinite(deltaY))
+              throw new Error('scroll requires a finite numeric deltaY');
+            return {deltaX: 0, deltaY};
+          });
+        },
         drag: (fromRef, toRef) => act('drag', snap => ({
           startTarget: verifyPageRef(snap, fromRef),
           endTarget: verifyPageRef(snap, toRef),
         })),
-        fill: fields => act('fill_form', snap => {
+        fill: (fields, fillOpts) => act('fill_form', snap => {
           if (!Array.isArray(fields) || !fields.length) throw new Error('Expected at least one form field');
+          const wantSkip = Boolean(fillOpts && typeof fillOpts === 'object' && fillOpts.observe === false);
           const targets = new Set();
-          return {fields: fields.map(({type, name, value}) => {
-            const target = ui.ref(snap, type, name);
+          return {fields: fields.map(({target: explicitTarget, ref: explicitRef, type, name, value}) => {
+            const directRef = explicitTarget || explicitRef;
+            let target;
+            if (directRef && isDirectPageRef(directRef)) {
+              target = verifyPageRef(snap, directRef);
+            } else {
+              if (wantSkip || isSkippedSnapshot) {
+                throw new Error('{ observe: false } on fill requires direct ref/target on every field');
+              }
+              target = ui.ref(snap, type, name);
+            }
             if (targets.has(target)) throw new Error('Form field appears more than once');
             targets.add(target);
-            return {target, type, name, value};
+            return {target, type, name: name ?? '', value};
           })};
-        }),
+        }, fillOpts),
         reportBlocker,
         report_blocker: reportBlocker,
-      });
+      };
+      pageView = isSkippedSnapshot ? attachSkippedTextGuard(pageViewRaw) : Object.freeze(pageViewRaw);
       if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
         wmSet(pageViewInlineRows, pageView, snapshot._meta.inlineGenericRows);
       }
@@ -5666,6 +5793,9 @@ const bridgeBytecode =
       const requestedOrigin = hasURL ? extractOrigin(trimmedURL) : '';
       if (hasURL && !requestedOrigin) {
         throw new Error('ui.humanPage requires a valid http:// or https:// URL');
+      }
+      if (optsObj.observe === false || optsObj.scope === 'none') {
+        throw new Error('ui.humanPage does not allow { observe: false } or { scope: "none" }; watched/signed-in sites must always observe every step');
       }
       const allowDeepLink = optsObj.allowDeepLink === true || optsObj.allow_deep_link === true;
       const initialAdvisoryNote = hasURL && isNonRootPath(trimmedURL, requestedOrigin) ? humanPageDirectPathNote : '';
@@ -7649,6 +7779,26 @@ const bridgeBytecode =
           rightClick,
           right_click: rightClick,
           clickMany,
+          saveSheet: (targetPath, saveOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.saveSheet(targetPath, saveOpts);
+            return Promise.reject(new Error('saveSheet requires an app handle: call const app = await ui.app(name); await app.saveSheet(path, opts)'));
+          },
+          save_sheet: (targetPath, saveOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.saveSheet(targetPath, saveOpts);
+            return Promise.reject(new Error('saveSheet requires an app handle: call const app = await ui.app(name); await app.saveSheet(path, opts)'));
+          },
+          openSheet: (targetPath, openOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.openSheet(targetPath, openOpts);
+            return Promise.reject(new Error('openSheet requires an app handle: call const app = await ui.app(name); await app.openSheet(path, opts)'));
+          },
+          open_sheet: (targetPath, openOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.openSheet(targetPath, openOpts);
+            return Promise.reject(new Error('openSheet requires an app handle: call const app = await ui.app(name); await app.openSheet(path, opts)'));
+          },
           type: (roleOrIdx, nameOrValue, maybeValue) => {
             if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
               return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
@@ -8891,12 +9041,14 @@ const bridgeBytecode =
           const fieldKey = r => (r.elemId ? 'id:' + r.elemId : r.index + ':' + r.role + ':' + r.name);
           const preFieldKeys = new Set(rows.filter(isMacGoToRole).map(fieldKey));
           const pickAllowedGoToModal = (...sources) => {
+            let fallbackPreWid = 0;
             for (const src of sources) {
               for (const id of extractAllModalWindowIds(src)) {
-                if (id === preWid || !preGoModals.has(id)) return id;
+                if (!preGoModals.has(id)) return id;
+                if (id === preWid && fallbackPreWid === 0) fallbackPreWid = id;
               }
             }
-            return 0;
+            return fallbackPreWid;
           };
           const observeAfterGoToStep = async (curView, goWid, goWasSeparate) => {
             if (goWasSeparate && goWid > 0) {
@@ -8916,6 +9068,28 @@ const bridgeBytecode =
           };
           let goField = findExplicitMacGoToField(rows);
           if (!goField) {
+            const preGoWindowIds = new Set([...preGoModals]);
+            if (preWid > 0) preGoWindowIds.add(preWid);
+            let preListedWins = [];
+            if (uiFeatures.save_v2 !== false) {
+              const preListed = await c.list_windows({pid});
+              preListedWins = Array.isArray(preListed?.structuredContent?.windows) ? preListed.structuredContent.windows : [];
+            }
+            for (const w of preListedWins) {
+              const id = Number(w?.window_id);
+              if (Number.isSafeInteger(id) && id > 0) preGoWindowIds.add(id);
+            }
+            const pickNewlyListedWindow = listedRes => {
+              const wins = Array.isArray(listedRes?.structuredContent?.windows) ? listedRes.structuredContent.windows : [];
+              for (const w of wins) {
+                const id = Number(w?.window_id);
+                if (w && w.is_on_screen !== false && Number.isSafeInteger(id) && id > 0 && !preGoWindowIds.has(id)) {
+                  return id;
+                }
+              }
+              return 0;
+            };
+            let retriedGoToHotkey = false;
             v = await v.hotkey(['cmd', 'shift', 'g']);
             recordAppActionResult(v);
             for (let attempt = 0; attempt < 4; attempt++) {
@@ -8939,8 +9113,29 @@ const bridgeBytecode =
               if (goField) break;
               const listed = await c.list_windows({pid});
               const mWid = pickAllowedGoToModal(v, listed);
+              const newWinId = uiFeatures.save_v2 !== false ? pickNewlyListedWindow(listed) : 0;
               if (mWid > 0 && mWid !== Number(v?.window_id)) {
                 v = await observe({window_id: mWid});
+              } else if (newWinId > 0 && newWinId !== Number(v?.window_id)) {
+                v = await observe({window_id: newWinId});
+              } else if (
+                uiFeatures.save_v2 !== false &&
+                attempt === 1 &&
+                !retriedGoToHotkey &&
+                (mWid === 0 || mWid === preWid) &&
+                newWinId === 0 &&
+                (preWid <= 0 || currWid === preWid) &&
+                !resolved.rows.some(r => r.elemId === 'GoToWindow') &&
+                resolved.rows.some(
+                  r =>
+                    isMacPanelRow(r, 'save-panel') ||
+                    isMacPanelRow(r, 'open-panel') ||
+                    r.elemId === 'saveAsNameTextField',
+                )
+              ) {
+                retriedGoToHotkey = true;
+                v = await v.hotkey(['cmd', 'shift', 'g']);
+                recordAppActionResult(v);
               } else if (mWid > 0) {
                 v = await observe({window_id: mWid, full: true});
               } else if (preWid > 0) {
@@ -8967,7 +9162,9 @@ const bridgeBytecode =
           v = await setField(v, goField, targetPath);
           v = await v.press('return');
           recordAppActionResult(v);
-          v = await observeAfterGoToStep(v, goWid, goWasSeparate);
+          if (!(uiFeatures.save_v2 === true && !goWasSeparate && Number(v?.window_id) === preWid)) {
+            v = await observeAfterGoToStep(v, goWid, goWasSeparate);
+          }
           let after = await resolveViewRows(v);
           let afterWid = Number(after.view?.window_id) || 0;
           let stayedOpen = isGoToStillOpen(after.rows, afterWid);
@@ -9208,6 +9405,33 @@ const bridgeBytecode =
           );
           return {opened: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
         };
+        const markSaveReceipt = async targetPath => {
+          if (uiFeatures.save_v2 !== true) return '';
+          try {
+            const res = await call(owner, 'save_receipt', 'mark', { path: targetPath });
+            return typeof res?.token === 'string' ? res.token : '';
+          } catch {
+            return '';
+          }
+        };
+        const verifySaveReceipt = async (token, maxWaitMs = 0) => {
+          if (uiFeatures.save_v2 !== true || !token) return null;
+          const deadline = dateNow() + Math.max(0, maxWaitMs);
+          for (let attempt = 0; attempt < 12; attempt++) {
+            try {
+              const res = await call(owner, 'save_receipt', 'verify', { token });
+              if (res && res.verified === true && Number(res.size_bytes) > 0) {
+                return { verified: true, size_bytes: Number(res.size_bytes) };
+              }
+            } catch {
+              return null;
+            }
+            const rem = deadline - dateNow();
+            if (rem <= 0) break;
+            await sleepMs(owner, Math.min(50, rem));
+          }
+          return null;
+        };
         const saveSheet = async (targetPath, saveOpts) => {
           if (typeof targetPath !== 'string' || !targetPath.trim()) {
             throw new Error('saveSheet requires a non-empty target file path');
@@ -9281,19 +9505,32 @@ const bridgeBytecode =
               throw new Error('Save dialog file name field not found; aborting saveSheet without confirming');
             }
             const preConfirmModals = new Set([...initial.preExistingWids, ...extractAllModalWindowIds(v)]);
+            const receiptToken = await markSaveReceipt(full);
             v = await setField(v, nameField, name);
-            const afterSet = await resolveViewRows(v);
-            v = afterSet.view;
+            let confirmBtn = null;
+            if (uiFeatures.save_v2 === true) {
+              const curInfo = wmGet(viewParsedInfo, v);
+              const curRows = curInfo && curInfo.rows ? mapToSheetRows(curInfo.rows) : [];
+              confirmBtn = curRows.find(matchConfirm) || null;
+            }
+            if (!confirmBtn) {
+              const afterSet = await resolveViewRows(v);
+              v = afterSet.view;
+              confirmBtn = afterSet.rows.find(matchConfirm) || null;
+            }
             if (initial.dialogWid > 0 && Number(v?.window_id) !== initial.dialogWid) {
               throw new Error('Save dialog target window changed from ' + initial.dialogWid + ' to ' + (v?.window_id ?? 'none') + '; aborting saveSheet without confirming');
             }
-            const confirmBtn = afterSet.rows.find(matchConfirm);
             if (confirmBtn) {
               v = await v.click(confirmBtn.index);
             } else {
               v = await v.press('return');
             }
             recordAppActionResult(v);
+            const earlyMacReceipt = uiFeatures.save_v2 === true ? await verifySaveReceipt(receiptToken, 200) : null;
+            if (earlyMacReceipt?.verified === true) {
+              return {saved: true, pending_dialog: false, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? '', file_receipt: earlyMacReceipt};
+            }
             if (allowOverwrite) {
               let afterConfirm = await resolveViewRows(v);
               v = afterConfirm.view;
@@ -9315,10 +9552,14 @@ const bridgeBytecode =
             }
             const post = await resolveViewRows(v);
             v = post.view;
-            const stillOpen = isMacSaveDialogRows(post.rows) ||
+            const uiStillOpen = isMacSaveDialogRows(post.rows) ||
               post.rows.some(matchOverwrite) ||
               extractAllModalWindowIds(v).some(id => id === initial.dialogWid || !initial.preExistingWids.has(id));
-            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+            const fileReceipt = await verifySaveReceipt(receiptToken, uiStillOpen ? 500 : 150);
+            const stillOpen = fileReceipt?.verified === true ? false : uiStillOpen;
+            const macOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+            if (fileReceipt?.verified === true) macOut.file_receipt = fileReceipt;
+            return macOut;
           }
 
           if (platform === 'windows') {
@@ -9329,6 +9570,7 @@ const bridgeBytecode =
               'No Save/Export dialog detected on Windows; open Save As first or pass {openShortcut: ["ctrl", "s"]}',
             );
             const isSeparateDialog = dlg.activeDialogWid !== dlg.ownerWid;
+            const receiptToken = await markSaveReceipt(full);
             let v = await setField(dlg.view, dlg.nameField, full);
             const afterSet = await resolveViewRows(v);
             v = afterSet.view;
@@ -9340,51 +9582,59 @@ const bridgeBytecode =
             }
             recordAppActionResult(v);
             if (allowOverwrite) {
-              const afterConfirm = await resolveViewRows(v);
-              v = afterConfirm.view;
-              let yesBtn = afterConfirm.rows.find(matchOverwrite);
-              if (!yesBtn) {
-                try {
-                  const listedAfter = await c.list_windows({pid});
-                  const winsAfter = Array.isArray(listedAfter?.structuredContent?.windows) ? listedAfter.structuredContent.windows : [];
-                  const freshWins = winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && !dlg.preExistingWids.has(Number(w.window_id)));
-                  const fallbackWins = freshWins.length > 0
-                    ? freshWins
-                    : winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && Number(w.window_id) !== dlg.ownerWid && Number(w.window_id) !== dlg.activeDialogWid);
-                  for (const confirmWin of fallbackWins) {
-                    const candConfirmView = await ui.window(pid, Number(confirmWin.window_id)).observe();
-                    const candResolved = await resolveViewRows(candConfirmView);
-                    const foundYes = candResolved.rows.find(matchOverwrite);
-                    if (foundYes) {
-                      v = candResolved.view;
-                      yesBtn = foundYes;
-                      break;
+              const earlyReceipt = await verifySaveReceipt(receiptToken, 0);
+              if (!earlyReceipt?.verified) {
+                const afterConfirm = await resolveViewRows(v);
+                v = afterConfirm.view;
+                let yesBtn = afterConfirm.rows.find(matchOverwrite);
+                if (!yesBtn) {
+                  try {
+                    const listedAfter = await c.list_windows({pid});
+                    const winsAfter = Array.isArray(listedAfter?.structuredContent?.windows) ? listedAfter.structuredContent.windows : [];
+                    const freshWins = winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && !dlg.preExistingWids.has(Number(w.window_id)));
+                    const fallbackWins = freshWins.length > 0
+                      ? freshWins
+                      : winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && Number(w.window_id) !== dlg.ownerWid && Number(w.window_id) !== dlg.activeDialogWid);
+                    for (const confirmWin of fallbackWins) {
+                      const candConfirmView = await ui.window(pid, Number(confirmWin.window_id)).observe();
+                      const candResolved = await resolveViewRows(candConfirmView);
+                      const foundYes = candResolved.rows.find(matchOverwrite);
+                      if (foundYes) {
+                        v = candResolved.view;
+                        yesBtn = foundYes;
+                        break;
+                      }
                     }
+                  } catch (confirmErr) {
+                    if (!shouldAttachAutoContext(confirmErr)) throw confirmErr;
                   }
-                } catch (confirmErr) {
-                  if (!shouldAttachAutoContext(confirmErr)) throw confirmErr;
                 }
-              }
-              if (yesBtn) {
-                v = await v.click(yesBtn.index);
-                recordAppActionResult(v);
+                if (yesBtn) {
+                  v = await v.click(yesBtn.index);
+                  recordAppActionResult(v);
+                }
               }
             }
             const post = await resolveViewRows(v);
             v = post.view;
-            let stillOpen = post.rows.some(matchConfirm) || post.rows.some(matchOverwrite);
-            if (isSeparateDialog) {
+            let uiStillOpen = post.rows.some(matchConfirm) || post.rows.some(matchOverwrite);
+            const fileReceipt = await verifySaveReceipt(receiptToken, uiStillOpen ? 500 : 150);
+            if (isSeparateDialog && !fileReceipt?.verified) {
               try {
                 const postList = await c.list_windows({pid});
                 const postWins = Array.isArray(postList?.structuredContent?.windows) ? postList.structuredContent.windows : [];
-                stillOpen = stillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
+                uiStillOpen = uiStillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
               } catch {
-                stillOpen = true;
+                uiStillOpen = true;
               }
             }
-            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+            const stillOpen = fileReceipt?.verified === true ? false : uiStillOpen;
+            const winOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+            if (fileReceipt?.verified === true) winOut.file_receipt = fileReceipt;
+            return winOut;
           }
 
+          const receiptToken = await markSaveReceipt(full);
           const linuxRes = await runLinuxFileDialog(
             optsObj,
             full,
@@ -9393,7 +9643,11 @@ const bridgeBytecode =
             allowOverwrite,
             'No Save/Export dialog detected on Linux; open Save dialog first or pass {openShortcut: ["ctrl", "s"]}',
           );
-          return {saved: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, dir, name, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+          const fileReceipt = await verifySaveReceipt(receiptToken, linuxRes.stillOpen ? 500 : 150);
+          const stillOpen = fileReceipt?.verified === true ? false : linuxRes.stillOpen;
+          const linuxOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+          if (fileReceipt?.verified === true) linuxOut.file_receipt = fileReceipt;
+          return linuxOut;
         };
       const handle = Object.freeze({
         get pid() { return pid; },
@@ -9457,11 +9711,37 @@ const bridgeBytecode =
         hotkey: (...args) => actOnApp('hotkey', args),
       });
       wmSet(appHandleLastView, handle, () => lastView);
+      if (pid > 0) appHandlesByPID.set(pid, handle);
       return handle;
     },
-    help(topic = "") {
+    memo(key, value) {
+      if (typeof key !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(key)) {
+        throw new Error('ui.memo requires a key matching /^[A-Za-z0-9_.-]{1,48}$/');
+      }
+      if (value !== null && value !== undefined && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        throw new Error('ui.memo value must be a scalar string, number, boolean, or null');
+      }
+      const normalized = value === undefined ? null : (typeof value === 'string' && value.length > 160 ? value.slice(0, 160) : value);
+      if (uiFeatures.mask === true) {
+        return call(owner, 'memo', 'set', { key, value: normalized });
+      }
+      return Promise.resolve({ ok: true });
+    },
+    help(topic = "", methodOrOpts = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
-      return call(owner, 'help', topic, {}).then(res => {
+      const helpArgs = {};
+      if (typeof methodOrOpts === 'string' && methodOrOpts.trim()) {
+        if (methodOrOpts.length > 256) throw new Error('UI help method name is too long');
+        helpArgs.method = methodOrOpts.trim();
+      } else if (methodOrOpts && typeof methodOrOpts === 'object') {
+        if (typeof methodOrOpts.method === 'string' && methodOrOpts.method.trim()) {
+          helpArgs.method = methodOrOpts.method.trim();
+        }
+        if (methodOrOpts.full === true) {
+          helpArgs.full = true;
+        }
+      }
+      return call(owner, 'help', topic, helpArgs).then(res => {
         if (owner === epoch) lastHelpValue = res;
         return res;
       });

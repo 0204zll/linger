@@ -494,8 +494,8 @@ export interface components {
       /** @description Explicit consent to share currently free GPU memory with existing tasks; defaults to false and never stops other processes. */
       shareGpu?: boolean;
       setupChoice?: components["schemas"]["SetupChoice"];
-      /** @description Subscription runtimes signed in during setup that the Computer also configures beside setupChoice, which stays the default runtime. Requires setupChoice codex or claude. */
-      linkedRuntimes?: ("codex" | "claude")[];
+      /** @description Subscription runtimes signed in during setup that the Computer also configures beside setupChoice, which stays the default runtime. Requires setupChoice codex, claude, or antigravity. */
+      linkedRuntimes?: ("codex" | "claude" | "antigravity")[];
       /** @description The local model picked in setup as a local model library id (for example `<catalog id>:<quant>` or a colon-less id); the plan installs exactly this model. Requires setupChoice local-models. */
       localModel?: string;
       /** @description Approve only this saved plan. Must not be combined with localModelsReplan. */
@@ -506,7 +506,7 @@ export interface components {
        * @description Prepare a dependency without starting product services.
        * @enum {string}
        */
-      preparation?: "codex" | "claude" | "pi";
+      preparation?: "codex" | "claude" | "pi" | "antigravity";
       runtimeModel?: components["schemas"]["ModelConfiguration"];
       byok?: components["schemas"]["ByokConfiguration"];
       /** @default default */
@@ -619,6 +619,8 @@ export interface components {
       url?: string;
       deviceCode?: string;
       acceptsCode?: boolean;
+      /** @description True when the daemon intercepted the browser open hook so the caller should open url in the host browser. */
+      browserCaptured?: boolean;
       message?: string;
       /**
        * @description Why a failed sign-in ended. unavailable - this runtime has no native sign-in; timed_out - nobody finished it in time; ended - the login process stopped without a sign-in.
@@ -635,13 +637,13 @@ export interface components {
       runtime?: components["schemas"]["InstanceRuntime"];
       runtimeAuth?: {
         /** @enum {string} */
-        runtime: "codex" | "claude" | "pi";
+        runtime: "codex" | "claude" | "pi" | "antigravity";
         loginCommand: string;
         loginInstructions?: string;
       };
       setupChoice?: components["schemas"]["SetupChoice"];
       /** @enum {string} */
-      preparation?: "codex" | "claude" | "pi";
+      preparation?: "codex" | "claude" | "pi" | "antigravity";
       id: string;
       instance: string;
       state: components["schemas"]["JobState"];
@@ -710,7 +712,7 @@ export interface components {
       ok: true;
     };
     /** @enum {string} */
-    SetupChoice: "local-models" | "codex" | "claude" | "pi";
+    SetupChoice: "local-models" | "codex" | "claude" | "pi" | "antigravity";
     InstanceRuntime: {
       setupChoice?: components["schemas"]["SetupChoice"];
       /** @description Absolute paths only, never credentials. LINGER_CODEX_PATH, LINGER_CLAUDE_PATH and LINGER_PI_PATH name the executable; CODEX_HOME, CLAUDE_CONFIG_DIR and PI_CODING_AGENT_DIR its profile when it is not the user's default. LINGER_LOCALMODELS_PYTHON, LINGER_LOCALMODELS_MODULE_DIR, LINGER_LOCALMODELS_STATE and LINGER_LOCALMODELS_BASE_DIR, all four or none, name the localmodels tool the Computer runs for its model library. */

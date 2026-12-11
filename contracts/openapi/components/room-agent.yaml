@@ -231,6 +231,9 @@ components:
           description: >-
             Optional placement binding for a formal Message created by this Segment. Segment
             identity and history do not depend on this field.
+        message_room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+          description: The Room containing the bound Message, which can differ from the Run's Room.
     RuntimePresentationEventPage:
       type: object
       additionalProperties: false

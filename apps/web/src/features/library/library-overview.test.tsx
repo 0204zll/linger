@@ -76,6 +76,8 @@ describe("Library Home", () => {
 
   it("shows no sidebar on the Workspace home and keeps the tab in the URL", async () => {
     const runtime = createDocumentTestRuntime();
+    // A page of one's own, so My pages lists it with its filters.
+    seedNativeDocument(runtime, "own-page");
 
     const { router } = renderHome(runtime);
     expect(
@@ -93,7 +95,9 @@ describe("Library Home", () => {
     expect(
       screen.queryByRole("button", { name: "Search documents" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "File type" })).toBeVisible();
+    expect(
+      await screen.findByRole("combobox", { name: "File type" }),
+    ).toBeVisible();
     expect(
       screen.getByRole("combobox", { name: "Sort documents" }),
     ).toBeVisible();
@@ -107,8 +111,9 @@ describe("Library Home", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Meetings" }));
     expect(router.state.location.search).toBe("?tab=meetings");
+    // No meetings yet, so the intro stands in for the ranges.
     expect(
-      screen.getByRole("radiogroup", { name: "Meeting range" }),
+      await screen.findByRole("heading", { name: "Record your first meeting" }),
     ).toBeVisible();
     expect(screen.queryByRole("combobox", { name: "File type" })).toBeNull();
 

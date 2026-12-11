@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 150" preserveAspectRatio="xMidYMid slice">
+  <rect width="560" height="150" fill="#F3E3D6"/>
+  <rect x="170" y="26" width="220" height="124" rx="10" fill="#FFFFFF"/><circle cx="214" cy="68" r="22" fill="#1A1A17"/><rect x="248" y="54" width="110" height="9" rx="4.5" fill="#1A1A17"/><rect x="248" y="72" width="80" height="7" rx="3.5" fill="#E6D3C2"/><rect x="192" y="106" width="176" height="6" rx="3" fill="#EFE3D8"/><rect x="192" y="120" width="140" height="6" rx="3" fill="#EFE3D8"/><circle cx="380" cy="34" r="12" fill="#E8833A"/>
+</svg>

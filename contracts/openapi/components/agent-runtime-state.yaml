@@ -349,6 +349,8 @@ components:
           description: >-
             Trusted TeamHub Room shape. Present only for a Room-bound Meta
             Context and derived from TeamHub Room authority.
+        room_channel:
+          $ref: "./domain.yaml#/components/schemas/RoomChannel"
         task_skills:
           type: array
           description: Skill pointers frozen for an AlterEgo's Task generation.

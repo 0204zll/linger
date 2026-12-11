@@ -8,8 +8,6 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   generating: "Wiki is being generated…",
   unavailable: "Timeline is unavailable.",
   graphUnavailable: "Personal Knowledge Graph is unavailable",
-  emptyTimeline:
-    "No timeline yet. Add a source or have a conversation to build your Wiki.",
   retryGraph: "Retry graph",
   hiddenPreferences:
     "This graph cannot display your hidden-file preferences. Refresh the graph to load the current view.",
@@ -29,9 +27,6 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   nextMonth: "Next month",
   previousYear: "Previous year",
   nextYear: "Next year",
-  noDailyReports: "No daily reports yet",
-  noDailyReportsDetail:
-    "Reports appear here automatically as Linger summarizes your day.",
   noWeeklyReports: "No weekly reports yet",
   noWeeklyReportsDetail:
     "Weekly summaries appear here automatically at the end of each week.",

@@ -125,7 +125,14 @@ afterEach(() => {
 
 describe("selectRoles", () => {
   it("starts every role when NODE_SERVICES_ROLES is unset or empty", () => {
-    const all = ["memory", "llm-wiki", "agent", "voice", "document"];
+    const all = [
+      "memory",
+      "llm-wiki",
+      "agent",
+      "voice",
+      "channels",
+      "document",
+    ];
     expect(selectRoles(undefined)).toEqual(all);
     expect(selectRoles(" , ")).toEqual(all);
   });

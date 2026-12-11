@@ -227,6 +227,8 @@ interface Task {
 async function harness(
   options: {
     toolTimeoutMs?: number;
+    replyRetryBudgetMs?: number;
+    replyOrderHoldMs?: number;
     openDetector?: () => Promise<SpeechActivityDetector>;
     providerOpening?: Promise<void>;
     beforeReady?: (state: {
@@ -348,7 +350,8 @@ async function harness(
     },
     {
       toolTimeoutMs: options.toolTimeoutMs ?? 2_000,
-      replyRetryBudgetMs: 5_000,
+      replyRetryBudgetMs: options.replyRetryBudgetMs ?? 5_000,
+      replyOrderHoldMs: options.replyOrderHoldMs,
       reconnectDelayMs: () => 0,
       tasksPollMs: options.tasksPollMs ?? 10,
       browserStepBudgetMs: options.browserStepBudgetMs,
@@ -1724,6 +1727,134 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("bridges brief AEC double-talk probability and level dips across playback onset, pre-roll, and pause confirmation", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = foreground (-20 dB, p=0.9), 2 = Silero dip (p=0.42, window.speech=true),
+          // 3 = AEC level dip (-35 dB, p=0.8), 42 = opening onset marker (-20 dB, p=0.9), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          const levelDb = marker === 0 ? -70 : marker === 3 ? -35 : -20;
+          const probability =
+            marker === 0
+              ? 0.05
+              : marker === 2
+                ? 0.42
+                : marker === 3
+                  ? 0.8
+                  : 0.9;
+          return [
+            {
+              throughSample: through,
+              speech: marker !== 0,
+              levelDb,
+              probability,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    // Calibrate foreground reference at -20 dBFS, then gate with quiet.
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeBargeIn = test.session().audio.length;
+    // Opening 4 qualifying windows (starting with marker 42), interrupted by a
+    // 64 ms AEC double-talk dip (1 Silero dip + 1 level dip, both rawRejected),
+    // followed by 4 more qualifying windows: must pause on window 8 and keep 42.
+    test.track.frame(42);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    test.track.frame(2);
+    test.track.frame(3);
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    expect(
+      test
+        .session()
+        .audio.slice(beforeBargeIn)
+        .some((frame) => frame[0] === 42),
+    ).toBe(true);
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    // Clear the 8-window post-pause echo-RTT guard, then confirm local barge-in
+    // across a 32 ms AEC level dip (2 + dip + 1 = 96 ms).
+    for (let index = 0; index < 8; index++) test.track.frame(1);
+    test.track.frame(1);
+    test.track.frame(1);
+    test.track.frame(3);
+    test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("drops buffered pre-roll when a dipped onset fails to resume and logs bounded barge-in rejection diagnostics", async () => {
+    let through = 0;
+    const test = await harness({
+      openDetector: async () => ({
+        async pushPCM(frame: Int16Array) {
+          through += 512;
+          // 1 = foreground (-20 dB, p=0.9), 2 = weak echo (-40 dB, p=0.42, window.speech=true), 0 = quiet
+          const marker = frame[Math.floor(frame.length / 2)]!;
+          return [
+            {
+              throughSample: through,
+              speech: marker !== 0,
+              levelDb: marker === 0 ? -70 : marker === 2 ? -40 : -20,
+              probability: marker === 0 ? 0.05 : marker === 2 ? 0.42 : 0.9,
+            },
+          ];
+        },
+        close: () => undefined,
+      }),
+    });
+    for (let index = 0; index < 4; index++) test.track.frame(1);
+    for (let index = 0; index < 12; index++) test.track.frame(0);
+    await vi.waitFor(() => expect(test.session().audio).toHaveLength(16));
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    const beforeEcho = test.session().audio.length;
+    // 2 foreground windows followed by 16 weak echo windows: onset aborts after
+    // 2 gap windows, pre-roll clears, playback never pauses, and one bounded
+    // diagnostic event records both VAD and level rejections.
+    test.track.frame(1);
+    test.track.frame(1);
+    for (let index = 0; index < 16; index++) test.track.frame(2);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(beforeEcho + 18),
+    );
+    expect(test.source().clears).toBe(0);
+    expect(
+      test
+        .session()
+        .audio.slice(beforeEcho)
+        .every((frame) => frame[0] === 0),
+    ).toBe(true);
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voice_session_id: sessionId,
+        rejected_windows: 16,
+        rejected_vad_windows: 16,
+        rejected_level_windows: 16,
+        max_input_level_db: -40,
+        max_probability: 0.42,
+        reference_level_db: -20,
+        track_calibrated: true,
+        max_interruption_ms: 64,
+      }),
+      "voice.live.barge_in_rejected",
+    );
+    await test.shutdown();
+  });
+
   it("keeps a short paused interruption alive past 400 ms so delayed provider confirmation cancels playback", async () => {
     const test = await harness();
     await answeredTurn(test);
@@ -2438,6 +2569,183 @@ describe("LiveVoiceWorker", () => {
       () => expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
       { timeout: 2_000 },
     );
+    await test.shutdown();
+  });
+
+  it("serializes reply reports in turn order while an earlier turn retries 409", async () => {
+    const test = await harness();
+    const startedTexts: string[] = [];
+    const acceptedTexts: string[] = [];
+    let firstTurnAttempts = 0;
+    let releaseFirstTurn!: () => void;
+    const firstTurnBlocked = new Promise<void>((resolve) => {
+      releaseFirstTurn = resolve;
+    });
+    test.client.reportLiveReply.mockImplementation(
+      async (reply: { event_id: string }) => {
+        const text = (reply as { event_id: string; text?: string }).text ?? "";
+        startedTexts.push(text);
+        if (text === "First reply") {
+          firstTurnAttempts += 1;
+          if (firstTurnAttempts === 1) {
+            throw new TeamHubVoiceRuntimeError(409);
+          }
+          await firstTurnBlocked;
+        }
+        acceptedTexts.push(text);
+        return { event_id: reply.event_id, status: "accepted" as const };
+      },
+    );
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-1", text: "First turn" },
+        { type: "response_started" },
+        { type: "text_delta", text: "First reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(firstTurnAttempts).toBe(2), {
+      timeout: 2_000,
+    });
+    // Second turn finishes while Turn 1 is actively retrying its 409.
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-2", text: "Second turn" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Second reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(2), {
+      timeout: 2_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Turn 2 must wait behind Turn 1 instead of overtaking it.
+    expect(startedTexts).toEqual(["First reply", "First reply"]);
+    expect(acceptedTexts).toEqual([]);
+
+    releaseFirstTurn();
+    await vi.waitFor(() => expect(acceptedTexts).toHaveLength(2), {
+      timeout: 2_000,
+    });
+    expect(startedTexts).toEqual([
+      "First reply",
+      "First reply",
+      "Second reply",
+    ]);
+    expect(acceptedTexts).toEqual(["First reply", "Second reply"]);
+    await test.shutdown();
+  });
+
+  it("yields the ordering gate for a permanently 409 turn so later replies still save during shutdown", async () => {
+    const test = await harness({
+      replyRetryBudgetMs: 800,
+      replyOrderHoldMs: 150,
+    });
+    const acceptedTexts: string[] = [];
+    let stuckAttempts = 0;
+    let markFirstStuckStarted!: () => void;
+    const firstStuckStarted = new Promise<void>((resolve) => {
+      markFirstStuckStarted = resolve;
+    });
+    let releaseFirstStuckAttempt!: () => void;
+    const firstStuckAttemptBlocked = new Promise<void>((resolve) => {
+      releaseFirstStuckAttempt = resolve;
+    });
+    test.client.reportLiveReply.mockImplementation(
+      async (reply: { event_id: string }) => {
+        const text = (reply as { event_id: string; text?: string }).text ?? "";
+        if (text === "Stuck reply") {
+          stuckAttempts += 1;
+          if (stuckAttempts === 1) {
+            markFirstStuckStarted();
+            await firstStuckAttemptBlocked;
+          }
+          throw new TeamHubVoiceRuntimeError(409);
+        }
+        acceptedTexts.push(text);
+        return { event_id: reply.event_id, status: "accepted" as const };
+      },
+    );
+    try {
+      test.session().emit(
+        {
+          type: "transcript_completed",
+          itemId: "item-1",
+          text: "First turn",
+        },
+        { type: "response_started" },
+        { type: "text_delta", text: "Stuck reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+      await firstStuckStarted;
+      test.session().emit(
+        {
+          type: "transcript_completed",
+          itemId: "item-2",
+          text: "Second turn",
+        },
+        { type: "response_started" },
+        { type: "text_delta", text: "Second reply", update: false },
+        { type: "response_finished", canceled: false },
+      );
+      await vi.waitFor(
+        () => expect(test.ofType("reply_done")).toHaveLength(2),
+        {
+          timeout: 2_000,
+          interval: 10,
+        },
+      );
+      // Turn 2 must initially wait behind Turn 1's bounded ordering gate.
+      expect(acceptedTexts).toEqual([]);
+      // Start shutdown while Turn 1 is still blocked on attempt 1 so Turn 2 can
+      // only save if `replyOrderHoldMs` yields `orderGate` before Turn 1 finishes.
+      const shutdownPromise = test.shutdown();
+      await vi.waitFor(() => expect(acceptedTexts).toEqual(["Second reply"]), {
+        timeout: 1_000,
+        interval: 15,
+      });
+      expect(stuckAttempts).toBe(1);
+      releaseFirstStuckAttempt();
+      await shutdownPromise;
+      expect(stuckAttempts).toBeGreaterThan(1);
+      expect(acceptedTexts).toEqual(["Second reply"]);
+    } finally {
+      releaseFirstStuckAttempt();
+    }
+  });
+
+  it("skips reporting a reply until a non-empty user_turn has been published", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "item-empty" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Fallback reply", update: false },
+        { type: "transcript_completed", itemId: "item-empty", text: "" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1), {
+      timeout: 2_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+
+    // Once the authoritative final transcript arrives, user_turn publishes and
+    // the reply is persisted.
+    test.session().emit({
+      type: "transcript_completed",
+      itemId: "item-empty",
+      text: "Late final words",
+    });
+    await vi.waitFor(
+      () => expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
+      { timeout: 2_000 },
+    );
+    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
+      text: "Fallback reply",
+    });
     await test.shutdown();
   });
 
@@ -4797,5 +5105,43 @@ describe("clientTools", () => {
     ]) {
       expect(cascadedPageAction.description).toContain(contract);
     }
+
+    // Cascaded client tools omit verbose parameter prose while keeping all
+    // schema properties, enums, and required keys intact.
+    const cascadedProps = cascadedPageAction.parameters.properties as Record<
+      string,
+      { type?: string; enum?: string[]; description?: string }
+    >;
+    const xaiProps = pageActionTool.parameters.properties as Record<
+      string,
+      { type?: string; enum?: string[]; description?: string }
+    >;
+    expect(Object.keys(cascadedProps).sort()).toEqual(
+      Object.keys(xaiProps).sort(),
+    );
+    expect(cascadedProps.action?.enum).toEqual(actionProp.enum);
+    expect(cascadedProps.mode?.enum).toEqual(xaiProps.mode?.enum);
+    expect(cascadedPageAction.parameters.required).toEqual(
+      pageActionTool.parameters.required,
+    );
+    for (const prop of Object.values(cascadedProps)) {
+      expect(prop.description).toBeUndefined();
+    }
+
+    const xaiReadPage = clientTools("web", "xai").find(
+      (tool) => tool.name === "read_page",
+    )!;
+    const cascadedReadPage = clientTools("web", "cascaded").find(
+      (tool) => tool.name === "read_page",
+    )!;
+    const cascadedReadProps = cascadedReadPage.parameters.properties as Record<
+      string,
+      { type?: string; description?: string }
+    >;
+    expect(Object.keys(cascadedReadProps)).toEqual(
+      Object.keys(xaiReadPage.parameters.properties as Record<string, unknown>),
+    );
+    expect(cascadedReadProps.focus?.type).toBe("string");
+    expect(cascadedReadProps.focus?.description).toBeUndefined();
   });
 });

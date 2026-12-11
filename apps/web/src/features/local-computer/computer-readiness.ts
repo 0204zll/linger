@@ -7,6 +7,7 @@ import type {
 import type { Message } from "@/i18n/messages";
 
 import type { ComputerDisplayStatus } from "./computer-connection-status";
+import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { compareComputerVersion } from "./computer-version";
 import { computersMessages } from "./computers.messages";
 
@@ -159,7 +160,13 @@ export function computerReadiness(
     "authentication_required",
     subscriptionAppOrder,
   );
-  if (signIn) return { kind: "signIn", app: signIn };
+  if (signIn) {
+    const runtime = computer.runtimes.find((item) => item.type === signIn);
+    if (isManagedSetupRuntime(signIn) && Boolean(runtime?.available_version)) {
+      return { kind: "updateApp", app: signIn };
+    }
+    return { kind: "signIn", app: signIn };
+  }
   // An installed app that is too old or could not be checked is closer to
   // ready than an app the user has not installed yet.
   const outdated = firstApp(computer, "incompatible", subscriptionAppOrder);

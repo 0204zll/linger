@@ -2,6 +2,7 @@ import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
   type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useMemo,
@@ -169,6 +170,7 @@ export function ByokCombobox({
   open,
   options,
   placeholder,
+  trailing,
   value,
 }: {
   "aria-describedby"?: string;
@@ -182,6 +184,8 @@ export function ByokCombobox({
   inputClassName?: string;
   inputStyle?: CSSProperties;
   label: string;
+  /** A control inside the field, before its menu toggle. */
+  trailing?: ReactNode;
   /** Tidies the typed value once the owner leaves the field. */
   onCommit?: () => void;
   onOpenChange: (open: boolean) => void;
@@ -248,7 +252,9 @@ export function ByokCombobox({
   return (
     <div
       className={cn(
-        "relative flex h-10 items-center gap-1 rounded-xl border border-transparent bg-muted/50 pr-1.5 pl-3.5 transition-[background-color,border-color,box-shadow] duration-150 hover:bg-muted/75 focus-within:border-foreground/15 focus-within:bg-card focus-within:shadow-sm has-[:disabled]:pointer-events-none has-[:disabled]:opacity-50 motion-reduce:transition-none",
+        "ui-field-control ui-field-quiet relative flex items-center gap-1 py-0! pr-1!",
+        // Keyed on the field itself: a disabled trailing control must not dim it.
+        disabled && "pointer-events-none opacity-50",
         className,
       )}
       ref={rootRef}
@@ -287,6 +293,7 @@ export function ByokCombobox({
         style={inputStyle}
         value={value}
       />
+      {trailing}
       <button
         aria-label={t(m.byokShowSuggestions, { label })}
         className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"

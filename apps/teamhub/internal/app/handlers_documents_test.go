@@ -287,3 +287,35 @@ func TestWikiOversizedRefreshErrorAsksToRemoveSources(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteLatestDownloadContentSetsProjectionHeader(t *testing.T) {
+	body := []byte("# Notes\n")
+	for _, tc := range []struct {
+		name         string
+		isProjection bool
+		wantHeader   string
+	}{
+		{name: "native online document projection", isProjection: true, wantHeader: "true"},
+		{name: "uploaded file version", isProjection: false, wantHeader: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v0/documents/doc_1/downloads", nil)
+			(&App{}).writeLatestDownloadContent(c, document.LatestDownloadContent{
+				InlineBytes:  body,
+				Filename:     "notes.md",
+				MediaType:    "text/markdown",
+				SHA256:       strings.Repeat("a", 64),
+				SizeBytes:    int64(len(body)),
+				IsProjection: tc.isProjection,
+			})
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status=%d want 200", recorder.Code)
+			}
+			if got := recorder.Header().Get("X-Linger-Document-Projection"); got != tc.wantHeader {
+				t.Fatalf("X-Linger-Document-Projection=%q want %q", got, tc.wantHeader)
+			}
+		})
+	}
+}

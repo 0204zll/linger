@@ -94,7 +94,8 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
 - `src/main/*.ts`: one file per module (Enrollment, WorkspaceGrants,
-  ComputerDaemon, Status, PowerGuard, WindowManager, Tray, DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
+  ComputerDaemon, Status, PowerGuard, WindowManager, Tray, IMessage,
+  DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
   status summary, tray menu and tray icons, drawn from the logo PNGs in
   `resources/tray/` with a status badge.
 - `src/main/config.ts`: the desktop settings, `<userData>/config.json`. A
@@ -346,10 +347,12 @@ Gateway and runs Agents. The daemon exits with the app.
   Install waits for it and passes `model` only when one was picked. A check
   refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) says so, and
   picking a refused model again checks it again. BYOK
-  asks only for the URL, API key and Model ID and always runs on Pi
+  asks for the URL, API key and Model ID (with a refresh button that lists
+  `/models` into the model combobox via `local.byok.models` and a `Test` button
+  that checks the endpoint via `local.byok.check` inline) and always runs on Pi
   (`runtime: "pi"`); the URL picks the format (a path ending in a format's
   endpoint such as `/messages` or `/chat/completions` uses that format, a
-  bare host gets `/v1`), and Install first checks the endpoint quietly
+  bare host gets `/v1`), and Install also checks the endpoint quietly
   (`local.byok.check`), showing an inline error only when it fails: the
   usual codes (`BYOK_UNREACHABLE`, `BYOK_CHECK_TIMEOUT`, `BYOK_AUTH_FAILED`,
   `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line, any other
@@ -757,8 +760,10 @@ Gateway and runs Agents. The daemon exits with the app.
   connection-diagnostics modal, the pure-local `/login` recovery card, and the
   local speech runtime failure card) run the same save through the preload's
   `diagnostics.save`. The zip holds the
-  Desktop logs and `config.json`, the installer job JSON and logs (including
-  the last two `installer --resume` runs' `resume.log`), the
+  Desktop logs and `config.json`, the installer job JSON, private installer
+  region cache (`installer/region.json`, which stores only schema, region,
+  timestamp, and method — never proxy URLs or credentials), and logs
+  (including the last two `installer --resume` runs' `resume.log`), the
   instance JSON and service logs under each install home. Credential files (`gateway.json`, `caller.key`,
   `control.key`, `credential.json`, `launch.html`, `*.env`, `*.input.json`,
   keys, cookies, databases) never go in, every saved voice key is replaced
@@ -1044,6 +1049,122 @@ Gateway and runs Agents. The daemon exits with the app.
   A settings visit alone does not request a relaunch. If the owner enables
   Screen Recording there and defers the macOS restart, they must quit and
   reopen Linger to apply the grant.
+- `src/main/imessage.ts`: IMessage (macOS only), chatting with Another Me
+  from Messages. It keeps `imessage` in `config.json` (`enabled`,
+  `automationAsked`, and up to ten `handles`: the person's own phone numbers
+  as `+` and digits and Apple ID emails lowercased, normalized by
+  `normalizeIMessageHandle` in `config.ts`; a damaged block resets only
+  itself), and one status view (`imsg` runtime state, the checks below,
+  `ready`, `bridge`) that it emits as `imessage.changed` and the SPA reads
+  through `lingerDesktop.imessage`; every status read checks again, and a
+  check in flight is shared. `imessage-permissions.ts` reads
+  `~/Library/Messages/chat.db` for Full Disk Access (missing:
+  `messagesNotSetUp`) and, only after the person pressed Allow once
+  (`automationAsked`), counts enabled iMessage accounts in Messages with
+  AppleScript, which both asks to control Messages (`-1743` is denied) and
+  tells whether iMessage is signed in.
+  `imsg-runtime.ts` installs the pinned `imsg` release
+  (https://github.com/openclaw/imsg, MIT; see the root `NOTICE`) when the
+  channel is turned on and on start while it is on: it downloads
+  `imsg-macos.zip` with `downloadVerified`, checks the pinned SHA-256 before
+  unpacking, unpacks with `ditto` (signatures kept, nothing re-signed) and
+  renames the folder to `<userData>/imessage/imsg/<version>/`, then removes
+  other versions. Failures carry a code (`download_failed`,
+  `checksum_mismatch`, `extract_failed`, `executable_missing`) and leave no
+  partial folder. The release's `imsg-bridge-helper.dylib` needs SIP off
+  and is never loaded.
+  Once `ready`, the module runs one bridge (`imessage-channel.ts`); it
+  stops only on a clear negative (turned off, no handles, imsg missing, a
+  check denied, Messages not set up, iMessage signed out) and keeps running
+  through a check that answered `unknown`. While iMessage is off the
+  Messages AppleScript probe never runs. Handles usually come from pairing:
+  `act("start_pairing")` issues a 128-bit 32-character hex code (status
+  `pairing`, five minutes, in memory only, locked out after five failed
+  inbound attempts) and runs the bridge even with no handles; the
+  Settings page shows it as a QR `sms:` link to the Messages account with the
+  code in the text. The first one-to-one iMessage carrying the code as a word
+  from an unknown handle adds that handle and ends the pairing; the pairing
+  text itself is not posted, and the bridge sends the shared post-pairing
+  confirmation greeting (`formatChannelPairedGreeting` / `imessage.pairedGreeting`)
+  back to that chat before completing pairing. The code arriving from this Mac's own Apple ID (a `from_me` or same-account row) cannot pair; it sets `pairing.sameAppleId` so Settings asks for a separate Apple ID in Messages, which `act("open_messages")` opens (its iMessage settings have no deep link). Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
+  stored reply chat and pending card are forgotten in between) and on
+  `server.changed` / `server.moved`, which drops the old connection and reconnects.
+  Turning iMessage off deletes `state.json`, so turning it on again starts at the
+  current end of both Messages and the Chat with no backlog; a quit app that stays on
+  catches up on restart. The bridge follows the signed-in Human (`/v0/me`) and
+  current server seamlessly: a local server port move updates `serverUrl` in place,
+  and switching accounts clears the previous Room cursors and pending card so the
+  new Room starts at its current end without replaying history. `imsg-rpc.ts` supervises `imsg rpc`
+  (line-delimited JSON-RPC; restarts with 1 s to 30 s backoff, and when a
+  send poisons its mutation lane) and keeps one `watch.subscribe` (with
+  `attachments: true`), from the
+  current tail on the first start and after the stored row later, again
+  from `resume_after_rowid` after an overflow. On session start, the bridge
+  opens the Human's isolated iMessage Channel Room
+  (`POST /v0/tenants/{id}/another-me/channels/imessage`), falling back to
+  the primary Another Me Chat when talking to an older TeamHub (404).
+  Inbound, rows are handled one
+  at a time: only a new (no `type`) one-to-one text or attachment not from me, whose
+  sender (or chat identifier) normalizes to an allowed handle and does not match
+  this Mac's own signed-in iMessage account or aliases (from Messages account
+  checks, `destination_caller_id`, `chats.get` `account_login` /
+  `last_addressed_handle`, and `chats.list`), in a chat whose
+  service is iMessage (`chats.get`, cached per chat for the process; SMS,
+  another or no service is skipped, a failed lookup retries), becomes the person's
+  Message in that Room (`POST /v0/rooms/{id}/message-attachment-uploads` for
+  up to five non-sticker attachments, then `POST /v0/rooms/{id}/messages`,
+  `Idempotency-Key: im:imessage:<guid>`); inline replies carrying
+  `thread_originator_guid` or `reply_to_guid` resolve to the referenced Room
+  Message via a bounded `messageRefs` (`guid` to TeamHub Message ID) map in
+  `state.json` or by matching `reply_to_text` against recent Room Messages
+  (`GET /v0/rooms/{id}/messages`) and attach it via native
+  `context_message_ids` without modifying the reply body; everything else only
+  moves the row cursor. Same-account self-chat is not supported, so outbound
+  replies carry no
+  prefix and outbound target selection skips self-account chats and handles.
+  A network, 5xx or 429 failure retries with the same
+  key and holds the cursor; 401 holds it and marks the bridge `signed_out`;
+  another refusal is logged and skipped. Outbound, it follows the Channel Room with
+  `GET /v0/events?room=<id>:<seq>` (starting at the Room's
+  `latest_room_seq` for a new Room, so history is never sent) and sends each
+  conversation Message of Another Me as plain
+  text (`@linger/service-kit/channel-bridge`: Markdown markers dropped, links as
+  `text (url)`, chunks of at most 3000 characters) to the chat the person
+  last wrote from, or to the first non-self handle. Available attachments and
+  `document` segments on the Message are downloaded from
+  `GET /v0/documents/{id}/downloads`; native online Document projections
+  (`X-Linger-Document-Projection: true`, falling back to `document` segments on
+  older TeamHub) are rendered from Markdown to A4 PDF with a single reused
+  offscreen sandboxed partition (falling back to `.txt` if PDF printing fails)
+  and named after the Document title so iOS Messages Quick Look opens them
+  directly, while explicit uploaded file attachments (including raw `.md` files)
+  are staged and sent as-is through `imsg rpc` `send` with `file` (no duplicate
+  filename caption bubble); when download or send fails, a fallback text links to the
+  Document in Linger. Sends are at most once: the
+  event's `room_seq` is stored as in flight first, only a send imsg proves
+  never started is retried (five tries; while imsg restarts, sends wait up
+  to two minutes without using a try), and an event still in flight after
+  a restart is skipped. A pending question card (one or more radio/checkbox
+  questions) owned by the person is stepped through one question at a time via
+  numbered or free-text ("Other") replies, and pending approval cards
+  (`runtime_permission`, `connector_write`, `agent_change`, `room_creation`)
+  accept `1` (approve) or `2` (deny) before submitting `POST /v0/decisions/{id}`;
+  a 409 says the prompt changed, another refusal falls back to Linger (omitting
+  unreachable `localhost` URLs), non-1/2 replies on approval cards pass through
+  as ordinary Messages, and `card.changed` with a newer version, or a newer
+  Decision Card from Another Me, forgets the card (ordinary follow-up text
+  Messages keep the active card armed). Cards requiring OAuth, API keys, or
+  macOS permissions prompt the person to review them in Linger. The bridge's own
+  words (reply hints, these links, the 409 notice) come from `imessage.messages.ts`
+  in the Web Settings language (`config.language`, defaulting to English until
+  explicitly set). Cursors and the pending card live in
+  `<userData>/imessage/state.json` (0600; a damaged file starts empty).
+  Signed out (401 or `session.expired`) it probes `/v0/me` every 30 s;
+  without an Another Me it checks every 60 s; an unexpected failure is
+  logged as `imessage.bridge_failed`, shown as `error` and retried. Calls use the window
+  session's cookie, read fresh each time; logs carry no message text,
+  cookies or full handles. Turning iMessage on on two Macs signed in to the
+  same Apple ID makes both reply to every text; this is not detected.
 - `src/main/computer-credential.ts`: the Gateway credential in
   `<userData>/computer/credential.json` (0600).
 - Installs from before the product was renamed Linger move once on start.
@@ -1326,13 +1447,15 @@ building a package.
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
-  holding `<target>.tgz` matching `distribution/<target>.json`'s
+  holding `<target>.tgz` (and `runtimes/<target>.tgz` when `localmodelsTool`
+  pins `pythonRuntime` for `npm-package-v2`) matching `distribution/<target>.json`'s
   `localmodelsTool` byte size and SHA-256; when set, `build.mjs` and
   `scripts/ci/desktop-release.sh` fail closed on missing, linked, or mismatched
-  archives and stage it as `dist/installer/bundled-localmodels-kit.tgz` beside
-  `distribution.json`. Before checking, `desktop-release.sh build` runs
-  `fetch-kit <target>`, which downloads a missing or mismatched archive from
-  `localmodelsTool.url` (then its mirrors) and verifies it the same way. The
+  archives and stage them as `dist/installer/bundled-localmodels-kit.tgz` (and
+  `bundled-localmodels-runtime.tgz`) beside `distribution.json`. Before checking,
+  `desktop-release.sh build` runs `fetch-kit <target>`, which downloads any
+  missing or mismatched kit/runtime archive from `localmodelsTool.url` (and
+  `pythonRuntime.url`, then their mirrors) and verifies it the same way. The
   Desktop Release workflow sets the directory for every build (cached by
   `.github/actions/desktop-build`), so released packages carry the kit and
   setup never downloads it; when unset, any stale copy is removed.

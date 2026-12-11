@@ -43,10 +43,10 @@ const CASCADED_LOCAL_ASR_SHORT_SEGMENT_CLOSE_MS = 650;
 const CASCADED_LOCAL_ASR_TURN_END_MS = 900;
 const CASCADED_LOCAL_ASR_FIRST_PARTIAL_MS = 450;
 const CASCADED_LOCAL_ASR_PARTIAL_INTERVAL_MS = 700;
-// Autoregressive local ASR models (Qwen3-ASR) scale decode latency with audio
-// length and can hit occasional short-clip decode spikes. Bound segments and
-// adaptive pacing with short-clip outlier tracking, and reuse a fresh partial
-// when pause closes the segment with no additional speech.
+// Autoregressive local ASR models (Qwen3-ASR, Cohere Transcribe) scale decode
+// latency with audio length and can hit occasional long-clip decode spikes.
+// Bound segments and adaptive pacing with short-clip outlier tracking, and
+// reuse a fresh partial when pause closes the segment with no additional speech.
 const CASCADED_QWEN3_ASR_FIRST_PARTIAL_MS = 500;
 const CASCADED_QWEN3_ASR_FIRST_PARTIAL_CAP_MS = 750;
 const CASCADED_QWEN3_ASR_PARTIAL_INTERVAL_MS = 700;
@@ -56,6 +56,16 @@ const CASCADED_QWEN3_ASR_SOFT_CUT_MIN_MS = 2_800;
 const CASCADED_QWEN3_ASR_SOFT_CUT_PAUSE_MS = 140;
 const CASCADED_QWEN3_ASR_MAX_SEGMENT_MS = 5_500;
 const CASCADED_QWEN3_ASR_REUSE_PARTIAL_MAX_NEW_SPEECH_MS = 64;
+// Cohere Transcribe 2 Nano is ~2.5-3x faster than Qwen3-ASR on CPU (~130-350 ms
+// per utterance), so it keeps a tighter partial cap and wider context window
+// while still preventing long utterances from stalling subsequent turns.
+const CASCADED_COHERE_ASR_FIRST_PARTIAL_CAP_MS = 650;
+const CASCADED_COHERE_ASR_PARTIAL_INTERVAL_CAP_MS = 950;
+const CASCADED_COHERE_ASR_POST_PARTIAL_COOLDOWN_CAP_MS = 250;
+const CASCADED_COHERE_ASR_SOFT_CUT_MIN_MS = 4_000;
+const CASCADED_COHERE_ASR_SOFT_CUT_PAUSE_MS = 160;
+const CASCADED_COHERE_ASR_MAX_SEGMENT_MS = 8_000;
+const CASCADED_COHERE_ASR_REUSE_PARTIAL_MAX_NEW_SPEECH_MS = 64;
 // Keep local turn-controller thresholds aligned with LocalASR segment closing:
 // EOT evaluates at segmentCloseMs (280 ms); confident turn ends (>= 0.72)
 // commit at 450 ms via request_final/finalize() so standalone short utterances
@@ -73,6 +83,10 @@ const CASCADED_LOCAL_TURN_CONTROLLER_OPTIONS = {
 
 function isQwen3AsrModel(modelId: string | undefined): boolean {
   return Boolean(modelId?.toLowerCase().startsWith("qwen3-asr"));
+}
+
+function isCohereAsrModel(modelId: string | undefined): boolean {
+  return Boolean(modelId?.toLowerCase().startsWith("cohere-transcribe"));
 }
 
 /** Builds LocalASRProvider options for Cascaded Live without affecting other models. */
@@ -101,23 +115,38 @@ export function buildCascadedLocalAsrOptions(input: {
     directUrl: input.directUrl,
     warmUp: true,
   };
-  if (!isQwen3AsrModel(input.modelId)) {
-    return base;
+  if (isQwen3AsrModel(input.modelId)) {
+    return {
+      ...base,
+      firstPartialMs: CASCADED_QWEN3_ASR_FIRST_PARTIAL_MS,
+      firstPartialCapMs: CASCADED_QWEN3_ASR_FIRST_PARTIAL_CAP_MS,
+      partialIntervalMs: CASCADED_QWEN3_ASR_PARTIAL_INTERVAL_MS,
+      partialIntervalCapMs: CASCADED_QWEN3_ASR_PARTIAL_INTERVAL_CAP_MS,
+      postPartialCooldownCapMs: CASCADED_QWEN3_ASR_POST_PARTIAL_COOLDOWN_CAP_MS,
+      durationAwarePacing: true,
+      softCutMinMs: CASCADED_QWEN3_ASR_SOFT_CUT_MIN_MS,
+      softCutPauseMs: CASCADED_QWEN3_ASR_SOFT_CUT_PAUSE_MS,
+      maxSegmentMs: CASCADED_QWEN3_ASR_MAX_SEGMENT_MS,
+      reusePartialMaxNewSpeechMs:
+        CASCADED_QWEN3_ASR_REUSE_PARTIAL_MAX_NEW_SPEECH_MS,
+    };
   }
-  return {
-    ...base,
-    firstPartialMs: CASCADED_QWEN3_ASR_FIRST_PARTIAL_MS,
-    firstPartialCapMs: CASCADED_QWEN3_ASR_FIRST_PARTIAL_CAP_MS,
-    partialIntervalMs: CASCADED_QWEN3_ASR_PARTIAL_INTERVAL_MS,
-    partialIntervalCapMs: CASCADED_QWEN3_ASR_PARTIAL_INTERVAL_CAP_MS,
-    postPartialCooldownCapMs: CASCADED_QWEN3_ASR_POST_PARTIAL_COOLDOWN_CAP_MS,
-    durationAwarePacing: true,
-    softCutMinMs: CASCADED_QWEN3_ASR_SOFT_CUT_MIN_MS,
-    softCutPauseMs: CASCADED_QWEN3_ASR_SOFT_CUT_PAUSE_MS,
-    maxSegmentMs: CASCADED_QWEN3_ASR_MAX_SEGMENT_MS,
-    reusePartialMaxNewSpeechMs:
-      CASCADED_QWEN3_ASR_REUSE_PARTIAL_MAX_NEW_SPEECH_MS,
-  };
+  if (isCohereAsrModel(input.modelId)) {
+    return {
+      ...base,
+      firstPartialCapMs: CASCADED_COHERE_ASR_FIRST_PARTIAL_CAP_MS,
+      partialIntervalCapMs: CASCADED_COHERE_ASR_PARTIAL_INTERVAL_CAP_MS,
+      postPartialCooldownCapMs:
+        CASCADED_COHERE_ASR_POST_PARTIAL_COOLDOWN_CAP_MS,
+      durationAwarePacing: true,
+      softCutMinMs: CASCADED_COHERE_ASR_SOFT_CUT_MIN_MS,
+      softCutPauseMs: CASCADED_COHERE_ASR_SOFT_CUT_PAUSE_MS,
+      maxSegmentMs: CASCADED_COHERE_ASR_MAX_SEGMENT_MS,
+      reusePartialMaxNewSpeechMs:
+        CASCADED_COHERE_ASR_REUSE_PARTIAL_MAX_NEW_SPEECH_MS,
+    };
+  }
+  return base;
 }
 
 export default defineAgent({

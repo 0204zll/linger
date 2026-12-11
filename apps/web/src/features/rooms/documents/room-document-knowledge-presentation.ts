@@ -5,8 +5,12 @@ import {
   KNOWLEDGE_READING_EXTENSION_KEY,
 } from "@/components/knowledge-reading-extension";
 import {
+  isKnowledgeChangeLogHeading,
+  isKnowledgeEmptyHideableHeading,
+  isKnowledgeEmptySectionText,
   isKnowledgeEvidenceMarker,
   isKnowledgeSourceHeading,
+  stripKnowledgeCitations,
 } from "@/components/read-only-markdown-presentation";
 import type { RoomDocumentEditor } from "./room-document-comment-schema";
 
@@ -116,6 +120,47 @@ function hideRepeatedLinks(items: KnowledgeBlock[], hidden: Set<string>) {
   }
 }
 
+function hideEmptyEntitySections(
+  blocks: KnowledgeBlock[],
+  hidden: Set<string>,
+) {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (hidden.has(block.id) || block.type !== "heading") continue;
+    const level = block.props.level;
+    if (level < 2 || !isKnowledgeEmptyHideableHeading(blockText(block)))
+      continue;
+    const sectionBlocks: KnowledgeBlock[] = [];
+    const nonEmpty: KnowledgeBlock[] = [];
+    let next = index + 1;
+    for (; next < blocks.length; next += 1) {
+      const candidate = blocks[next]!;
+      if (
+        !hidden.has(candidate.id) &&
+        candidate.type === "heading" &&
+        candidate.props.level <= level
+      ) {
+        break;
+      }
+      sectionBlocks.push(candidate);
+      if (!hidden.has(candidate.id) && blockText(candidate)) {
+        nonEmpty.push(candidate);
+      }
+    }
+    if (
+      nonEmpty.length === 1 &&
+      nonEmpty[0]!.children.length === 0 &&
+      isKnowledgeEmptySectionText(
+        stripKnowledgeCitations(blockText(nonEmpty[0])),
+      )
+    ) {
+      hidden.add(block.id);
+      for (const child of sectionBlocks) hidden.add(child.id);
+    }
+    index = next - 1;
+  }
+}
+
 /** Reading projection only: never remove or update collaborative blocks. */
 export function knowledgeHiddenBlockIds(
   blocks: KnowledgeBlock[],
@@ -138,17 +183,24 @@ export function knowledgeHiddenBlockIds(
 
   // Standalone generated metadata may also occur outside the YAML envelope.
   const visit = (items: KnowledgeBlock[]) => {
-    let sourcesLevel: number | undefined;
+    let hiddenSectionLevel: number | undefined;
     for (const block of items) {
       const text = blockText(block);
       if (block.type === "heading") {
-        if (sourcesLevel !== undefined && block.props.level <= sourcesLevel)
-          sourcesLevel = undefined;
-        if (sourcesLevel === undefined && isKnowledgeSourceHeading(text))
-          sourcesLevel = block.props.level;
+        if (
+          hiddenSectionLevel !== undefined &&
+          block.props.level <= hiddenSectionLevel
+        )
+          hiddenSectionLevel = undefined;
+        if (
+          hiddenSectionLevel === undefined &&
+          (isKnowledgeSourceHeading(text) ||
+            (block.props.level >= 2 && isKnowledgeChangeLogHeading(text)))
+        )
+          hiddenSectionLevel = block.props.level;
       }
       if (
-        sourcesLevel !== undefined ||
+        hiddenSectionLevel !== undefined ||
         ((block.type === "paragraph" || block.type === "heading") &&
           (/^generated\s*:/iu.test(text) || isKnowledgeEvidenceMarker(text)))
       ) {
@@ -159,6 +211,7 @@ export function knowledgeHiddenBlockIds(
     }
   };
   visit(blocks);
+  hideEmptyEntitySections(blocks, hidden);
   hideRepeatedLinks(blocks, hidden);
 
   for (let index = 0; index < blocks.length; index += 1) {

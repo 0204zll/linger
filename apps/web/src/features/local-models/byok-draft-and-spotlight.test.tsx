@@ -234,7 +234,6 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       view: labView(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     const model = await screen.findByRole("combobox", { name: "Model" });
     fireEvent.change(model, { target: { value: "acme/edited-2" } });
 
@@ -242,15 +241,19 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     fireEvent.click(within(tabs).getByRole("tab", { name: /Local model/ }));
     expect(await screen.findByRole("region", { name: "Models" })).toBeVisible();
 
-    // Returning to BYOK keeps edit mode and the edited model ID.
+    // Returning to BYOK keeps the edited model ID.
     fireEvent.click(within(tabs).getByRole("tab", { name: /BYOK/ }));
     expect(await screen.findByRole("combobox", { name: "Model" })).toHaveValue(
       "acme/edited-2",
     );
 
-    // Cancelling edit returns to the summary card and clears the dirty blocker.
+    // Cancelling restores the saved config and clears the dirty blocker.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(await screen.findByText("acme/saved-1")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue(
+        "acme/saved-1",
+      ),
+    );
     fireEvent.click(screen.getByRole("link", { name: "Go to Account" }));
     expect(await screen.findByText("Account destination")).toBeVisible();
   });
@@ -312,7 +315,6 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
           apiKey: "",
           editing: false,
           modelId: "acme/stale-0",
-          replacingKey: false,
           urlValue: "https://stale.acme.test/v1/chat/completions",
         },
         initialSource,
@@ -337,12 +339,15 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       });
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.change(await screen.findByRole("combobox", { name: "Model" }), {
       target: { value: "acme/edited-2" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(await screen.findByText("acme/saved-1")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue(
+        "acme/saved-1",
+      ),
+    );
 
     // Simulate a background refetch returning a newer BYOK config with the same mode and saveRevision.
     currentSource = {
@@ -359,7 +364,11 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       });
     });
 
-    expect(await screen.findByText("acme/refetched-3")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue(
+        "acme/refetched-3",
+      ),
+    );
 
     // Clicking Test uses the refetched config rather than the old cancelled snapshot.
     fireEvent.click(screen.getByRole("button", { name: "Test" }));

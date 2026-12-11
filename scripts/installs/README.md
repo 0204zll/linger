@@ -48,9 +48,10 @@ diagnostics.
 
 `stack.sh` (Linux, macOS) and `stack.ps1` (Windows) run a pinned version of `localmodels stack`.
 Both scripts hold only the version pin, no source: the first run downloads that version's
-self-contained Python + localmodels kit from `@simplexai/localmodels-<target>` on npm, checks the archive SHA256
-pinned in the script and every file listed in the kit's `tool.json`, then caches it; later runs start
-offline and need no system Python.
+lightweight `localmodels` kit from `@simplexai/localmodels-<target>` and its paired shared Python
+runtime from `@simplexai/localmodels-python-<target>` on npm, checks both archive SHA256s pinned in
+the script and every file listed in `tool.json` and `runtime.json`, then caches them separately
+(reusing the shared Python runtime across releases); later runs start offline and need no system Python.
 
 ```sh
 scripts/installs/stack.sh --help
@@ -67,9 +68,11 @@ powershell -ExecutionPolicy Bypass -File scripts\installs\stack.ps1 --help
 The flag overrides `SIMPLEX_REGION`, which defaults to `auto`. Auto probes the first 256 KiB of
 the pinned tarball from both registries in parallel with a five second deadline. It chooses the
 faster success and defaults to global if both fail. A download error retries the other registry
-once. A SHA256 mismatch is fatal. The resolved region is passed to localmodels and its
-downloaders through `SIMPLEX_REGION`; a resolved parent value does not probe again.
-An untouched `auto` on a cached launch stays `auto`, so a later download probes its own source.
+once. A SHA256 mismatch is fatal. Only `SIMPLEX_REGION=cn|global` crosses into localmodels: an
+explicit `--region cn|global` or `SIMPLEX_REGION=cn|global` is passed as-is, while an `auto` npm
+race selects just this script's kit tarball and exports `SIMPLEX_REGION=auto`, so localmodels
+probes npm, PyPI, and the model-hub data plane itself and owns its own
+`$LOCALMODELS_STATE/region.json`. This script never sets `SIMPLEX_REGION_FILE`.
 Redirects stay on HTTPS and are limited to five hops.
 
 Other arguments pass unchanged to `localmodels stack`; with no arguments it shows the help. Where the CLI
@@ -82,7 +85,8 @@ Environment variables:
 - `SIMPLEX_NPM_REGISTRY`: replace both registry bases with a test registry or private mirror. Archive SHA256 and size pins still apply.
 - `SIMPLEX_REGION`: `global` uses `registry.npmjs.org`; `cn` uses `registry.npmmirror.com`; `auto` probes both.
 - `SIMPLEX_IMAGE_MIRROR`: used by the Simplex container installer for its cn image registry. It does not change localmodels kit downloads.
-- `LOCALMODELS_KIT_BASE_URL`: legacy mirror layout serving the same pinned npm archives as `<target>.tgz`.
+- `LOCALMODELS_KIT_BASE_URL`: legacy mirror layout serving the same pinned npm archives as `<target>.tgz` (with shared runtimes under `runtimes/<target>.tgz` unless `LOCALMODELS_RUNTIME_BASE_URL` overrides the runtime base URL).
+- `LOCALMODELS_RUNTIME_BASE_URL`: optional mirror base URL for the pinned shared Python runtime archive `<target>.tgz`. Archive SHA256 and size pins still apply.
 
 The Simplex installer does not go through `stack.sh`; it calls the same kind of localmodels kit
 directly and by convention pins the same version as here.
@@ -91,15 +95,15 @@ Run the pinned script without cloning the repository:
 
 ```sh
 # global
-curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.116/stack.sh | sh -s -- --region global --help
+curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.0/stack.sh | sh -s -- --region global --help
 # cn
-curl -fsSL https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/stack.sh | sh -s -- --region cn --help
+curl -fsSL https://releases.heylinger.com/cli/localmodels/0.2.0/stack.sh | sh -s -- --region cn --help
 ```
 
 ```powershell
-irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.116/stack.ps1 -OutFile stack.ps1
+irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.0/stack.ps1 -OutFile stack.ps1
 powershell -ExecutionPolicy Bypass -File .\stack.ps1 -Region global --help
-# cn script URL: https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/stack.ps1
+# cn script URL: https://releases.heylinger.com/cli/localmodels/0.2.0/stack.ps1
 ```
 
 The cn script comes from the release CDN, where the release job uploads it and reads it back by
@@ -117,23 +121,37 @@ simplex-localmodels's release notes and hardware compatibility documentation.
 
 <!-- <<< llm-inference-lab: stack -->
 
-## Download region: `SIMPLEX_REGION` and `region.json`
+## Download region: `SIMPLEX_REGION` and private `region.json` caches
 
-Linger and localmodels share one download region, so a computer in mainland
-China gets the China mirrors without first waiting for a foreign host to time
-out. The region only orders the sources of a download: no source is ever
-dropped, and the pinned SHA256, SHA512 or lockfile integrity still decides
-which bytes are used.
+Linger and `localmodels` keep **separate, single-writer** download-region caches
+so neither can poison the other and `localmodels` can evolve its own probe,
+TTL, proxy/network fingerprinting, and self-healing without changes to Linger:
 
-The installer resolves the region once per process, in this order:
+- **Linger installer cache**: `<LINGER_HOME>/installer/region.json`
+  (`schema: "linger.installer-region/v1"`), owned exclusively by Linger for
+  npm, Node.js, Go, PostgreSQL, voice npm packages, kit tarballs, `KitUpdater`,
+  and in-process hub search.
+- **`localmodels` private cache**: `$LOCALMODELS_STATE/region.json`
+  (`<LINGER_HOME>/runtime/localmodels/state/region.json`), owned exclusively by
+  `simplex-localmodels` for model-hub, PyPI, and inference-engine downloads.
+  Linger never writes, deletes, or passes `SIMPLEX_REGION_FILE` for it.
+
+The region only orders the sources of a download: no source is ever dropped,
+and the pinned SHA256, SHA512, or lockfile integrity still decides which bytes
+are used.
+
+The Linger installer resolves its region once per process, in this order:
 
 1. `SIMPLEX_REGION`: `cn` or `global` forces that region; `auto` or unset
    does not. Any other value is an error. A forced value is not written to
    `region.json`.
-2. `<LINGER_HOME>/runtime/region.json` when it is still fresh. A `user`
-   choice does not expire. A `probe` lasts 6 hours. A `fallback` lasts 1 hour.
-   A leftover `env` record is ignored unless the process environment still
-   forces that region.
+2. `<LINGER_HOME>/installer/region.json` when it is still fresh (also accepting
+   `schema: "simplex.region/v1"` on read). A `user` choice does not expire. A
+   `probe` lasts 6 hours and a `fallback` lasts 1 hour. A
+   leftover `env` record is ignored unless the process environment still forces
+   that region. For upgraded homes, a legacy `method: "user"` preference in
+   `<LINGER_HOME>/runtime/region.json` is still honored until auto-convergence
+   clears it; non-`user` records in legacy `runtime/region.json` are ignored.
 3. A probe: up to three rounds racing the first 1 MiB of the pinned pnpm
    tarball from `registry.npmjs.org` and `cdn.npmmirror.com` (4 seconds per
    round), stopping once one registry wins two rounds or leads clearly over a
@@ -142,20 +160,22 @@ The installer resolves the region once per process, in this order:
 
 ```json
 {
-  "schema": "simplex.region/v1",
+  "schema": "linger.installer-region/v1",
   "region": "cn",
   "resolved_at": "2026-11-18T08:00:00.000Z",
   "method": "probe"
 }
 ```
 
-`method` is `user`, `probe`, or `fallback`. `user` is a Settings choice and is
-not replaced by a probe or a fallback. When the preferred region fails to
-connect, times out, or downloads slowly with substantial work left and a source
-in the other region proves faster and finishes the download, the file is
-rewritten with that region and `fallback`. An HTTP status such as 404 does not
-rewrite it. A later download starts from a fresh fallback unless
-`SIMPLEX_REGION` forces a region or a `user` record is saved.
+`method` is `user`, `probe`, or `fallback`. Proxy URLs and credentials are
+never written (Desktop diagnostics collect `<LINGER_HOME>/installer/*.json`,
+and the installer keeps its own downloads off OS/env proxies). `user` is not replaced by a probe or
+a fallback. When the preferred region fails to connect, times out, or downloads
+slowly with substantial work left and a source in the other region proves faster
+and finishes the download, `<LINGER_HOME>/installer/region.json` is rewritten
+with that region and `fallback`. An HTTP status such as 404 does not rewrite it.
+A later download starts from a fresh fallback unless `SIMPLEX_REGION` forces a
+region or a `user` record is saved.
 
 | Download                             | global first         | cn first                                 |
 | ------------------------------------ | -------------------- | ---------------------------------------- |
@@ -166,11 +186,12 @@ rewrite it. A later download starts from a fresh fallback unless
 | localmodels kit                      | CloudFront, then npm | `cdn.npmmirror.com` where it has the kit |
 | Voice model packages (node-services) | `registry.npmjs.org` | `registry.npmmirror.com`                 |
 
-A registry or `GOPROXY` the person configured still wins. An explicit
-`SIMPLEX_REGION` or a saved `method: "user"` record is passed as
-`SIMPLEX_REGION` to every `localmodels` child. A probe or fallback cache is
-not: those children receive `SIMPLEX_REGION=auto` and `SIMPLEX_REGION_FILE`
-pointing at `<LINGER_HOME>/runtime/region.json`, so they can reuse a fresh
-cache and heal a stale one. On a cold home, offline native installs run the
-probe in the background without blocking startup (adopting the result before
-services start if ready, else continuing with `global`).
+A registry or `GOPROXY` the person configured still wins. Across the
+`linger <-> localmodels` process boundary, only `SIMPLEX_REGION` crosses: an
+explicit `SIMPLEX_REGION` env or a saved `method: "user"` preference is passed
+as `SIMPLEX_REGION=cn|global`, and everything else passes `SIMPLEX_REGION=auto`.
+Inherited `SIMPLEX_REGION_FILE` values are always stripped and never set, so
+`localmodels` always uses its own `$LOCALMODELS_STATE/region.json`. On a cold
+home, offline native installs run the npm probe in the background without
+blocking startup (adopting the result before services start if ready, else
+continuing with `global`).

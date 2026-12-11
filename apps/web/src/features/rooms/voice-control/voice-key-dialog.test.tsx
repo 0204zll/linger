@@ -465,8 +465,8 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.queryByRole("radio", { name: "Local" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "Cloud" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Local" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Cloud" })).toBeNull();
     expect(
       screen.queryByRole("link", { name: "More voice settings" }),
     ).toBeNull();
@@ -604,8 +604,14 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("radio", { name: "Local" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "Cloud" })).not.toBeChecked();
+    expect(screen.getByRole("tab", { name: "Local" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("tab", { name: "Cloud" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
     expect(await screen.findByText("Tiny")).toBeInTheDocument();
     expect(screen.getByText("Accurate")).toBeInTheDocument();
     expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
@@ -937,8 +943,8 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Listening")).toBeVisible();
-    expect(await screen.findByText("Speaking")).toBeVisible();
+    expect(await screen.findByText("Speech to text")).toBeVisible();
+    expect(await screen.findByText("Text to speech")).toBeVisible();
 
     const speechRow = document.querySelector(
       '[data-quick-speech-model="qwen3-asr-0.6b"]',
@@ -1075,8 +1081,8 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("radio", { name: "Local" })).toHaveAttribute(
-      "aria-checked",
+    expect(screen.getByRole("tab", { name: "Local" })).toHaveAttribute(
+      "aria-selected",
       "true",
     );
     expect(
@@ -1117,7 +1123,7 @@ describe("VoiceKeyDialog", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole("radio", { name: "Local" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Local" })).toBeNull();
     expect(
       screen.getByRole("link", { name: "Voice settings" }),
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice?provider=soniox");
@@ -1319,10 +1325,10 @@ describe("VoiceKeyDialog", () => {
       providers: ["xai", "soniox"],
     });
     const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
-    const cloudTab = within(dialog).getByRole("radio", { name: "Cloud" });
-    const localTab = within(dialog).getByRole("radio", { name: "Local" });
+    const cloudTab = within(dialog).getByRole("tab", { name: "Cloud" });
+    const localTab = within(dialog).getByRole("tab", { name: "Local" });
     fireEvent.click(cloudTab);
-    expect(cloudTab).toBeChecked();
+    expect(cloudTab).toHaveAttribute("aria-selected", "true");
     expect(
       within(dialog).getByRole("button", { name: "Use Soniox" }),
     ).toBeVisible();
@@ -1331,7 +1337,7 @@ describe("VoiceKeyDialog", () => {
 
     await waitFor(() => expect(localTab).toBeDisabled());
     fireEvent.click(localTab);
-    expect(cloudTab).toBeChecked();
+    expect(cloudTab).toHaveAttribute("aria-selected", "true");
 
     resolveSwitch!();
     await waitFor(() =>
@@ -1602,8 +1608,8 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Listening")).toBeVisible();
-    expect(await screen.findByText("Speaking")).toBeVisible();
+    expect(await screen.findByText("Speech to text")).toBeVisible();
+    expect(await screen.findByText("Text to speech")).toBeVisible();
 
     const speechRow = document.querySelector(
       '[data-quick-speech-model="qwen3-asr-0.6b"]',
@@ -1793,8 +1799,8 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Listening")).toBeVisible();
-    expect(await screen.findByText("Speaking")).toBeVisible();
+    expect(await screen.findByText("Speech to text")).toBeVisible();
+    expect(await screen.findByText("Text to speech")).toBeVisible();
 
     const ttsRow = document.querySelector(
       '[data-quick-tts-model="moss-tts-nano-100m"]',

@@ -21,6 +21,14 @@ installation core.
   `defaultByokEndpoint`, `normalizeByokPath`, `normalizeByokBaseUrl`,
   `validByokPath`, `isByokProtocol`, and the BYOK path pattern and runtime
   default constants), exported as `@linger/service-kit/byok-endpoint`.
+- `src/channel-bridge.ts`: Node-runtime IM channel bridge helpers
+  (`channelPlainText`, `channelChunks`, `channelText`,
+  `matchQuotedRoomMessage`, `parseNumberedAnswer`, `formatPendingCard`,
+  `formatUnsupportedCardNotice`, `advancePendingCard`,
+  `isCardPlaceholderMessage`, `isReachableExternalUrl`,
+  `formatChannelPairedGreeting`, `channelIdempotencyKey`, `readBoundedBytes`),
+  exported as `@linger/service-kit/channel-bridge` for Desktop and Node
+  Services.
 - `src/featured-models.ts`: isomorphic featured partner model constants and
   structured model-ID matching (`INKLING_2_MINI_ANNOUNCEMENT_URL`,
   `INKLING_2_MINI_HF_URL`, `isInkling2MiniModelId`), exported as

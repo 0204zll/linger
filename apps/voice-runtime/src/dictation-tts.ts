@@ -17,6 +17,7 @@ import {
 } from "./local-tts.js";
 import {
   capLongSilences,
+  ensureLeadingReplySilence,
   LongSilenceCapper,
   remainingInterSegmentPauseMs,
 } from "./tts-silence.js";
@@ -841,6 +842,8 @@ export class DictationTtsController {
               if (!isCurrent()) return;
               const segment = streamChunks[segmentIndex]!;
               let segmentEmittedSamples = false;
+              let leadingSilenceEnsured =
+                segmentIndex > 0 || !autoregressiveTts;
               const silenceCapper = new LongSilenceCapper(replySampleRate);
               const pcmStream = streamFn({
                 text: segment,
@@ -857,9 +860,25 @@ export class DictationTtsController {
                 if (chunk.pcm.length === 0) continue;
                 firstPcmAt ??= Date.now();
                 segmentEmittedSamples = true;
-                if (!(await stagePcm(silenceCapper.push(chunk.pcm)))) return;
+                let cappedPcm = silenceCapper.push(chunk.pcm);
+                if (!leadingSilenceEnsured && cappedPcm.length > 0) {
+                  leadingSilenceEnsured = true;
+                  cappedPcm = ensureLeadingReplySilence(
+                    cappedPcm,
+                    replySampleRate,
+                  );
+                }
+                if (!(await stagePcm(cappedPcm))) return;
               }
-              if (!(await stagePcm(silenceCapper.flush()))) return;
+              let flushedPcm = silenceCapper.flush();
+              if (!leadingSilenceEnsured && flushedPcm.length > 0) {
+                leadingSilenceEnsured = true;
+                flushedPcm = ensureLeadingReplySilence(
+                  flushedPcm,
+                  replySampleRate,
+                );
+              }
+              if (!(await stagePcm(flushedPcm))) return;
               silenceTrimmedSamples += silenceCapper.trimmedSamples;
               const hasNextSegment = segmentIndex + 1 < streamChunks.length;
               if (staged > 0 && isCurrent()) {
@@ -980,7 +999,10 @@ export class DictationTtsController {
 
           const capped = capLongSilences(synthesized.pcm, replySampleRate);
           silenceTrimmedSamples += capped.trimmedSamples;
-          const pcm = capped.pcm;
+          const pcm =
+            i === 0 && autoregressiveTts
+              ? ensureLeadingReplySilence(capped.pcm, replySampleRate)
+              : capped.pcm;
           for (
             let offset = 0;
             offset < pcm.length;

@@ -37,6 +37,7 @@ import {
   privateDirectory,
 } from "@linger/local-installation/instance";
 import { writeStopCompletion } from "@linger/local-installation/stop-completion";
+import { REGION_SCHEMA, regionFile } from "@linger/local-installation/region";
 
 import { CredentialStore } from "./computer-credential.js";
 import { EnrollmentModule } from "./enrollment.js";
@@ -1214,6 +1215,58 @@ describe("LocalServerModule", () => {
       signIn: { runtime: "claude", state: "signed_in" },
     });
     expect(openExternal).toHaveBeenCalledTimes(1);
+    await f.host.stop("quit");
+  });
+
+  it("auto-opens daemon-captured Antigravity OAuth URLs and formats the label in post-install sign-in", async () => {
+    const api = installerApi([], {
+      state: "succeeded",
+      origin: "http://localhost:3000",
+      stages: [{ id: "runtime", state: "waiting_user" }],
+    });
+    api.runtime.setupChoice = "antigravity";
+    api.runtime.login = { state: "idle" };
+    const openExternal = vi.fn(async () => {});
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), openExternal, signInPollMs: 5 }),
+      {},
+      checkout,
+      api,
+    );
+    await f.host.start();
+    const done = f.module.begin();
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        step: "signin",
+        message: "Sign in to Antigravity",
+        signIn: { runtime: "antigravity", state: "required" },
+      }),
+    );
+
+    const authUrl =
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=xyz";
+    api.runtime.login = {
+      state: "waiting_user",
+      url: authUrl,
+      acceptsCode: true,
+      browserCaptured: true,
+    };
+    await f.module.startSignIn();
+    await waitForInstaller(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    expect(openExternal).toHaveBeenCalledWith(authUrl);
+    expect(f.module.status()).toMatchObject({
+      message: "Sign in to Antigravity",
+      signIn: {
+        runtime: "antigravity",
+        state: "waiting_user",
+        url: authUrl,
+        acceptsCode: true,
+      },
+    });
+
+    api.runtime.login = { state: "ready" };
+    await done;
+    expect(f.module.status().phase).toBe("ready");
     await f.host.stop("quit");
   });
 
@@ -7700,10 +7753,11 @@ describe("LocalServerModule after a restart", () => {
       mkdirSync(path.join(customHome, "tools", "localmodels"), {
         recursive: true,
       });
+      mkdirSync(path.dirname(regionFile(customHome)), { recursive: true });
       writeFileSync(
-        path.join(customHome, "region.json"),
+        regionFile(customHome),
         JSON.stringify({
-          schema: 1,
+          schema: REGION_SCHEMA,
           region: "global",
           resolved_at: new Date().toISOString(),
           method: "probe",
@@ -7816,10 +7870,11 @@ describe("LocalServerModule after a restart", () => {
             }),
           );
           mkdirSync(path.join(home, "desktop"), { recursive: true });
+          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
           writeFileSync(
-            path.join(home, "region.json"),
+            regionFile(home),
             JSON.stringify({
-              schema: 1,
+              schema: REGION_SCHEMA,
               region: "global",
               resolved_at: new Date().toISOString(),
               method: "probe",
@@ -7930,10 +7985,11 @@ describe("LocalServerModule after a restart", () => {
             }),
           );
           mkdirSync(path.join(home, "desktop"), { recursive: true });
+          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
           writeFileSync(
-            path.join(home, "region.json"),
+            regionFile(home),
             JSON.stringify({
-              schema: 1,
+              schema: REGION_SCHEMA,
               region: "global",
               resolved_at: new Date().toISOString(),
               method: "probe",
@@ -8028,10 +8084,11 @@ describe("LocalServerModule after a restart", () => {
             }),
           );
           mkdirSync(path.join(home, "desktop"), { recursive: true });
+          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
           writeFileSync(
-            path.join(home, "region.json"),
+            regionFile(home),
             JSON.stringify({
-              schema: 1,
+              schema: REGION_SCHEMA,
               region: "global",
               resolved_at: new Date().toISOString(),
               method: "probe",
@@ -8125,10 +8182,11 @@ describe("LocalServerModule after a restart", () => {
       updatedAt: "2026-12-06T00:00:00Z",
     });
     writeFileSync(activeFile, activeContent, { mode: 0o600 });
+    mkdirSync(path.dirname(regionFile(customHome)), { recursive: true });
     writeFileSync(
-      path.join(customHome, "region.json"),
+      regionFile(customHome),
       JSON.stringify({
-        schema: 1,
+        schema: REGION_SCHEMA,
         region: "global",
         resolved_at: new Date().toISOString(),
         method: "probe",
@@ -8233,10 +8291,11 @@ describe("LocalServerModule after a restart", () => {
           writeFileSync(path.join(home, "resume-fails"), "");
         }
         if (options.region) {
+          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
           writeFileSync(
-            path.join(home, "region.json"),
+            regionFile(home),
             JSON.stringify({
-              schema: 1,
+              schema: REGION_SCHEMA,
               region: "global",
               resolved_at: new Date().toISOString(),
               method: "probe",
@@ -9447,10 +9506,11 @@ describe("LocalServerModule after a restart", () => {
               origin: "http://localhost:3000",
             }),
           );
+          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
           writeFileSync(
-            path.join(home, "region.json"),
+            regionFile(home),
             JSON.stringify({
-              schema: 1,
+              schema: REGION_SCHEMA,
               region: "global",
               resolved_at: new Date().toISOString(),
               method: "probe",
@@ -12238,6 +12298,7 @@ describe("LocalServerModule setup sources", () => {
     expect(f.module.status().runtimes?.map((row) => row.signedIn)).toEqual([
       true,
       true,
+      false,
       false,
     ]);
     await f.module.beginSetup({ runtime: "subscription" });

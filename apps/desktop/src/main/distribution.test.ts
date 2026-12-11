@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   BUNDLED_LOCALMODELS_KIT_FILENAME,
+  BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
   stageBundledLocalmodelsKit,
 } from "../../scripts/stage-bundled-localmodels-kit.mjs";
 
@@ -45,19 +46,70 @@ const read = (target: string) =>
     voiceTools: unknown[];
   };
 
-// The localmodels release scripts/installs/stack.sh pins; the installer pins
-// the same one by convention.
+// The localmodels release scripts/installs/stack.sh and stack.ps1 pin; the
+// installer pins the same one by convention.
 const stack = readFileSync(
   path.join(desktop, "../../scripts/installs/stack.sh"),
   "utf8",
 );
+const stackPs1 = readFileSync(
+  path.join(desktop, "../../scripts/installs/stack.ps1"),
+  "utf8",
+);
 const pin = (name: string) =>
-  new RegExp(`^${name}='([^']+)'$`, "m").exec(stack)?.[1];
+  new RegExp(`^${name}='([^']+)'\\r?$`, "m").exec(stack)?.[1];
+const ps1Pin = (name: string) =>
+  new RegExp(`^\\$${name} = '([^']+)'\\r?$`, "m").exec(stackPs1)?.[1];
 // The release pins a Runtime set as `claude=2.1.311 codex=0.171.0 pi=1.5.2`.
 const runtimes = (name: string) =>
   Object.fromEntries(
     (pin(name) ?? "").split(" ").map((entry) => entry.split("=")),
   );
+
+function parseStackKits(source: string): Record<string, string> {
+  const block = /^\$StackKits = @\{\r?\n([\s\S]*?)^\}/m.exec(source)?.[1];
+  if (!block) {
+    throw new Error("Missing $StackKits block in scripts/installs/stack.ps1");
+  }
+  const kits: Record<string, string> = {};
+  for (const match of block.matchAll(
+    /^\s*'([a-z0-9-]+)'\s*=\s*'([^']+)'\r?$/gm,
+  )) {
+    const [, target, sha256] = match;
+    if (target && sha256) kits[target] = sha256;
+  }
+  return kits;
+}
+
+function parseStackBootstrap(
+  source: string,
+): Record<string, Record<string, string>> {
+  const block = /^\$StackBootstrap = @\{\r?\n([\s\S]*?)^\}/m.exec(source)?.[1];
+  if (!block) {
+    throw new Error(
+      "Missing $StackBootstrap block in scripts/installs/stack.ps1",
+    );
+  }
+  const bootstrap: Record<string, Record<string, string>> = {};
+  for (const targetMatch of block.matchAll(
+    /^\s*'([a-z0-9-]+)'\s*=\s*@\{\r?\n([\s\S]*?)^\s*\}\r?$/gm,
+  )) {
+    const [, target, body] = targetMatch;
+    if (!target || !body) continue;
+    const fields: Record<string, string> = {};
+    for (const fieldMatch of body.matchAll(
+      /^\s*([a-z_]+)\s*=\s*'([^']*)'\r?$/gm,
+    )) {
+      const [, key, val] = fieldMatch;
+      if (key !== undefined && val !== undefined) fields[key] = val;
+    }
+    bootstrap[target] = fields;
+  }
+  return bootstrap;
+}
+
+const stackKits = parseStackKits(stackPs1);
+const stackBootstrap = parseStackBootstrap(stackPs1);
 
 describe("desktop distributions", () => {
   // Native installs need PostgreSQL and the voice tools for their target.
@@ -85,6 +137,9 @@ describe("desktop distributions", () => {
         voice.map((source) => [source.target, source.file !== undefined]),
       ).toEqual([[target, true]]);
       const tool = validateToolSource(value.localmodelsTool);
+      expect(ps1Pin("StackVersion")).toBe(pin("STACK_VERSION"));
+      expect(ps1Pin("StackSourceCommit")).toBe(pin("STACK_SOURCE_COMMIT"));
+      expect(ps1Pin("StackNpmVersion")).toBe(pin("STACK_NPM_VERSION"));
       expect(tool.version).toBe(pin("STACK_VERSION"));
       expect(tool.url.endsWith(`/${pin("STACK_VERSION")}/${target}.tgz`)).toBe(
         true,
@@ -100,8 +155,15 @@ describe("desktop distributions", () => {
       expect(value.localmodelsTool.runtimeBaselines).toEqual(
         runtimes("STACK_RUNTIME_BASELINES"),
       );
+      const ps1Kit = stackKits[target];
+      expect(ps1Kit).toBeTruthy();
+      expect(tool.sha256).toBe(ps1Kit);
       const kit = pin(`STACK_KIT_${target.replace("-", "_")}`);
       if (kit) expect(tool.sha256).toBe(kit);
+      const bootstrap = stackBootstrap[target];
+      expect(bootstrap).toBeDefined();
+      expect(tool.bytes).toBe(Number(bootstrap?.bytes));
+      expect(tool.manifestSha256).toBe(bootstrap?.manifest);
       // The same kit as published on npm (and its China mirror), in the
       // stack's npm version; the pinned sha256 decides either way.
       const name = `localmodels-${target}`;
@@ -110,6 +172,27 @@ describe("desktop distributions", () => {
         `https://registry.npmjs.org/@simplexai/${name}/-/${name}-${version}.tgz`,
         `https://cdn.npmmirror.com/packages/@simplexai/${name}/${version}/${name}-${version}.tgz`,
       ]);
+      // Cross-check the shared Python runtime pin (npm-package-v2) against
+      // stack.ps1 so a bump cannot leave a stale runtime block on any target.
+      const rtPackage = bootstrap?.rt_package;
+      const rtVersion = bootstrap?.rt_version;
+      expect(rtPackage).toBeTruthy();
+      expect(rtVersion).toBeTruthy();
+      expect(tool.pythonRuntime).toBeDefined();
+      const rtName = rtPackage!.replace(/^@simplexai\//, "");
+      expect(tool.pythonRuntime).toEqual({
+        package: rtPackage,
+        version: rtVersion,
+        url: `https://releases.heylinger.com/cli/localmodels/python/${rtVersion}/${target}.tgz`,
+        mirrors: [
+          `https://registry.npmjs.org/${rtPackage}/-/${rtName}-${rtVersion}.tgz`,
+          `https://cdn.npmmirror.com/packages/${rtPackage}/${rtVersion}/${rtName}-${rtVersion}.tgz`,
+        ],
+        sha256: bootstrap?.rt_kit,
+        bytes: Number(bootstrap?.rt_bytes),
+        manifestSha256: bootstrap?.rt_manifest,
+        python: bootstrap?.python,
+      });
     });
 });
 
@@ -261,5 +344,72 @@ describe("stageBundledLocalmodelsKit", () => {
         installerDir,
       }),
     ).rejects.toThrow(/distribution\.json/i);
+  });
+
+  it("stages both kit and shared Python runtime archives for npm-package-v2 and cleans stale runtime copies", async () => {
+    const { kitDir, installerDir } = await workspace();
+    const kitPayload = Buffer.from("thin-kit-v2-bytes");
+    const kitSha = createHash("sha256").update(kitPayload).digest("hex");
+    const rtPayload = Buffer.from("shared-python-runtime-bytes");
+    const rtSha = createHash("sha256").update(rtPayload).digest("hex");
+    await writeFile(path.join(kitDir, "linux-x64.tgz"), kitPayload);
+    await mkdir(path.join(kitDir, "runtimes"), { recursive: true });
+    await writeFile(path.join(kitDir, "runtimes", "linux-x64.tgz"), rtPayload);
+
+    const staged = await stageBundledLocalmodelsKit({
+      kitDir,
+      distribution: {
+        platform: "linux",
+        arch: "x64",
+        localmodelsTool: {
+          sha256: kitSha,
+          bytes: kitPayload.length,
+          pythonRuntime: { sha256: rtSha, bytes: rtPayload.length },
+        },
+      },
+      installerDir,
+    });
+    const rtDest = path.join(
+      installerDir,
+      BUNDLED_LOCALMODELS_RUNTIME_FILENAME,
+    );
+    expect(staged?.pythonRuntime).toEqual({
+      source: path.join(kitDir, "runtimes", "linux-x64.tgz"),
+      destination: rtDest,
+      target: "linux-x64",
+      bytes: rtPayload.length,
+      sha256: rtSha,
+    });
+    expect(await readFile(rtDest)).toEqual(rtPayload);
+
+    // Switching back to a v1 distribution removes the stale runtime archive.
+    await stageBundledLocalmodelsKit({
+      kitDir,
+      distribution: {
+        platform: "linux",
+        arch: "x64",
+        localmodelsTool: { sha256: kitSha, bytes: kitPayload.length },
+      },
+      installerDir,
+    });
+    expect(existsSync(rtDest)).toBe(false);
+
+    // Missing runtime archive fails closed for v2.
+    await rm(path.join(kitDir, "runtimes", "linux-x64.tgz"));
+    await expect(
+      stageBundledLocalmodelsKit({
+        kitDir,
+        distribution: {
+          platform: "linux",
+          arch: "x64",
+          localmodelsTool: {
+            sha256: kitSha,
+            bytes: kitPayload.length,
+            pythonRuntime: { sha256: rtSha, bytes: rtPayload.length },
+          },
+        },
+        installerDir,
+      }),
+    ).rejects.toThrow(/does not exist/i);
   });
 });

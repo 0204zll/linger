@@ -145,6 +145,12 @@ type Executor struct {
 	// ShellTextHook is the Daemon's own executable, which Runs start as
 	// shell-text-hook before a shell command; empty runs no hook.
 	ShellTextHook string
+	// UIFeaturesJSON holds the canonical JSON-encoded rollout toggles from
+	// computerconfig.UIFeatures.EncodeJSON() forwarded to the managed Pi extension.
+	UIFeaturesJSON string
+	// DisableMicroPrefix reverts the Daemon's local Pi compact skill-index
+	// cutoff from 32K back to 16K when the micro_prefix rollout flag is off.
+	DisableMicroPrefix bool
 }
 
 func (e Executor) activeWindowsGitBashPath() string {
@@ -653,6 +659,8 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			StopHook:              stopHook,
 			CodexPermissionHook:   codexHook,
 			ShellTextHook:         e.ShellTextHook,
+			UIFeaturesJSON:        e.UIFeaturesJSON,
+			DisableMicroPrefix:    e.DisableMicroPrefix,
 			RuntimeHome:           runtimeHomePath,
 			Dir:                   spec.WorkingDirectory,
 			SharedTaskLink:        permission.CodexTaskLink{Path: spec.SharedTask.WritableTaskLink, Target: spec.SharedTask.WritableTaskRoot},
@@ -927,7 +935,7 @@ func normalizeMessage(message native.Event, operationID string) any {
 		}
 		return event
 	case native.EventToolOutput:
-		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.Status == "failed" || message.Status == "error" || message.Status == "cancelled"}
+		event := map[string]any{"type": "tool.returned", "call_id": callID, "tool_name": toolName, "output": message.Output, "is_error": message.Status == "failed" || message.Status == "error" || message.Status == "cancelled" || message.Status == "canceled"}
 		if !message.ObservedAt.IsZero() {
 			event["observed_at_unix_ms"] = message.ObservedAt.UnixMilli()
 		}

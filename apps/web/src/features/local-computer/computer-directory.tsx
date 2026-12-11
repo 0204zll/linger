@@ -1,4 +1,5 @@
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
+import { settingsCardClassName } from "@/features/settings/settings-ui";
 import type {
   TeamHubLocalComputerPage,
   TeamHubTenantAgent,
@@ -58,7 +59,7 @@ export function ComputerDirectory({
       </div>
       <ul
         aria-label={t(computersMessages.directoryLabel)}
-        className="divide-y divide-border/60 overflow-hidden rounded-2xl bg-card shadow-outline"
+        className={cn(settingsCardClassName, "overflow-hidden")}
       >
         {ordered.map((computer) => (
           <li key={computer.computer_id}>

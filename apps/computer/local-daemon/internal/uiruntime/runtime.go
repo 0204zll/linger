@@ -134,6 +134,8 @@ type Options struct {
 	// Platform overrides runtime.GOOS for OS-specific UI runtime behavior;
 	// empty defaults to runtime.GOOS.
 	Platform string
+	// Features carries optional rollout flags forwarded into runtime.mjs.
+	Features map[string]bool
 	Dispatch func(context.Context, Call) (json.RawMessage, error)
 	Limits   Limits
 }
@@ -204,7 +206,7 @@ func defaultLimits(l *Limits) error {
 	if l.PumpTimeout == 0 {
 		l.PumpTimeout = 100 * time.Millisecond
 	}
-	if l.MaxCodeBytes < 1 || l.MaxCodeBytes > 1024*1024 || l.MaxProtocolBytes < 1024 || l.MaxProtocolBytes > 24*1024*1024 || l.MaxOutputBytes < 1 || l.MaxOutputBytes > l.MaxProtocolBytes/2 || l.MaxReturnedTextBytes < 1 || l.MaxReturnedTextBytes > 1024*1024 || l.MaxCalls < 1 || l.MaxCalls > 1024 || l.MaxWallTime < time.Millisecond || l.MaxWallTime > 10*time.Minute || l.HeapMiB < 16 || l.HeapMiB > 1024 || l.RSSMiB < 32 || l.RSSMiB > 2048 || l.PumpTimeout < time.Millisecond || l.PumpTimeout > time.Second {
+	if l.MaxCodeBytes < 1 || l.MaxCodeBytes > 1024*1024 || l.MaxProtocolBytes < 1024 || l.MaxProtocolBytes > 24*1024*1024 || l.MaxOutputBytes < 1 || l.MaxOutputBytes > l.MaxProtocolBytes/2 || l.MaxReturnedTextBytes < 1 || l.MaxReturnedTextBytes > 1024*1024 || l.MaxCalls < 1 || l.MaxCalls > 1024 || l.MaxWallTime < time.Millisecond || l.MaxWallTime > 20*time.Minute || l.HeapMiB < 16 || l.HeapMiB > 1024 || l.RSSMiB < 32 || l.RSSMiB > 2048 || l.PumpTimeout < time.Millisecond || l.PumpTimeout > time.Second {
 		return errors.New("invalid UI runtime limits")
 	}
 	return nil
@@ -322,7 +324,7 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 		}
 		switch msg.Type {
 		case "call":
-			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
+			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual" && msg.Namespace != "save_receipt" && msg.Namespace != "memo") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
 				return result, errors.New("invalid UI callback request")
 			}
 			lastID = msg.ID
@@ -652,7 +654,7 @@ func (r *Runtime) ensureChild(hard, scheduling context.Context) (*child, error) 
 	if plat == "" {
 		plat = runtime.GOOS
 	}
-	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
+	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "features": r.opts.Features, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
 	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath, string(cfg))
 	cmd.Env = []string{}
 	cmd.Stderr = io.Discard

@@ -65,7 +65,7 @@ func (d *Daemon) handleDownloadSourceCommand(ctx context.Context, stream transpo
 	var state localmodels.DownloadSourceState
 	switch request.Action {
 	case "status":
-		state = localmodels.ReadDownloadSourceState(d.downloadSourceEnv, d.downloadSourceFile, time.Now().UTC())
+		state = localmodels.ReadDownloadSourceState(d.downloadSourceEnv, d.downloadSourceFile, d.legacyDownloadSourceFile, time.Now().UTC())
 	case "set", "redetect":
 		state, err = d.mutateDownloadSource(request.Action, request.Preference)
 	default:
@@ -123,7 +123,7 @@ func (d *Daemon) mutateDownloadSource(action, preference string) (localmodels.Do
 	d.downloadSourceMu.Lock()
 	defer d.downloadSourceMu.Unlock()
 	if action == "set" {
-		return localmodels.SetDownloadSourcePreference(d.downloadSourceEnv, d.downloadSourceFile, preference)
+		return localmodels.SetDownloadSourcePreference(d.downloadSourceEnv, d.downloadSourceFile, d.legacyDownloadSourceFile, preference)
 	}
-	return localmodels.RedetectDownloadSource(d.downloadSourceEnv, d.downloadSourceFile)
+	return localmodels.RedetectDownloadSource(d.downloadSourceEnv, d.downloadSourceFile, d.legacyDownloadSourceFile)
 }

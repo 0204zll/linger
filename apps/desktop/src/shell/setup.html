@@ -2563,7 +2563,10 @@
         margin-top: 16px;
       }
       .grp.byok-fields {
+        position: relative;
+        z-index: 5;
         display: block;
+        overflow: visible;
       }
       .fld {
         position: relative;
@@ -2629,6 +2632,31 @@
         padding-block: 10px;
         box-shadow: inset 2px 0 0 var(--error);
       }
+      .fld[data-ok="true"] {
+        height: auto;
+        min-height: 64px;
+        padding-block: 10px;
+      }
+      .fld .vw > .cb {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+      }
+      .fld .vw > .cb .cb-input::placeholder {
+        font-style: normal;
+      }
+      .fld .vw > .cb .cb-menu {
+        left: -12px;
+        min-width: max(calc(100% + 24px), 240px);
+        max-width: min(360px, 86vw);
+      }
+      .fld .fld-acts {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
       .fld .eye {
         width: 28px;
         height: 28px;
@@ -2641,6 +2669,20 @@
         color: var(--muted);
         opacity: 0.7;
         cursor: pointer;
+      }
+      .fld .eye:hover:not(:disabled) {
+        opacity: 1;
+        background: rgba(20, 20, 16, 0.05);
+        color: var(--ink);
+      }
+      .fld .eye:disabled {
+        opacity: 0.32;
+        cursor: default;
+      }
+      .fld .test-btn {
+        height: 28px;
+        padding: 0 10px;
+        font-size: 12px;
       }
       body[data-look="wizard"] .fld .eye svg {
         width: 16px;
@@ -2657,6 +2699,9 @@
         color: var(--error);
         white-space: normal;
         overflow-wrap: anywhere;
+      }
+      body[data-look="wizard"] .fld .byok-status[data-tone="ok"] {
+        color: var(--ok);
       }
       body[data-look="wizard"] .fld .byok-status svg {
         width: 13px;
@@ -2777,6 +2822,10 @@
       .source-panel > .grp,
       .source-panel > .byok-box {
         flex: none;
+      }
+      .source-panel > .byok-box {
+        position: relative;
+        z-index: 5;
       }
       .loc {
         flex: none;
@@ -3608,6 +3657,90 @@
                     ></button>
                   </div>
                 </div>
+                <div
+                  class="choice runtime rt"
+                  data-runtime="antigravity"
+                  role="listitem"
+                >
+                  <span class="tile" aria-hidden="true"
+                    ><img class="brand" src="/harness-antigravity.svg" alt=""
+                  /></span>
+                  <div class="text">
+                    <strong>Antigravity</strong
+                    ><span class="sub" data-runtime-sub></span>
+                  </div>
+                  <div class="runtime-act">
+                    <button
+                      type="button"
+                      class="change"
+                      data-runtime-install
+                      data-t="install"
+                    ></button>
+                    <button
+                      type="button"
+                      class="change"
+                      data-runtime-signin
+                      data-t="signIn"
+                    ></button>
+                    <div
+                      class="runtime-progress"
+                      role="progressbar"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      hidden
+                    >
+                      <div class="track"><div class="fill"></div></div>
+                      <span class="pct"></span>
+                    </div>
+                    <span class="runtime-wait" hidden
+                      ><span class="spinner"></span
+                      ><span data-t="inYourBrowser"></span></span
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-cancel
+                      hidden
+                      data-t="cancel"
+                    ></button>
+                    <span
+                      class="badge"
+                      data-ok="true"
+                      data-runtime-done
+                      hidden
+                    ></span>
+                  </div>
+                  <div class="runtime-extra" data-runtime-extra hidden>
+                    <span class="runtime-code" data-runtime-code hidden
+                      ><span data-t="enterCode"></span>
+                      <strong data-runtime-code-value></strong></span
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-open
+                      data-t="openInBrowser"
+                    ></button
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-copy="url"
+                      data-t="copyLink"
+                    ></button>
+                    <form class="runtime-paste" data-runtime-paste hidden>
+                      <input
+                        data-runtime-input
+                        autocomplete="off"
+                        spellcheck="false"
+                        data-t-placeholder="pasteCode"
+                        data-t-aria-label="pasteCode"
+                      />
+                      <button
+                        type="submit"
+                        class="change"
+                        data-t="continue"
+                      ></button>
+                    </form>
+                  </div>
+                </div>
               </div>
               <div class="byok-box" id="byok-row" data-in hidden>
                 <div class="grp byok-fields" id="byok-fields"></div>
@@ -3907,6 +4040,20 @@
                     aria-hidden="true"
                   />
                   <span>Codex</span>
+                </button>
+                <button
+                  class="secondary"
+                  data-switch="antigravity"
+                  data-detected="false"
+                  type="button"
+                >
+                  <img
+                    class="harness-icon"
+                    src="/harness-antigravity.svg"
+                    alt=""
+                    aria-hidden="true"
+                  />
+                  <span>Antigravity</span>
                 </button>
               </div>
               <form class="signin-byok" id="runtime-signin-byok" hidden>
@@ -4612,6 +4759,7 @@
         codex: "Codex",
         claude: "Claude Code",
         pi: "Pi",
+        antigravity: "Antigravity",
       };
       // The installing steps, as the main process reports them; it says
       // which of them this installation shows.
@@ -5745,10 +5893,10 @@
       const EYE =
         '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8s2.4-4.6 6.4-4.6S14.4 8 14.4 8s-2.4 4.6-6.4 4.6S1.6 8 1.6 8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
       // The setup form's BYOK: an address, a key and a model, one labelled
-      // row each. The address may be a base URL or a whole request URL; a
-      // bare host gets the usual /v1, and an ending that names a format
-      // picks it, as the full form's defaults do. Install tests it once,
-      // quietly, and a failure shows under the row it is about.
+      // row each, with model-list refresh and Test actions on the model row.
+      // The address may be a base URL or a whole request URL; a bare host gets
+      // the usual /v1, and an ending that names a format picks it, as the full
+      // form's defaults do. Install also checks the endpoint before starting.
       const simpleByok = (root, prefix, runtime) => {
         const row = (field, label, input, extra = "") => `
           <div class="fld" data-field="${field}">
@@ -5775,33 +5923,33 @@
           row(
             "model",
             t("byokModelId"),
-            `<input id="${prefix}-model" type="text" autocomplete="off"
-              spellcheck="false"
-              placeholder="${esc(t("byokModelPlaceholder"))}" />`,
+            `<div class="model-combo"></div>`,
+            `<div class="fld-acts">
+              <button type="button" class="eye list-btn" id="${prefix}-list"
+                aria-label="${esc(t("listModels"))}"
+                title="${esc(t("listModels"))}">${ICONS.refresh}</button>
+              <button type="button" class="change test-btn" id="${prefix}-test">${esc(t("test"))}</button>
+            </div>`,
           ) +
           `<p class="byok-status" id="${prefix}-status" data-tone="err"
             role="alert" hidden></p>`;
-        const [url, key, model] = root.querySelectorAll("input");
+        const url = root.querySelector(`#${prefix}-url`);
+        const key = root.querySelector(`#${prefix}-key`);
         const status = root.querySelector(".byok-status");
-        const eye = root.querySelector(".eye");
+        const eye = root.querySelector(".eye:not(.list-btn)");
+        const listBtn = root.querySelector(`#${prefix}-list`);
+        const testBtn = root.querySelector(`#${prefix}-test`);
         let f = { url: "", apiKey: "", modelId: "" };
-        // Why the last Install's test failed, and which row it is about,
+        // Why the last test or list failed, or a passing manual Test result,
         // until the fields change.
         let failure = "";
         let failed = "url";
+        let okMessage = "";
+        let models = null;
+        let modelSeq = 0;
+        let checkSeq = 0;
+        let manualTesting = false;
         let keyVisible = false;
-        const edit = (next) => {
-          f = { ...f, ...next };
-          failure = "";
-          render();
-        };
-        url.addEventListener("input", () => edit({ url: url.value }));
-        key.addEventListener("input", () => edit({ apiKey: key.value }));
-        model.addEventListener("input", () => edit({ modelId: model.value }));
-        eye.addEventListener("click", () => {
-          keyVisible = !keyVisible;
-          render();
-        });
         const address = () => {
           const typed = f.url.trim().replace(/\/+$/, "");
           for (const [protocol, { suffix }] of Object.entries(BYOK_FORMATS))
@@ -5824,64 +5972,207 @@
             protocol,
           };
         };
-        return {
-          root,
-          complete: () => f.url.trim() !== "" && f.modelId.trim() !== "",
-          modelId: () => f.modelId.trim(),
-          config: () => {
-            const apiKey = f.apiKey.trim();
-            return {
-              ...address(),
-              ...(apiKey ? { apiKey } : {}),
-              modelId: f.modelId.trim(),
-              runtime,
-            };
+        const addressed = () => f.url.trim() !== "";
+        const complete = () => addressed() && f.modelId.trim() !== "";
+        const endpoint = () => {
+          const apiKey = f.apiKey.trim();
+          return {
+            ...address(),
+            ...(apiKey ? { apiKey } : {}),
+          };
+        };
+        const modelsUrl = () => {
+          const addr = address();
+          return addr.baseUrl + addr.path + "/models";
+        };
+        const formatFailure = (answer) =>
+          BYOK_FAILURES[answer.code]
+            ? t(BYOK_FAILURES[answer.code])
+            : answer.message;
+        const failureField = (code) =>
+          code === "BYOK_AUTH_FAILED"
+            ? "key"
+            : code === "BYOK_NOT_FOUND"
+              ? "model"
+              : "url";
+        const edit = (next, dropModels) => {
+          f = { ...f, ...next };
+          failure = "";
+          okMessage = "";
+          checkSeq += 1;
+          manualTesting = false;
+          if (dropModels) {
+            models = null;
+            modelSeq += 1;
+          }
+          render();
+        };
+        const modelCombo = combobox(root.querySelector(".model-combo"), {
+          id: `${prefix}-model`,
+          label: t("byokModelId"),
+          placeholder: t("byokModelPlaceholder"),
+          get: () => f.modelId,
+          set: (value) => edit({ modelId: value }, false),
+          commit: () => {
+            f = { ...f, modelId: f.modelId.trim() };
           },
-          fail: (message, field = "url") => {
-            failure = message;
-            failed = field;
-            const bad = root.querySelector(`[data-field="${field}"]`);
-            if (!REDUCE)
-              anim(
-                bad,
-                [
-                  { transform: "none" },
-                  { transform: "translateX(-3px)" },
-                  { transform: "translateX(3px)" },
-                  { transform: "translateX(-2px)" },
-                  { transform: "none" },
-                ],
-                { duration: 260, easing: "ease-out" },
+          items: () => {
+            if (!models) return [{ note: esc(t("modelsHint")) }];
+            if (models.state === "loading")
+              return [{ note: tHtml("listingFrom", { url: modelsUrl() }) }];
+            if (models.state === "failed")
+              return [{ note: esc(models.message), tone: "err" }];
+            const count = models.models.length;
+            return [
+              { note: tHtml("modelsFrom", { count, url: models.url }) },
+              ...models.models.map((item) => ({
+                value: item.id,
+                label: [
+                  item.name !== item.id && item.name,
+                  item.contextWindow &&
+                    t("contextSize", {
+                      size: contextLabel(item.contextWindow),
+                    }),
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              })),
+            ];
+          },
+        });
+        const model = modelCombo.input;
+        url.addEventListener("input", () => edit({ url: url.value }, true));
+        key.addEventListener("input", () => edit({ apiKey: key.value }, true));
+        eye.addEventListener("click", () => {
+          keyVisible = !keyVisible;
+          render();
+        });
+        const showFailure = (message, field = "url") => {
+          okMessage = "";
+          failure = message;
+          failed = field;
+          if (!message) return;
+          const bad = root.querySelector(`[data-field="${field}"]`);
+          if (bad && !REDUCE)
+            anim(
+              bad,
+              [
+                { transform: "none" },
+                { transform: "translateX(-3px)" },
+                { transform: "translateX(3px)" },
+                { transform: "translateX(-2px)" },
+                { transform: "none" },
+              ],
+              { duration: 260, easing: "ease-out" },
+            );
+        };
+        listBtn.addEventListener("click", async () => {
+          if (!addressed() || models?.state === "loading") return;
+          const seq = ++modelSeq;
+          models = { state: "loading" };
+          failure = "";
+          okMessage = "";
+          closeCombos();
+          render();
+          const answer = await byokAsk(
+            { op: "local.byok.models", byok: endpoint() },
+            "byokModels",
+          );
+          if (seq !== modelSeq) return;
+          models = answer;
+          closeCombos();
+          if (answer.state === "ready") {
+            modelCombo.open = true;
+          } else {
+            showFailure(formatFailure(answer), failureField(answer.code));
+          }
+          render();
+        });
+        testBtn.addEventListener("click", async () => {
+          if (!complete() || manualTesting) return;
+          const seq = ++checkSeq;
+          manualTesting = true;
+          failure = "";
+          okMessage = "";
+          closeCombos();
+          render();
+          const answer = await byokAsk(
+            { op: "local.byok.check", byok: form.config() },
+            "byokCheck",
+          );
+          if (seq !== checkSeq) return;
+          manualTesting = false;
+          if (answer.state === "ready") {
+            const parts = [t("connected")];
+            if (answer.contextWindow)
+              parts.push(
+                t("contextSize", { size: contextLabel(answer.contextWindow) }),
               );
-          },
+            okMessage = parts.join(" · ");
+          } else {
+            showFailure(formatFailure(answer), failureField(answer.code));
+          }
+          render();
+        });
+        const form = {
+          root,
+          complete,
+          testing: () => manualTesting,
+          modelId: () => f.modelId.trim(),
+          config: () => ({
+            ...endpoint(),
+            modelId: f.modelId.trim(),
+            runtime,
+          }),
+          fail: showFailure,
           clearKey: () => {
             f = { ...f, apiKey: "" };
             key.value = "";
+            models = null;
+            modelSeq += 1;
+            checkSeq += 1;
+            manualTesting = false;
+            okMessage = "";
           },
           reset: () => {
             f = { url: "", apiKey: "", modelId: "" };
             failure = "";
+            okMessage = "";
+            models = null;
+            modelSeq += 1;
+            checkSeq += 1;
+            manualTesting = false;
           },
           sync: (busy) => {
+            const locked = busy || manualTesting;
             if (url.value !== f.url) url.value = f.url;
             if (key.value !== f.apiKey) key.value = f.apiKey;
-            if (model.value !== f.modelId) model.value = f.modelId;
-            for (const input of [url, key, model]) input.disabled = busy;
+            modelCombo.sync();
+            for (const input of [url, key, model]) input.disabled = locked;
+            modelCombo.root.querySelector(".cb-caret").disabled = locked;
             key.type = keyVisible ? "text" : "password";
             eye.setAttribute("aria-pressed", String(keyVisible));
             eye.setAttribute(
               "aria-label",
               t(keyVisible ? "hideKey" : "showKey"),
             );
-            eye.disabled = busy;
+            eye.disabled = locked;
+            const listing = models?.state === "loading";
+            listBtn.dataset.busy = String(listing);
+            listBtn.disabled = locked || listing || !addressed();
+            testBtn.disabled = locked || !complete();
+            testBtn.textContent = t(manualTesting ? "testing" : "test");
+            const showOk = !failure && !!okMessage;
             for (const [field, input] of [
               ["url", url],
               ["key", key],
               ["model", model],
             ]) {
               const bad = !!failure && field === failed;
+              const ok = showOk && field === "model";
               const fld = input.closest(".fld");
               fld.dataset.bad = String(bad);
+              fld.dataset.ok = String(ok);
               if (bad) {
                 input.setAttribute("aria-invalid", "true");
                 input.setAttribute("aria-describedby", status.id);
@@ -5890,17 +6181,26 @@
               } else {
                 input.removeAttribute("aria-invalid");
                 input.removeAttribute("aria-describedby");
+                if (ok && status.parentElement !== fld.querySelector(".vw"))
+                  fld.querySelector(".vw").append(status);
               }
             }
-            status.hidden = !failure;
-            if (status.dataset.text !== failure) {
-              status.dataset.text = failure;
-              status.innerHTML = failure
-                ? ICONS.err + `<span>${esc(failure)}</span>`
+            const shown = failure || (showOk ? okMessage : "");
+            const tone = failure ? "err" : "ok";
+            status.hidden = !shown;
+            status.dataset.tone = tone;
+            status.setAttribute("role", failure ? "alert" : "status");
+            const statusKey = `${tone}:${shown}`;
+            if (status.dataset.text !== statusKey) {
+              status.dataset.text = statusKey;
+              status.innerHTML = shown
+                ? (failure ? ICONS.err : ICONS.ok) +
+                  `<span>${esc(shown)}</span>`
                 : "";
             }
           },
         };
+        return form;
       };
       const mainByok = simpleByok($("byok-fields"), "byok", byokRuntime);
       const signInByok = byokFields(
@@ -6133,6 +6433,7 @@
         codex: "signInLeadCodex",
         claude: "signInLeadClaude",
         pi: "signInLeadPi",
+        antigravity: "signInLeadAntigravity",
       };
       // The page's own words for why a sign-in ended; the installer's
       // message is the fallback for anything else.
@@ -6978,7 +7279,7 @@
         // checking; a local model that turned out not to fit stays put.
         const localOpen = localUsable || (pending && !behind);
         const rows = runtimeRows(local);
-        const signedIn = ["codex", "claude"].filter(
+        const signedIn = ["codex", "claude", "antigravity"].filter(
           (runtime) => rows[runtime]?.signedIn,
         );
         const working = Object.values(rows).find(
@@ -7198,6 +7499,7 @@
           busy ||
           !ready ||
           byokTesting ||
+          mainByok.testing() ||
           Boolean(working) ||
           Boolean(locationWarning);
         const label = byokTesting
@@ -7205,7 +7507,7 @@
           : esc(t(behind ? "continueSetup" : "install"));
         if ($("local-install-label").innerHTML !== label)
           $("local-install-label").innerHTML = label;
-        const order = ["codex", "claude"].filter((runtime) =>
+        const order = ["codex", "claude", "antigravity"].filter((runtime) =>
           signedIn.includes(runtime),
         );
         // One short line under the button, on step 2 only.
@@ -7215,7 +7517,7 @@
             ? ""
             : working
               ? t("planWaitRuntime", { runtime: RUNTIMES[working.runtime] })
-              : order.length === 2
+              : order.length >= 2
                 ? t("planBoth", { first: RUNTIMES[order[0]] })
                 : order.length
                   ? ""

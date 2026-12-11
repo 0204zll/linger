@@ -110,7 +110,7 @@ export function VoiceTtsModelRow({
     );
   } else if (isLoading && !view) {
     localContent = (
-      <div aria-busy="true" className="divide-y divide-border/50" role="status">
+      <div aria-busy="true" className="divide-inset" role="status">
         <div className="flex items-center gap-3 px-4 py-3">
           <Skeleton className="size-4 rounded-full" />
           <div className="flex-1 space-y-1.5">
@@ -231,7 +231,7 @@ export function VoiceTtsModelRow({
       ) : null}
       <div
         aria-label={t(m.ttsModelLabel)}
-        className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm"
+        className="divide-inset overflow-hidden rounded-2xl bg-card shadow-sm"
         role="radiogroup"
       >
         {localContent}

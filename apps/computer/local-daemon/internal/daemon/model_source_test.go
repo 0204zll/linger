@@ -17,6 +17,7 @@ import (
 type fakeModelSourceManager struct {
 	deadline    time.Time
 	lastApply   localmodels.ModelSourceApply
+	status      *wire.ModelSourceStatus
 	applyStatus *wire.ModelSourceStatus
 	applyErr    error
 	calls       int
@@ -25,6 +26,9 @@ type fakeModelSourceManager struct {
 
 func (f *fakeModelSourceManager) Status(ctx context.Context) (wire.ModelSourceStatus, error) {
 	f.deadline, _ = ctx.Deadline()
+	if f.status != nil {
+		return *f.status, nil
+	}
 	return wire.ModelSourceStatus{
 		Mode:         "subscription",
 		Runtime:      "claude",
@@ -409,5 +413,119 @@ func TestHandleModelSourceCommandLogsApplySuccessAndForwardsTargetMismatch(t *te
 	}
 	if failed.Error.Code != "MODEL_SOURCE_FAILED" || !failed.Error.Retryable {
 		t.Fatalf("unexpected mismatch failed payload: %+v", failed.Error)
+	}
+}
+
+func TestHandleModelSourceCommandGatesAntigravityRuntimeOnServiceFeature(t *testing.T) {
+	manager := &fakeModelSourceManager{
+		status: &wire.ModelSourceStatus{
+			Mode:         "subscription",
+			Runtime:      "antigravity",
+			RuntimeModel: "",
+			Byok:         wire.ByokSummary{Configured: false, KeySaved: false},
+		},
+		applyStatus: &wire.ModelSourceStatus{
+			Mode:         "subscription",
+			Runtime:      "antigravity",
+			RuntimeModel: "",
+			Byok:         wire.ByokSummary{Configured: false, KeySaved: false},
+		},
+	}
+	d := &Daemon{
+		computerID:      "comp-1",
+		protocolVersion: protocol.Version,
+		modelSource:     manager,
+		owners:          []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+	}
+	expires := time.Now().Add(time.Minute).UTC().Truncate(time.Millisecond)
+	statusPayload, _ := json.Marshal(wire.CapabilityModelSource{
+		ProtocolVersion: protocol.Version,
+		CommandID:       "cmd-status-agy",
+		RunnerID:        "comp-1",
+		TenantID:        "tenant-1",
+		OwnerActorID:    "owner-1",
+		ConnectionEpoch: 1,
+		ExpiresAt:       expires.Format(time.RFC3339Nano),
+		Type:            wire.TypeExecute,
+		Kind:            wire.KindModelSource,
+		Action:          "status",
+	})
+	applyPayload, _ := json.Marshal(wire.CapabilityModelSource{
+		ProtocolVersion: protocol.Version,
+		CommandID:       "cmd-apply-agy",
+		RunnerID:        "comp-1",
+		TenantID:        "tenant-1",
+		OwnerActorID:    "owner-1",
+		ConnectionEpoch: 1,
+		ExpiresAt:       expires.Format(time.RFC3339Nano),
+		Type:            wire.TypeExecute,
+		Kind:            wire.KindModelSource,
+		Action:          "apply",
+		Mode:            "subscription",
+		Runtime:         "antigravity",
+	})
+
+	// Without antigravity_model_source, neither status nor apply emits
+	// status.runtime "antigravity" (which would make older Agent Services
+	// close the connection with 1002); both return MODEL_SOURCE_UNSUPPORTED.
+	stream := &browserEventStream{}
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-status-agy", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: statusPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.events) != 1 || stream.events[0].Type != protocol.EventCapabilityModelSourceFailed {
+		t.Fatalf("status without feature events = %+v, want failed", stream.events)
+	}
+	var failed wire.CapabilityModelSourceFailed
+	if err := json.Unmarshal(stream.events[0].Payload, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed.Error.Code != "MODEL_SOURCE_UNSUPPORTED" || failed.Error.Retryable {
+		t.Fatalf("status failed error = %+v, want non-retryable MODEL_SOURCE_UNSUPPORTED", failed.Error)
+	}
+
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-apply-agy", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: applyPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.events) != 2 || stream.events[1].Type != protocol.EventCapabilityModelSourceFailed || manager.calls != 0 {
+		t.Fatalf("apply without feature events = %+v calls=%d, want failed without calling Apply", stream.events, manager.calls)
+	}
+
+	// Once welcomed with antigravity_model_source, both status and apply succeed.
+	d.antigravityModelSource.Store(true)
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-status-agy", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: statusPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.events) != 3 || stream.events[2].Type != protocol.EventCapabilityModelSourceSucceeded {
+		t.Fatalf("status with feature events = %+v, want succeeded", stream.events)
+	}
+	var succeeded wire.CapabilityModelSourceSucceeded
+	if err := json.Unmarshal(stream.events[2].Payload, &succeeded); err != nil {
+		t.Fatal(err)
+	}
+	if succeeded.Status == nil || succeeded.Status.Runtime != "antigravity" {
+		t.Fatalf("status with feature = %+v, want runtime antigravity", succeeded.Status)
+	}
+
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-apply-agy", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: applyPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.events) != 4 || stream.events[3].Type != protocol.EventCapabilityModelSourceSucceeded || manager.calls != 1 {
+		t.Fatalf("apply with feature events = %+v calls=%d, want succeeded", stream.events, manager.calls)
+	}
+
+	// Disconnect clears the feature flag so a later older Agent Service does
+	// not inherit antigravity_model_source from the prior connection.
+	d.diagnosticsStream = stream
+	d.clearDiagnosticsStream(stream)
+	if d.antigravityModelSource.Load() {
+		t.Fatal("expected clearDiagnosticsStream to reset antigravityModelSource")
 	}
 }

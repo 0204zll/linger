@@ -1,5 +1,5 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 
 import { Icon } from "@/components/ui/icon";
@@ -13,7 +13,6 @@ import type {
   LocalModel,
   LocalModelsView,
 } from "@/features/local-models/local-models-queries";
-import type { TeamHubAgentReasoningEffort } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import type { LocalComputer } from "./agent-move-target";
@@ -22,12 +21,11 @@ import type { FormattedRuntimeModel } from "./runtime-model-label";
 import {
   localPiBaseName,
   localPiModelTooltip,
-  reasoningEffortLabel,
 } from "./use-agent-model-selection";
 
 /* The pieces Runtime settings and Create local agent share: a row per
-   setting with the product's Select or segmented control, and the structured
-   model/status choices shown inside them. */
+   setting with the product's Select, and the structured model/status choices
+   shown inside them. */
 
 export type StatusTone = "ok" | "off" | "warn";
 
@@ -130,135 +128,6 @@ export function SettingSelect({
       >
         {children}
       </Select>
-    </div>
-  );
-}
-
-const SEGMENTED_TRACK_CLASS =
-  "grid h-[34px] w-full min-w-0 flex-1 grid-flow-col auto-cols-[minmax(max-content,1fr)] gap-0.5 overflow-x-auto rounded-[10px] bg-muted p-[3px] shadow-[inset_0_1px_2px_hsl(var(--town-foreground)/0.045)]";
-
-/**
- * macOS-style segmented control for an Agent model's Thinking depth. Hides the
- * row automatically when the selected model does not support thinking depth,
- * and shows a disabled muted pill when a previously saved depth is unavailable.
- */
-export function ThinkingSegmentedControl({
-  allowed,
-  "aria-label": ariaLabel,
-  disabled = false,
-  label,
-  onChange,
-  savedUnavailableEffort,
-  value,
-}: {
-  allowed?: readonly TeamHubAgentReasoningEffort[];
-  "aria-label": string;
-  disabled?: boolean;
-  label: string;
-  onChange: (value: TeamHubAgentReasoningEffort) => void;
-  savedUnavailableEffort?: TeamHubAgentReasoningEffort;
-  value?: TeamHubAgentReasoningEffort;
-}) {
-  const t = useT();
-  if (!allowed?.length) {
-    if (!savedUnavailableEffort) return null;
-    const unavailableText = t(agentRuntimeMessages.unavailableOption, {
-      name: reasoningEffortLabel(savedUnavailableEffort, t),
-    });
-    return (
-      <div className="flex items-center gap-3 pt-1.5 pb-0.5">
-        <span className="w-28 shrink-0 whitespace-nowrap pl-2.5 text-sm text-muted-foreground">
-          {label}
-        </span>
-        <div
-          aria-disabled="true"
-          aria-label={ariaLabel}
-          className={SEGMENTED_TRACK_CLASS}
-          role="radiogroup"
-        >
-          <button
-            aria-checked="true"
-            className="flex w-full min-w-0 cursor-not-allowed items-center justify-center truncate rounded-[7.5px] bg-transparent px-2.5 text-[12.5px] font-[470] leading-none text-muted-foreground opacity-70"
-            disabled
-            role="radio"
-            title={unavailableText}
-            type="button"
-          >
-            {unavailableText}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const activeIndex = allowed.findIndex((effort) => effort === value);
-
-  function handleKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ) {
-    if (disabled || !allowed?.length) return;
-    let nextIndex: number;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (index + 1) % allowed.length;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (index - 1 + allowed.length) % allowed.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = allowed.length - 1;
-    } else {
-      return;
-    }
-    event.preventDefault();
-    const nextValue = allowed[nextIndex];
-    if (!nextValue) return;
-    onChange(nextValue);
-    const radios = event.currentTarget
-      .closest('[role="radiogroup"]')
-      ?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    radios?.[nextIndex]?.focus();
-  }
-
-  return (
-    <div className="flex items-center gap-3 pt-1.5 pb-0.5">
-      <span className="w-28 shrink-0 whitespace-nowrap pl-2.5 text-sm text-muted-foreground">
-        {label}
-      </span>
-      <div
-        aria-disabled={disabled || undefined}
-        aria-label={ariaLabel}
-        className={SEGMENTED_TRACK_CLASS}
-        role="radiogroup"
-      >
-        {allowed.map((effort, index) => {
-          const checked = effort === value;
-          const focusable = checked || (activeIndex < 0 && index === 0);
-          const effortLabel = reasoningEffortLabel(effort, t);
-          return (
-            <button
-              aria-checked={checked}
-              className={`flex min-w-0 cursor-pointer items-center justify-center rounded-[7.5px] px-2 text-[12.5px] leading-none whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transition-none ${
-                checked
-                  ? "bg-card font-[580] text-foreground shadow-[0_1px_3px_hsl(var(--town-foreground)/0.09),0_0_0_0.5px_hsl(var(--town-foreground)/0.06)]"
-                  : "bg-transparent font-[470] text-muted-foreground hover:enabled:text-foreground"
-              }`}
-              disabled={disabled}
-              key={effort}
-              onClick={() => {
-                if (!disabled) onChange(effort);
-              }}
-              onKeyDown={(event) => handleKeyDown(event, index)}
-              role="radio"
-              tabIndex={focusable ? 0 : -1}
-              title={effortLabel}
-              type="button"
-            >
-              <span className="truncate">{effortLabel}</span>
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 }

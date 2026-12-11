@@ -23,6 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
 import { parseDailyReport } from "@/features/wiki/wiki-daily-card";
+import { WikiCollectionIntro } from "@/features/wiki/wiki-get-started";
 import { wikiMessages } from "@/features/wiki/wiki.messages";
 import { formatLocale } from "@/i18n/language";
 import { useTranslation } from "@/i18n/use-translation";
@@ -258,16 +259,27 @@ export function WikiReportStream({
           </h1>
           {headerNotice}
         </div>
-        <SegmentedTabs
-          items={tabs}
-          label={t(m.granularity)}
-          onChange={handleGranularityChange}
-          value={granularity}
-        />
+        {/* Before the first report there is no week to switch to, and while
+            the reports load it is not yet known whether one exists, so the
+            switch would flash. The weekly view keeps it to return to days. */}
+        {daily &&
+        (reports.isPending ||
+          (reports.isSuccess && sortedDays.length === 0)) ? null : (
+          <SegmentedTabs
+            items={tabs}
+            label={t(m.granularity)}
+            onChange={handleGranularityChange}
+            value={granularity}
+          />
+        )}
       </div>
 
+      {/* Daily may turn out empty and show its intro, so it draws nothing
+          until the reports load rather than flash a skeleton. */}
       {reports.isPending ? (
-        <LoadingSkeleton label={t(daily ? m.loadingDaily : m.loadingWeekly)} />
+        daily ? null : (
+          <LoadingSkeleton label={t(m.loadingWeekly)} />
+        )
       ) : reports.error ? (
         <div
           className="flex items-center justify-between gap-4 rounded-[var(--app-card-radius)] border border-app-danger-border bg-app-status-danger-surface px-5 py-4"
@@ -283,16 +295,18 @@ export function WikiReportStream({
             {t(m.retryReports)}
           </Button>
         </div>
+      ) : sortedDays.length === 0 && daily ? (
+        <WikiCollectionIntro kind="daily" tenantId={tenantId} />
       ) : sortedDays.length === 0 ? (
         <div className="flex flex-col items-center py-20 text-center">
           <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
             <Icon icon={Calendar03Icon} size={18} />
           </div>
           <p className="m-0 text-sm font-medium text-foreground">
-            {t(daily ? m.noDailyReports : m.noWeeklyReports)}
+            {t(m.noWeeklyReports)}
           </p>
           <p className="mt-1 mb-0 max-w-xs text-xs text-muted-foreground">
-            {t(daily ? m.noDailyReportsDetail : m.noWeeklyReportsDetail)}
+            {t(m.noWeeklyReportsDetail)}
           </p>
         </div>
       ) : (

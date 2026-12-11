@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { RoomDocumentMenuActions } from "@/features/rooms/documents/room-document-actions-menu";
 import { Select, SelectItem } from "@/components/ui/select";
 import type { TeamHubDocumentTreeSummary } from "@/features/teamhub/teamhub-types";
@@ -32,6 +33,7 @@ export function LibraryFolderListing({
   documentActions,
   documents,
   error,
+  examples,
   fileType,
   folderId,
   folders,
@@ -54,6 +56,8 @@ export function LibraryFolderListing({
   ) => RoomDocumentMenuActions;
   documents: LibraryRowDocument[];
   error: string | null;
+  /** Shown in place of the empty message when the level holds nothing. */
+  examples?: ReactNode;
   fileType: string;
   folderId: string | undefined;
   folders: LibraryFolder[];
@@ -71,29 +75,33 @@ export function LibraryFolderListing({
   const t = useT();
   return (
     <>
-      <div className="workspace-file-filters">
-        <Select
-          aria-label={t(m.fileType)}
-          onValueChange={onFileTypeChange}
-          value={fileType}
-          variant="pill"
-        >
-          {documentFileTypes.map(({ value, label }) => (
-            <SelectItem key={value} value={value}>
-              {t(label)}
-            </SelectItem>
-          ))}
-        </Select>
-        <Select
-          aria-label={t(m.sortDocuments)}
-          onValueChange={onSortByChange}
-          value={sortBy}
-          variant="pill"
-        >
-          <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
-          <SelectItem value="name">{t(m.sortByName)}</SelectItem>
-        </Select>
-      </div>
+      {/* An empty My pages lists the example guides, which neither filter
+          nor sort applies to. */}
+      {examples ? null : (
+        <div className="workspace-file-filters">
+          <Select
+            aria-label={t(m.fileType)}
+            onValueChange={onFileTypeChange}
+            value={fileType}
+            variant="pill"
+          >
+            {documentFileTypes.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {t(label)}
+              </SelectItem>
+            ))}
+          </Select>
+          <Select
+            aria-label={t(m.sortDocuments)}
+            onValueChange={onSortByChange}
+            value={sortBy}
+            variant="pill"
+          >
+            <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
+            <SelectItem value="name">{t(m.sortByName)}</SelectItem>
+          </Select>
+        </div>
+      )}
       {folderId ? (
         <LibraryFolderBreadcrumb
           onOpen={onOpenFolder}
@@ -137,6 +145,7 @@ export function LibraryFolderListing({
           )}
         documentActions={documentActions}
         error={browsedError}
+        examples={examples}
         folders={folders.sort((a, b) =>
           sortBy === "name"
             ? a.name.localeCompare(b.name)

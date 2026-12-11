@@ -28,9 +28,7 @@ interface ObservedCardEntry {
 const observedCards = new WeakMap<Element, ObservedCardEntry>();
 const mountedBubbles = new Set<HTMLElement>();
 const pendingMicrotaskBubbles = new Set<HTMLElement>();
-const pendingFrameBubbles = new Set<HTMLElement>();
 let microtaskScheduled = false;
-let frameScheduled = false;
 let sharedResizeObserver: ResizeObserver | null | undefined;
 let fontListenerBound = false;
 
@@ -44,32 +42,10 @@ function flushBubbleSet(queue: Set<HTMLElement>) {
 /** Flushes any queued bubble width measurements immediately. */
 export function flushPendingBubbleTighten() {
   microtaskScheduled = false;
-  frameScheduled = false;
-  if (pendingMicrotaskBubbles.size === 0 && pendingFrameBubbles.size === 0) {
-    return;
-  }
-  const combined = new Set<HTMLElement>(pendingMicrotaskBubbles);
-  for (const bubble of pendingFrameBubbles) {
-    combined.add(bubble);
-  }
-  pendingMicrotaskBubbles.clear();
-  pendingFrameBubbles.clear();
-  tightenBubbleBatch([...combined]);
+  flushBubbleSet(pendingMicrotaskBubbles);
 }
 
-function scheduleBubbleTighten(bubble: HTMLElement, deferToFrame: boolean) {
-  if (deferToFrame && typeof requestAnimationFrame === "function") {
-    if (pendingMicrotaskBubbles.has(bubble)) return;
-    pendingFrameBubbles.add(bubble);
-    if (frameScheduled) return;
-    frameScheduled = true;
-    requestAnimationFrame(() => {
-      frameScheduled = false;
-      flushBubbleSet(pendingFrameBubbles);
-    });
-    return;
-  }
-  pendingFrameBubbles.delete(bubble);
+function scheduleBubbleTighten(bubble: HTMLElement) {
   pendingMicrotaskBubbles.add(bubble);
   if (microtaskScheduled) return;
   microtaskScheduled = true;
@@ -145,7 +121,6 @@ function registerBubble(bubble: HTMLElement): () => void {
   return () => {
     mountedBubbles.delete(bubble);
     pendingMicrotaskBubbles.delete(bubble);
-    pendingFrameBubbles.delete(bubble);
     if (card && observer) {
       const record = observedCards.get(card);
       if (record) {
@@ -290,7 +265,7 @@ export interface MessageBubbleProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   /** Value that changes whenever the bubble's rendered copy changes. */
   contentKey: string;
-  /** Coalesces rapid streaming updates to one animation frame per pass. */
+  /** Skips JS pixel-width tightening while streaming text grows naturally. */
   streaming?: boolean;
 }
 
@@ -309,14 +284,24 @@ export function MessageBubble({
 
   useLayoutEffect(() => {
     const bubble = ref.current;
-    if (!bubble) return;
+    if (!bubble || streaming) return;
     return registerBubble(bubble);
-  }, []);
+  }, [streaming]);
 
   useLayoutEffect(() => {
     const bubble = ref.current;
     if (!bubble) return;
-    scheduleBubbleTighten(bubble, streaming);
+    if (streaming) {
+      // Let CSS handle natural growth while text streams in; locking an earlier
+      // tight pixel width would squeeze incoming words onto an extra line for a
+      // frame and bounce the timeline height back up once re-measured.
+      pendingMicrotaskBubbles.delete(bubble);
+      if (bubble.style.width) {
+        bubble.style.width = "";
+      }
+      return;
+    }
+    scheduleBubbleTighten(bubble);
   }, [contentKey, streaming]);
 
   return (

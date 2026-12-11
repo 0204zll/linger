@@ -13,57 +13,33 @@ import {
   UserIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons";
-import {
-  FilePenLine,
-  BookOpen,
-  Globe,
-  Image,
-  ListChecks,
-  MessageCircle,
-  RefreshCw,
-  ScanSearch,
-  Search,
-  SquareTerminal,
-  UserRound,
-  Users,
-  Wrench,
-} from "lucide-react";
 
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
 import type { RuntimeActivityEntry } from "./runtime-presentation-events";
-import { runtimeStatusMessages as m } from "./runtime-status.messages";
+import {
+  runtimeStatusMessages as m,
+  statusActionDetailMessages,
+  statusActionMessages,
+} from "./runtime-status.messages";
 
-// `icon` stays Lucide for the Runtime history view; other surfaces render `glyph`.
 const presentations = {
-  command: {
-    icon: SquareTerminal,
-    glyph: CommandLineIcon,
-    label: m.toolCommand,
-  },
-  read: { icon: BookOpen, glyph: BookOpen01Icon, label: m.toolRead },
-  edit: { icon: FilePenLine, glyph: FileEditIcon, label: m.toolEdit },
-  search: { icon: Search, glyph: Search01Icon, label: m.toolSearch },
-  browser: { icon: Globe, glyph: Globe02Icon, label: m.toolBrowser },
-  message: { icon: MessageCircle, glyph: BubbleChatIcon, label: m.toolMessage },
-  message_read: {
-    icon: MessageCircle,
-    glyph: BubbleChatIcon,
-    label: m.toolMessageRead,
-  },
-  delegation: {
-    icon: Users,
-    glyph: UserGroupIcon,
-    label: m.toolDelegation,
-  },
-  image: { icon: Image, glyph: Image01Icon, label: m.toolImage },
-  interaction: { icon: UserRound, glyph: UserIcon, label: m.toolInteraction },
-  recovery: { icon: RefreshCw, glyph: RefreshIcon, label: m.toolRecovery },
-  review: { icon: ScanSearch, glyph: SearchVisualIcon, label: m.toolReview },
-  tool: { icon: Wrench, glyph: Wrench01Icon, label: m.tool },
+  command: { glyph: CommandLineIcon, label: m.toolCommand },
+  read: { glyph: BookOpen01Icon, label: m.toolRead },
+  edit: { glyph: FileEditIcon, label: m.toolEdit },
+  search: { glyph: Search01Icon, label: m.toolSearch },
+  browser: { glyph: Globe02Icon, label: m.toolBrowser },
+  message: { glyph: BubbleChatIcon, label: m.toolMessage },
+  message_read: { glyph: BubbleChatIcon, label: m.toolMessageRead },
+  delegation: { glyph: UserGroupIcon, label: m.toolDelegation },
+  image: { glyph: Image01Icon, label: m.toolImage },
+  interaction: { glyph: UserIcon, label: m.toolInteraction },
+  recovery: { glyph: RefreshIcon, label: m.toolRecovery },
+  review: { glyph: SearchVisualIcon, label: m.toolReview },
+  tool: { glyph: Wrench01Icon, label: m.tool },
 };
-type ToolCategory = keyof typeof presentations;
+export type ToolCategory = keyof typeof presentations;
 
 // The Computer classifies each Runtime's tools into these runtime-neutral kinds.
 const kinds: Record<string, ToolCategory> = {
@@ -112,51 +88,7 @@ export function recoveryRetryMessage(
   return undefined;
 }
 
-/**
- * How a tool call is shown. A call of the generic kind says nothing on its
- * own, so its tool name labels it when one is known.
- */
-export function toolPresentation(
-  t: Translate,
-  kind: string,
-  name?: string,
-  entries?: readonly RuntimeActivityEntry[],
-) {
-  const category = kinds[kind] ?? "tool";
-  const { glyph, icon } = presentations[category];
-  const label: Message<string> = presentations[category].label;
-  const named = category === "tool" && name ? toolNameLabel(name) : "";
-  const retryMessage =
-    category === "recovery" ? recoveryRetryMessage(entries) : undefined;
-  return {
-    category,
-    icon,
-    glyph,
-    label: t(label),
-    summary: named || t(retryMessage ?? summaries[category]),
-  };
-}
-
-/** A tool call's kind and icons, which read the same in every language. */
-export function toolAppearance(kind: string) {
-  const category = kinds[kind] ?? "tool";
-  const { glyph, icon } = presentations[category];
-  return { category, glyph, icon };
-}
-
-/**
- * A tool name as words, without an MCP server prefix:
- * `mcp__computer__get_window_state` reads "Get window state".
- */
-export function toolNameLabel(name: string) {
-  const tool = name.startsWith("mcp__")
-    ? name.slice(name.lastIndexOf("__") + 2)
-    : name;
-  const words = tool.replaceAll("_", " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
-}
-
-const summaries: Record<ToolCategory, Message<string>> = {
+const activeSummaries: Record<ToolCategory, Message<string>> = {
   command: m.summaryCommand,
   read: m.summaryRead,
   edit: m.summaryEdit,
@@ -172,25 +104,385 @@ const summaries: Record<ToolCategory, Message<string>> = {
   tool: m.summaryTool,
 };
 
+const settledSummaries: Record<ToolCategory, Message<string>> = {
+  command: m.summaryCommandDone,
+  read: m.summaryReadDone,
+  edit: m.summaryEditDone,
+  search: m.summarySearchDone,
+  browser: m.summaryBrowserDone,
+  message: m.summaryMessageDone,
+  message_read: m.readingMessagesDone,
+  delegation: m.summaryDelegationDone,
+  image: m.workingWithImagesDone,
+  interaction: m.stateWaitingForInput,
+  recovery: m.recoveringTaskDone,
+  review: m.reviewingResultsDone,
+  tool: m.summaryToolDone,
+};
+
+interface StatusAction {
+  id: string;
+  target?: string;
+  count?: number;
+}
+
+const fixedActions: Readonly<Partial<Record<string, Message<string>>>> = {
+  ...statusActionMessages,
+  read_files: m.summaryRead,
+  read_files_done: m.summaryReadDone,
+  teamhub_read_messages: m.readingMessages,
+  teamhub_read_messages_done: m.readingMessagesDone,
+};
+
+type DetailMessage = Message<`${string}{${"target" | "count"}}${string}`>;
+const actionDetails: Readonly<Partial<Record<string, DetailMessage>>> =
+  statusActionDetailMessages;
+
+const mediaActions = new Set([
+  "media_check_models",
+  "media_check_job",
+  "media_generate",
+]);
+
+export function formatStatusAction(
+  t: Translate,
+  { id, target, count }: StatusAction,
+  { active }: { active: boolean },
+): string | undefined {
+  const suffix = active ? "" : "_done";
+  if (id === "read_files" && target) {
+    return t(active ? m.readFileActive : m.readFileDone, { name: target });
+  }
+  const detailId = id === "search_web" && target ? "search_text" : id;
+  const detailKey = target
+    ? `${detailId}_target${suffix}`
+    : count !== undefined && count > 1
+      ? `${detailId}_count${suffix}`
+      : "";
+  if (Object.hasOwn(actionDetails, detailKey)) {
+    return t(actionDetails[detailKey]!, {
+      target: target ?? "",
+      count: count ?? 0,
+    });
+  }
+  if (mediaActions.has(id) && target !== "image" && target !== "video") {
+    return undefined;
+  }
+  const key = mediaActions.has(id)
+    ? `${id}_${target}${suffix}`
+    : `${id}${suffix}`;
+  return Object.hasOwn(fixedActions, key) ? t(fixedActions[key]!) : undefined;
+}
+
+// The active English sources also serve as the old Daemon's wire spellings.
+const legacyFixedActions = new Map(
+  Object.entries(fixedActions).flatMap(
+    ([id, message]): [string, StatusAction][] => {
+      if (!message || id.endsWith("_done")) return [];
+      const media = /^(media_.+)_(image|video)$/.exec(id);
+      return [
+        [message.source, media ? { id: media[1]!, target: media[2]! } : { id }],
+      ];
+    },
+  ),
+);
+
+const legacyConnectorTargets = new Set([
+  "Feishu Mail",
+  "Figma",
+  "Calendar",
+  "Google Drive",
+  "GitHub",
+  "Gmail",
+  "Notion",
+  "Outlook",
+  "Slack",
+]);
+
+const legacyDetails = [
+  [
+    m.readFileActive.source.replace("{name}", "{target}"),
+    "read_files",
+    "target",
+  ],
+  ...Object.entries(statusActionDetailMessages).flatMap(([key, message]) => {
+    const match = /^(.+)_(target|count)$/.exec(key);
+    return match ? [[message.source, match[1]!, match[2]!]] : [];
+  }),
+] as const;
+
+/** Compatibility for English steps emitted by Daemons without status_actions. */
+export function parseLegacyStatusStep(text: string): StatusAction | undefined {
+  text = text.trim();
+  const fixed = legacyFixedActions.get(text);
+  if (fixed) return fixed;
+
+  // Counts outrank single targets, and known Connector names disambiguate
+  // `Updating Slack` from the legacy named Agent operation.
+  let named: StatusAction | undefined;
+  for (const [template, id, parameter] of legacyDetails) {
+    const [prefix = "", suffix = ""] = template.split(`{${parameter}}`);
+    if (!text.startsWith(prefix) || !text.endsWith(suffix)) continue;
+    const value = text.slice(prefix.length, text.length - suffix.length).trim();
+    if (!value) continue;
+    if (parameter === "count") {
+      const count = Number(value);
+      if (/^[0-9]+$/.test(value) && Number.isSafeInteger(count) && count > 1) {
+        return { id, count };
+      }
+    } else if (id.startsWith("connector_")) {
+      if (legacyConnectorTargets.has(value)) return { id, target: value };
+    } else {
+      named ??= { id, target: value };
+    }
+  }
+  return named;
+}
+
+function activitySteps(
+  t: Translate,
+  fields: Record<string, unknown>,
+  active: boolean,
+) {
+  const legacy = Array.isArray(fields.status_steps) ? fields.status_steps : [];
+  const structured = Array.isArray(fields.status_actions)
+    ? fields.status_actions
+    : [];
+  return (structured.length > 0 ? structured : legacy).flatMap(
+    (value, index) => {
+      const raw = legacy[index];
+      const text = typeof raw === "string" && raw.trim() ? raw : "";
+      const action = inputFields(value);
+      const summary =
+        typeof action.id === "string"
+          ? formatStatusAction(
+              t,
+              {
+                id: action.id,
+                target: firstNonEmptyString(action.target),
+                count:
+                  typeof action.count === "number" &&
+                  Number.isSafeInteger(action.count)
+                    ? action.count
+                    : undefined,
+              },
+              { active },
+            )
+          : undefined;
+      if (summary) return [summary];
+      if (!text) return [];
+      const parsed = parseLegacyStatusStep(text);
+      return parsed
+        ? [formatStatusAction(t, parsed, { active }) ?? text]
+        : active
+          ? [text]
+          : [];
+    },
+  );
+}
+
+function readTarget(fields: Record<string, unknown>) {
+  const paths = Array.isArray(fields.paths)
+    ? fields.paths.filter(
+        (path): path is string =>
+          typeof path === "string" && path.trim() !== "",
+      )
+    : [];
+  if (paths.length > 1) return undefined;
+  const rawPath = firstNonEmptyString(
+    fields.file_path,
+    fields.notebook_path,
+    fields.path,
+    fields.filename,
+    fields.TargetFile,
+    fields.Path,
+    fields.AbsolutePath,
+    fields.filePath,
+    paths[0],
+  );
+  if (!rawPath) return undefined;
+  const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const skillName = /(?:^|\/)skills\/([^/]+)(?:\/|$)/i.exec(normalized)?.[1];
+  const fileName = normalized.split("/").pop()?.trim();
+  return {
+    skillName,
+    fileName:
+      fileName && fileName !== "." && fileName !== ".." ? fileName : undefined,
+  };
+}
+
+function inputTargetSummary(
+  t: Translate,
+  category: ToolCategory,
+  fields: Record<string, unknown>,
+  active: boolean,
+  steps: readonly string[],
+) {
+  if ((category !== "read" && category !== "edit") || steps.length > 1) {
+    return undefined;
+  }
+  const target = readTarget(fields);
+  if (category === "read" && target?.skillName) {
+    return t(active ? m.readSkillActive : m.readSkillDone, {
+      name: target.skillName,
+    });
+  }
+  if (steps.length > 0 || !target?.fileName) return undefined;
+  return t(
+    category === "read"
+      ? active
+        ? m.readFileActive
+        : m.readFileDone
+      : active
+        ? m.editFileActive
+        : m.editFileDone,
+    { name: target.fileName },
+  );
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+/** How a tool call is shown in the Activity log. */
+export function toolPresentation(
+  t: Translate,
+  kind: string,
+  name?: string,
+  entries?: readonly RuntimeActivityEntry[],
+  options?: { active?: boolean },
+) {
+  const active = options?.active ?? true;
+  const { category, glyph } = toolAppearance(kind);
+  const label: Message<string> = presentations[category].label;
+  const retryMessage =
+    category === "recovery" ? recoveryRetryMessage(entries) : undefined;
+  const fields = inputFields(toolInputFromEntries(entries));
+  const steps = activitySteps(t, fields, active);
+  const summary =
+    (retryMessage ? t(retryMessage) : undefined) ??
+    inputTargetSummary(t, category, fields, active, steps) ??
+    firstNonEmptyString(fields.status_title) ??
+    steps.at(-1) ??
+    (category === "tool" && name ? toolNameLabel(name) : undefined) ??
+    t(active ? activeSummaries[category] : settledSummaries[category]);
+
+  return { category, glyph, label: t(label), summary };
+}
+
+const NATIVE_TOOL_KINDS: Readonly<Record<string, string>> = {
+  agent: "delegation",
+  apply_patch: "file_change",
+  bash: "command",
+  browser_subagent: "browse",
+  edit: "file_change",
+  edit_file: "file_change",
+  exec_command: "command",
+  find: "search",
+  find_by_name: "search",
+  glob: "search",
+  grep: "search",
+  grep_search: "search",
+  list_dir: "read",
+  local_shell: "command",
+  local_shell_call: "command",
+  ls: "read",
+  multi_replace_file_content: "file_change",
+  multiedit: "file_change",
+  notebookedit: "file_change",
+  open_url: "browse",
+  patch_apply: "file_change",
+  powershell: "command",
+  read: "read",
+  read_file: "read",
+  read_multiple_files: "read",
+  read_url_content: "browse",
+  replace_file_content: "file_change",
+  run_command: "command",
+  search: "search",
+  search_web: "search",
+  shell: "command",
+  shell_command: "command",
+  spawn_agent: "delegation",
+  str_replace_based_edit_tool: "file_change",
+  task: "delegation",
+  view: "read",
+  view_code_item: "read",
+  view_file: "read",
+  view_file_outline: "read",
+  web_fetch: "browse",
+  web_search: "search",
+  web_search_call: "search",
+  webfetch: "browse",
+  websearch: "search",
+  write: "file_change",
+  write_file: "file_change",
+  write_to_file: "file_change",
+};
+
+/**
+ * Infers the runtime-neutral activity kind of a native history tool call from
+ * its tool name (and optional MCP server) across Codex, Claude Code, Pi, and
+ * Antigravity.
+ */
+export function nativeToolKind(name: string, server?: string): string {
+  if (server === "browser") return "browse";
+  if (name.startsWith("mcp__")) {
+    const mcpServer = name.slice(5).split("__")[0];
+    return mcpServer === "browser" ? "browse" : "tool";
+  }
+  const normalized = name.trim().toLowerCase();
+  if (Object.hasOwn(NATIVE_TOOL_KINDS, normalized)) {
+    return NATIVE_TOOL_KINDS[normalized]!;
+  }
+  return "tool";
+}
+
+/** A tool call's kind and Hugeicons glyph, which read the same in every language. */
+export function toolAppearance(kind: string) {
+  const category = Object.hasOwn(kinds, kind) ? kinds[kind]! : "tool";
+  const { glyph } = presentations[category];
+  return { category, glyph };
+}
+
+/**
+ * A tool name as words, without an MCP server prefix:
+ * `mcp__computer__get_window_state` reads "Get window state".
+ */
+export function toolNameLabel(name: string) {
+  const tool = name.startsWith("mcp__")
+    ? name.slice(name.lastIndexOf("__") + 2)
+    : name;
+  const words = tool.replaceAll("_", " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
+}
+
 export function toolGroupPresentation(
   t: Translate,
   calls: readonly ReturnType<typeof toolPresentation>[],
 ) {
   const single = calls.length === 1 ? calls[0] : undefined;
   if (single) {
-    return { icon: single.icon, glyph: single.glyph, label: single.summary };
+    return { glyph: single.glyph, label: single.summary };
   }
-  const categories = [...new Set(calls.map((call) => call.category))];
-  const category = categories.length === 1 ? categories[0] : undefined;
+  const lead = calls[0];
+  if (!lead) {
+    return {
+      glyph: CheckListIcon,
+      label: t(m.workingThroughTask),
+    };
+  }
   return {
-    icon: calls[0]?.icon ?? ListChecks,
-    glyph: calls[0]?.glyph ?? CheckListIcon,
-    label:
-      calls.length > 1 && (!category || category === "tool")
-        ? t(m.workingThroughSteps, { count: calls.length })
-        : category
-          ? t(summaries[category])
-          : t(m.workingThroughTask),
+    glyph: lead.glyph,
+    label: t(m.activityGroupSummary, {
+      lead: lead.summary,
+      count: calls.length,
+    }),
   };
 }
 
@@ -220,26 +512,6 @@ export function toolInputFromEntries(
   return fields;
 }
 
-// Phrases for Activities the Computer does not name itself, such as an MCP
-// tool. An unnamed command has none: the status line keeps its last text.
-const statusPhrases: Record<
-  Exclude<ToolCategory, "command">,
-  Message<string>
-> = {
-  read: m.phraseRead,
-  edit: m.phraseEdit,
-  search: m.phraseSearch,
-  browser: m.phraseBrowser,
-  message: m.phraseMessage,
-  message_read: m.readingMessages,
-  delegation: m.phraseDelegation,
-  image: m.workingWithImages,
-  interaction: m.stateWaitingForInput,
-  recovery: m.recoveringTask,
-  review: m.reviewingResults,
-  tool: m.phraseTool,
-};
-
 /** How the Room status line names an Activity. */
 export interface ActivityStatusLine {
   /** The Runtime's own description, which starts a new group of the line. */
@@ -258,18 +530,16 @@ export function activityStatusLine(
   input?: unknown,
 ): ActivityStatusLine {
   const fields = inputFields(input);
-  const title =
-    typeof fields.status_title === "string" ? fields.status_title.trim() : "";
+  const title = firstNonEmptyString(fields.status_title);
   if (title) return { steps: [], title };
-  const steps = Array.isArray(fields.status_steps)
-    ? fields.status_steps.filter(
-        (step): step is string =>
-          typeof step === "string" && step.trim() !== "",
-      )
-    : [];
-  if (steps.length > 0) return { steps };
   const category = toolAppearance(kind).category;
-  return { steps: category === "command" ? [] : [t(statusPhrases[category])] };
+  const steps = activitySteps(t, fields, true);
+  const target = inputTargetSummary(t, category, fields, true, steps);
+  if (target) return { steps: [target] };
+  if (steps.length > 0) return { steps };
+  return {
+    steps: category === "command" ? [] : [t(activeSummaries[category])],
+  };
 }
 
 function inputFields(input: unknown): Record<string, unknown> {

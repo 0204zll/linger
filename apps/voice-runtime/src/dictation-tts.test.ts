@@ -902,7 +902,7 @@ describe("dictation-tts packet parser and playback controller", () => {
     expect(capturedFrames[19]!.data[0]).toBe(2222);
   });
 
-  it("plays at most 400 ms of a long silence the model generated mid-segment", async () => {
+  it("plays at most 500 ms of a long silence the model generated mid-segment", async () => {
     const capturedFrames: AudioFrame[] = [];
     const sink: DictationTtsAudioSink = {
       queuedDuration: 0,
@@ -936,18 +936,18 @@ describe("dictation-tts packet parser and playback controller", () => {
     await controller.speak({ messageId: "msg_long_gap", text: "Short reply." });
 
     const played = capturedFrames.flatMap((frame) => [...frame.data]);
-    expect(played).toHaveLength(2_400 + 9_600 + 2_400);
+    expect(played).toHaveLength(2_400 + 12_000 + 2_400);
     expect(played.slice(0, 2_400).every((sample) => sample === 3_000)).toBe(
       true,
     );
-    expect(played.slice(2_400, 12_000).every((sample) => sample === 0)).toBe(
+    expect(played.slice(2_400, 14_400).every((sample) => sample === 0)).toBe(
       true,
     );
     // Resumed speech fades in smoothly over 5 ms (120 samples) after digital silence.
-    expect(played[12_000]).toBe(0);
-    expect(played[12_060]).toBeGreaterThan(1_000);
-    expect(played[12_060]).toBeLessThan(2_000);
-    expect(played.slice(12_120).every((sample) => sample === 3_000)).toBe(true);
+    expect(played[14_400]).toBe(0);
+    expect(played[14_460]).toBeGreaterThan(1_000);
+    expect(played[14_460]).toBeLessThan(2_000);
+    expect(played.slice(14_520).every((sample) => sample === 3_000)).toBe(true);
   });
 
   it("deducts trailing segment silence from inter-segment pause and packs MOSS sentences", async () => {
@@ -987,7 +987,7 @@ describe("dictation-tts packet parser and playback controller", () => {
     });
 
     const longMossReply =
-      "First sentence opens naturally. Second sentence stays merged in the same MOSS stream. Third sentence keeps going cleanly without switching prosody. Fourth sentence adds enough length so the reply crosses the 260-weight single-stream budget cleanly and spills into segment two. Fifth sentence finishes the reply.";
+      "First sentence opens naturally. Second sentence stays merged in the same MOSS stream. Third sentence keeps going cleanly without switching prosody. Fourth sentence adds enough length so the reply crosses the three-hundred-sixty-weight single-stream budget cleanly and spills into segment two without cutting short clauses. Fifth sentence finishes the reply cleanly.";
     await controller.speak({
       messageId: "msg_moss_pack_pause",
       modelId: "moss-tts-nano-100m",
@@ -999,9 +999,10 @@ describe("dictation-tts packet parser and playback controller", () => {
     expect(spokenSegments).toHaveLength(2);
     expect(seenContextIds[0]).toBeTruthy();
     expect(seenContextIds[1]).toBe(seenContextIds[0]);
-    // Segment 0: 300 ms (15 frames: 5 voiced + 10 quiet) + 160 ms deducted pause (8 frames)
-    // + Segment 1: 300 ms (15 frames) = 38 total 20 ms frames (instead of 48 with double pause).
-    expect(capturedFrames).toHaveLength(38);
+    // Segment 0: 100 ms leading cold-start pad (5 frames) + 300 ms (15 frames:
+    // 5 voiced + 10 quiet) + 160 ms deducted pause (8 frames) + Segment 1:
+    // 300 ms (15 frames) = 43 total 20 ms frames.
+    expect(capturedFrames).toHaveLength(43);
 
     // A second MOSS reply gets a distinct contextId, while non-MOSS omits it.
     await controller.speak({
@@ -1061,6 +1062,23 @@ describe("dictation-tts packet parser and playback controller", () => {
   });
 
   it("softens exclamation marks and drawl tildes for MOSS while preserving numeric ranges, ellipses, and questions", async () => {
+    expect(
+      softenAutoregressiveTtsPunctuation(
+        "Good morning. I didn't quite catch the last part \u2014 did you need something with Mark?",
+      ),
+    ).toBe(
+      "Good morning. I didn't quite catch the last part. did you need something with Mark?",
+    );
+    expect(
+      softenAutoregressiveTtsPunctuation(
+        "Allow 3\u20135 minutes \u2013 or check again -- soon.",
+      ),
+    ).toBe("Allow 3\u20135 minutes. or check again. soon.");
+    expect(
+      softenAutoregressiveTtsPunctuation(
+        "\u3053\u3093\u306b\u3061\u306f\u2014\u2014\u660e\u65e5\u306d",
+      ),
+    ).toBe("\u3053\u3093\u306b\u3061\u306f\u3002\u660e\u65e5\u306d");
     expect(
       softenAutoregressiveTtsPunctuation(
         "Great! Really?! Wait... 3~5 items~ okay~~",

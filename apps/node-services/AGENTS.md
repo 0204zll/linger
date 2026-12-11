@@ -3,8 +3,8 @@
 ## Boundary
 
 - This app is one deployable Node process that hosts roles. The roles are `memory`, `llm-wiki`, `agent` (the Agent Service),
-  `document`, and `voice`.
-- `agent`, `memory`, and `llm-wiki` share one HTTP listener
+  `document`, `voice`, and `channels`.
+- `agent`, `memory`, `llm-wiki`, and `channels` share one HTTP listener
   (`src/http-host.ts`, `NODE_SERVICES_HTTP_ADDRESS` as `host:port`,
   default `127.0.0.1:4319`; `DOCUMENT_RUNTIME_HTTP_ADDRESS`, default
   `127.0.0.1:4321`, for the Document Runtime). Each role mounts its own path prefixes: Agent
@@ -14,7 +14,7 @@
   `/internal/v1/voice/live-llm/stream` (plus the
   `/v1/runner-gateway` WebSocket upgrade; Voice owns the `/v1/voice-bridge`
   upgrade),
-  Memory `/internal/v1/`, LLM Wiki `/v0/document-normalizations`
+  Channels `/v1/channels`, Memory `/internal/v1/`, LLM Wiki `/v0/document-normalizations`
   and `/internal/v1/wiki-refreshes/`; the longest prefix wins. Prefixes must
   not collide. The host alone answers `/healthz` (process alive), `/startupz`
   (every selected role started), and `/readyz` (started and every mounted
@@ -32,17 +32,37 @@
   and must not install process globals.
 - `NODE_SERVICES_ROLES` selects roles as a comma-separated list. An unset or
   empty value starts every role; an unknown role fails startup. Selected roles
-  always start in the order `memory`, `llm-wiki`, `agent`, `voice`, `document`,
-  except that when `document` is selected, its worker thread launches eagerly
-  alongside the earlier roles and is awaited in its normal `document` slot (and
-  cleanly stopped if an earlier role fails or startup aborts), preserving the
-  exact `running` order so shutdown starts media draining immediately while
-  other roles stop in reverse (`document` first). Passing `--wait-teamhub` to
-  `src/main.ts` (as `scripts/dev-supervisor.ts --compiled` does so `dist/main.js`
-  boots immediately alongside TeamHub instead of blocking before spawn) waits
-  for TeamHub's `/healthz` (`src/teamhub-health.ts`) once, just before the first
-  TeamHub-dependent role (`agent` or `voice`), while `memory`, `llm-wiki`, and
-  the eager `document` worker start in parallel with TeamHub.
+  always start in the order `memory`, `llm-wiki`, `agent`, `voice`, `channels`,
+  `document`, except that when `document` is selected, its worker thread
+  launches eagerly alongside the earlier roles and is awaited in its normal
+  `document` slot (and cleanly stopped if an earlier role fails or startup
+  aborts), preserving the exact `running` order so shutdown starts media
+  draining immediately while other roles stop in reverse (`document` first).
+  Passing `--wait-teamhub` to `src/main.ts` (as `scripts/dev-supervisor.ts
+--compiled` does so `dist/main.js` boots immediately alongside TeamHub
+  instead of blocking before spawn) waits for TeamHub's `/healthz`
+  (`src/teamhub-health.ts`) once, just before the first TeamHub-dependent role
+  (`agent`, `voice`, or `channels`), while `memory`, `llm-wiki`, and the eager
+  `document` worker start in parallel with TeamHub.
+- The `channels` role mounts `/v1/channels` on the shared HTTP listener and
+  supervises network IM protocol adapters (currently WeChat ClawBot over iLink
+  v2.4.10 long-polling and AES-128-ECB CDN media with allowlisted HTTPS URL
+  checks and streaming byte caps). It holds no local state on disk:
+  credentials, adapter cursors, outbound Room watermarks, and pending
+  question/approval cards live in TeamHub (`im_channel_bindings`) and are read
+  over `teamhub-internal` on startup, `POST /v1/channels:reconcile`, and
+  periodic fallback polls. Because each enabled binding maintains an active
+  upstream long-polling session and interactive QR pairing state lives in the
+  supervising process, the `channels` role runs as a single active replica
+  (either one `node-services` instance or a dedicated single-replica
+  `NODE_SERVICES_ROLES=channels` deployment when scaling stateless roles
+  horizontally); TeamHub itself seals pairing tokens statelessly with
+  `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
+  matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`
+  as the single source of truth across server and desktop channels. Meta
+  contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
+  avoids interactive HTML chat cards and reaction-only acknowledgments in
+  external messaging channels without altering normal Rooms.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's

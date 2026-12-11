@@ -90,8 +90,10 @@
         "LINGER_COMPUTER_LAUNCHER",
         "LINGER_COMPUTER_SERVICE_COMMAND",
         "LINGER_COMPUTER_TOOLS_DIR",
+        "LINGER_COMPUTER_UI_FEATURES",
         "LINGER_DAEMON_LAUNCH_NONCE",
         "LINGER_GO_LOCAL_DAEMON_PATH",
+        "LINGER_OAUTH_CAPTURE_FILE",
         "LINGER_PI_PATH",
         "LINGER_PI_SESSION_ROOT",
         "LINGER_TOOLS_NODE_PATH",
@@ -149,7 +151,7 @@
     },
     "installer": {
       "owner": "out-of-env",
-      "description": "Read by the local installer, @linger/local-installation, and the Local Computer Daemon on user machines: the effective Linger app version (LINGER_APP_VERSION) used to verify active localmodels kit compatibility, the installer home, the local models tool and its optional pre-bundled kit archive, the app model gateway passed to natively started services, a package registry and Go module proxy the person configured for native source, the download region (SIMPLEX_REGION: cn, global or auto; the installer passes the resolved one to node-services and localmodels, see scripts/installs/README.md), the proxy and NO_PROXY rules the desktop resolved from the login shell or OS system proxy (LINGER_SYSTEM_HTTPS_PROXY, LINGER_SYSTEM_NO_PROXY), which the installer passes as HTTPS_PROXY and merged NO_PROXY to TeamHub and node-services only, the pre-reserved voice tools bin directory (TEAMHUB_VOICE_TOOLS_BIN) passed to TeamHub while voice tools extract asynchronously, V2 decoupled bundle runtime directories, and Python variables cleared before running it. Not part of .env.",
+      "description": "Read by the local installer, @linger/local-installation, and the Local Computer Daemon on user machines: the effective Linger app version (LINGER_APP_VERSION) used to verify active localmodels kit compatibility, the installer home, the local models tool and its optional pre-bundled kit archive, the app model gateway passed to natively started services, a package registry and Go module proxy the person configured for native source, the download region (SIMPLEX_REGION: cn, global or auto; the installer passes its resolved region to node-services, while localmodels children receive only an explicit cn/global override or auto and never SIMPLEX_REGION_FILE, see scripts/installs/README.md), the proxy and NO_PROXY rules the desktop resolved from the login shell or OS system proxy (LINGER_SYSTEM_HTTPS_PROXY, LINGER_SYSTEM_NO_PROXY), which the installer passes as HTTPS_PROXY and merged NO_PROXY to TeamHub and node-services only, the pre-reserved voice tools bin directory (TEAMHUB_VOICE_TOOLS_BIN) passed to TeamHub while voice tools extract asynchronously, V2 decoupled bundle runtime directories, and Python variables cleared before running it. Not part of .env.",
       "names": [
         "GOPROXY",
         "LOCAL_ENV_FILE",
@@ -165,6 +167,7 @@
         "LINGER_LOCALMODELS_BASE_DIR",
         "LINGER_LOCALMODELS_DEV_MODULE_DIR",
         "LINGER_LOCALMODELS_DEV_PYTHON",
+        "LINGER_LOCALMODELS_KIT_FEED_URL",
         "LINGER_LOCALMODELS_MODULE_DIR",
         "LINGER_LOCALMODELS_PYTHON",
         "LINGER_LOCALMODELS_STATE",

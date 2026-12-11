@@ -20,8 +20,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
@@ -66,6 +68,12 @@ type cuaSession struct {
 	named map[int]float64
 	// input is, per macOS app, when the Agent last sent it input.
 	input map[int]time.Time
+	// settler coordinates lock-free post-action settle deadlines across
+	// app-level shortcuts/launches and per-window inputs.
+	settler actionSettler
+	// axActivated records macOS PIDs already evaluated for one-time
+	// Electron/CEF AXManualAccessibility activation.
+	axActivated map[int]bool
 	// winKnown tracks known ordinary window_ids per pid on Windows and macOS so
 	// post-input probes can surface newly opened owned dialogs immediately.
 	winKnown map[int]map[float64]bool
@@ -86,7 +94,8 @@ type cuaSession struct {
 	snapshots *snapshotRows
 	// windowShare keeps macOS's per-window ScreenCaptureKit indicator active
 	// and cancels the Operation immediately if the user clicks "Stop Sharing".
-	windowShare *windowShareWatcher
+	windowShare  *windowShareWatcher
+	lastPauseRev atomic.Uint64
 	// offscreen tracks window_ids last reported as hidden or minimized on macOS
 	// (excluding live open windows on another Space) so get_window_state can
 	// warn when reading a hidden ghost window.
@@ -332,6 +341,12 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 					op.cancel()
 				}
 			})
+			if m.features().PiP {
+				watcher.setPiPEnabled(true)
+				if op.pauseGate != nil {
+					watcher.setOnPauseToggled(op.pauseGate.SetPaused)
+				}
+			}
 		}
 		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, permittedAt: permittedAt, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
 		client.setObserve(session.snapshots.observe)
@@ -630,6 +645,28 @@ func (c *cuaSession) permissions(ctx context.Context) (json.RawMessage, error) {
 }
 
 func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
+	if c.op != nil && c.op.pauseGate != nil {
+		if ctx.Value(cuaInternalInput{}) != nil {
+			// Inside a run_actions batch already holding desktopLane and
+			// batchReceipt: never block on pauseGate while locks/journal slots
+			// are held. Abort remaining unsent steps with errNotSent so locks
+			// release immediately and pre-pause tokens are never dispatched.
+			if c.op.pauseGate.IsPaused() || c.op.pauseGate.Revision() != c.lastPauseRev.Load() {
+				c.invalidateSnapshotsAfterPause()
+				return nil, fmt.Errorf("COMPUTER_STALE_SNAPSHOT: paused by user during batch; observe again: %w", errNotSent)
+			}
+		} else {
+			_, resumed, waitErr := c.op.pauseGate.Wait(ctx)
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			rev := c.op.pauseGate.Revision()
+			prevRev := c.lastPauseRev.Swap(rev)
+			if resumed || rev != prevRev {
+				c.invalidateSnapshotsAfterPause()
+			}
+		}
+	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
 	if err != nil {
 		return nil, err
@@ -814,16 +851,29 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	// timing splits one call into its phases, so a slow input names its cause.
 	started := time.Now()
-	var focusMs, driverMs int64
+	var focusMs, driverMs, rereadMs, finishMs int64
 	defer func() {
-		slog.Info("cua.call.timing", "tool", name, "pid", arguments["pid"], "window_id", arguments["window_id"], "since", arguments["since"] != nil, "focus_ms", focusMs, "driver_ms", driverMs, "total_ms", time.Since(started).Milliseconds(), "failed", callErr != nil)
+		slog.Info("cua.call.timing",
+			"tool", name,
+			"pid", arguments["pid"],
+			"window_id", arguments["window_id"],
+			"since", arguments["since"] != nil,
+			"focus_ms", focusMs,
+			"driver_ms", driverMs,
+			"reread_ms", rereadMs,
+			"finish_ms", finishMs,
+			"total_ms", time.Since(started).Milliseconds(),
+			"failed", callErr != nil,
+		)
 	}()
 	// Only the retained original transport can drain an older cancelled call.
 	// This never constructs a new client to clear an unknown prior action.
 	c.op.manager.retryCleanup()
 	id := actionIdentity{AgentID: c.op.spec.AgentID, OperationID: c.op.identity.OperationID, Session: c.label, Background: !holdsFocus(ctx)}
 	var receipt *actionReceipt
-	if cuaReadTools[name] {
+	if inBatch && batch.journaled {
+		// Parent runActions already holds a durable batch actionReceipt.
+	} else if cuaReadTools[name] {
 		receipt, err = c.op.manager.journal.beginRead(ctx, id)
 	} else {
 		receipt, err = c.op.manager.journal.begin(ctx, id)
@@ -840,7 +890,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	confirmed := true
 	defer func() {
-		if !cuaReadTools[name] {
+		if !cuaReadTools[name] && !(inBatch && batch.journaled) {
 			// Re-stamp post-write cooldown on every exit path (including
 			// launchApp and focusApp early returns) so async sheets animating
 			// after a slow write cannot be masked by a cached modalPanels read.
@@ -869,17 +919,25 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			confirmed, callErr = true, errDriverStopped
 		}
 		if !confirmed {
-			c.mu.Lock()
-			c.unknown = receipt
-			c.mu.Unlock()
-			c.op.markUnknown()
+			if inBatch && batch.journaled {
+				if batch.unknown != nil {
+					*batch.unknown = true
+				}
+			} else {
+				c.mu.Lock()
+				c.unknown = receipt
+				c.mu.Unlock()
+				c.op.markUnknown()
+			}
 		}
-		if err := receipt.finish(confirmed); err != nil {
-			c.mu.Lock()
-			c.unknown = receipt
-			c.mu.Unlock()
-			c.op.markUnknown()
-			callErr = errors.Join(callErr, mcpproxy.ErrCleanupUnconfirmed, err)
+		if receipt != nil {
+			if err := receipt.finish(confirmed); err != nil {
+				c.mu.Lock()
+				c.unknown = receipt
+				c.mu.Unlock()
+				c.op.markUnknown()
+				callErr = errors.Join(callErr, mcpproxy.ErrCleanupUnconfirmed, err)
+			}
 		}
 	}()
 	if !inBatch || !batch.checked {
@@ -919,13 +977,26 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 		ctx = context.WithValue(ctx, cuaWindowResolved{}, true)
 	}
+	if runtime.GOOS == "darwin" && name == "get_window_state" && arguments["pid"] != nil {
+		c.maybeEnableElectronAX(ctx, arguments["pid"])
+	}
 	owner, picked, pickConfirmed, err := c.pickFocusedWindow(ctx, name, arguments)
 	if err != nil {
 		confirmed = pickConfirmed
 		return nil, err
 	}
 	if runtime.GOOS == "darwin" {
-		c.trackActiveWindow(ctx, arguments)
+		if inBatch && batch.checked && batch.trackedPID != nil && batch.trackedWID != nil {
+			stepPID, stepWID := settlerWindowTarget(arguments)
+			if stepPID == 0 || stepWID == 0 || stepPID != *batch.trackedPID || stepWID != *batch.trackedWID {
+				c.trackActiveWindow(ctx, arguments)
+				if stepPID > 0 && stepWID > 0 {
+					*batch.trackedPID, *batch.trackedWID = stepPID, stepWID
+				}
+			}
+		} else {
+			c.trackActiveWindow(ctx, arguments)
+		}
 	}
 	if name == "launch_app" && runtime.GOOS == "darwin" {
 		if c.snapshots != nil {
@@ -965,7 +1036,22 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			return nil, err
 		}
 	}
-	if appKeys || runtime.GOOS == "darwin" && foregroundInput(name, arguments) {
+	var result json.RawMessage
+	var activatedForeground bool
+	var extraFocusMs int64
+	bgAXHandled := false
+	if runtime.GOOS == "darwin" && appKeys && name == "type_text" && !agentChrome && !foregroundInput(name, arguments) {
+		bgResult, handled, bgErr := c.tryMacBackgroundAXType(ctx, arguments)
+		if bgErr != nil {
+			confirmed = !errors.Is(bgErr, errOutcomeUnknown)
+			return nil, bgErr
+		}
+		if handled {
+			result = bgResult
+			bgAXHandled = true
+		}
+	}
+	if !bgAXHandled && (appKeys || runtime.GOOS == "darwin" && foregroundInput(name, arguments)) {
 		focusStarted := time.Now()
 		targetPanel, err := c.focusAppWithPanel(ctx, name, arguments)
 		focusMs = time.Since(focusStarted).Milliseconds()
@@ -976,7 +1062,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		ctx = context.WithValue(ctx, cuaTargetPanelKey{}, targetPanel)
 	}
 	prevFrontPID := 0
-	if runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) && (!inBatch || !batch.focusManaged) {
+	if !bgAXHandled && runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) && (!inBatch || !batch.focusManaged) {
 		if front, frontErr := frontmostPID(ctx); frontErr == nil && front > 0 {
 			prevFrontPID = front
 		}
@@ -992,7 +1078,20 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if inBatch && batch.dispatched != nil {
 		*batch.dispatched = true
 	}
-	result, activatedForeground, extraFocusMs, err := c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
+	if !bgAXHandled && runtime.GOOS == "darwin" && !appKeys && name == "click" && !agentChrome && !foregroundInput(name, arguments) {
+		pressRes, pressHandled, pressErr := c.tryMacBackgroundAXPress(ctx, arguments)
+		if pressErr != nil {
+			confirmed = !errors.Is(pressErr, errOutcomeUnknown)
+			return nil, pressErr
+		}
+		if pressHandled {
+			result = pressRes
+			bgAXHandled = true
+		}
+	}
+	if !bgAXHandled {
+		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
+	}
 	focusMs += extraFocusMs
 	if inBatch && activatedForeground && batch.escalated != nil {
 		*batch.escalated = true
@@ -1029,7 +1128,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if err == nil {
 		result = c.annotateInputResult(name, result)
 	}
+	rereadStarted := time.Now()
 	result, err = c.rereadWindow(ctx, name, arguments, result, err, owner, picked, textRead)
+	rereadMs = time.Since(rereadStarted).Milliseconds()
 	confirmed = !errors.Is(err, errOutcomeUnknown) && !errors.Is(err, errUnconfirmedSession)
 	if paced && name == "run_script" && err == nil {
 		c.countScriptInputs(result)
@@ -1061,7 +1162,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			err = scriptInputError(result)
 		}
 	}
+	finishStarted := time.Now()
 	result, err = c.finishInput(ctx, name, arguments, appKeys, namedWindow, visual, result, err)
+	finishMs = time.Since(finishStarted).Milliseconds()
 	if err == nil && prevFrontPID > 0 && !appKeys && !activatedForeground && !foregroundInput(name, arguments) && !inBatch {
 		// Re-check after finishInput's post-action settle/readback window so
 		// delayed self-activation (e.g. wxWidgets dialogs/dropdowns popping up
@@ -1331,6 +1434,9 @@ func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments ma
 	if name == "get_window_state" {
 		textRead = applyDefaultWindowStateArgs(runtime.GOOS, arguments)
 	}
+	if runtime.GOOS == "darwin" && arguments["scope"] != "desktop" {
+		c.notifyPiPActivity(name, arguments)
+	}
 	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && arguments["scope"] != "desktop" {
 		c.scalePointerArgs(name, arguments)
 	}
@@ -1383,8 +1489,33 @@ func (c *cuaSession) pickFocusedWindow(ctx context.Context, name string, argumen
 	number, _ := arguments["pid"].(float64)
 	c.mu.Lock()
 	sent := c.input[int(number)]
+	prevPanels := c.panelKnown[int(number)]
 	c.mu.Unlock()
-	if wait := time.Until(sent.Add(inputSettle)); wait > 0 {
+	if c.uiFeatures().SettleV2 {
+		if !sent.IsZero() && c.settler.Remaining(int(number), 0) == 0 {
+			if rem := time.Until(sent.Add(inputSettle)); rem > 0 {
+				c.settler.DeferApp(int(number), rem)
+			}
+		}
+		var earlyReady func(context.Context) bool
+		if prevPanels != nil {
+			earlyReady = func(pollCtx context.Context) bool {
+				panels, panelErr := modalPanels(c.authorizeMacAX(pollCtx, int(number)), int(number))
+				if panelErr != nil {
+					return false
+				}
+				for _, panel := range panels {
+					if !prevPanels[panel.WindowID] {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		if err := c.settler.Wait(ctx, int(number), 0, sleepContext, earlyReady); err != nil {
+			return nil, nil, true, err
+		}
+	} else if wait := time.Until(sent.Add(inputSettle)); wait > 0 {
 		if err := sleepContext(ctx, wait); err != nil {
 			return nil, nil, true, err
 		}
@@ -2788,6 +2919,9 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	if (inputTools[name] || appKeys) && runtime.GOOS == "darwin" {
 		c.stampInput(arguments["pid"])
 	}
+	if c.uiFeatures().SettleV2 && err == nil && (inputTools[name] || appKeys || name == "launch_app") {
+		c.deferActionSettle(name, arguments, appKeys)
+	}
 	if name == "bring_to_front" && runtime.GOOS == "darwin" && err == nil && !failed(result) {
 		// The Agent chose this app; later inputs may bring their apps
 		// forward from it.
@@ -2884,7 +3018,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		// as NEW_OWNED_WINDOW.
 		c.recordWindowsKnown(name, arguments, result)
 		var vis macWindowVisibility
-		result, vis = filterMacListWindows(result, arguments)
+		result, vis = filterMacListWindowsWithHelperPID(ctx, result, arguments, c.windowShare.helperPID())
 		c.recordMacVisibility(vis)
 		if panelState.ok {
 			c.recordPanelsKnown(targetPID, panelState.panels)
@@ -3309,10 +3443,54 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 type cuaInternalInput struct{}
 
 type cuaBatchContext struct {
-	checked      bool
-	focusManaged bool
-	dispatched   *bool
-	escalated    *bool
+	checked        bool
+	focusManaged   bool
+	journaled      bool
+	targetPID      int
+	targetBundleID string
+	dispatched     *bool
+	escalated      *bool
+	unknown        *bool
+	trackedPID     *int
+	trackedWID     *uint32
+}
+
+func (c *cuaSession) uiFeatures() computerconfig.UIFeatures {
+	if c != nil && c.op != nil && c.op.manager != nil {
+		return c.op.manager.features()
+	}
+	return computerconfig.DefaultUIFeatures()
+}
+
+func settlerWindowTarget(arguments map[string]any) (int, uint32) {
+	pidVal, _ := asFloat64(arguments["pid"])
+	widVal, _ := asFloat64(arguments["window_id"])
+	pid := 0
+	if pidVal > 0 {
+		pid = int(pidVal)
+	}
+	var wid uint32
+	if widVal > 0 {
+		wid = uint32(widVal)
+	}
+	return pid, wid
+}
+
+func (c *cuaSession) deferActionSettle(name string, arguments map[string]any, appKeys bool) {
+	pid, wid := settlerWindowTarget(arguments)
+	if pid <= 0 {
+		return
+	}
+	if appKeys || name == "hotkey" || name == "press_key" || name == "launch_app" || name == "invoke_menu" {
+		c.settler.DeferApp(pid, inputSettle)
+		return
+	}
+	delay := viewDelayForTool(name)
+	if wid > 0 {
+		c.settler.DeferWindow(pid, wid, delay)
+	} else {
+		c.settler.DeferApp(pid, delay)
+	}
 }
 
 func isMacBackgroundBatchStep(name string, step map[string]any) bool {
@@ -3397,13 +3575,64 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 	}
 	batchFocusManaged := allBackground && batchTargetPID > 0 && batchPrevFrontPID > 0
+	batchTargetBundleID := ""
+	if allBackground && batchTargetPID > 0 && runtime.GOOS == "darwin" {
+		if bid, _, ok := electronAXAppIdentity(ctx, batchTargetPID); ok {
+			batchTargetBundleID = bid
+		}
+	}
 	batchDispatched := false
 	batchEscalated := false
+	batchUnknown := false
+	batchTrackedPID := 0
+	var batchTrackedWID uint32
 	if batchFocusManaged {
 		defer func() {
 			if batchDispatched && !batchEscalated {
 				c.restoreFocusIfStolen(ctx, batchPrevFrontPID, batchTargetPID)
 			}
+		}()
+	}
+	var batchReceipt *actionReceipt
+	batchJournaled := false
+	finishBatchJournal := func() error {
+		if batchReceipt == nil {
+			return nil
+		}
+		r := batchReceipt
+		batchReceipt = nil
+		c.invalidateModalPanels(batchTargetPID)
+		if batchUnknown {
+			c.mu.Lock()
+			c.unknown = r
+			c.mu.Unlock()
+			c.op.markUnknown()
+		}
+		if finErr := r.finish(!batchUnknown); finErr != nil {
+			c.mu.Lock()
+			c.unknown = r
+			c.mu.Unlock()
+			c.op.markUnknown()
+			return errors.Join(mcpproxy.ErrCleanupUnconfirmed, finErr)
+		}
+		return nil
+	}
+	if c.op != nil && c.op.pauseGate != nil && (c.op.pauseGate.IsPaused() || c.op.pauseGate.Revision() != c.lastPauseRev.Load()) {
+		c.invalidateSnapshotsAfterPause()
+		return nil, fmt.Errorf("COMPUTER_STALE_SNAPSHOT: paused by user before batch; observe again: %w", errNotSent)
+	}
+	if c.uiFeatures().SettleV2 && allBackground && c.op != nil && c.op.manager != nil && c.op.manager.journal != nil {
+		c.op.manager.retryCleanup()
+		id := actionIdentity{AgentID: c.op.spec.AgentID, OperationID: c.op.identity.OperationID, Session: c.label, Background: !holdsFocus(ctx)}
+		var jErr error
+		batchReceipt, jErr = c.op.manager.journal.begin(ctx, id)
+		if jErr != nil {
+			return nil, jErr
+		}
+		batchJournaled = true
+		c.invalidateModalPanels(batchTargetPID)
+		defer func() {
+			_ = finishBatchJournal()
 		}()
 	}
 	var reports []json.RawMessage
@@ -3423,10 +3652,16 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	sawPostMessageHotkey := false
 	send := func(last int, name string, arguments any) (json.RawMessage, error) {
 		stepCtx := context.WithValue(ctx, cuaInternalInput{}, cuaBatchContext{
-			checked:      allBackground && last > 0,
-			focusManaged: batchFocusManaged,
-			dispatched:   &batchDispatched,
-			escalated:    &batchEscalated,
+			checked:        allBackground && last > 0,
+			focusManaged:   batchFocusManaged,
+			journaled:      batchJournaled,
+			targetPID:      batchTargetPID,
+			targetBundleID: batchTargetBundleID,
+			dispatched:     &batchDispatched,
+			escalated:      &batchEscalated,
+			unknown:        &batchUnknown,
+			trackedPID:     &batchTrackedPID,
+			trackedWID:     &batchTrackedWID,
 		})
 		encoded, _ := json.Marshal(arguments)
 		result, err := c.call(stepCtx, name, encoded)
@@ -3482,8 +3717,25 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			// A shortcut such as cmd+shift+n or cmd+shift+g opens the field
 			// the text is for a moment later; text sent before it lands in
 			// the window, where a paste would drop copied files.
-			if err := sleepContext(ctx, inputSettle); err != nil {
-				return nil, fmt.Errorf("Steps 1-%d completed; steps %d-%d were not sent: %w", i, i+1, total, err)
+			var waitErr error
+			if c.uiFeatures().SettleV2 {
+				waitPID, waitWID := settlerWindowTarget(step)
+				if waitPID == 0 && target != nil {
+					waitPID, waitWID = settlerWindowTarget(target)
+				}
+				if waitPID > 0 {
+					if c.settler.Remaining(waitPID, waitWID) == 0 {
+						c.settler.DeferApp(waitPID, inputSettle)
+					}
+					waitErr = c.settler.Wait(ctx, waitPID, waitWID, sleepContext, nil)
+				} else {
+					waitErr = sleepContext(ctx, inputSettle)
+				}
+			} else {
+				waitErr = sleepContext(ctx, inputSettle)
+			}
+			if waitErr != nil {
+				return nil, fmt.Errorf("Steps 1-%d completed; steps %d-%d were not sent: %w", i, i+1, total, waitErr)
 			}
 		}
 		if refused, err := send(i, names[i], step); refused != nil || err != nil {
@@ -3492,6 +3744,9 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		if step["pid"] != nil {
 			target = map[string]any{"pid": step["pid"], "window_id": step["window_id"], "session": c.label}
 		}
+	}
+	if finErr := finishBatchJournal(); finErr != nil {
+		return nil, fmt.Errorf("Steps 1-%d completed; journal cleanup failed: %w", total, finErr)
 	}
 	if batchFocusManaged && batchDispatched && !batchEscalated {
 		c.restoreFocusIfStolen(ctx, batchPrevFrontPID, batchTargetPID)
@@ -3770,7 +4025,20 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		reply.Content = slices.DeleteFunc(reply.Content, isImagePart)
 	}
 	setValueCheck := c.prepareSetValueCheck(toolName, arguments)
-	if sleepContext(ctx, viewDelayForTool(toolName)) != nil && visual == "" {
+	if c.uiFeatures().SettleV2 {
+		pidInt, widUint := settlerWindowTarget(arguments)
+		delay := viewDelayForTool(toolName)
+		if toolName == "run_actions" && delay > windowQuickViewDelay && windowViewDelay > 0 {
+			delay = windowQuickViewDelay
+		}
+		if pidInt > 0 && c.settler.Remaining(pidInt, widUint) > 0 {
+			if c.settler.Wait(ctx, pidInt, widUint, sleepContext, nil) != nil && visual == "" {
+				return result, nil, panelProbeResult{}
+			}
+		} else if sleepContext(ctx, delay) != nil && visual == "" {
+			return result, nil, panelProbeResult{}
+		}
+	} else if sleepContext(ctx, viewDelayForTool(toolName)) != nil && visual == "" {
 		return result, nil, panelProbeResult{}
 	}
 	_, _, _, heldAgentBrowser := c.agentChromeTabWindow(pid, window)
@@ -4976,8 +5244,25 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 	if c.snapshots != nil && c.snapshots.hasBaseline(pid, windowID) && !c.isWindowAXUnresolved(windowID) {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	probeBudget := 800 * time.Millisecond
+	timeoutMS := 500
+	if c.uiFeatures().SaveV2 {
+		probeBudget = 1800 * time.Millisecond
+		timeoutMS = 1500
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
+	if c.uiFeatures().SaveV2 {
+		if deadline, ok := probeCtx.Deadline(); ok {
+			rem := int(time.Until(deadline).Milliseconds())
+			if rem <= 0 {
+				return false
+			}
+			if rem < timeoutMS {
+				timeoutMS = rem
+			}
+		}
+	}
 	if session == nil {
 		session = c.label
 	}
@@ -4989,7 +5274,7 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 			"include_screenshot": false,
 			"max_depth":          1,
 			"max_elements":       5,
-			"timeout_ms":         500,
+			"timeout_ms":         timeoutMS,
 			"session":            session,
 		},
 	})
@@ -4999,32 +5284,98 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 	if err != nil {
 		return false
 	}
-	var state cuaResult
-	return json.Unmarshal(result, &state) == nil && !state.IsError && state.Structured.Degraded == "ax_window_unresolved"
+	var state struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Degraded string            `json:"degraded_reason"`
+			Tree     string            `json:"tree_markdown"`
+			Elements []json.RawMessage `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &state) != nil || state.IsError {
+		return false
+	}
+	if state.Structured.Degraded == "ax_window_unresolved" {
+		return true
+	}
+	// On macOS 26+, out-of-process ViewBridge NSSavePanel/NSOpenPanel sheets can
+	// present an empty 0-element Layer-0 shell window above the host window
+	// without setting degraded_reason="ax_window_unresolved". The caller still
+	// verifies windowHostsAttachedSheet(target) before allowing input.
+	return c.uiFeatures().SaveV2 && len(state.Structured.Elements) == 0 && strings.TrimSpace(state.Structured.Tree) == ""
 }
 
 func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID float64, session any) bool {
 	if c.client == nil || pid <= 0 || windowID <= 0 {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
 	if session == nil {
 		session = c.label
 	}
-	data, err := c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
-		"name": "get_window_state",
-		"arguments": map[string]any{
+	if !c.uiFeatures().SaveV2 {
+		probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		defer cancel()
+		data, err := c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
+			"name": "get_window_state",
+			"arguments": map[string]any{
+				"pid":                        pid,
+				"window_id":                  windowID,
+				"session":                    session,
+				"include_screenshot":         false,
+				"include_accessibility_tree": true,
+				"tree_format":                "both",
+				"max_depth":                  float64(3),
+				"timeout_ms":                 float64(800),
+			},
+		})
+		if c.snapshots != nil {
+			c.snapshots.forgetWindow(pid, windowID)
+		}
+		return err == nil && !failed(data) && isMacSheetHostState(data)
+	}
+	// AXSheet is a depth-1 child of AXWindow; keep the probe shallow and give
+	// macOS XPC ViewBridge sheets enough time to respond.
+	probeCtx, cancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+	defer cancel()
+	probe := func(maxDepth, maxElements float64) (json.RawMessage, error) {
+		timeoutMS := float64(2500)
+		if deadline, ok := probeCtx.Deadline(); ok {
+			rem := float64(time.Until(deadline).Milliseconds())
+			if rem <= 0 {
+				return nil, context.DeadlineExceeded
+			}
+			if rem < timeoutMS {
+				timeoutMS = rem
+			}
+		}
+		args := map[string]any{
 			"pid":                        pid,
 			"window_id":                  windowID,
 			"session":                    session,
 			"include_screenshot":         false,
 			"include_accessibility_tree": true,
 			"tree_format":                "both",
-			"max_depth":                  float64(3),
-			"timeout_ms":                 float64(800),
-		},
-	})
+			"max_depth":                  maxDepth,
+			"timeout_ms":                 timeoutMS,
+		}
+		if maxElements > 0 {
+			args["max_elements"] = maxElements
+		}
+		return c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
+			"name":      "get_window_state",
+			"arguments": args,
+		})
+	}
+	data, err := probe(2, 32)
+	matched := err == nil && !failed(data) && isMacSheetHostState(data)
+	if !matched && err == nil && !failed(data) && probeCtx.Err() == nil {
+		// Wide document windows (e.g. TextEdit's AXRuler + toolbar) can fill 32
+		// depth-2 nodes before reaching a direct-child AXSheet; re-probe depth-1
+		// children without an element cap within the same budget.
+		if shallow, shallowErr := probe(1, 0); shallowErr == nil && !failed(shallow) {
+			matched = isMacSheetHostState(shallow)
+		}
+	}
 	// The shallow unobserved probe replaces cua-driver's window snapshot without
 	// recording full rows in c.snapshots; drop the baseline so the immediate
 	// post-input withWindowState performs a clean full read instead of diffing
@@ -5032,7 +5383,7 @@ func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID
 	if c.snapshots != nil {
 		c.snapshots.forgetWindow(pid, windowID)
 	}
-	return err == nil && !failed(data) && isMacSheetHostState(data)
+	return matched
 }
 
 func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid float64, windows []listedWindow, targetIdx int, top *listedWindow, session any) (bool, map[float64]bool) {
@@ -5042,6 +5393,12 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 	target := windows[targetIdx]
 	if target.Layer != 0 || !target.IsOnScreen {
 		return false, nil
+	}
+	verifyCtx := ctx
+	if c.uiFeatures().SaveV2 {
+		var verifyCancel context.CancelFunc
+		verifyCtx, verifyCancel = context.WithTimeout(ctx, 4500*time.Millisecond)
+		defer verifyCancel()
 	}
 	checkedTop := top == nil || top.Layer == floatingPanelLayer
 	var unresolved map[float64]bool
@@ -5059,7 +5416,7 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 		if w.Layer == floatingPanelLayer {
 			continue
 		}
-		if w.Layer != 0 || !c.windowHasUnresolvedAXUnobserved(ctx, pid, w.WindowID, session) {
+		if verifyCtx.Err() != nil || w.Layer != 0 || !c.windowHasUnresolvedAXUnobserved(verifyCtx, pid, w.WindowID, session) {
 			return false, nil
 		}
 		if unresolved == nil {
@@ -5070,7 +5427,7 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 	if !checkedTop || len(unresolved) == 0 {
 		return false, nil
 	}
-	if !c.windowHostsAttachedSheet(ctx, pid, target.WindowID, session) {
+	if verifyCtx.Err() != nil || !c.windowHostsAttachedSheet(verifyCtx, pid, target.WindowID, session) {
 		return false, nil
 	}
 	return true, unresolved
@@ -7255,6 +7612,46 @@ var windowPointerTools = map[string]bool{
 	"move_cursor":  true,
 	"drag":         true,
 	"scroll":       true,
+}
+
+func (c *cuaSession) invalidateSnapshotsAfterPause() {
+	if c == nil {
+		return
+	}
+	if c.snapshots != nil {
+		c.snapshots.invalidateAll()
+	}
+	c.mu.Lock()
+	clear(c.panelCache)
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) notifyPiPActivity(name string, arguments map[string]any) {
+	if c == nil || c.windowShare == nil || !windowPointerTools[name] || !c.uiFeatures().PiP {
+		return
+	}
+	var windowID uint32
+	if rawWin, ok := asFloat64(arguments["window_id"]); ok && rawWin > 0 {
+		windowID = uint32(rawWin)
+	}
+	if windowID == 0 {
+		return
+	}
+	if token, ok := arguments["element_token"].(string); ok && token != "" && c.snapshots != nil {
+		if nx, ny, sx, sy, found := c.snapshots.elementScreenCenter(token); found {
+			c.windowShare.sendActivity(windowID, name, nx, ny, sx, sy, true)
+			return
+		}
+	}
+	if x, okX := asFloat64(arguments["x"]); okX {
+		if y, okY := asFloat64(arguments["y"]); okY && c.snapshots != nil {
+			if winX, winY, winW, winH, found := c.snapshots.windowBounds(arguments["pid"], arguments["window_id"]); found && winW > 0 && winH > 0 {
+				nx := math.Max(0, math.Min(1, x/winW))
+				ny := math.Max(0, math.Min(1, y/winH))
+				c.windowShare.sendActivity(windowID, name, nx, ny, winX+x, winY+y, true)
+			}
+		}
+	}
 }
 
 func (c *cuaSession) scalePointerArgs(name string, arguments map[string]any) {

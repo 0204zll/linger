@@ -1,21 +1,45 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   TeamHubMessage,
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 
-import { projectRuntimeActivityPath } from "./runtime-activity-path";
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+
+import {
+  buildActivityDisplayBlocks,
+  projectRuntimeActivityPath,
+} from "./runtime-activity-path";
+import {
+  hasActivityDetails,
+  displayActivityPath,
+} from "./runtime-activity-details";
+import { RuntimeActivityEntries } from "./runtime-activity-entries";
+import type {
+  RuntimeActivityEntry,
+  RuntimeActivityPresentation,
+} from "./runtime-presentation-events";
 import { RuntimeActivityPath } from "./runtime-activity-path-view";
 
+const worktreeHeader = "~/worktrees/my-branch/apps/web/package.json";
+const worktreeFile = "/Users/alice" + worktreeHeader.slice(1);
+
 describe("Runtime activity path", () => {
+  afterEach(resetLanguageForTest);
+
   it.each(["ended", "interrupted", "paused"] as const)(
     "stops unfinished tool and plan spinners when the Run Status is %s",
     (lifecycle) => {
@@ -250,7 +274,270 @@ describe("Runtime activity path", () => {
     expect(items[2]).not.toHaveProperty("taskId");
   });
 
-  it("positions the viewport at the bottom of the latest activity, including a tall last entry", async () => {
+  it.each(["canceled", "declined"] as const)(
+    "preserves a %s Task operation and message write in concise activity",
+    (outcome) => {
+      const records = [
+        record("1", {
+          type: "activity.started",
+          activity_id: "task",
+          kind: "command",
+          title: "Shell",
+          content: [
+            {
+              format: "code",
+              label: "Input",
+              content: "teamhub task stop workitem_1",
+            },
+          ],
+        }),
+        record("2", {
+          type: "activity.finished",
+          activity_id: "task",
+          outcome,
+        }),
+        record("3", {
+          type: "activity.started",
+          activity_id: "message",
+          kind: "message",
+          title: "Send",
+        }),
+        record("4", {
+          type: "activity.finished",
+          activity_id: "message",
+          outcome,
+        }),
+        record("5", {
+          type: "activity.started",
+          activity_id: "sent",
+          kind: "message",
+          title: "Send",
+        }),
+        record("6", {
+          type: "activity.finished",
+          activity_id: "sent",
+          outcome: "succeeded",
+        }),
+      ];
+      const items = projectRuntimeActivityPath(records);
+      expect(items[0]).toMatchObject({ kind: "task", outcome, active: false });
+      expect(
+        buildActivityDisplayBlocks(items, { isRunActive: false }),
+      ).toMatchObject([
+        { kind: "task", outcome },
+        { kind: "action_cluster", steps: [{ id: "message", outcome }] },
+      ]);
+      const runtime = createTestTeamHubRuntime();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <RuntimeActivityPath embedded lifecycle="ended" records={records} />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+      const send = screen.getByTitle("Message: Send");
+      expect(
+        within(send).getByText("Sent update").nextElementSibling,
+      ).toHaveTextContent(outcome === "canceled" ? "Canceled" : "Declined");
+    },
+  );
+
+  it("localizes standard block labels and the published Task progress note", async () => {
+    await setLanguage("zh-CN");
+    const m = zhCN.runtimeStatus;
+    const labels = [
+      ["iNpuT", m.blockInput],
+      ["OuTPut", m.blockOutput],
+      ["Command", m.toolCommand],
+      ["Path", m.blockPath],
+      ["File", m.blockFile],
+      ["Query", m.blockQuery],
+      ["URL", m.blockUrl],
+      ["Patch", m.blockPatch],
+      ["Diff", m.blockDiff],
+      ["Plan", m.blockPlan],
+      ["Result", m.blockResult],
+      ["Response", m.blockResponse],
+      ["Details", m.details],
+      ["Arguments", m.blockArguments],
+      ["Custom receipt", "Custom receipt"],
+    ];
+    render(
+      <RuntimeActivityEntries
+        title="Task step"
+        tool="Task step"
+        entries={[
+          {
+            type: "content",
+            block: {
+              label: "ERROR",
+              format: "text",
+              content: "Access refused",
+            },
+          },
+          ...labels.map(([label], index) => ({
+            type: "content" as const,
+            block: {
+              label,
+              format: "text" as const,
+              content: `payload ${index}`,
+            },
+          })),
+          { type: "progress", detail: "Working" },
+          { type: "progress", detail: "Custom progress" },
+        ]}
+      />,
+    );
+    for (const [, localized] of labels)
+      expect(screen.getByText(localized!)).toBeVisible();
+    expect(screen.queryByText(/^(?:Error|ERROR)$/)).toBeNull();
+    for (const label of [
+      "OuTPut",
+      "Command",
+      "Path",
+      "File",
+      "Result",
+      "Response",
+    ]) {
+      const index = labels.findIndex(([name]) => name === label);
+      expect(screen.getByText(`payload ${index}`).closest("pre")).toHaveClass(
+        "font-mono",
+        "text-[12px]",
+        "leading-[1.65]",
+      );
+    }
+    const error = screen.getByText("Access refused").closest("pre");
+    expect(error).toHaveClass("font-mono", "text-[12px]", "leading-[1.65]");
+    expect(error?.parentElement).toHaveClass("text-app-activity-muted");
+    expect(screen.getByText(m.stateWorking)).toBeVisible();
+    expect(screen.getByText("Custom progress")).toBeVisible();
+    expect(screen.queryByText("Working")).toBeNull();
+  });
+
+  it.each(["card", "message"] as const)(
+    "retains the identity of a %s even when its message is outside the loaded pages",
+    async (outputKind) => {
+      await setLanguage("zh-CN");
+      const output = record("1", {
+        type: "presentation.output_created",
+        output_kind: outputKind,
+        output_id: "separate-output-id",
+        surface: "room_timeline",
+      });
+      const records = [
+        outputKind === "message"
+          ? { ...output, message_id: "unloaded-message" }
+          : output,
+      ];
+      expect(projectRuntimeActivityPath(records)).toEqual([
+        {
+          key: "reply:separate-output-id",
+          kind: "reply",
+          outputId: "separate-output-id",
+          outputKind,
+          messageId:
+            outputKind === "message"
+              ? "unloaded-message"
+              : "separate-output-id",
+        },
+      ]);
+      const label =
+        outputKind === "card"
+          ? zhCN.runtimeStatus.sentCard
+          : zhCN.runtimeStatus.preparedReply;
+      const onSelectMessage = vi.fn();
+      const view = render(<RuntimeActivityPath embedded records={records} />);
+      expect(screen.getByText(label)).toBeVisible();
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
+
+      view.rerender(
+        <RuntimeActivityPath
+          embedded
+          records={records}
+          onSelectMessage={onSelectMessage}
+        />,
+      );
+      const button = screen.getByRole("button", { name: label });
+      expect(button).not.toHaveAttribute("aria-expanded");
+      fireEvent.click(button);
+      expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+        outputKind === "message" ? "unloaded-message" : "separate-output-id",
+        undefined,
+      );
+    },
+  );
+
+  it("shows an attachment-only output and can open a loaded reply from its preview", () => {
+    const records = [
+      {
+        ...record("1", {
+          type: "presentation.output_created",
+          output_kind: "message",
+          output_id: "output",
+          surface: "room_timeline",
+        }),
+        message_id: "file-message",
+      },
+    ];
+    const message: TeamHubMessage = {
+      id: "file-message",
+      tenant_id: "tenant-1",
+      room_id: "room-1",
+      author: {
+        id: "agent-1",
+        tenant_id: "tenant-1",
+        kind: "agent",
+        display_name: "Codex",
+      },
+      created_at: "2026-10-09T09:00:00Z",
+      message_kind: "conversation",
+      raw_message: " ",
+      segments: [],
+      attachments: [
+        {
+          id: "attachment",
+          document_id: "report",
+          document_version_id: "report-v1",
+          filename: "report_final.csv",
+          media_type: "text/csv",
+          size_bytes: 42,
+          sha256: "report-digest",
+          available: true,
+        },
+      ],
+    };
+    const onSelectMessage = vi.fn();
+    const { rerender } = render(
+      <RuntimeActivityPath embedded records={records} messages={[message]} />,
+    );
+    expect(screen.getByText("report_final.csv")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Prepared a reply" }),
+    ).toBeNull();
+
+    rerender(
+      <RuntimeActivityPath
+        embedded
+        records={records}
+        messages={[
+          {
+            ...message,
+            segments: [{ type: "text", content: "The report is ready." }],
+          },
+        ]}
+        onSelectMessage={onSelectMessage}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Prepared a reply" }));
+    expect(screen.getByText("The report is ready.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Open reply in chat" }));
+    expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+      "file-message",
+      "room-1",
+    );
+  });
+
+  it("positions the viewport at the bottom of the latest activity without vertical guide lines", async () => {
     render(
       <RuntimeActivityPath
         records={[
@@ -263,10 +550,10 @@ describe("Runtime activity path", () => {
       />,
     );
     const list = screen.getByRole("list", { name: "Activity log" });
-    expect(list.querySelector(".runtime-activity-step")).not.toBeNull();
+    expect(list.querySelector(".runtime-activity-step")).toBeNull();
     Object.defineProperties(list, {
-      scrollHeight: { value: 1800 },
-      clientHeight: { value: 400 },
+      scrollHeight: { value: 1800, configurable: true },
+      clientHeight: { value: 400, configurable: true },
     });
     const scrollTo = vi.fn();
     list.scrollTo = scrollTo;
@@ -310,9 +597,10 @@ describe("Runtime activity path", () => {
     ).toBeVisible();
   });
 
-  it("omits intermediate updates, old replies, and repeated operations by default", () => {
+  it("omits intermediate updates and old replies by default and reveals them via Show all activity", () => {
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         messages={[
           {
             id: "reply-1",
@@ -330,6 +618,11 @@ describe("Runtime activity path", () => {
             title: "Bash",
             type: "activity.started",
           }),
+          record("1b", {
+            activity_id: "send-1",
+            outcome: "succeeded",
+            type: "activity.finished",
+          }),
           record("2", {
             output_id: "reply-1",
             output_kind: "message",
@@ -342,11 +635,21 @@ describe("Runtime activity path", () => {
             title: "exec_command",
             type: "activity.started",
           }),
+          record("3b", {
+            activity_id: "command-1",
+            outcome: "succeeded",
+            type: "activity.finished",
+          }),
           record("4", {
             activity_id: "command-2",
             kind: "command",
             title: "exec_command",
             type: "activity.started",
+          }),
+          record("4b", {
+            activity_id: "command-2",
+            outcome: "succeeded",
+            type: "activity.finished",
           }),
           record("5", {
             output_id: "reply-2",
@@ -358,27 +661,51 @@ describe("Runtime activity path", () => {
       />,
     );
 
-    expect(screen.queryByText("Sending an update")).not.toBeInTheDocument();
-    expect(screen.getAllByText("Running a command")).toHaveLength(1);
-    expect(screen.getAllByText("Prepared a reply")).toHaveLength(1);
-    expect(screen.getByText("Final reply")).not.toBeVisible();
+    expect(screen.queryByText("Sent update")).not.toBeInTheDocument();
+    expect(screen.queryByText("First reply")).not.toBeInTheDocument();
+    const clusterButton = screen.getByRole("button", {
+      name: "Ran command · 2 steps",
+    });
+    expect(clusterButton).toHaveAttribute("aria-expanded", "false");
+    const replyButton = screen.getByRole("button", {
+      name: "Prepared a reply",
+    });
+    expect(replyButton).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(replyButton.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "false");
+    fireEvent.click(replyButton);
+    expect(replyButton).toHaveAttribute("aria-expanded", "true");
+    expect(
+      document.getElementById(replyButton.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "true");
+    expect(screen.getByText("Final reply")).toBeVisible();
+
     fireEvent.click(
-      screen.getByRole("button", { name: "Show all activity (3 more)" }),
+      screen.getByRole("button", { name: "Show all activity (2 more)" }),
     );
-    expect(screen.getAllByText("Sending an update")).toHaveLength(2);
-    expect(screen.getAllByText("Running a command")).toHaveLength(2);
-    expect(screen.getAllByText("Prepared a reply")).toHaveLength(2);
+    expect(screen.getByText("Sent update")).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: "Prepared a reply" }),
+    ).toHaveLength(2);
+    expect(screen.getByText("First reply")).toBeInTheDocument();
   });
 
-  it("uses the same operation summaries and icons for live tools", () => {
+  it("uses distinct operation icons across folded steps once settled", () => {
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         records={[
           record("1", {
             type: "activity.started",
             activity_id: "read",
             kind: "read",
             title: "Read",
+          }),
+          record("1b", {
+            type: "activity.finished",
+            activity_id: "read",
+            outcome: "succeeded",
           }),
           record("2", {
             type: "activity.started",
@@ -393,112 +720,78 @@ describe("Runtime activity path", () => {
               },
             ],
           }),
+          record("2b", {
+            type: "activity.finished",
+            activity_id: "command",
+            outcome: "succeeded",
+          }),
           record("3", {
             type: "activity.started",
-            activity_id: "message",
-            kind: "message",
-            title: "Bash",
+            activity_id: "edit",
+            kind: "file_change",
+            title: "edit_file",
+          }),
+          record("3b", {
+            type: "activity.finished",
+            activity_id: "edit",
+            outcome: "succeeded",
           }),
         ]}
       />,
     );
-    fireEvent.click(screen.getByText("Working through 3 steps"));
-    const glyphs = ["Read file", "Search", "Message"].map(
+    const groupButton = screen.getByRole("button", {
+      name: "Read files · 3 steps",
+    });
+    fireEvent.click(groupButton);
+    const glyphs = ["Read file", "Search", "Edit files"].map(
       (label) => screen.getByLabelText(label).querySelector("svg")?.innerHTML,
     );
     expect(glyphs.every(Boolean)).toBe(true);
     expect(new Set(glyphs).size).toBe(3);
   });
 
-  it.each([
-    {
-      title: "exec_command",
-      kind: "command" as const,
-      content: {
-        label: "Input",
-        format: "json" as const,
-        content: JSON.stringify({ cmd: "git status --short" }),
-      },
-    },
-    {
-      title: "Running a command",
-      kind: "command" as const,
-      content: {
-        label: "Command",
-        format: "code" as const,
-        content: "git status --short",
-      },
-    },
-  ])(
-    "keeps the concrete command behind the $title technical disclosure",
-    ({ title, content }) => {
-      render(
-        <RuntimeActivityPath
-          records={[
-            record("1", {
-              type: "activity.started",
-              activity_id: "cmd",
-              title,
-              kind: "command",
-              content: [content],
-            }),
-          ]}
-        />,
-      );
-      const group = screen.getAllByText("Running a command")[0]!;
-      expect(group).toBeVisible();
-      const technicalCommand = screen.getByText(/git status --short/);
-      const tool = screen.getByText(title, { selector: "dd" });
-      expect(technicalCommand).not.toBeVisible();
-      expect(tool).not.toBeVisible();
-      fireEvent.click(group);
-      expect(technicalCommand).toBeVisible();
-      expect(tool).toBeVisible();
-    },
-  );
-
-  let contentHeight = 96;
-  const observers = new Map<Element, ResizeObserverCallback>();
-
-  function resizeContent(height: number) {
-    contentHeight = height;
-    for (const [target, callback] of observers) {
-      callback(
-        [
-          {
-            target,
-            contentRect: { height, width: 320 },
-          } as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
-    }
-  }
-
-  beforeEach(() => {
-    contentHeight = 96;
-    observers.clear();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(private callback: ResizeObserverCallback) {}
-        observe(target: Element) {
-          observers.set(target, this.callback);
-          resizeContent(contentHeight);
-        }
-        disconnect() {
-          for (const [target, callback] of observers) {
-            if (callback === this.callback) observers.delete(target);
-          }
-        }
-        unobserve(target: Element) {
-          observers.delete(target);
-        }
-      },
+  it("keeps a published Command block behind the step disclosure", () => {
+    render(
+      <RuntimeActivityPath
+        lifecycle="ended"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd",
+            title: "Running a command",
+            kind: "command",
+            content: [
+              {
+                label: "Command",
+                format: "code",
+                content: "git status --short",
+              },
+            ],
+          }),
+          record("2", {
+            type: "activity.finished",
+            activity_id: "cmd",
+            outcome: "succeeded",
+          }),
+        ]}
+      />,
     );
+    const toggle = screen.getByRole("button", { name: /Ran command/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = document.getElementById(
+      toggle.getAttribute("aria-controls")!,
+    )!;
+    expect(panel).toHaveAttribute("data-open", "false");
+    expect(toggle.textContent).not.toContain("git status --short");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toHaveAttribute("data-open", "true");
+    expect(within(panel).getByTitle("git status --short")).toHaveClass(
+      "font-mono",
+      "whitespace-pre-wrap",
+    );
+    expect(within(panel).getAllByText("git status --short")).toHaveLength(1);
   });
-
-  afterEach(() => vi.unstubAllGlobals());
 
   it("shows each public thinking title and skips response composition", () => {
     const items = projectRuntimeActivityPath([
@@ -593,79 +886,120 @@ describe("Runtime activity path", () => {
     ]);
   });
 
-  it("renders a streaming path instead of command instruction blocks", async () => {
-    render(
+  it("relays consecutive live tools in one blur-morph line and collapses them once settled", async () => {
+    const records = [
+      record("1", {
+        type: "status.changed",
+        status: "thinking",
+        title: "Check the Room members first",
+      }),
+      record("2", {
+        type: "activity.started",
+        activity_id: "command-1",
+        content: [
+          {
+            content: "/bin/zsh -lc 'cat ~/.env'",
+            format: "code",
+            label: "COMMAND",
+          },
+        ],
+        kind: "command",
+        title: "exec_command",
+      }),
+      record("2b", {
+        type: "activity.finished",
+        activity_id: "command-1",
+        outcome: "succeeded",
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "tool-1",
+        content: [{ content: '{"id":"room"}', format: "json", label: "Input" }],
+        kind: "tool",
+        title: "get_room",
+      }),
+      record("3b", {
+        type: "activity.finished",
+        activity_id: "tool-1",
+        outcome: "succeeded",
+      }),
+      record("4", {
+        type: "activity.started",
+        activity_id: "tool-2",
+        kind: "tool",
+        title: "list_members",
+      }),
+    ];
+
+    const { rerender, container } = render(
+      <RuntimeActivityPath lifecycle="active" records={records} />,
+    );
+
+    expect(screen.getByRole("list", { name: "Activity log" })).toBeVisible();
+    expect(
+      await screen.findByText("Check the Room members first"),
+    ).toBeVisible();
+    // While live, consecutive tools stay on one single in-place morph line.
+    const liveRow = container.querySelector('[data-activity-live="true"]')!;
+    expect(liveRow).not.toBeNull();
+    const liveButton = liveRow.querySelector("button")!;
+    expect(liveButton.textContent).toContain("List members");
+    expect(liveButton.textContent).not.toContain("cat ~/.env");
+    expect(liveButton).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(liveButton.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "false");
+    expect(screen.queryByText(/Working through/)).not.toBeInTheDocument();
+
+    // Once settled, the cluster folds into one summary row and opens in 2 levels.
+    rerender(
       <RuntimeActivityPath
+        lifecycle="ended"
         records={[
-          record("1", {
-            type: "status.changed",
-            status: "thinking",
-            title: "Check the Room members first",
-          }),
-          record("2", {
-            type: "activity.started",
-            activity_id: "command-1",
-            content: [
-              {
-                content: "/bin/zsh -lc 'cat ~/.env'",
-                format: "code",
-                label: "COMMAND",
-              },
-            ],
-            kind: "command",
-            title: "exec_command",
-          }),
-          record("3", {
-            type: "activity.started",
-            activity_id: "tool-1",
-            content: [
-              { content: '{"id":"room"}', format: "json", label: "Input" },
-            ],
-            kind: "tool",
-            title: "get_room",
-          }),
-          record("4", {
-            type: "activity.started",
+          ...records,
+          record("5", {
+            type: "activity.finished",
             activity_id: "tool-2",
-            kind: "tool",
-            title: "list_members",
+            outcome: "succeeded",
           }),
         ]}
       />,
     );
+    const foldToggle = screen.getByRole("button", {
+      name: "Ran command · 3 steps",
+    });
+    expect(foldToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(foldToggle);
+    expect(foldToggle).toHaveAttribute("aria-expanded", "true");
 
-    expect(screen.getByRole("list", { name: "Activity log" })).toBeVisible();
-    expect(screen.queryByText("Thinking")).not.toBeInTheDocument();
+    const getRoomBtn = screen.getByRole("button", { name: /Get room/ });
+    expect(getRoomBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(getRoomBtn);
+    expect(getRoomBtn).toHaveAttribute("aria-expanded", "true");
     expect(
-      await screen.findByText("Check the Room members first"),
-    ).toBeVisible();
-    expect(screen.getByText("Running a command")).toBeVisible();
-    expect(screen.getByText("/bin/zsh -lc 'cat ~/.env'")).not.toBeVisible();
-    expect(screen.getByText("Working through 2 steps")).toBeVisible();
-    expect(screen.getByText("COMMAND").closest("details")).not.toHaveAttribute(
-      "open",
-    );
-    expect(screen.queryByText("Current activity")).not.toBeInTheDocument();
-    expect(screen.queryByText("Thinking")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByText("Working through 2 steps"));
-    expect(screen.getByText("Get room")).toBeVisible();
+      document.getElementById(getRoomBtn.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "true");
+    // Step with no details renders statically without a chevron button.
+    expect(screen.queryByRole("button", { name: /List members/ })).toBeNull();
     expect(screen.getByText("List members")).toBeVisible();
-    expect(screen.queryByText("Working on the task")).not.toBeInTheDocument();
-    expect(screen.getByText("Input").closest("details")).not.toHaveAttribute(
-      "open",
-    );
-
-    fireEvent.click(screen.getByText("Get room"));
-    expect(screen.getByText("Input").closest("details")).toHaveAttribute(
-      "open",
-      "",
-    );
   });
 
-  it("opens a step without published content to show its tool and outcome", () => {
+  it("shows a failure chip on an empty step and keeps protocol-only completed steps static", () => {
+    const privateInput = {
+      content: JSON.stringify({
+        status_steps: ["Looking at a window"],
+        status_actions: [{ id: "read_file" }],
+      }),
+      format: "json" as const,
+      label: "iNpUt",
+    };
+    expect(hasActivityDetails([{ type: "content", block: privateInput }])).toBe(
+      false,
+    );
+
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         records={[
           record("1", {
             type: "activity.started",
@@ -683,26 +1017,232 @@ describe("Runtime activity path", () => {
             activity_id: "read",
             kind: "tool",
             title: "mcp__computer__get_window_state",
+            content: [privateInput],
+          }),
+          record("4", {
+            type: "activity.finished",
+            activity_id: "read",
+            outcome: "succeeded",
           }),
         ]}
       />,
     );
 
-    fireEvent.click(screen.getByText("Working through 2 steps"));
-    const step = screen.getByText("Launch app");
-    const tool = screen.getByText("mcp__computer__launch_app");
-    expect(tool).not.toBeVisible();
-    fireEvent.click(step);
-    expect(step.closest("details")).toHaveAttribute("open", "");
-    expect(tool).toBeVisible();
-    expect(screen.getByText("Failed")).toBeVisible();
+    const groupToggle = screen.getByRole("button", {
+      name: "Launch app · 2 steps",
+    });
+    fireEvent.click(groupToggle);
+    const groupPanel = document.getElementById(
+      groupToggle.getAttribute("aria-controls")!,
+    )!;
+    expect(
+      within(groupPanel).queryByRole("button", { name: /Launch app/ }),
+    ).toBeNull();
+    const launch = within(groupPanel).getByText("Launch app");
+    const failed = within(groupPanel).getByText("Failed");
+    expect(launch.nextElementSibling).toBe(failed);
+    expect(failed).toHaveClass(
+      "bg-app-activity-hover",
+      "text-app-activity-muted",
+    );
+    expect(within(launch.parentElement!).getByRole("img")).toHaveClass(
+      "text-app-activity-muted",
+    );
+    expect(within(groupPanel).queryByRole("region")).toBeNull();
 
-    fireEvent.click(screen.getByText("Get window state"));
-    expect(screen.getByText("mcp__computer__get_window_state")).toBeVisible();
-    expect(screen.getAllByText("Outcome")).toHaveLength(1);
+    expect(
+      within(groupPanel).queryByRole("button", { name: /Get window state/ }),
+    ).toBeNull();
+    expect(screen.getByText("Get window state")).toBeVisible();
+    expect(groupPanel).not.toHaveTextContent(
+      /status_steps|status_actions|Succeeded/,
+    );
   });
 
-  it("shows a failed step's error after its input", () => {
+  it.each([
+    [worktreeFile, worktreeHeader],
+    ["/Users/alice/Desktop/notes.md", "~/Desktop/notes.md"],
+    ["/Users/alice/.config/linger/config.json", "~/.config/linger/config.json"],
+    [
+      "/Users/alice/worktrees/my-branch/src/app.ts",
+      "~/worktrees/my-branch/src/app.ts",
+    ],
+    ["/home/alice/project/src/app.ts", "~/project/src/app.ts"],
+    [
+      String.raw`C:\Users\alice\project\src\app.ts`,
+      String.raw`~\project\src\app.ts`,
+    ],
+    [
+      String.raw`C:\repos\worktrees\linger\branch\src\app.ts`,
+      String.raw`C:\repos\worktrees\linger\branch\src\app.ts`,
+    ],
+    [
+      "/workspace/docs/strategy-and-analysis.md",
+      "/workspace/docs/strategy-and-analysis.md",
+    ],
+    ["/etc/hosts", "/etc/hosts"],
+    ["/nonexistent-whi1442-v3-check", "/nonexistent-whi1442-v3-check"],
+    ["apps/web/package.json", "apps/web/package.json"],
+    ["docs/guide.md", "docs/guide.md"],
+  ])("displays %s as %s", (raw, display) => {
+    expect(displayActivityPath(raw)).toBe(display);
+  });
+
+  it("does not expand a step with no renderable content or progress", () => {
+    expect(hasActivityDetails([])).toBe(false);
+    expect(
+      hasActivityDetails([
+        {
+          type: "content",
+          block: { label: "Error", format: "text", content: "\n " },
+        },
+        {
+          type: "content",
+          block: {
+            label: "Input",
+            format: "json",
+            content: '{"status_actions":[',
+          },
+        },
+        { type: "progress", detail: " " },
+      ]),
+    ).toBe(false);
+  });
+
+  it.each([
+    { kind: "read", input: { path: worktreeFile }, expandable: false },
+    { kind: "read", input: { cmd: `cat ${worktreeFile}` }, expandable: false },
+    {
+      kind: "read",
+      input: { paths: [worktreeFile, "docs/guide.md"] },
+      expandable: true,
+    },
+    {
+      kind: "command",
+      input: { cmd: "git status --short" },
+      expandable: false,
+    },
+    {
+      kind: "search",
+      input: { command: "ls /tmp", path: "/tmp", duration_ms: 42 },
+      expandable: false,
+    },
+    {
+      kind: "tool",
+      input: { cmd: "pwd", paths: ["/tmp"], yield_time_ms: 20 },
+      expandable: false,
+    },
+    { kind: "search", input: { query: "Q3 report" }, expandable: true },
+    { kind: "browse", input: { url: "https://example.com" }, expandable: true },
+    {
+      kind: "file_change",
+      input: { paths: ["docs/guide.md"] },
+      expandable: true,
+    },
+    { kind: "tool", input: { role: "button", name: "Save" }, expandable: true },
+  ] satisfies {
+    kind: RuntimeActivityPresentation["kind"];
+    input: Record<string, unknown>;
+    expandable: boolean;
+  }[])(
+    "gives input-only $kind steps the expected disclosure for $input",
+    ({ kind, input, expandable }) => {
+      const entry = {
+        type: "content",
+        block: {
+          label: "Input",
+          format: "json",
+          content: JSON.stringify(input),
+        },
+      } satisfies RuntimeActivityEntry;
+      expect(hasActivityDetails([entry], kind)).toBe(expandable);
+      expect(
+        hasActivityDetails(
+          [entry, { type: "progress", detail: "Working" }],
+          kind,
+        ),
+      ).toBe(true);
+      for (const label of [
+        "Output",
+        "Error",
+        "Diff",
+        "Patch",
+        "Result",
+        "Response",
+        "Plan",
+      ]) {
+        expect(
+          hasActivityDetails(
+            [
+              entry,
+              {
+                type: "content",
+                block: { label, format: "text", content: "Published detail" },
+              },
+            ],
+            kind,
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    {
+      kind: "read",
+      input: { cmd: `cat ${worktreeFile}`, path: worktreeFile },
+      name: "Read package.json",
+      tooltip: worktreeFile,
+    },
+    {
+      kind: "command",
+      input: {
+        cmd: "git status --short",
+        path: "/tmp",
+        status_actions: [{ id: "git_check_changes" }],
+      },
+      name: "Checked changes",
+      tooltip: "git status --short",
+    },
+  ] as const)(
+    "keeps $name quiet with its full tooltip",
+    ({ kind, input, name, tooltip }) => {
+      const started = record("1", {
+        type: "activity.started",
+        activity_id: "quiet",
+        kind,
+        title: "exec_command",
+        content: [
+          { label: "Input", format: "json", content: JSON.stringify(input) },
+        ],
+      });
+      const { rerender } = render(
+        <RuntimeActivityPath lifecycle="active" records={[started]} />,
+      );
+      const live = screen.getByLabelText("In progress").closest("button");
+      expect(live).toBeDisabled();
+      expect(live).not.toHaveAttribute("aria-expanded");
+
+      rerender(
+        <RuntimeActivityPath
+          lifecycle="ended"
+          records={[
+            started,
+            record("2", {
+              type: "activity.finished",
+              activity_id: "quiet",
+              outcome: "succeeded",
+            }),
+          ]}
+        />,
+      );
+      expect(within(screen.getByTitle(tooltip)).getByText(name)).toBeVisible();
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.queryByRole("region", { name: /details/ })).toBeNull();
+    },
+  );
+
+  it("shows a failed step's error inside its pure white card after its input", () => {
     render(
       <RuntimeActivityPath
         records={[
@@ -735,23 +1275,235 @@ describe("Runtime activity path", () => {
       />,
     );
 
-    const [group, step] = screen.getAllByText("Press key");
-    fireEvent.click(group!);
-    fireEvent.click(step!);
+    const stepButton = screen.getByRole("button", { name: /Press key/ });
+    fireEvent.click(stepButton);
     const details = screen.getByLabelText(
       "Tool: mcp__computer__press_key details",
     );
     expect(details).toBeVisible();
     expect(details.textContent).toMatch(
-      /mcp__computer__press_key.*Failed.*Input.*return.*Error.*COMPUTER_KEYS_REFUSED: no focused window/,
+      /Press key.*Key.*return.*COMPUTER_KEYS_REFUSED: no focused window/,
     );
+    expect(within(stepButton).getByText("Failed")).toHaveClass(
+      "text-app-activity-muted",
+    );
+    expect(details).not.toHaveTextContent(/mcp__|Input|Error|Failed/);
   });
 
-  it("folds long thinking and keeps replies collapsed until selected", async () => {
-    const title = "Synthesize a six-week launch plan. ".repeat(4).trim();
-    const reply = "Final conclusion.".repeat(40);
+  it.each([
+    [
+      { file_path: worktreeFile, cmd: `cat ${worktreeFile}` },
+      worktreeFile,
+      worktreeHeader,
+      undefined,
+    ],
+    [
+      { file_path: "docs/guide.md" },
+      "docs/guide.md",
+      "docs/guide.md",
+      undefined,
+    ],
+    [
+      { paths: ["apps/web/package.json", "docs/guide.md"] },
+      "apps/web/package.json",
+      "apps/web/package.json",
+      "apps/web/package.json\ndocs/guide.md",
+    ],
+    [
+      { cmd: "cat apps/web/package.json" },
+      "cat apps/web/package.json",
+      "cat apps/web/package.json",
+      undefined,
+    ],
+    [
+      { command: "sed -n '1,20p' docs/guide.md" },
+      "sed -n '1,20p' docs/guide.md",
+      "sed -n '1,20p' docs/guide.md",
+      undefined,
+    ],
+  ])(
+    "shows the read input %j once unless it lists multiple paths",
+    (input, tooltip, header, body) => {
+      const { container } = render(
+        <RuntimeActivityEntries
+          entries={[
+            {
+              type: "content",
+              block: {
+                content: JSON.stringify(input),
+                format: "json",
+                label: "Input",
+              },
+            },
+          ]}
+          kind="read"
+          outcome="succeeded"
+          title="Read file"
+          tool="read_file"
+        />,
+      );
+      const heading = screen.getByTitle(tooltip);
+      expect(heading).toHaveClass("font-mono");
+      expect(heading).toHaveTextContent(header);
+      expect(container.querySelector("pre code")?.textContent).toBe(body);
+      expect(container).not.toHaveTextContent(/Input|Succeeded|\{/);
+    },
+  );
+
+  it("preserves protocol-like text inside commands, errors, and progress", () => {
+    const command = `echo '{"status_actions":[]}'`;
+    const error = "status_title: unexpected";
+    const progress = "status_steps: checking the output";
+    const entries: RuntimeActivityEntry[] = [
+      {
+        type: "content",
+        block: {
+          content: JSON.stringify({ command, status_title: "Private title" }),
+          format: "json",
+          label: "Input",
+        },
+      },
+      {
+        type: "content",
+        block: { content: error, format: "text", label: "Error" },
+      },
+      { type: "progress", detail: progress },
+    ];
+    expect(hasActivityDetails(entries.slice(1, 2), "command")).toBe(true);
+    expect(hasActivityDetails(entries.slice(2), "command")).toBe(true);
+    render(
+      <RuntimeActivityEntries
+        entries={entries}
+        kind="command"
+        title="Run command"
+        tool="exec_command"
+      />,
+    );
+    const card = screen.getByRole("region");
+    expect(within(card).getByText(command)).toBeVisible();
+    expect(within(card).getByText(error)).toBeVisible();
+    expect(within(card).getByText(progress)).toBeVisible();
+    expect(card).not.toHaveTextContent("Private title");
+  });
+
+  it("shows patch colors and counts beside the path and keeps malformed public details readable", () => {
+    render(
+      <RuntimeActivityEntries
+        entries={[
+          {
+            type: "content",
+            block: {
+              content: '{"TargetFile":"docs/guide.md"}',
+              format: "json",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: "-old line\n+new line",
+              format: "code",
+              label: "Patch",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: "Truncated output:",
+              format: "json",
+              label: "Output",
+            },
+          },
+          {
+            type: "content",
+            block: {
+              content: '{"status_actions":[',
+              format: "json",
+              label: "Input",
+            },
+          },
+        ]}
+        kind="file_change"
+        outcome="succeeded"
+        title="Edit file"
+        tool="apply_patch"
+      />,
+    );
+    const card = screen.getByRole("region");
+    expect(
+      within(card).getByTitle("docs/guide.md").nextElementSibling,
+    ).toHaveTextContent("+1-1");
+    expect(within(card).getByText("-old line")).toHaveClass(
+      "text-app-activity-diff-del",
+    );
+    expect(within(card).getByText("+new line")).toHaveClass(
+      "text-app-activity-diff-add",
+    );
+    expect(
+      within(card).getByText("Truncated output:", { selector: "code" }),
+    ).toBeVisible();
+    expect(card).not.toHaveTextContent(/TargetFile|status_actions|Succeeded/);
+  });
+
+  it.each(["search", "tool", "file_change", "read"] as const)(
+    "uses the actual shell command as the %s card header when it describes the input",
+    (kind) => {
+      const command = "ls /nonexistent-whi1442-v3-check";
+      const error = "ls: no such file or directory";
+      const input =
+        kind === "read"
+          ? { cmd: command }
+          : {
+              cmd: command,
+              paths: ["/workspace"],
+              TargetFile: "/workspace/notes.md",
+              duration_ms: 120,
+              yield_time_ms: 100,
+            };
+      render(
+        <RuntimeActivityEntries
+          title="Shell call"
+          tool="exec_command"
+          kind={kind}
+          entries={[
+            {
+              type: "content",
+              block: {
+                label: "Input",
+                format: "json",
+                content: JSON.stringify(input),
+              },
+            },
+            {
+              type: "content",
+              block: { label: "Error", format: "text", content: error },
+            },
+          ]}
+        />,
+      );
+      const card = screen.getByRole("region");
+      expect(within(card).getAllByText(command)).toHaveLength(1);
+      expect(within(card).getByTitle(command)).toHaveClass(
+        "font-mono",
+        "whitespace-pre-wrap",
+        "break-words",
+      );
+      expect(card.querySelector("pre")?.textContent).toBe(error);
+      expect(card).not.toHaveTextContent(
+        /Exec command|\/workspace|Duration|Yield time|Error/,
+      );
+      expect(within(card).getByRole("button", { name: "Copy" })).toBeVisible();
+    },
+  );
+
+  it("renders long and multiline stage narratives in full without Spoiler truncation and keeps replies collapsed until selected", async () => {
+    const title =
+      "First stage narrative paragraph.\nSecond line of full narrative. "
+        .repeat(3)
+        .trim();
+    const reply = "Final conclusion.".repeat(20);
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         messages={[
           {
             id: "message-1",
@@ -774,88 +1526,29 @@ describe("Runtime activity path", () => {
       />,
     );
 
-    const toggles = await screen.findAllByRole("button", { name: "Show more" });
-    expect(toggles).toHaveLength(1);
-    expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
-    expect(toggles[0]).toHaveAttribute("aria-controls");
-    expect(toggles[0]?.closest("li")?.textContent).toContain(
-      "Synthesize a six-week launch plan",
-    );
-
-    fireEvent.click(toggles[0]!);
-    const collapsed = () =>
-      document.querySelectorAll<HTMLButtonElement>(
-        'button[aria-expanded="true"]',
-      );
-    expect(collapsed()).toHaveLength(1);
-    expect(collapsed()[0]).toHaveAttribute("aria-expanded", "true");
-    expect(collapsed()[0]?.closest("li")?.textContent).toContain(title);
-
-    expect(screen.getByText(reply)).not.toBeVisible();
-    fireEvent.click(screen.getByText("Prepared a reply"));
-    expect(screen.getByText(reply)).toBeVisible();
-  });
-
-  it("expands short multiline content based on height and updates after resize", async () => {
-    const title = "First line\nSecond line\nThird line";
-    render(
-      <RuntimeActivityPath
-        records={[
-          record("1", {
-            status: "thinking",
-            title,
-            type: "status.changed",
-          }),
-        ]}
-      />,
-    );
-
-    const toggle = await screen.findByRole("button", { name: "Show more" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    const contentId = toggle.getAttribute("aria-controls")!;
-    expect(document.getElementById(contentId)).toHaveTextContent("Third line");
-    fireEvent.click(toggle);
-    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
-    await act(async () => {
-      resizeContent(20);
-      await new Promise(requestAnimationFrame);
-    });
     expect(
       screen.queryByRole("button", { name: "Show more" }),
     ).not.toBeInTheDocument();
-    await act(async () => {
-      resizeContent(96);
-      await new Promise(requestAnimationFrame);
-    });
     expect(
-      await screen.findByRole("button", { name: "Show more" }),
-    ).toBeVisible();
-  });
+      screen.queryByRole("button", { name: "Show less" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Second line of full narrative/)).toBeVisible();
 
-  it("does not offer expansion for text that fits, regardless of character count", () => {
-    contentHeight = 20;
-    render(
-      <RuntimeActivityPath
-        records={[
-          record("1", {
-            status: "thinking",
-            title: "i".repeat(80),
-            type: "status.changed",
-          }),
-        ]}
-      />,
-    );
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    const replyBtn = screen.getByRole("button", { name: "Prepared a reply" });
+    expect(replyBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(replyBtn.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "false");
+    fireEvent.click(replyBtn);
+    expect(replyBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(reply)).toBeVisible();
   });
 
   it("shows all Markdown response paragraphs and list items without clipping", () => {
     const body = "**Done**\n\n- First item\n- Second item\n- Third item";
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         messages={[{ id: "short-reply", raw_message: body } as TeamHubMessage]}
         records={[
           record("1", {
@@ -867,8 +1560,9 @@ describe("Runtime activity path", () => {
         ]}
       />,
     );
-    expect(screen.getByText("Done")).not.toBeVisible();
-    fireEvent.click(screen.getByText("Prepared a reply"));
+    const replyBtn = screen.getByRole("button", { name: "Prepared a reply" });
+    expect(replyBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(replyBtn);
     expect(screen.getByText("Done").tagName).toBe("STRONG");
     expect(screen.getByText("Third item").tagName).toBe("LI");
     expect(
@@ -879,6 +1573,7 @@ describe("Runtime activity path", () => {
   it("renders the response entry with the shared Markdown message renderer", async () => {
     render(
       <RuntimeActivityPath
+        lifecycle="ended"
         messages={[
           {
             id: "message-markdown",
@@ -896,9 +1591,422 @@ describe("Runtime activity path", () => {
       />,
     );
 
-    expect(screen.getByText("fixed")).not.toBeVisible();
-    fireEvent.click(screen.getByText("Prepared a reply"));
+    const replyBtn = screen.getByRole("button", { name: "Prepared a reply" });
+    expect(replyBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(replyBtn);
     expect(screen.getByText("fixed").tagName).toBe("STRONG");
+  });
+
+  it("renders the elapsed anchor with live shimmer and freezes on completion, plus scroll-to-bottom FAB", () => {
+    const startIso = "2026-12-09T10:00:00Z";
+    const endIso = "2026-12-09T10:00:21Z";
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-09T10:00:08Z"));
+    try {
+      const { rerender } = render(
+        <RuntimeActivityPath
+          lifecycle="active"
+          records={[
+            record("1", {
+              status: "thinking",
+              title: "Drafting deck outline",
+              type: "status.changed",
+            }),
+          ]}
+          startedAt={startIso}
+        />,
+      );
+
+      const elapsed = screen.getByTestId("activity-elapsed-bar");
+      expect(elapsed).toHaveTextContent("Working for 8s");
+      expect(elapsed.querySelector(".activity-shimmer")).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(elapsed).toHaveTextContent("Working for 11s");
+
+      rerender(
+        <RuntimeActivityPath
+          lifecycle="ended"
+          records={[
+            record("1", {
+              status: "thinking",
+              title: "Drafting deck outline",
+              type: "status.changed",
+            }),
+          ]}
+          startedAt={startIso}
+          updatedAt={endIso}
+        />,
+      );
+      expect(elapsed).toHaveTextContent("Worked for 21s");
+      expect(elapsed.querySelector(".activity-shimmer")).toBeNull();
+
+      const list = screen.getByRole("list", { name: "Activity log" });
+      const scrollTo = vi.fn();
+      list.scrollTo = scrollTo;
+      Object.defineProperties(list, {
+        scrollHeight: { value: 1200, configurable: true },
+        clientHeight: { value: 400, configurable: true },
+        scrollTop: { value: 200, configurable: true, writable: true },
+      });
+      fireEvent.scroll(list);
+
+      const fab = screen.getByTestId("activity-scroll-to-bottom");
+      expect(fab).not.toHaveAttribute("aria-hidden");
+      fireEvent.click(fab);
+      expect(scrollTo).toHaveBeenCalledWith(
+        expect.objectContaining({ top: 800 }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("copies clean input and output and keeps search details read-only", async () => {
+    const command =
+      "pnpm --filter @linger/web test src/i18n/catalog.test.ts\npnpm typecheck";
+    const commandOutput = "12 passed";
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      render(
+        <RuntimeActivityPath
+          lifecycle="ended"
+          records={[
+            record("1", {
+              type: "activity.started",
+              activity_id: "read-1",
+              kind: "read",
+              title: "read_file",
+              content: [
+                {
+                  format: "json",
+                  label: "Input",
+                  content: JSON.stringify({
+                    file_path: worktreeFile,
+                    cmd: `cat ${worktreeFile}`,
+                  }),
+                },
+              ],
+            }),
+            record("1b", {
+              type: "activity.finished",
+              activity_id: "read-1",
+              outcome: "failed",
+              content: [
+                {
+                  format: "text",
+                  label: "Error",
+                  content: "ENOENT: file not found",
+                },
+              ],
+            }),
+            record("2", {
+              type: "activity.started",
+              activity_id: "del-1",
+              kind: "delegation",
+              title: "invoke_subagent",
+              content: [
+                {
+                  format: "json",
+                  label: "Input",
+                  content: JSON.stringify({ role: "Researcher" }),
+                },
+              ],
+            }),
+            record("2b", {
+              type: "activity.finished",
+              activity_id: "del-1",
+              outcome: "failed",
+              content: [
+                {
+                  format: "text",
+                  label: "Error",
+                  content: "Subagent quota exceeded",
+                },
+              ],
+            }),
+            record("3", {
+              type: "activity.started",
+              activity_id: "search-1",
+              kind: "search",
+              title: "web_search",
+              content: [
+                {
+                  format: "json",
+                  label: "Input",
+                  content: JSON.stringify({ query: "Q3 report" }),
+                },
+              ],
+            }),
+            record("3b", {
+              type: "activity.finished",
+              activity_id: "search-1",
+              outcome: "succeeded",
+            }),
+            record("4", {
+              type: "activity.started",
+              activity_id: "cmd-1",
+              kind: "command",
+              title: "exec_command",
+              content: [
+                {
+                  format: "json",
+                  label: "iNpUt",
+                  content: JSON.stringify({
+                    command,
+                    duration_ms: 42,
+                    yield_time_ms: 20,
+                    path: "/workspace",
+                    paths: ["/workspace/extra"],
+                    status_title: "Private command title",
+                    status_steps: ["Private step"],
+                    status_actions: [{ id: "git_check_changes" }],
+                  }),
+                },
+              ],
+            }),
+            record("4b", {
+              type: "activity.finished",
+              activity_id: "cmd-1",
+              outcome: "succeeded",
+              content: [
+                { format: "text", label: "Output", content: commandOutput },
+              ],
+            }),
+          ]}
+        />,
+      );
+
+      const groupBtn = screen.getByRole("button", {
+        name: "Read package.json · 4 steps",
+      });
+      fireEvent.click(groupBtn);
+      const groupPanel = document.getElementById(
+        groupBtn.getAttribute("aria-controls")!,
+      )!;
+
+      fireEvent.click(
+        within(groupPanel).getByRole("button", {
+          name: /Read package\.json/,
+        }),
+      );
+      const readSection = screen.getByLabelText("Read file: read_file details");
+      const readHeader = within(readSection).getByTitle(worktreeFile);
+      expect(readHeader).toHaveClass("font-mono");
+      expect(readHeader).toHaveTextContent(worktreeHeader);
+      expect(readSection).not.toHaveTextContent(
+        /Input|file_path|Failed|Error|\bcat\b|\{/,
+      );
+      expect(readSection.querySelector("pre code")?.textContent).toBe(
+        "ENOENT: file not found",
+      );
+
+      // Copy succeeds -> shows Copied
+      fireEvent.click(
+        within(readSection).getByRole("button", { name: "Copy" }),
+      );
+      await waitFor(() =>
+        expect(
+          within(readSection).getByRole("button", { name: "Copied" }),
+        ).toBeVisible(),
+      );
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenLastCalledWith(
+        worktreeFile + "\n\nENOENT: file not found",
+      );
+
+      // Failed delegation surfaces Error block rather than hiding it
+      fireEvent.click(
+        within(groupPanel).getByRole("button", { name: /Delegated subtask/ }),
+      );
+      const delSection = screen.getByLabelText(
+        "Agent collaboration: invoke_subagent details",
+      );
+      expect(
+        within(delSection).getByText("Subagent quota exceeded").closest("pre")
+          ?.parentElement,
+      ).toHaveClass("text-app-activity-muted");
+
+      // Search card omits copy button
+      fireEvent.click(
+        within(groupPanel).getByRole("button", { name: /Searched/ }),
+      );
+      const searchSection = screen.getByLabelText("Search: web_search details");
+      expect(within(searchSection).getByTitle("Q3 report")).not.toHaveClass(
+        "font-mono",
+      );
+      expect(within(searchSection).getAllByText("Q3 report")).toHaveLength(1);
+      expect(within(searchSection).queryByText("Query")).toBeNull();
+      expect(
+        within(searchSection).queryByRole("button", { name: "Copy" }),
+      ).toBeNull();
+
+      fireEvent.click(
+        within(groupPanel).getByRole("button", {
+          name: /Private command title/,
+        }),
+      );
+      const commandSection = screen.getByRole("region", {
+        name: "Command: exec_command details",
+      });
+      const commandHeader = within(commandSection).getByTitle(command, {
+        normalizer: (text) => text,
+      });
+      expect(commandHeader.textContent).toBe(command);
+      expect(commandHeader).toHaveClass(
+        "font-mono",
+        "whitespace-pre-wrap",
+        "break-words",
+        "text-app-ink",
+      );
+      expect(commandHeader).not.toHaveClass("truncate");
+      const commandBody = commandSection.querySelector("pre code");
+      expect(commandBody?.textContent).toBe(commandOutput);
+      expect(commandSection).not.toHaveTextContent(
+        /Input|\/workspace|Duration|Yield time|status_title|status_steps|status_actions|Private|Succeeded|\u6210\u529f|\u5df2\u5b8c\u6210/,
+      );
+      const copyCommand = within(commandSection).getByRole("button", {
+        name: "Copy",
+      });
+      expect(copyCommand).toHaveClass("shrink-0");
+      expect(copyCommand.parentElement).toHaveClass(
+        "min-h-10",
+        "items-start",
+        "justify-between",
+      );
+      fireEvent.click(copyCommand);
+      await waitFor(() =>
+        expect(writeText).toHaveBeenLastCalledWith(
+          `${command}\n\n${commandOutput}`,
+        ),
+      );
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("keeps live shimmer intact across blur-morph transitions and separates settled/failed prefixes from active steps", () => {
+    const { rerender, container } = render(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd-1",
+            kind: "command",
+            title: "exec_command",
+          }),
+        ]}
+      />,
+    );
+    expect(
+      container.querySelector('[data-activity-live="true"]'),
+    ).not.toBeNull();
+
+    // Same-cluster relay (step 1 succeeds -> step 2 active): morph-in sits on
+    // outer span while shimmer sits on inner span so shimmer stays alive.
+    rerender(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd-1",
+            kind: "command",
+            title: "exec_command",
+          }),
+          record("1b", {
+            type: "activity.finished",
+            activity_id: "cmd-1",
+            outcome: "succeeded",
+          }),
+          record("2", {
+            type: "activity.started",
+            activity_id: "read-1",
+            kind: "read",
+            title: "read_file",
+          }),
+        ]}
+      />,
+    );
+    const live = container.querySelector('[data-activity-live="true"]')!;
+    expect(live).not.toBeNull();
+    const morphIn = live.querySelector(".activity-morph-in");
+    expect(morphIn).not.toBeNull();
+    expect(morphIn).not.toHaveClass("activity-shimmer");
+    expect(morphIn?.querySelector(".activity-shimmer")).toHaveTextContent(
+      "Reading files",
+    );
+
+    // Earlier failed step splits into a settled block ahead of the active step.
+    rerender(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd-1",
+            kind: "command",
+            title: "exec_command",
+          }),
+          record("1b", {
+            type: "activity.finished",
+            activity_id: "cmd-1",
+            outcome: "failed",
+          }),
+          record("2", {
+            type: "activity.started",
+            activity_id: "read-1",
+            kind: "read",
+            title: "read_file",
+          }),
+        ]}
+      />,
+    );
+    const settled = screen.getByText("Ran command");
+    expect(settled.nextElementSibling).toHaveTextContent("Failed");
+    expect(settled.closest("button")).toBeNull();
+    expect(
+      container.querySelector('[data-activity-live="true"]'),
+    ).toHaveTextContent("Reading files");
+
+    // Once all trailing steps finish while run stays active (e.g. composing reply),
+    // tail cluster settles instead of shimmering a past-tense step as in progress.
+    rerender(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd-1",
+            kind: "command",
+            title: "exec_command",
+          }),
+          record("1b", {
+            type: "activity.finished",
+            activity_id: "cmd-1",
+            outcome: "succeeded",
+          }),
+        ]}
+      />,
+    );
+    expect(container.querySelector('[data-activity-live="true"]')).toBeNull();
+    expect(screen.queryByLabelText("In progress")).toBeNull();
   });
 
   it("keeps thinking text after later working and command events", () => {
@@ -1035,7 +2143,7 @@ describe("Runtime activity path", () => {
     ).toEqual([
       "First look at the files",
       "The schema does not match the form",
-      "Waiting for the Room",
+      "status_notice",
     ]);
   });
 
@@ -1146,36 +2254,237 @@ describe("Runtime activity path", () => {
       {
         key: "reply:message-1",
         kind: "reply",
+        outputId: "message-1",
+        outputKind: "message",
+        messageId: "message-1",
         text: "The Room has two members.",
       },
     ]);
   });
 
-  it("marks an active thinking item inactive when entering waiting_background", () => {
-    const items = projectRuntimeActivityPath(
-      [
-        record("1", {
-          status: "thinking",
-          title: "Checking workspace",
-          type: "status.changed",
-        }),
-        record("2", {
-          status: "waiting_background",
-          type: "status.changed",
-        }),
-      ],
-      new Map(),
-      "active",
-    );
-    expect(items).toEqual([
-      {
-        active: false,
-        key: "thinking:1",
+  it.each(["en", "zh-CN"] as const)(
+    "renders only the current live notice in %s",
+    async (language) => {
+      await setLanguage(language);
+      const m = zhCN.runtimeStatus;
+      const localized = (en: string, zh: string) =>
+        language === "en" ? en : zh;
+      const cases = [
+        [
+          { type: "status.changed", status: "thinking", title: " " },
+          localized("Thinking", m.stateThinking),
+        ],
+        [
+          { type: "status.changed", status: "queued" },
+          localized("Queued · 3 ahead", m.queuedAhead.replace("{count}", "3")),
+        ],
+        [
+          { type: "status.changed", status: "queued", queue_ahead: 0 },
+          localized("Starting", m.starting),
+        ],
+        [
+          {
+            type: "status.changed",
+            status: "queued",
+            title: "Internal queue title",
+            queue_ahead: 2,
+          },
+          localized("Queued · 2 ahead", m.queuedAhead.replace("{count}", "2")),
+        ],
+        [
+          {
+            type: "status.changed",
+            status: "queued",
+            stage: "loading_local_model",
+            title: "Internal load title",
+          },
+          localized("Loading local model…", m.loadingLocalModel),
+        ],
+        [
+          { type: "status.changed", status: "waiting_background" },
+          localized("Waiting for background task", m.stateWaitingBackground),
+        ],
+      ] as const;
+      const { rerender } = render(
+        <RuntimeActivityPath records={[]} embedded />,
+      );
+      const records: TeamHubRuntimePresentationEventRecord[] = [];
+      for (const [index, [event, expected]] of cases.entries()) {
+        records.push(record(String(index + 1), event));
+        const snapshot = [...records];
+        rerender(
+          <RuntimeActivityPath records={snapshot} queueAhead={3} embedded />,
+        );
+        expect(screen.queryByText(/Internal (queue|load) title/)).toBeNull();
+        const log = screen.getByRole("list", {
+          name: localized("Activity log", m.activityLog),
+        });
+        expect(within(log).getAllByRole("listitem")).toHaveLength(1);
+        expect(within(log).getByText(expected)).toHaveClass("activity-shimmer");
+      }
+    },
+  );
+
+  it("keeps titled thinking when a titleless thinking update follows and settles it on a wait", () => {
+    const records = [
+      record("1", {
+        status: "thinking",
+        title: "Checking workspace",
+        type: "status.changed",
+      }),
+      record("2", { status: "thinking", type: "status.changed" }),
+    ];
+    expect(projectRuntimeActivityPath(records)).toEqual([
+      expect.objectContaining({
+        active: true,
         kind: "thinking",
         title: "Checking workspace",
-      },
+      }),
+    ]);
+    records.push(
+      record("3", { type: "status.changed", status: "waiting_background" }),
+    );
+    expect(projectRuntimeActivityPath(records)).toEqual([
+      expect.objectContaining({ active: false, kind: "thinking" }),
+      expect.objectContaining({
+        active: true,
+        kind: "status_notice",
+        stateKind: "waiting_background",
+      }),
     ]);
   });
+
+  it("keeps an explicitly titled queue status at the live frontier", () => {
+    const queued = record("1", {
+      type: "status.changed",
+      status: "queued",
+      title: "Queue explanation",
+      queue_ahead: 3,
+    });
+    expect(projectRuntimeActivityPath([queued])).toEqual([
+      {
+        active: true,
+        key: "notice:1",
+        kind: "status_notice",
+        stateKind: "queued",
+        queueAhead: 3,
+      },
+    ]);
+    expect(
+      projectRuntimeActivityPath([
+        queued,
+        record("2", {
+          type: "status.changed",
+          status: "stopped",
+          outcome: "completed",
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it.each([
+    { type: "status.changed", status: "thinking", title: "Checking files" },
+    {
+      type: "activity.started",
+      activity_id: "shell",
+      kind: "command",
+      title: "Shell",
+    },
+    { type: "plan.updated", steps: [{ content: "Check", status: "pending" }] },
+    {
+      type: "presentation.output_created",
+      output_kind: "message",
+      output_id: "reply",
+      surface: "room_timeline",
+    },
+    { type: "status.changed", status: "working" },
+    { type: "status.changed", status: "stopped", outcome: "completed" },
+  ] as const)(
+    "clears the live notice when a new frontier arrives ($type)",
+    (event) => {
+      expect(
+        projectRuntimeActivityPath([
+          record("1", { type: "status.changed", status: "queued" }),
+          record(
+            "2",
+            event.type === "plan.updated"
+              ? { ...event, steps: [...event.steps] }
+              : event,
+          ),
+        ]).some((item) => item.kind === "status_notice"),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["ended", "interrupted", "paused"] as const)(
+    "omits live-only notices in a %s run",
+    (lifecycle) => {
+      expect(
+        projectRuntimeActivityPath(
+          [
+            record("1", {
+              type: "status.changed",
+              status: "waiting_background",
+            }),
+          ],
+          new Map(),
+          lifecycle,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(["en", "zh-CN"] as const)(
+    "renders terminal follow-up warnings in %s",
+    async (language) => {
+      await setLanguage(language);
+      const m = zhCN.runtimeStatus;
+      const completed =
+        language === "en"
+          ? "Your follow-up may not have arrived"
+          : m.followUpUnconfirmed;
+      const canceled =
+        language === "en"
+          ? "Run canceled. Your follow-up may not have arrived."
+          : m.stoppedFollowUpUnconfirmedAfterLabel.replace(
+              "{reason}",
+              m.runCanceled,
+            );
+      const failed =
+        language === "en"
+          ? "It took too long. Try smaller steps. Your follow-up may not have arrived."
+          : m.stoppedFollowUpUnconfirmed.replace("{reason}", m.failureTimeout);
+      const { rerender } = render(
+        <RuntimeActivityPath records={[]} embedded />,
+      );
+      for (const [outcome, text] of [
+        ["completed", completed],
+        ["canceled", canceled],
+        ["failed", failed],
+      ] as const) {
+        rerender(
+          <RuntimeActivityPath
+            embedded
+            records={[
+              record("1", {
+                type: "status.changed",
+                status: "stopped",
+                outcome,
+                unconfirmed_input_ids: ["follow-up"],
+                ...(outcome === "failed"
+                  ? { failure: { code: "timeout" as const } }
+                  : {}),
+              }),
+            ]}
+          />,
+        );
+        const notice = screen.getByText(text);
+        expect(notice).toBeVisible();
+        if (outcome === "completed")
+          expect(notice.querySelector(".bg-app-warning")).toBeInTheDocument();
+      }
+    },
+  );
 });
 
 function record(

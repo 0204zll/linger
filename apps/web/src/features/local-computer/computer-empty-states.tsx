@@ -6,8 +6,10 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { settingsSurfaceClassName } from "@/features/settings/settings-ui";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { ComputerDeviceIcon } from "./computer-app-brand-icon";
 import { computerSetupMessages } from "./computer-setup.messages";
@@ -89,7 +91,12 @@ export function ConnectComputerDialog({
 export function NoComputers({ onConnect }: { onConnect?: () => void }) {
   const t = useT();
   return (
-    <div className="flex flex-col items-center rounded-2xl bg-card px-6 py-14 text-center shadow-outline">
+    <div
+      className={cn(
+        settingsSurfaceClassName,
+        "flex flex-col items-center px-6 py-14 text-center",
+      )}
+    >
       <ComputerDeviceIcon online size={56} />
       <h2 className="mt-4 text-lg font-medium text-foreground">
         {t(computersMessages.noComputersTitle)}

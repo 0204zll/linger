@@ -24,6 +24,7 @@ import {
   weightedSpeechLength,
 } from "./tts-text.js";
 import {
+  ensureLeadingReplySilence,
   LongSilenceCapper,
   remainingInterSegmentPauseMs,
 } from "./tts-silence.js";
@@ -37,8 +38,8 @@ const MOSS_POST_SPEECH_SILENCE_ABORT_SECONDS = 2.5;
 const MOSS_FIRST_CLAUSE_MIN_WEIGHT = 80;
 const MOSS_FIRST_CLAUSE_FORCE_WEIGHT = 210;
 const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
-const MOSS_LATER_CLAUSE_MAX_WEIGHT = 260;
-const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 120;
+const MOSS_LATER_CLAUSE_MAX_WEIGHT = 400;
+const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
 // Whole-chunk CPU TTS (Kokoro) pays ~600-700 ms fixed ONNX overhead per call
 // and runs best on full sentences (like Kokoro-FastAPI / LiveKit sentence
 // chunking). Emit complete short opening sentences immediately, only fall back
@@ -627,7 +628,9 @@ export class CascadedTtsPlayer {
             bounded,
             CROSSFADE_TAIL_SAMPLES,
           )
-        : bounded;
+        : !turnState.audioStarted && turnState.autoregressiveTts
+          ? ensureLeadingReplySilence(bounded, REPLY_SAMPLE_RATE)
+          : bounded;
     clauseState.firstChunk = false;
 
     if (!turnState.audioStarted) {

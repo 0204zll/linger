@@ -5,9 +5,11 @@ import {
   CHAIN_NEXT_STEP_MS,
   CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
   endpointConcurrency,
-  endpointForegroundQuietWindowMs,
+  endpointLocality,
   INTERACTIVE_STALL_MS,
   ModelQueue,
+  resolveQueueEndpoint,
+  sameModelEndpoint,
   type ModelEndpoint,
 } from "../../../src/agent/runner-gateway/model-queue.js";
 import { modelSignal } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
@@ -41,6 +43,12 @@ const run = (key = "run") => ({
   kind: "chat",
   key,
 });
+const task = { kind: "task", priority: runPriorities.task, key: "task" };
+const documentRun = {
+  kind: "document",
+  priority: runPriorities.document,
+  key: "document",
+};
 const compaction = {
   priority: COMPACTION_PRIORITY,
   kind: "compaction",
@@ -79,12 +87,12 @@ describe("ModelQueue", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  describe("foreground quiet window", () => {
+  describe("warm places", () => {
     const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
     const quietMs = CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS;
-    const createQueue = (windowMs = () => quietMs) =>
+    const createQueue = (windowMs = () => quietMs, capacity = 1) =>
       new ModelQueue(
-        () => fixed(1),
+        () => ({ ...fixed(capacity), pinned: true }),
         Date.now,
         undefined,
         undefined,
@@ -113,11 +121,11 @@ describe("ModelQueue", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it("keeps the original deadline when an idle endpoint is pruned", async () => {
+    it("expires an idle warm place at its original deadline", async () => {
       const queue = createQueue();
       const chat = await queue.acquire(pi, run(), signal);
       chat.release(done);
-      expect(vi.getTimerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
 
       await vi.advanceTimersByTimeAsync(5_000);
       const memory = track(queue.acquire(pi, call("memory"), signal));
@@ -128,45 +136,213 @@ describe("ModelQueue", () => {
       memory.value!.release(done);
     });
 
-    it("admits the next chat immediately and refreshes the deadline on release", async () => {
+    it("bounds a wait across repeated chat releases", async () => {
       const queue = createQueue();
       const chat = await queue.acquire(pi, run(), signal);
-      const memory = track(queue.acquire(pi, call("memory"), signal));
+      const waiting = track(queue.acquire(pi, task, signal));
       chat.release(done);
-      await vi.advanceTimersByTimeAsync(5_000);
+      for (let turn = 1; turn <= 3; turn++) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        const peer = await queue.acquire(
+          pi,
+          { ...run(), affinity: `chat-${turn}` },
+          signal,
+        );
+        peer.release(done);
+        expect(waiting.value).toBeUndefined();
+      }
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(waiting.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waiting.value).toBeDefined();
+      waiting.value!.release(done);
+    });
 
-      const next = track(queue.acquire(pi, run("next"), signal));
+    it("counts time behind an active chat toward the switching deadline", async () => {
+      const queue = createQueue();
+      const chat = await queue.acquire(pi, run(), signal);
+      const pending = track(queue.acquire(pi, task, signal));
+      await vi.advanceTimersByTimeAsync(quietMs + 1);
+      expect(pending.value).toBeUndefined();
+      chat.release(done);
+      await flush();
+      expect(pending.value).toBeDefined();
+      pending.value!.release(done);
+    });
+
+    it("discards excess warmth before shrinking past an active task", async () => {
+      let capacity = 2;
+      const queue = new ModelQueue(
+        () => ({ ...fixed(capacity), pinned: true }),
+        Date.now,
+        undefined,
+        undefined,
+        undefined,
+        () => quietMs,
+      );
+      const chat = await queue.acquire(pi, run(), signal);
+      const active = await queue.acquire(pi, task, signal);
+      chat.release(done);
+      capacity = 1;
+      queue.refreshEndpoint(pi);
+      const waiting = track(queue.acquire(pi, task, signal));
+      await flush();
+      expect(waiting.value).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+      active.release(done);
+      await flush();
+      expect(waiting.value).toBeDefined();
+      waiting.value!.release(done);
+    });
+
+    it("invalidates a conversation and an active chain across model unload and replacement", async () => {
+      const modelId = "localmodels-lib-test/test";
+      const models = [{ id: modelId, isDefault: true, link: "api" as const }];
+      const row = baseModel({ id: "test", pi_model: modelId, pool: "gpu:0" });
+      const snapshot = localModelsSnapshot([row]);
+      snapshot.pools.push(gpuPool(8));
+      const endpoint = { ...pi, model: modelId };
+      const queue = new ModelQueue(
+        () => ({ ...fixed(2), pinned: true }),
+        Date.now,
+        undefined,
+        undefined,
+        undefined,
+        () => endpointLocality(models, snapshot, modelId),
+      );
+      const chain = new AbortController();
+      const step = await queue.acquire(
+        endpoint,
+        { ...call("wiki"), chain: chain.signal },
+        signal,
+      );
+      const chat = await queue.acquire(endpoint, run(), signal);
+      chat.release(done);
+      expect(vi.getTimerCount()).toBe(1);
+      row.state = "idle";
+      queue.refreshEndpoint(pi);
+      row.state = "loaded";
+      queue.refreshEndpoint(pi);
+      step.release(done);
+      expect(vi.getTimerCount()).toBe(0);
+      const first = await queue.acquire(endpoint, run(), signal);
+      const second = await queue.acquire(endpoint, run("other"), signal);
+      first.release(done);
+      second.release(done);
+      expect(vi.getTimerCount()).toBe(1);
+      row.endpoint = { base_url: "http://localhost:9876" };
+      queue.refreshEndpoint(pi);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([task, documentRun, compaction, call("memory")])(
+      "protects a chat place from $kind for at most 20 seconds",
+      async (work) => {
+        const queue = createQueue();
+        const chat = await queue.acquire(
+          pi,
+          { ...run(), key: compaction.key, affinity: "room/session" },
+          signal,
+        );
+        chat.release({ outcome: "operation.completed" });
+        const next = track(queue.acquire(pi, work, signal));
+        await vi.advanceTimersByTimeAsync(quietMs - 1);
+        expect(next.value).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(next.value).toBeDefined();
+        next.value!.release(done);
+      },
+    );
+
+    it.each([task, call("memory")])(
+      "admits $kind to a cold place and preserves the warm conversation",
+      async (work) => {
+        const queue = createQueue(undefined, 2);
+        const conversation = { ...run(), affinity: "chat-session" };
+        const first = await queue.acquire(pi, conversation, signal);
+        first.release(done);
+        const cold = track(queue.acquire(pi, work, signal));
+        const switching = track(queue.acquire(pi, task, signal));
+        await flush();
+        expect(cold.value).toBeDefined();
+        expect(switching.value).toBeUndefined();
+        const same = track(queue.acquire(pi, conversation, signal));
+        await flush();
+        expect(same.value).toBeDefined();
+        same.value!.release(done);
+        cold.value!.release(done);
+        await flush();
+        expect(switching.value).toBeDefined();
+        switching.value!.release(done);
+      },
+    );
+
+    it("wakes each place at its own expiry using one endpoint timer", async () => {
+      const queue = createQueue(undefined, 2);
+      const a = await queue.acquire(pi, { ...run(), affinity: "a" }, signal);
+      const b = await queue.acquire(pi, { ...run(), affinity: "b" }, signal);
+      a.release(done);
+      await vi.advanceTimersByTimeAsync(5_000);
+      b.release(done);
+      const first = track(queue.acquire(pi, task, signal));
+      const second = track(queue.acquire(pi, task, signal));
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(quietMs - 5_001);
+      expect(first.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.value).toBeDefined();
+      expect(second.value).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(second.value).toBeDefined();
+      first.value!.release(done);
+      second.value!.release(done);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("takes a matching warm place before a free one, including on resume", async () => {
+      const queue = createQueue(undefined, 2);
+      const conversation = { ...run(), affinity: "room-a" };
+      const holder = await queue.acquire(pi, conversation, signal);
+      holder.suspend();
+      (await queue.acquire(pi, conversation, signal)).release(done);
+      await holder.resume();
+      const cold = track(queue.acquire(pi, task, signal));
+      await flush();
+      expect(cold.value).toBeDefined();
+      cold.value!.release(done);
+      holder.release(done);
+    });
+
+    it.each([
+      "not_sent",
+      "operation.cancelled",
+      "yielded",
+      "lost",
+      "failed",
+      "output_limited",
+    ])("leaves a cold place after %s", async (outcome) => {
+      const queue = createQueue();
+      const holder = await queue.acquire(pi, run(), signal);
+      const next = track(queue.acquire(pi, task, signal));
+      holder.release({ outcome });
       await flush();
       expect(next.value).toBeDefined();
       next.value!.release(done);
-      expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(quietMs - 1);
-      expect(memory.value).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(memory.value).toBeDefined();
-      memory.value!.release(done);
     });
 
-    it("admits compaction, task and document work during the window", async () => {
+    it("releases cold when a borrowed call outlives its owner", async () => {
       const queue = createQueue();
       const chat = await queue.acquire(pi, run(), signal);
-      const memory = track(queue.acquire(pi, call("memory"), signal));
+      const approval = chat.borrow();
+      const waiting = track(queue.acquire(pi, task, signal));
       chat.release(done);
-
-      for (const work of [
-        compaction,
-        { kind: "task", key: "task", priority: runPriorities.task },
-        { kind: "document", key: "document", priority: runPriorities.document },
-      ]) {
-        const next = track(queue.acquire(pi, work, signal));
-        await flush();
-        expect(next.value).toBeDefined();
-        next.value!.release(done);
-      }
-      expect(memory.value).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(quietMs);
-      expect(memory.value).toBeDefined();
-      memory.value!.release(done);
+      await flush();
+      expect(waiting.value).toBeUndefined();
+      approval.release({ outcome: "lost" });
+      await flush();
+      expect(waiting.value).toBeDefined();
+      waiting.value!.release(done);
     });
 
     it.each(["latency", "batch_tps"] as const)(
@@ -215,16 +391,19 @@ describe("ModelQueue", () => {
       },
     );
 
-    it("starts no window when a suspended interactive lease finishes", async () => {
-      const queue = createQueue();
-      const chat = await queue.acquire(pi, run(), signal);
-      chat.suspend();
-      chat.release(done);
-      const memory = track(queue.acquire(pi, call("memory"), signal));
-      await flush();
-      expect(memory.value).toBeDefined();
-      memory.value!.release(done);
-    });
+    it.each(["completed", "operation.cancelled"])(
+      "releases a suspended interactive lease cold on %s",
+      async (outcome) => {
+        const queue = createQueue();
+        const chat = await queue.acquire(pi, run(), signal);
+        chat.suspend();
+        chat.release({ outcome });
+        const memory = track(queue.acquire(pi, call("memory"), signal));
+        await flush();
+        expect(memory.value).toBeDefined();
+        memory.value!.release(done);
+      },
+    );
 
     it.each([false, true])(
       "clears the window on disconnect with a queued waiter: %s",
@@ -235,7 +414,7 @@ describe("ModelQueue", () => {
         const memory = withWaiter
           ? track(queue.acquire(pi, call("memory"), signal))
           : undefined;
-        expect(vi.getTimerCount()).toBe(withWaiter ? 1 : 0);
+        expect(vi.getTimerCount()).toBe(1);
 
         const error = new Error("offline");
         queue.rejectWaiters(pi.computerId, error);
@@ -258,7 +437,7 @@ describe("ModelQueue", () => {
         const memory = withWaiter
           ? track(queue.acquire(pi, call("memory"), signal))
           : undefined;
-        expect(vi.getTimerCount()).toBe(withWaiter ? 1 : 0);
+        expect(vi.getTimerCount()).toBe(1);
 
         windowMs = 0;
         queue.refreshEndpoint(pi);
@@ -609,7 +788,28 @@ describe("ModelQueue chain steps", () => {
     expect(lower.value).toBeDefined();
   });
 
-  it("still starts a chat before the chain's next step, then the step before its peers", async () => {
+  it("scans past a warm-blocked peer for a matching BYOK chain", async () => {
+    const queue = new ModelQueue(() => ({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    }));
+    const a = new AbortController(),
+      b = new AbortController();
+    const first = await queue.acquire(codex, step(a, "first"), signal);
+    const peer = track(queue.acquire(codex, step(b, "other"), signal));
+    const continuation = track(queue.acquire(codex, step(a, "next"), signal));
+    first.release(done);
+    await flush();
+    expect(peer.value).toBeUndefined();
+    expect(continuation.value).toBeDefined();
+    continuation.value!.release(done);
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS);
+    expect(peer.value).toBeDefined();
+    peer.value!.release(done);
+  });
+
+  it("returns peers to FIFO after a chat takes over a chain's warm place", async () => {
     const queue = new ModelQueue(() => fixed(1));
     const a = new AbortController();
     const a1 = await queue.acquire(codex, step(a, "a1"), signal);
@@ -624,11 +824,15 @@ describe("ModelQueue chain steps", () => {
     await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS * 5);
     chat.value!.release(done);
     await flush();
+    expect(other.value).toBeDefined();
+    expect(a2.value).toBeUndefined();
+    other.value!.release(done);
+    await flush();
     expect(a2.value).toBeDefined();
-    expect(other.value).toBeUndefined();
+    a2.value!.release(done);
   });
 
-  it("frees a place kept past its time once the waiting step stops waiting", async () => {
+  it("removes an aborted chain waiter after another chat takes over", async () => {
     const queue = new ModelQueue(() => fixed(1));
     const a = new AbortController();
     const a1 = await queue.acquire(codex, step(a, "a1"), signal);
@@ -657,7 +861,7 @@ describe("ModelQueue chain steps", () => {
     expect(other.value).toBeDefined();
   });
 
-  it("keeps the place where two places leave background work one", async () => {
+  it("admits a peer to the cold place while the chain keeps its warm place", async () => {
     const queue = new ModelQueue(() => fixed(2));
     const a = new AbortController();
     const a1 = await queue.acquire(codex, step(a, "a1"), signal);
@@ -667,8 +871,12 @@ describe("ModelQueue chain steps", () => {
     a1.release(done);
     const a2 = track(queue.acquire(codex, step(a, "a2"), signal));
     await flush();
+    expect(other.value).toBeDefined();
+    expect(a2.value).toBeUndefined();
+    other.value!.release(done);
+    await flush();
     expect(a2.value).toBeDefined();
-    expect(other.value).toBeUndefined();
+    a2.value!.release(done);
   });
 
   it("frees the kept place when the chain does not ask for a step in time", async () => {
@@ -704,7 +912,7 @@ describe("ModelQueue chain steps", () => {
     second.release(done);
   });
 
-  it("releases a kept place when a latency probe starts", async () => {
+  it("waits for a protected chain place before starting a latency probe", async () => {
     let now = 0;
     const queue = new ModelQueue(
       () => ({ initial: 1, max: 4 }),
@@ -727,10 +935,14 @@ describe("ModelQueue chain steps", () => {
     a1.release(done);
     await flush();
 
-    // Two background waiters launch a probe for 2, releasing chain a's kept place immediately.
+    // Both calls are ready for a probe once the chain's warm place expires.
     const p1 = track(queue.acquire(codex, call("memory", "p1"), signal));
     const p2 = track(queue.acquire(codex, call("memory", "p2"), signal));
     await flush();
+    expect(p1.value).toBeUndefined();
+    expect(p2.value).toBeUndefined();
+    now += CHAIN_NEXT_STEP_MS;
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS);
     expect(p1.value).toBeDefined();
     expect(p2.value).toBeDefined();
     p1.value!.release(done);
@@ -793,7 +1005,7 @@ describe("ModelQueue chain steps", () => {
     peer.value!.release(done);
   });
 
-  it("releases a kept place when a BYOK batch_tps baseline or trial cohort forms", async () => {
+  it("starts BYOK baseline and trial cohorts after chain protection expires", async () => {
     const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
     const queue = new ModelQueue(() => ({
       initial: 1,
@@ -825,6 +1037,9 @@ describe("ModelQueue chain steps", () => {
     const b1 = track(queue.acquire(pi, batchWork("b1"), signal));
     const b2 = track(queue.acquire(pi, batchWork("b2"), signal));
     await flush();
+    expect(b1.value).toBeUndefined();
+    expect(b2.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS);
     expect(b1.value).toBeDefined();
     expect(b2.value).toBeUndefined();
 
@@ -847,6 +1062,9 @@ describe("ModelQueue chain steps", () => {
     const t1 = track(queue.acquire(pi, batchWork("t1"), signal));
     const t2 = track(queue.acquire(pi, batchWork("t2"), signal));
     await flush();
+    expect(t1.value).toBeUndefined();
+    expect(t2.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS);
     expect(t1.value).toBeDefined();
     expect(t2.value).toBeDefined();
     t1.value!.release(done);
@@ -1058,6 +1276,92 @@ describe("ModelQueue chain steps", () => {
 describe("ModelQueue limit", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  const pinnedTwo = () => ({ ...fixed(2), pinned: true });
+
+  it("admits a task beside chat even behind a cap-blocked document of the same rank", async () => {
+    const queue = new ModelQueue(pinnedTwo);
+    const chat = await queue.acquire(codex, run(), signal);
+    const doc = track(queue.acquire(codex, documentRun, signal));
+    const delegated = track(queue.acquire(codex, task, signal));
+    await flush();
+    expect(doc.value).toBeUndefined();
+    expect(delegated.value).toBeDefined();
+    delegated.value!.release(done);
+    await flush();
+    expect(doc.value).toBeUndefined();
+    chat.release(done);
+    await flush();
+    expect(doc.value).toBeDefined();
+    doc.value!.release(done);
+  });
+
+  it.each(["chat", "routine", "follow_up"] as const)(
+    "fills two verified places with tasks and yields one for %s",
+    async (kind) => {
+      const yieldFor = vi.fn();
+      const queue = new ModelQueue(pinnedTwo, Date.now, yieldFor);
+      const first = await queue.acquire(codex, task, signal);
+      const second = track(queue.acquire(codex, task, signal));
+      await flush();
+      expect(second.value).toBeDefined();
+      expect(yieldFor).not.toHaveBeenCalled();
+      const peer = track(queue.acquire(codex, task, signal));
+      const priority = runPriorities[kind];
+      const incoming = track(
+        queue.acquire(codex, { kind, priority, key: kind }, signal),
+      );
+      await flush();
+      expect(priority).toBeLessThan(task.priority);
+      expect(yieldFor).toHaveBeenCalledExactlyOnceWith(codex, priority, 1);
+      expect(incoming.value).toBeUndefined();
+      first.release({ outcome: "operation.cancelled" });
+      await flush();
+      expect(incoming.value).toBeDefined();
+      expect(peer.value).toBeUndefined();
+      second.value!.release(done);
+      incoming.value!.release(done);
+      await flush();
+      peer.value!.release(done);
+    },
+  );
+
+  it("keeps the tenth subscription place available for interactive work", async () => {
+    const queue = new ModelQueue(() =>
+      endpointConcurrency([{ link: "subscription" }]),
+    );
+    const tasks = await Promise.all(
+      Array.from({ length: 9 }, () => queue.acquire(codex, task, signal)),
+    );
+    const tenth = track(queue.acquire(codex, task, signal));
+    const chat = track(queue.acquire(codex, run(), signal));
+    await flush();
+    expect(tenth.value).toBeUndefined();
+    expect(chat.value).toBeDefined();
+    for (const lease of tasks) lease.release(done);
+    chat.value!.release(done);
+    await flush();
+    tenth.value!.release(done);
+  });
+
+  it("retains the interactive reserve for tasks on an adaptive BYOK lane", async () => {
+    const queue = new ModelQueue(() => ({
+      initial: 2,
+      max: 8,
+      strategy: "batch_tps",
+    }));
+    const active = await queue.acquire(codex, task, signal);
+    const waiting = track(queue.acquire(codex, task, signal));
+    const chat = track(queue.acquire(codex, run(), signal));
+    await flush();
+    expect(waiting.value).toBeUndefined();
+    expect(chat.value).toBeDefined();
+    active.release(done);
+    chat.value!.release(done);
+    await flush();
+    expect(waiting.value).toBeDefined();
+    waiting.value!.release(done);
+  });
 
   it("leaves the last place to a Run once background work could take it", async () => {
     const queue = new ModelQueue(() => fixed(2));
@@ -2732,18 +3036,19 @@ const baseModel = (
   ...overrides,
 });
 
-describe("endpointForegroundQuietWindowMs", () => {
+const gpuPool = (totalGiB: number, index = 0) => ({
+  id: `gpu:${index}`,
+  kind: "gpu" as const,
+  gpu_index: index,
+  total_bytes: totalGiB * 1024 ** 3,
+  used_bytes: 0,
+  holders: [],
+});
+
+describe("endpointLocality.foregroundHoldMs", () => {
   const gib = 1024 ** 3;
   const modelId = "localmodels-lib-qwen3-4b/Qwen3-4B";
   const models = [{ id: modelId, link: "api" }] as const;
-  const gpuPool = (totalGiB: number, index = 0) => ({
-    id: `gpu:${index}`,
-    kind: "gpu" as const,
-    gpu_index: index,
-    total_bytes: totalGiB * gib,
-    used_bytes: 0,
-    holders: [],
-  });
   const snapshot = (totalGiB: number): LocalModelsSnapshot => ({
     ...localModelsSnapshot([
       baseModel({ pi_model: `localmodels-library/${modelId}`, pool: "gpu:0" }),
@@ -2760,26 +3065,26 @@ describe("endpointForegroundQuietWindowMs", () => {
   ])(
     "returns the configured window for a loaded model in a %d GiB pool",
     (totalGiB, expected) => {
-      expect(endpointForegroundQuietWindowMs(models, snapshot(totalGiB))).toBe(
-        expected,
-      );
+      expect(
+        endpointLocality(models, snapshot(totalGiB)).foregroundHoldMs,
+      ).toBe(expected);
     },
   );
 
   it("uses the loaded model's own pool over smaller GPUs elsewhere on the host", () => {
     const library = snapshot(24);
     library.pools.unshift(gpuPool(8, 1));
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
     library.pools[1] = { ...gpuPool(16), id: "unified", kind: "unified" };
     library.models[0] = { ...library.models[0]!, pool: "unified" };
     library.pools[0] = gpuPool(24, 1);
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
   });
 
   it("falls back to GPU pool or host GPU capacity when placement data is missing", () => {
     const library = snapshot(8);
     delete library.models[0]!.pool;
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
 
     library.pools = [];
     library.host = {
@@ -2795,9 +3100,9 @@ describe("endpointForegroundQuietWindowMs", () => {
       ],
     };
     library.models[0]!.pool = "gpu:1";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
     library.models[0]!.pool = "gpu:0";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
   });
 
   it("enables the quiet window from host GPU capacity when the pool reports zero", () => {
@@ -2811,7 +3116,7 @@ describe("endpointForegroundQuietWindowMs", () => {
       disk_free_bytes: 0,
       gpus: [{ index: 0, name: "GPU 0", total_bytes: 16 * gib, free_bytes: 0 }],
     };
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(
       CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
     );
   });
@@ -2824,29 +3129,30 @@ describe("endpointForegroundQuietWindowMs", () => {
     "ignores a loaded local model when the default endpoint is $id ($link)",
     (model) => {
       expect(
-        endpointForegroundQuietWindowMs(
+        endpointLocality(
           [...models, { ...model, isDefault: true }],
           snapshot(8),
-        ),
+        ).foregroundHoldMs,
       ).toBe(0);
     },
   );
 
   it("requires an available snapshot and a loaded model", () => {
     const library = snapshot(8);
-    expect(endpointForegroundQuietWindowMs(models)).toBe(0);
+    expect(endpointLocality(models).foregroundHoldMs).toBe(0);
     expect(
-      endpointForegroundQuietWindowMs(models, { ...library, available: false }),
+      endpointLocality(models, { ...library, available: false })
+        .foregroundHoldMs,
     ).toBe(0);
     library.models[0]!.state = "loading";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
   });
 
   it("finds another loaded local model when the default library model is unloaded", () => {
     const library = snapshot(8);
     library.models[0]!.state = "idle";
     library.models.push(baseModel({ id: "other", pool: "gpu:0" }));
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
   });
 });
 
@@ -3365,5 +3671,616 @@ describe("ModelQueue BYOK scheduling", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(w2.value).toBeDefined();
     w2.value!.release(done);
+  });
+
+  it("pins local PolyStrata concurrency by targetModel even when defaultModel is BYOK", async () => {
+    const byokId = "localmodels-byok/grok-4.20-0309-non-reasoning";
+    const localId =
+      "localmodels-lib-qwen4-35b-a3b-gsq-iq3s-poly-gsq-rco-iq3-s/qwen4-35b-a3b-gsq-rco-iq3_s";
+    const models = [
+      { id: byokId, isDefault: true },
+      { id: localId, concurrency: 2, concurrencyFixed: true },
+    ];
+    const snapshot: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          pi_model: localId,
+          state: "loaded",
+          pool: "gpu:0",
+          concurrency: 2,
+        }),
+      ]),
+      pools: [
+        {
+          id: "gpu:0",
+          kind: "gpu",
+          gpu_index: 0,
+          total_bytes: 8 * 1024 ** 3,
+          used_bytes: 0,
+          holders: [],
+        },
+      ],
+    };
+
+    // Unspecified targetModel keeps existing BYOK default behavior.
+    expect(endpointConcurrency(models, snapshot)).toEqual({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    });
+    // Explicit BYOK targetModel resolves BYOK concurrency.
+    expect(endpointConcurrency(models, snapshot, byokId)).toEqual({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    });
+    // Explicit local targetModel bypasses BYOK defaultModel and stays pinned to 2 serving slots.
+    expect(endpointConcurrency(models, snapshot, localId)).toEqual({
+      initial: 2,
+      max: 2,
+      pinned: true,
+    });
+    // Also works via loaded localModels snapshot when runtime catalog lacks explicit concurrency.
+    expect(
+      endpointConcurrency(
+        [{ id: byokId, isDefault: true }, { id: localId }],
+        snapshot,
+        localId,
+      ),
+    ).toEqual({
+      initial: 2,
+      max: 2,
+      pinned: true,
+    });
+
+    // Foreground quiet window follows targetModel as well.
+    expect(endpointLocality(models, snapshot, byokId).foregroundHoldMs).toBe(0);
+    expect(endpointLocality(models, snapshot, localId).foregroundHoldMs).toBe(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+
+    // Queue runs two local chats concurrently while isolating BYOK traffic in its own lane.
+    let loadedSlots = 1;
+    const queue = new ModelQueue((ep) =>
+      endpointConcurrency(
+        [{ id: byokId, isDefault: true }, { id: localId }],
+        {
+          ...snapshot,
+          models: [{ ...snapshot.models[0]!, concurrency: loadedSlots }],
+        },
+        ep.model,
+      ),
+    );
+    const localEp: ModelEndpoint = {
+      computerId: "runner-win234",
+      runtimeType: "pi",
+      model: localId,
+    };
+    const byokEp: ModelEndpoint = {
+      computerId: "runner-win234",
+      runtimeType: "pi",
+      model: byokId,
+    };
+
+    const local1 = track(queue.acquire(localEp, run("local-1"), signal));
+    const local2 = track(queue.acquire(localEp, run("local-2"), signal));
+    const byok1 = track(queue.acquire(byokEp, run("byok-1"), signal));
+    await flush();
+    expect(local1.value).toBeDefined();
+    expect(local2.value).toBeUndefined();
+    expect(byok1.value).toBeDefined();
+
+    // Runtime-wide refreshEndpoint without model refreshes the per-model local lane and admits local2.
+    loadedSlots = 2;
+    queue.refreshEndpoint({ computerId: "runner-win234", runtimeType: "pi" });
+    await flush();
+    expect(local2.value).toBeDefined();
+
+    local1.value!.release(done);
+    local2.value!.release(done);
+    byok1.value!.release(done);
+  });
+
+  it("does not inherit another loaded local model's pin for an unmeasured local model and preserves configured BYOK concurrency under a local default", () => {
+    const modelA = "localmodels-lib-model-a/model-a";
+    const modelB = "localmodels-lib-model-b/model-b";
+    const byokPrimary = "localmodels-byok/grok-4";
+    const byokStale = "localmodels-byok/grok-3-old";
+
+    const models = [
+      { id: modelA, isDefault: true, concurrency: 4, concurrencyFixed: true },
+      { id: modelB },
+      { id: byokPrimary, concurrency: 3, concurrencyFixed: true },
+    ];
+    const snapshot = localModelsSnapshot([
+      baseModel({
+        id: "model-a:Q4",
+        pi_model: modelA,
+        state: "loaded",
+        concurrency: 4,
+      }),
+      baseModel({
+        id: "model-b:Q4",
+        pi_model: modelB,
+        state: "loading",
+        concurrency_probing: true,
+      }),
+    ]);
+
+    // Loaded Model A stays pinned to its own 4 slots.
+    expect(endpointConcurrency(models, snapshot, modelA)).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // Unmeasured Model B must not inherit Model A's 4-slot pin (would disable adaptive backoff).
+    expect(endpointConcurrency(models, snapshot, modelB)).toEqual({
+      initial: 1,
+      max: 8,
+    });
+    // Legacy generic local sentinel still falls back to the loaded local summary.
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-agent"),
+    ).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // BYOK lookup still finds configured concurrency when defaultModel is local and targetModel is legacy or stale.
+    expect(endpointConcurrency(models, snapshot, byokPrimary)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(endpointConcurrency(models, snapshot, byokStale)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-byok"),
+    ).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+
+    // resolveQueueEndpoint maps pi-default and legacy local/BYOK aliases onto concrete lanes.
+    const catalog = {
+      codex: [],
+      claude: [],
+      antigravity: [],
+      pi: [
+        {
+          id: modelA,
+          label: "Model A",
+          runtimeModel: modelA,
+          allowedReasoningEffort: [],
+          isDefault: true,
+        },
+        {
+          id: byokPrimary,
+          label: "Grok",
+          runtimeModel: byokPrimary,
+          allowedReasoningEffort: [],
+          isDefault: false,
+        },
+      ],
+    };
+    const concreteLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      modelA,
+      catalog,
+    );
+    const defaultLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "pi-default",
+      catalog,
+    );
+    const legacyLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-agent",
+      catalog,
+    );
+    const legacyByok = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-byok",
+      catalog,
+    );
+    const unmodeledPi: ModelEndpoint = {
+      computerId: "runner-1",
+      runtimeType: "pi",
+    };
+
+    expect(sameModelEndpoint(concreteLocal, defaultLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyByok)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, concreteLocal)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, legacyByok)).toBe(false);
+    expect(
+      sameModelEndpoint(
+        { computerId: "runner-1", runtimeType: "codex", model: "gpt-5" },
+        { computerId: "runner-1", runtimeType: "codex" },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("ModelQueue per-place warm slots and shared lanes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not warm a background chain place during a batch_tps baseline cohort", async () => {
+    const signal = new AbortController().signal;
+    const byok: ModelEndpoint = {
+      computerId: "runner-byok",
+      runtimeType: "pi",
+      model: "localmodels-byok/test",
+    };
+    const queue = new ModelQueue(() => ({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    }));
+    const chainA = new AbortController().signal;
+    const chainB = new AbortController().signal;
+
+    const first = track(
+      queue.acquire(
+        byok,
+        { ...call("wiki", "b1"), chain: chainA, batchKey: "wiki:1" },
+        signal,
+      ),
+    );
+    const second = track(
+      queue.acquire(
+        byok,
+        { ...call("wiki", "b2"), chain: chainB, batchKey: "wiki:1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(first.value).toBeDefined();
+    expect(second.value).toBeUndefined();
+
+    // Completing the first chained call in a baseline cohort must admit the peer immediately (0ms warm wait).
+    first.value!.release(done);
+    await flush();
+    expect(second.value).toBeDefined();
+    second.value!.release(done);
+  });
+
+  it("keeps warm protection against lower-priority cross-model calls on shared lanes and preserves warm places across concurrent models", async () => {
+    const signal = new AbortController().signal;
+    const modelA: ModelEndpoint = {
+      computerId: "runner-shared",
+      runtimeType: "codex",
+      model: "model-a",
+    };
+    const modelB: ModelEndpoint = {
+      computerId: "runner-shared",
+      runtimeType: "codex",
+      model: "model-b",
+    };
+
+    // 1-slot shared lane: lower-priority cross-model wiki must not bypass memory chain's warm place.
+    const singleQueue = new ModelQueue(() => ({ initial: 1, max: 1 }));
+    const chainA = new AbortController().signal;
+    const mem = track(
+      singleQueue.acquire(
+        modelA,
+        { ...call("memory", "m1"), chain: chainA },
+        signal,
+      ),
+    );
+    await flush();
+    expect(mem.value).toBeDefined();
+    mem.value!.release(done);
+
+    const wikiB = track(
+      singleQueue.acquire(modelB, { ...call("wiki"), key: "w1" }, signal),
+    );
+    await flush();
+    expect(wikiB.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS - 1);
+    expect(wikiB.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wikiB.value).toBeDefined();
+    wikiB.value!.release(done);
+
+    // Multi-slot shared lane: admitting modelB into a free slot must not invalidate modelA's warm place.
+    const multiQueue = new ModelQueue(
+      () => ({ initial: 2, max: 2, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+    const chatA = track(
+      multiQueue.acquire(
+        modelA,
+        { ...run("chat-a"), affinity: "room-a" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(chatA.value).toBeDefined();
+    chatA.value!.release(done);
+
+    const chatB = track(
+      multiQueue.acquire(
+        modelB,
+        { ...run("chat-b"), affinity: "room-b" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(chatB.value).toBeDefined();
+
+    // With pinned=true (task cap=2), taskB is blocked solely because modelA's warm slot 1 stayed warm.
+    const taskB = track(
+      multiQueue.acquire(
+        modelB,
+        { priority: runPriorities.task, kind: "task", key: "task-b" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(taskB.value).toBeUndefined();
+
+    // Same-affinity follow-up for modelA hits its preserved warm slot 1 immediately!
+    const followA = track(
+      multiQueue.acquire(
+        modelA,
+        { ...run("chat-a-2"), affinity: "room-a" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(followA.value).toBeDefined();
+    chatB.value!.release(done);
+    followA.value!.release(done);
+    await vi.advanceTimersByTimeAsync(CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS);
+    taskB.value?.release(done);
+  });
+
+  it("drops free places before live warm places when capacity shrinks", async () => {
+    const signal = new AbortController().signal;
+    let slots = 2;
+    const ep: ModelEndpoint = {
+      computerId: "runner-shrink",
+      runtimeType: "pi",
+      model: "localmodels-lib-test/test",
+    };
+    const queue = new ModelQueue(
+      () => ({ initial: slots, max: slots, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+
+    // Warm slot 1 while slot 2 remains free.
+    const chat1 = track(
+      queue.acquire(ep, { ...run("chat-1"), affinity: "room-1" }, signal),
+    );
+    await flush();
+    chat1.value!.release(done);
+
+    // Shrink capacity 2 -> 1: free slot 2 is dropped, warm slot 1 stays protected!
+    slots = 1;
+    queue.refreshEndpoint(ep);
+
+    const task = track(
+      queue.acquire(
+        ep,
+        { priority: runPriorities.task, kind: "task", key: "t1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(task.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1,
+    );
+    expect(task.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(task.value).toBeDefined();
+    task.value!.release(done);
+  });
+
+  it("never lets a lower-priority waiter's expired locality deadline jump ahead of a higher-priority eligible waiter", async () => {
+    const signal = new AbortController().signal;
+    const ep: ModelEndpoint = {
+      computerId: "runner-prio-deadline",
+      runtimeType: "pi",
+      model: "localmodels-lib-test/test",
+    };
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 1, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+
+    const chatA = track(
+      queue.acquire(ep, { ...run("chat-a"), affinity: "room-a" }, signal),
+    );
+    await flush();
+    expect(chatA.value).toBeDefined();
+
+    // Background wiki (rank 70) queues at t=0 -> locality deadline = 20s.
+    const wiki = track(queue.acquire(ep, call("wiki", "wiki-1"), signal));
+    await flush();
+    expect(wiki.value).toBeUndefined();
+
+    // Task (rank 12) queues at t=15s -> locality deadline = 35s.
+    await vi.advanceTimersByTimeAsync(15_000);
+    const task = track(
+      queue.acquire(
+        ep,
+        { priority: runPriorities.task, kind: "task", key: "task-1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(task.value).toBeUndefined();
+
+    // chatA finishes at t=25s leaving slot 1 warm until 45s.
+    // wiki's deadline (20s) has passed, so the warm slot is taken over—by task (rank 12), NOT wiki (rank 70).
+    await vi.advanceTimersByTimeAsync(10_000);
+    chatA.value!.release(done);
+    await flush();
+    expect(task.value).toBeDefined();
+    expect(wiki.value).toBeUndefined();
+
+    task.value!.release(done);
+    await flush();
+    expect(wiki.value).toBeDefined();
+    wiki.value!.release(done);
+  });
+
+  it("starts a probe immediately when #drain consumes the last warm place with waiters remaining", async () => {
+    const signal = new AbortController().signal;
+    const ep: ModelEndpoint = {
+      computerId: "runner-warm-probe",
+      runtimeType: "codex",
+      model: "gpt-5.4",
+    };
+    const queue = new ModelQueue(() => ({ initial: 1, max: 4 }), Date.now);
+
+    // Seed baseline latency samples so canStartProbe(now) is ready immediately.
+    for (let i = 0; i < 3; i++) {
+      const seed = await queue.acquire(ep, call("wiki", `seed-${i}`), signal);
+      await vi.advanceTimersByTimeAsync(2_000);
+      queue.observe(ep, callLatency(500));
+      seed.release(done);
+    }
+
+    // Chain A Step 1 completes and warms Slot 1 for CHAIN_NEXT_STEP_MS (1s).
+    const chainA = new AbortController().signal;
+    const step1 = await queue.acquire(
+      ep,
+      { ...call("memory", "step-1"), chain: chainA },
+      signal,
+    );
+    await vi.advanceTimersByTimeAsync(200);
+    queue.observe(ep, callLatency(500));
+    step1.release(done);
+
+    // Peer B queues and blocks on Chain A's warm place.
+    const peerB = track(queue.acquire(ep, call("memory", "peer-b"), signal));
+    await flush();
+    expect(peerB.value).toBeUndefined();
+
+    // Chain A Step 2 arrives 10ms later, consuming warm Slot 1 inside #drain.
+    // Clearing the last warm place must re-run #prepareProbe so Peer B is admitted into the probe immediately.
+    await vi.advanceTimersByTimeAsync(10);
+    const step2 = track(
+      queue.acquire(ep, { ...call("memory", "step-2"), chain: chainA }, signal),
+    );
+    await flush();
+    expect(step2.value).toBeDefined();
+    expect(peerB.value).toBeDefined();
+
+    step2.value!.release(done);
+    peerB.value!.release(done);
+  });
+
+  it("resolves #warmHoldMs from the releasing lease's endpoint when concurrent models share a lane", async () => {
+    const signal = new AbortController().signal;
+    const localDefaultEp: ModelEndpoint = {
+      computerId: "runner-shared-hold",
+      runtimeType: "pi",
+    };
+    const externalEp: ModelEndpoint = {
+      computerId: "runner-shared-hold",
+      runtimeType: "pi",
+      model: "custom-cloud/fast",
+    };
+    const queue = new ModelQueue(
+      () => ({ initial: 2, max: 2, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (endpoint) =>
+        endpoint.model === undefined
+          ? CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS
+          : 0,
+    );
+
+    // Admit local default chat (20s hold) into Slot 1, then external chat (0ms hold) into Slot 2 on the same base lane.
+    const localChat = track(
+      queue.acquire(
+        localDefaultEp,
+        { ...run("local-chat"), affinity: "room-local" },
+        signal,
+      ),
+    );
+    await flush();
+    const externalChat = track(
+      queue.acquire(
+        externalEp,
+        { ...run("ext-chat"), affinity: "room-ext" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(localChat.value).toBeDefined();
+    expect(externalChat.value).toBeDefined();
+
+    // Releasing localChat while externalChat is active must still warm Slot 1 for 20s (not 0ms from externalEp).
+    localChat.value!.release(done);
+    const task1 = track(
+      queue.acquire(
+        localDefaultEp,
+        { priority: runPriorities.task, kind: "task", key: "t-after-local" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(task1.value).toBeUndefined();
+
+    // Releasing externalChat (0ms hold) must release Slot 2 cold, admitting task1 immediately without warming Slot 2.
+    externalChat.value!.release(done);
+    await flush();
+    expect(task1.value).toBeDefined();
+
+    // A second task still waits for localChat's 20s warm protection on Slot 1.
+    const task2 = track(
+      queue.acquire(
+        localDefaultEp,
+        { priority: runPriorities.task, kind: "task", key: "t-after-ext" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(task2.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1,
+    );
+    expect(task2.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(task2.value).toBeDefined();
+
+    task1.value!.release(done);
+    task2.value!.release(done);
   });
 });

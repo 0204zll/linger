@@ -613,3 +613,97 @@ func TestStopAllComputerUseConcurrentWithOperationCloseHasNoRace(t *testing.T) {
 		t.Fatalf("ActiveComputerUseApps after concurrent stop/close = %+v, want empty", apps)
 	}
 }
+
+func TestWindowShareWatcherPiPFlagActivityAndPauseToggled(t *testing.T) {
+	argsPath := filepath.Join(t.TempDir(), "args.log")
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-window-share-pip.sh")
+	script := `#!/bin/sh
+printf '%s\n' "$*" > "` + argsPath + `"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *activity*)
+      printf '{"pause_toggled":true,"paused":true,"window_id":42,"pid":101}\n'
+      printf '{"pause_toggled":true,"paused":false,"window_id":42,"pid":101}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gate := newPauseGate(5 * time.Second)
+	defer gate.Close()
+	events := make(chan bool, 2)
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	watcher.setPiPEnabled(true)
+	watcher.setOnPauseToggled(func(paused bool) {
+		gate.SetPaused(paused)
+		events <- paused
+	})
+	defer watcher.close()
+
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+	watcher.sendActivity(42, "click", 0.5, 0.25, 900, 600, true)
+
+	select {
+	case first := <-events:
+		if !first {
+			t.Fatal("expected first pause_toggled event paused=true")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pause_toggled=true")
+	}
+	select {
+	case second := <-events:
+		if second {
+			t.Fatal("expected second pause_toggled event paused=false")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pause_toggled=false")
+	}
+	watcher.close()
+
+	if gate.Revision() != 1 {
+		t.Fatalf("pauseGate.Revision() = %d, want 1 after pause->resume cycle", gate.Revision())
+	}
+	argsRaw, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsRaw), "--pip") {
+		t.Fatalf("helper args = %q, want --pip", string(argsRaw))
+	}
+	cmdRaw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cmdRaw), `"activity"`) || !strings.Contains(string(cmdRaw), `"sx":900`) {
+		t.Fatalf("helper commands = %q, want activity with sx=900", string(cmdRaw))
+	}
+}
+
+func TestWindowShareWatcherUnpausesGateWhenLastWindowStopsOrHelperExits(t *testing.T) {
+	scriptPath := filepath.Join(t.TempDir(), "fake-window-share-unpause.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nwhile IFS= read -r _; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gate := newPauseGate(5 * time.Second)
+	defer gate.Close()
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	watcher.setPiPEnabled(true)
+	watcher.setOnPauseToggled(gate.SetPaused)
+	defer watcher.close()
+
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+	gate.SetPaused(true)
+	if !gate.IsPaused() {
+		t.Fatal("expected gate paused")
+	}
+	// Stopping the last watched window must automatically unpause so the Operation cannot hang.
+	watcher.stopWindow(42)
+	if gate.IsPaused() {
+		t.Fatal("expected gate unpaused after stopping last watched window")
+	}
+}

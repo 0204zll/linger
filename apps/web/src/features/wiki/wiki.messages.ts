@@ -11,13 +11,16 @@ export const wikiMessages = defineMessages("wiki", {
   viewAll: "View all",
   pagesUnavailable: "Pages are unavailable.",
   dailyReport: "Daily report",
-  loadingReports: "Loading reports…",
   reportsUnavailable: "Reports are unavailable.",
-  noDailyReports: "No daily reports yet.",
-  noProjects: "No projects yet.",
-  noTopics: "No topics yet.",
-  noPeople: "No people yet.",
-  noCompanies: "No companies yet.",
+  noDailyReports: "Linger writes one each night from your day.",
+  noProjects:
+    "Projects appear as Linger learns from your chats, meetings and Library pages.",
+  noTopics:
+    "Topics appear as Linger learns from your chats, meetings and Library pages.",
+  noPeople:
+    "People appear as Linger learns from your chats, meetings and Library pages.",
+  noCompanies:
+    "Companies appear as Linger learns from your chats, meetings and Library pages.",
 
   // Collections and the directory beside an opened page.
   timeline: "Timeline",
@@ -25,7 +28,6 @@ export const wikiMessages = defineMessages("wiki", {
   topics: "Topics",
   people: "People",
   companies: "Companies",
-  loadingTimeline: "Loading timeline…",
   collectionUnavailable: "Wiki collection unavailable.",
   searchProjects: "Search projects",
   searchTopics: "Search topics",
@@ -91,6 +93,46 @@ export const wikiMessages = defineMessages("wiki", {
   profileContent: "Profile content",
   profileSection: "Profile section",
   gettingToKnowYou: "Getting to know you…",
+
+  // Onboarding while the Profile or Wiki is still empty.
+  profileIntroTitle: "Let Linger get to know you",
+  profileIntroBody:
+    "Add a source and Linger starts on your profile right away: who you are, what you work on and how you like to work.",
+  sourceAccounts: "Connect an account",
+  sourceAccountsHint: "Mail, calendar, GitHub, Notion, Slack and more",
+  sourceFiles: "Upload files",
+  sourceFilesHint: "A CV, bio or notes. PDF, Word or text",
+  dailyTile: "Written each night",
+  projectsTile: "What you're working on",
+  topicsTile: "What keeps coming up",
+  peopleTile: "Who you work with",
+  companiesTile: "Customers, partners and vendors",
+  feedPrompt: "Give Linger something to read",
+  feedHint: "Your Wiki fills in from these.",
+  dailyTonight: "Tonight",
+  dailyFirstReport:
+    "Your first report arrives around midnight: what you decided, who you met and what's still open.",
+  feedChat: "Chat with Linger",
+  feedChatHint: "Read in the nightly update",
+  feedMeeting: "Record a meeting",
+  feedMeetingHint: "Start one from New Meeting in your chats",
+  feedPage: "Add a Library page",
+  feedPageHint: "Read in the nightly update",
+  dailyIntroTitle: "Reports arrive each night",
+  dailyIntroBody:
+    "Around midnight, Linger writes a short summary of your day: your chats, meetings and the pages you worked on.",
+  projectsIntroTitle: "Projects fill in as you work",
+  projectsIntroBody:
+    "Linger starts a page for each thing you're working on, and keeps it current as it learns from your chats, meetings and Library pages.",
+  topicsIntroTitle: "Topics fill in as you work",
+  topicsIntroBody:
+    "Subjects that keep coming up in your work get a page of their own, with what was said and decided about them.",
+  peopleIntroTitle: "People fill in as you work",
+  peopleIntroBody:
+    "Everyone you work with gets a page: who they are, what you've worked on together and what you last discussed.",
+  companiesIntroTitle: "Companies fill in as you work",
+  companiesIntroBody:
+    "Customers, partners and vendors get a page with the conversations and documents that mention them.",
   profileEmpty: "Your profile is not available yet.",
   editProfile: "Edit profile",
   editYourProfile: "Edit your profile",

@@ -34,3 +34,28 @@ test("keeps an Enter that picks an input method candidate from settling the valu
   expect(onCommit).toHaveBeenCalledTimes(1);
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
+
+test("stays usable while only its trailing control is disabled", () => {
+  const view = render(
+    <ByokCombobox
+      disabled={false}
+      id="model"
+      label="Model"
+      onOpenChange={() => {}}
+      onValueChange={() => {}}
+      open={false}
+      options={[]}
+      placeholder="provider/model-name"
+      trailing={
+        <button disabled type="button">
+          List models
+        </button>
+      }
+      value=""
+    />,
+  );
+  const field = view.getByRole("combobox");
+  expect(field).toBeEnabled();
+  expect(field.parentElement).not.toHaveClass("pointer-events-none");
+  expect(field.parentElement).not.toHaveClass("opacity-50");
+});

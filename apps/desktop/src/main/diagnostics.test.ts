@@ -9,7 +9,12 @@ import {
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  REGION_SCHEMA,
+  resolveRegion,
+} from "@linger/local-installation/region";
+import { requestUrlText } from "@linger/service-kit";
 
 import {
   DiagnosticsModule,
@@ -871,5 +876,51 @@ describe("collectDiagnostics", () => {
     } finally {
       await host.stop("quit");
     }
+  });
+
+  it("bundles <home>/installer/region.json without proxy URLs or credentials", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const output = path.join(root, "out");
+    mkdirSync(output);
+
+    vi.stubEnv("SIMPLEX_REGION", "");
+    vi.stubEnv("HTTPS_PROXY", "http://alice:proxy-secret-token@127.0.0.1:7890");
+    try {
+      const fetcher = (async (input: string | URL | Request) => {
+        const host = new URL(requestUrlText(input)).host;
+        return new Response(
+          new Uint8Array(host === "cdn.npmmirror.com" ? 16 : 4096),
+        );
+      }) as typeof fetch;
+      expect(await resolveRegion(home, { fetcher })).toBe("global");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const { file } = await collectDiagnostics({
+      userData: path.join(root, "userData"),
+      homes: [home],
+      output,
+      summary: {},
+    });
+    const entries = unzip(file);
+    const bundled = entries.get("linger-home/installer/region.json");
+    expect(bundled).toBeDefined();
+    expect(bundled).not.toContain("proxy-secret-token");
+    expect(bundled).not.toContain("127.0.0.1");
+    expect(bundled).not.toContain("proxied");
+    const parsed = JSON.parse(bundled!) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      schema: REGION_SCHEMA,
+      region: "global",
+      method: "probe",
+    });
+    expect(Object.keys(parsed).sort()).toEqual([
+      "method",
+      "region",
+      "resolved_at",
+      "schema",
+    ]);
   });
 });

@@ -9,6 +9,7 @@ import {
 } from "@linger/wire-contracts/runner-gateway/validator";
 import { COMPACTION_PRIORITY } from "../../model-tasks.js";
 import { LocalComputerOfflineError } from "./local-computer-management.js";
+import { resolveQueueEndpoint } from "./model-queue.js";
 import type {
   RunnerGatewayContext,
   RunnerGatewayControllers,
@@ -52,7 +53,7 @@ export class RunnerSessionCompaction {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "lifecycle" | "queue"
+      "connections" | "lifecycle" | "preparation" | "queue"
     >,
   ) {}
 
@@ -74,8 +75,14 @@ export class RunnerSessionCompaction {
     if (!this.#available(target, options)) return unavailable;
     let lease: ModelLease;
     try {
+      const endpoint = resolveQueueEndpoint(
+        target.runnerId,
+        options.runtimeType,
+        options.fallbackModel,
+        this.owners.preparation().runtimeModelsForComputer(target.runnerId),
+      );
       lease = await this.owners.queue().acquire(
-        { computerId: target.runnerId, runtimeType: options.runtimeType },
+        endpoint,
         {
           priority: COMPACTION_PRIORITY,
           kind: "compaction",

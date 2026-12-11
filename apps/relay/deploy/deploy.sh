@@ -46,9 +46,11 @@ sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 # remote_script URL SHA prints the script a node runs. It keeps the previous
 # binary and restores it when the new one does not come up healthy.
+# The unit file is stored with a .tmpl suffix so macOS Spotlight does not
+# index it as a .service application bundle.
 remote_script() {
   local unit
-  unit=$(base64 <"$here/linger-relay.service" | tr -d '\n')
+  unit=$(base64 <"$here/linger-relay.service.tmpl" | tr -d '\n')
   cat <<EOF
 set -euo pipefail
 install -d -m 755 /opt/linger-relay

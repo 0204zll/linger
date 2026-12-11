@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   runDesktopPermissionStep,
+  screenCaptureRegistrationOptions,
   SYSTEM_SETTINGS_URL,
   SystemPermissions,
   type SystemPermissionApi,
@@ -185,6 +186,34 @@ describe("SystemPermissions", () => {
     const after = await permissions.openSettings("screen_recording");
     expect(after[0]!.relaunch_required).toBe(false);
     expect(after[1]!.relaunch_required).toBe(false);
+  });
+
+  it("uses a non-empty thumbnail size so Chromium triggers macOS Screen Recording TCC", () => {
+    const options = screenCaptureRegistrationOptions();
+    expect(options.types).toEqual(["screen"]);
+    expect(options.thumbnailSize.width).toBeGreaterThan(0);
+    expect(options.thumbnailSize.height).toBeGreaterThan(0);
+  });
+
+  it("still opens Screen Recording settings when capture registration stalls", async () => {
+    const { api, calls } = setup("denied");
+    let rejectCapture: ((error: Error) => void) | undefined;
+    api.captureScreens = () =>
+      new Promise((_resolve, reject) => {
+        calls.push("capture");
+        rejectCapture = reject;
+      });
+    const permissions = new SystemPermissions(api, {
+      registrationTimeoutMs: 10,
+    });
+    const after = await permissions.openSettings("screen_recording");
+    expect(after[0]!.relaunch_required).toBe(false);
+    expect(calls.filter((c) => c !== "trusted false")).toEqual([
+      "capture",
+      `open ${SYSTEM_SETTINGS_URL.screen_recording}`,
+    ]);
+    rejectCapture?.(new Error("late failure"));
+    await Promise.resolve();
   });
 });
 

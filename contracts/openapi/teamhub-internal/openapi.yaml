@@ -1126,6 +1126,319 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+  /internal/v1/channels/bindings:
+    get:
+      operationId: listInternalIMChannelBindings
+      summary: List all enabled IM channel bindings with decrypted credentials for Node Services supervision.
+      responses:
+        "200":
+          description: Enabled IM channel bindings.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelBindingList
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/status:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    put:
+      operationId: reportInternalIMChannelStatus
+      summary: Update runtime status, adapter state patch, pending card, or outbound watermark for one IM binding.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelStatusReport
+      responses:
+        "204":
+          description: Status updated.
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/inbound:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    post:
+      operationId: ingestInternalIMChannelInbound
+      summary: Ingest an inbound IM message into the bound Human's isolated Channel Room.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelInboundRequest
+      responses:
+        "200":
+          description: Inbound message handled.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelInboundResponse
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "403":
+          $ref: "../components/common.yaml#/components/responses/Forbidden"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "409":
+          $ref: "../components/common.yaml#/components/responses/Conflict"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/decisions/{decisionId}:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+      - name: decisionId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: getInternalIMChannelDecisionState
+      summary: Check whether a Decision Card belonging to this Channel Room is still open for answers.
+      responses:
+        "200":
+          description: Current openness state of the Decision Card.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelDecisionState
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+    post:
+      operationId: decideInternalIMChannelDecision
+      summary: Submit an answer or approval decision for a pending card belonging to this Channel Room.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelDecisionRequest
+      responses:
+        "204":
+          description: Decision submitted.
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "403":
+          $ref: "../components/common.yaml#/components/responses/Forbidden"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "409":
+          $ref: "../components/common.yaml#/components/responses/Conflict"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/messages:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: listInternalIMChannelMessages
+      summary: List recent messages in the Channel Room for quoted-reply resolution.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 50
+      responses:
+        "200":
+          description: Recent Channel Room messages in chronological order.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelRecentMessages
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/outbound:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: listInternalIMChannelOutbound
+      summary: Read Another Me Channel Room events after a sequence for outbound IM delivery.
+      parameters:
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Room events available for outbound delivery.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelOutboundPage
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/documents/{documentId}:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: downloadInternalIMChannelDocument
+      summary: Download the latest content of a Document bound to this Channel Room for outbound IM delivery.
+      responses:
+        "200":
+          description: Document content stream.
+          headers:
+            X-Linger-Document-Projection:
+              description: Whether the response bytes are a rendered projection of a native online Document (`true`) or an immutable uploaded file version (`false`).
+              schema:
+                type: string
+                enum: ["true", "false"]
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "202":
+          description: Native Document export is still rendering; retry shortly.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                enum: [1]
+          content:
+            application/json:
+              schema:
+                $ref: ../components/common.yaml#/components/schemas/ErrorResponse
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "413":
+          $ref: "../components/common.yaml#/components/responses/PayloadTooLarge"
+        "503":
+          $ref: "../components/common.yaml#/components/responses/ServiceUnavailable"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/attachments:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    post:
+      operationId: uploadInternalIMChannelAttachment
+      summary: Upload an inbound IM media attachment into the bound Human's isolated Channel Room.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [filename, content]
+              properties:
+                filename:
+                  type: string
+                media_type:
+                  type: string
+                content:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Uploaded attachment token ready to attach to an inbound message.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelAttachmentUploadResponse
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "409":
+          $ref: "../components/common.yaml#/components/responses/Conflict"
+        "413":
+          $ref: "../components/common.yaml#/components/responses/PayloadTooLarge"
+        "503":
+          $ref: "../components/common.yaml#/components/responses/ServiceUnavailable"
+      security:
+        - agentServiceToTeamHubBearer: []
 components:
   securitySchemes:
     agentBearer:

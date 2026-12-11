@@ -36,7 +36,7 @@ func (s *Service) handOffVoiceLiveRoom(ctx context.Context, session voicelive.Se
 		return "", err
 	}
 	room, err := s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: args.RoomID, AccountID: textValue(session.AccountID)})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (room.TenantID != session.TenantID || room.DeletionStartedAt.Valid || room.DirectAgentActorID.Valid || room.ParentRoomID.Valid || room.ID == session.RoomID) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (room.TenantID != session.TenantID || room.DeletionStartedAt.Valid || room.DirectAgentActorID.Valid || room.ChannelKind.Valid || room.ParentRoomID.Valid || room.ID == session.RoomID) {
 		return voicelive.ErrorOutput("room_unavailable"), nil
 	}
 	if err != nil {

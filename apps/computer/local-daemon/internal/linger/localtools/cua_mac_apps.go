@@ -881,14 +881,38 @@ type macWindowVisibility struct {
 	otherSpace map[uint32]bool
 }
 
+const windowShareHelperBundleID = "com.heylinger.window-share"
+
+var helperMacWindowIdentity = pidAppIdentity
+
 // isHelperMacWindow identifies internal driver, window-share, tiny helper
 // badge, and macOS ScreenCaptureKit/WindowServer helper windows that should
 // never be exposed to the model as controllable app windows.
 func isHelperMacWindow(item listedWindow) bool {
+	return isHelperMacWindowForHelperPID(context.Background(), item, 0)
+}
+
+func isHelperMacWindowForHelperPID(ctx context.Context, item listedWindow, helperPID int) bool {
+	if helperPID > 0 && int(item.PID) == helperPID {
+		return true
+	}
 	app := strings.ToLower(strings.TrimSpace(item.AppName))
 	switch app {
-	case "cua-driver", "linger-window-share", "window server", "windowserver", "screencapturekit":
+	case "cua-driver", "linger-window-share", "lingerwindowshare", "linger window share", "window server", "windowserver", "screencapturekit":
 		return true
+	case "linger":
+		// Packaged LingerWindowShare.app sets CFBundleName = "Linger" for native
+		// ScreenCaptureKit attribution while keeping a distinct bundle ID from
+		// the main Linger Desktop app.
+		if int(item.PID) > 0 {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if bundleID, _, ok := helperMacWindowIdentity(ctx, int(item.PID)); ok &&
+				strings.EqualFold(strings.TrimSpace(bundleID), windowShareHelperBundleID) {
+				return true
+			}
+		}
 	}
 	if strings.TrimSpace(item.Title) == "Window" && (item.Layer != 0 || app == "" || app == "control center" || app == "systemuiserver") {
 		return true
@@ -906,6 +930,10 @@ func isHelperMacWindow(item listedWindow) bool {
 // on_screen_only is explicitly false or every matching window for an explicit
 // app/pid filter is hidden/minimized.
 func filterMacListWindows(result json.RawMessage, arguments map[string]any) (json.RawMessage, macWindowVisibility) {
+	return filterMacListWindowsWithHelperPID(context.Background(), result, arguments, 0)
+}
+
+func filterMacListWindowsWithHelperPID(ctx context.Context, result json.RawMessage, arguments map[string]any, helperPID int) (json.RawMessage, macWindowVisibility) {
 	var reply map[string]json.RawMessage
 	if json.Unmarshal(result, &reply) != nil {
 		return result, macWindowVisibility{}
@@ -939,7 +967,7 @@ func filterMacListWindows(result json.RawMessage, arguments map[string]any) (jso
 		if json.Unmarshal(raw, &meta) != nil {
 			continue
 		}
-		if isHelperMacWindow(meta) {
+		if isHelperMacWindowForHelperPID(ctx, meta, helperPID) {
 			continue
 		}
 		other := isOtherSpaceWindow(meta)

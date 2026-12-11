@@ -135,12 +135,16 @@ const preRollSamples = liveInputRate * 0.44;
  */
 const pauseSpeechSamples = 16_000 * 0.256;
 /**
- * Natural stop-consonant closures between syllables (e.g. two-syllable
- * interruptions) create 32-64 ms unvoiced dips; preserve accumulated barge-in
- * speech across up to two silent windows (64 ms) without counting the gap
- * itself as speech, while still resetting on rejected low-level noise/echo.
+ * Natural stop-consonant closures and brief speakerphone AEC double-talk dips
+ * between syllables create 32-64 ms non-qualifying windows; preserve
+ * accumulated barge-in speech and pre-roll across up to two non-qualifying
+ * windows (64 ms) without counting the gap itself as speech, and drop buffered
+ * frames if the onset fails to resume within the gap limit.
  */
 const interruptionMaxGapWindows = 2;
+/** Emit bounded diagnostics when sustained speech is rejected during playback. */
+const playbackRejectedLogWindows = 16;
+const playbackRejectedLogIntervalMs = 3_000;
 /**
  * After pausing playout, audio already in flight through LiveKit, browser
  * jitter buffers, speakers and the microphone returns for ~250 ms; ignore
@@ -231,7 +235,8 @@ function speechLevelEstimate(samples: readonly number[]) {
   return sorted[Math.floor((sorted.length - 1) * levelEstimatePercentile)]!;
 }
 const tasksRetryMs = 3_000;
-const replyRetryDelaysMs = [250, 500, 1_000, 2_000, 4_000, 8_000] as const;
+const replyRetryDelaysMs = [100, 150, 250, 400, 750, 1_500] as const;
+const defaultReplyOrderHoldMs = 4_000;
 
 export type { LiveSession } from "./live-session.js";
 
@@ -345,6 +350,17 @@ interface Reply {
   nearVoiceOnset?: boolean;
   /** Clamped foreground levels measured during this reply's active onset/barge-in. */
   bargeInLevels?: number[];
+  /** Highest interruption speech run reached during this reply (16 kHz samples). */
+  maxInterruptionSamples?: number;
+  /** Rejected playback speech telemetry for bounded diagnostics. */
+  rejectedTelemetry?: {
+    windows: number;
+    vadWindows: number;
+    levelWindows: number;
+    maxLevelDb: number;
+    maxProbability?: number;
+    lastLoggedAt: number;
+  };
 }
 
 interface Queued {
@@ -452,30 +468,79 @@ export const pageActionTool: LiveTool = {
   },
 };
 
-const cascadedPageActionTool: LiveTool = {
-  ...pageActionTool,
-  description:
+function stripSchemaDescriptions(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "description") continue;
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      if (key === "properties") {
+        const props: Record<string, unknown> = {};
+        for (const [propName, propVal] of Object.entries(
+          value as Record<string, unknown>,
+        )) {
+          props[propName] =
+            propVal !== null &&
+            typeof propVal === "object" &&
+            !Array.isArray(propVal)
+              ? stripSchemaDescriptions(propVal as Record<string, unknown>)
+              : propVal;
+        }
+        out[key] = props;
+      } else {
+        out[key] = stripSchemaDescriptions(value as Record<string, unknown>);
+      }
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+const cascadedClientToolDescriptions: Readonly<Record<string, string>> = {
+  end_voice_mode:
+    "End this voice call and leave voice mode when the user says goodbye or asks to hang up/quit voice (not for closing a panel/dialog or past chat goodbyes); say a brief goodbye in the same reply.",
+  read_page:
+    "Read visible text and actionable targets in this product's window (optional focus prioritizes related targets; cannot see other sites/apps—use start_task).",
+  page_action:
     "Operate this product's own window only (never external sites, apps, browser, or desktop; use start_task for those). " +
-    "Actions: open_room (room name), return_room (back to call's room), click (target button/link/nav/switch/checkbox), type (fills text only, never sends; omit target for chat input or use t-number/name; mode=append appends), scroll (target=up/down/top/bottom/left/right, optional text=g-number/region), back, close (dialog/panel/search), search (page search box), open_result (s-number from read_page, never document_id), open_document (document_id from search_documents or message with matching title, never Attach file; verify opened file), jump_section (h-number or heading), voice_window (target=mute/unmute/expand/shrink/move_left/move_right), react (emoji like +1/heart/ok_hand). " +
-    "Prefer clickable numbers from read_page; call read_page first if unsure; use only when asked to operate the page. " +
+    "Actions: open_room (room name), return_room (back to call's room), click (target button/link/nav/switch/checkbox), type (fills text only, never sends; omit target for chat input or use t-number/name; mode=replace|append), scroll (target=up/down/top/bottom/left/right, optional text=g-number/region), back, close (dialog/panel/search), search (page search box), open_result (s-number from read_page, never document_id), open_document (document_id from search_documents or message with matching title, never Attach file; verify opened file), jump_section (h-number or heading), voice_window (target=mute/unmute/expand/shrink/move_left/move_right), react (emoji like +1/heart/ok_hand). " +
+    "Prefer clickable numbers from read_page (e/r/s/h/g); call read_page first if unsure; use only when asked to operate the page. " +
     "Results: only done succeeded; report no_effect and not_found honestly as not done; ambiguous: ask user or read_page for a number, never guess; needs_confirmation: ask user first and retry with confirmed=true only after clear agreement.",
 };
+
+function compactCascadedClientTool(tool: LiveTool): LiveTool {
+  return {
+    name: tool.name,
+    description: cascadedClientToolDescriptions[tool.name] ?? tool.description,
+    parameters: stripSchemaDescriptions(tool.parameters),
+  };
+}
+
+const cascadedBrowserTools: LiveTool[] = browserTools.map(
+  compactCascadedClientTool,
+);
+
+const cascadedPageActionTool: LiveTool =
+  compactCascadedClientTool(pageActionTool);
 
 /**
  * The tools the client performs. A phone has no page to read or operate, so
  * it only leaves Voice Mode; an absent client is a browser. Cascaded Live
- * receives a compact, contract-preserving page_action description while xAI
- * Realtime keeps the full prose description.
+ * receives compact, contract-preserving client tool descriptions and parameter
+ * schemas while xAI Realtime keeps the full prose descriptions.
  */
 export function clientTools(
   client: "web" | "mobile" | undefined,
   liveEngine?: "xai" | "cascaded",
 ) {
+  const base = liveEngine === "cascaded" ? cascadedBrowserTools : browserTools;
   if (client === "mobile") {
-    return browserTools.filter((tool) => tool.name === "end_voice_mode");
+    return base.filter((tool) => tool.name === "end_voice_mode");
   }
   return [
-    ...browserTools,
+    ...base,
     liveEngine === "cascaded" ? cascadedPageActionTool : pageActionTool,
   ];
 }
@@ -757,6 +822,8 @@ export class LiveVoiceWorker {
   private readonly pageAsks = new Map<string, { turnId: string; at: number }>();
   private readonly background = new Set<Promise<unknown>>();
   private publishTail: Promise<void> = Promise.resolve();
+  /** Serializes reportLiveReply so a later turn cannot overtake an earlier 409 retry. */
+  private replyReportTail: Promise<void> = Promise.resolve();
   private currentTrack?: { track: RemoteAudioTrack; abort: AbortController };
   private nextEpoch = 0;
   private readonly tasks = new TaskTracker();
@@ -776,6 +843,8 @@ export class LiveVoiceWorker {
     private readonly options: {
       toolTimeoutMs?: number;
       replyRetryBudgetMs?: number;
+      /** Max time a retrying reply holds the FIFO order gate before yielding. */
+      replyOrderHoldMs?: number;
       reconnectDelayMs?: () => number;
       openDetector?: () => Promise<SpeechActivityDetector>;
       /** When the job entry began, for the connect timing log. */
@@ -978,6 +1047,8 @@ export class LiveVoiceWorker {
       playback.nearVoicePeak = false;
       playback.bargeInLevels = undefined;
       playback.vadSpeech = false;
+      playback.maxInterruptionSamples = 0;
+      playback.rejectedTelemetry = undefined;
     }
   }
 
@@ -1426,6 +1497,7 @@ export class LiveVoiceWorker {
       turn.heard = normalized;
       turn.publishedUserTurn = true;
       this.publish({ type: "user_turn", turn_id: turn.id, text: normalized });
+      this.maybeReport(turn);
       return;
     }
     turn.completedAt = Date.now();
@@ -2131,6 +2203,7 @@ export class LiveVoiceWorker {
     // turn either way.
     if (
       turn.completedAt === undefined ||
+      !turn.publishedUserTurn ||
       turn.reported ||
       !(turn.replyDone || turn.interrupted)
     )
@@ -2148,24 +2221,44 @@ export class LiveVoiceWorker {
     this.logMetrics(turn);
     const text = turn.text.trim();
     if (!text) return;
+    const reply = {
+      event_id: liveReplyEventId(this.voiceSessionId, turn.id),
+      voice_session_id: this.voiceSessionId,
+      turn_id: turn.id,
+      text,
+      ...(turn.interrupted ? { interrupted: true } : {}),
+    };
+    const budgetMs = this.options.replyRetryBudgetMs ?? 30_000;
+    const holdMs = Math.min(
+      this.options.replyOrderHoldMs ?? defaultReplyOrderHoldMs,
+      budgetMs,
+    );
+    let releaseOrder!: () => void;
+    const orderGate = new Promise<void>((resolve) => {
+      releaseOrder = resolve;
+    });
+    const previousGate = this.replyReportTail;
+    this.replyReportTail = orderGate;
     this.track(
-      this.reportReply({
-        event_id: liveReplyEventId(this.voiceSessionId, turn.id),
-        voice_session_id: this.voiceSessionId,
-        turn_id: turn.id,
-        text,
-        ...(turn.interrupted ? { interrupted: true } : {}),
-      }),
+      (async () => {
+        await previousGate;
+        const holdTimer = setTimeout(releaseOrder, holdMs);
+        try {
+          await this.reportReply(reply, budgetMs);
+        } finally {
+          clearTimeout(holdTimer);
+          releaseOrder();
+        }
+      })(),
     );
   }
 
   // 409 means the Human's turn message has not reached TeamHub yet.
   private async reportReply(
     reply: Parameters<LiveClient["reportLiveReply"]>[0],
+    budgetMs = this.options.replyRetryBudgetMs ?? 30_000,
   ) {
-    const budget = AbortSignal.timeout(
-      this.options.replyRetryBudgetMs ?? 30_000,
-    );
+    const budget = AbortSignal.timeout(budgetMs);
     for (let attempt = 0; ; attempt += 1) {
       try {
         await this.client.reportLiveReply(
@@ -3122,22 +3215,7 @@ export class LiveVoiceWorker {
         playback,
       );
       gatedActivities.push({ ...window, speech });
-      this.rejectedSpeech = window.speech && !speech;
-      if (this.rejectedSpeech) {
-        if (playback && !playback.inputAdmitted) {
-          // Before barge-in is admitted during playback, keep the gate closed
-          // and drop rejected background/echo voice from preRoll.
-          this.gated = true;
-          this.preRoll = [];
-          this.preRollHeld = 0;
-        } else if (this.gated) {
-          // Once barge-in is admitted (or outside playback), drop sub-floor
-          // speech from preRoll while gated without slamming an already-open
-          // gate shut mid-utterance.
-          this.preRoll = [];
-          this.preRollHeld = 0;
-        }
-      }
+      const rawRejected = window.speech && !speech;
       if (playback?.quietWindowsToRearm !== undefined) {
         if (speech) playback.quietWindowsToRearm = rearmQuietWindows;
         else if (--playback.quietWindowsToRearm === 0)
@@ -3169,12 +3247,24 @@ export class LiveVoiceWorker {
             playback.interruptionGapWindows = 0;
             playback.interruptionSamples =
               (playback.interruptionSamples ?? 0) + detectorWindowSamples;
+            playback.maxInterruptionSamples = Math.max(
+              playback.maxInterruptionSamples ?? 0,
+              playback.interruptionSamples,
+            );
           } else if (
-            this.rejectedSpeech ||
             (playback.interruptionSamples ?? 0) === 0 ||
             (playback.interruptionGapWindows ?? 0) + 1 >
               interruptionMaxGapWindows
           ) {
+            if (
+              !playback.inputAdmitted &&
+              (playback.interruptionSamples ?? 0) > 0
+            ) {
+              // Discard buffered frames from an aborted onset that failed to
+              // resume within the gap limit so weak echo never leaks forward.
+              this.preRoll = [];
+              this.preRollHeld = 0;
+            }
             playback.interruptionSamples = 0;
             playback.interruptionGapWindows = 0;
             if (!playback.inputAdmitted) {
@@ -3191,7 +3281,6 @@ export class LiveVoiceWorker {
             playback.baseSpeechSamples =
               (playback.baseSpeechSamples ?? 0) + detectorWindowSamples;
           } else if (
-            this.rejectedSpeech ||
             (playback.baseSpeechSamples ?? 0) === 0 ||
             (playback.baseSpeechGapWindows ?? 0) + 1 > interruptionMaxGapWindows
           ) {
@@ -3202,6 +3291,37 @@ export class LiveVoiceWorker {
               (playback.baseSpeechGapWindows ?? 0) + 1;
           }
         }
+      }
+      // Keep an active unadmitted playback onset (and its pre-roll) intact
+      // across brief 1-2 window AEC double-talk or syllable dips; drop
+      // rejected speech only when no onset is being bridged.
+      const bridgingPlaybackOnset =
+        playback !== undefined &&
+        !playback.inputAdmitted &&
+        (playback.interruptionSamples ?? 0) > 0;
+      this.rejectedSpeech = rawRejected && !bridgingPlaybackOnset;
+      if (this.rejectedSpeech) {
+        if (playback && !playback.inputAdmitted) {
+          // Before barge-in is admitted during playback, keep the gate closed
+          // and drop rejected background/echo voice from preRoll.
+          this.gated = true;
+          this.preRoll = [];
+          this.preRollHeld = 0;
+        } else if (this.gated) {
+          // Once barge-in is admitted (or outside playback), drop sub-floor
+          // speech from preRoll while gated without slamming an already-open
+          // gate shut mid-utterance.
+          this.preRoll = [];
+          this.preRollHeld = 0;
+        }
+      }
+      if (playback && !playback.inputAdmitted && rawRejected) {
+        this.notePlaybackRejectedSpeech(
+          playback,
+          window,
+          vadSpeech,
+          receivedAt,
+        );
       }
       if (
         playback &&
@@ -3280,7 +3400,6 @@ export class LiveVoiceWorker {
           if (this.paused.speechSamples >= confirmPausedSpeechSamples)
             this.interrupt(false, "local");
         } else if (
-          this.rejectedSpeech ||
           this.paused.speechSamples === 0 ||
           this.paused.speechGapWindows + 1 > interruptionMaxGapWindows
         ) {
@@ -3300,6 +3419,70 @@ export class LiveVoiceWorker {
       }
     }
     return gatedActivities;
+  }
+
+  private notePlaybackRejectedSpeech(
+    playback: Reply,
+    window: SpeechActivity,
+    vadSpeech: boolean,
+    now: number,
+  ) {
+    const stats = (playback.rejectedTelemetry ??= {
+      windows: 0,
+      vadWindows: 0,
+      levelWindows: 0,
+      maxLevelDb: -Infinity,
+      lastLoggedAt: 0,
+    });
+    stats.windows += 1;
+    if (!vadSpeech) stats.vadWindows += 1;
+    if (
+      this.lastSpeechThresholdDb !== undefined &&
+      window.levelDb < this.lastSpeechThresholdDb
+    ) {
+      stats.levelWindows += 1;
+    }
+    stats.maxLevelDb = Math.max(stats.maxLevelDb, window.levelDb);
+    if (window.probability !== undefined) {
+      stats.maxProbability = Math.max(
+        stats.maxProbability ?? -Infinity,
+        window.probability,
+      );
+    }
+    if (
+      stats.windows >= playbackRejectedLogWindows &&
+      now - stats.lastLoggedAt >= playbackRejectedLogIntervalMs
+    ) {
+      log().info(
+        {
+          voice_session_id: this.voiceSessionId,
+          rejected_windows: stats.windows,
+          rejected_vad_windows: stats.vadWindows,
+          rejected_level_windows: stats.levelWindows,
+          max_input_level_db: Number(stats.maxLevelDb.toFixed(2)),
+          ...(stats.maxProbability !== undefined
+            ? { max_probability: Number(stats.maxProbability.toFixed(3)) }
+            : {}),
+          speech_threshold_db:
+            this.lastSpeechThresholdDb === undefined
+              ? undefined
+              : Number(this.lastSpeechThresholdDb.toFixed(2)),
+          reference_level_db:
+            this.userLevelDb === undefined
+              ? undefined
+              : Number(this.userLevelDb.toFixed(2)),
+          track_calibrated: this.trackCalibrated,
+          max_interruption_ms: (playback.maxInterruptionSamples ?? 0) / 16,
+        },
+        "voice.live.barge_in_rejected",
+      );
+      stats.windows = 0;
+      stats.vadWindows = 0;
+      stats.levelWindows = 0;
+      stats.maxLevelDb = -Infinity;
+      stats.maxProbability = undefined;
+      stats.lastLoggedAt = now;
+    }
   }
 
   /**

@@ -1,7 +1,6 @@
 package localmodels
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"time"
@@ -22,26 +21,35 @@ type DownloadSourceState struct {
 }
 
 // ReadDownloadSourceState reports the preference without probing the network.
-func ReadDownloadSourceState(environment map[string]string, regionFile string, now time.Time) DownloadSourceState {
+// Precedence: explicit SIMPLEX_REGION env, then method:user in regionFile,
+// then method:user in legacyRegionFile (ahead of probe/fallback in regionFile
+// so auto convergence clears legacy manual preferences), then fresh
+// probe/fallback in regionFile, else auto.
+func ReadDownloadSourceState(environment map[string]string, regionFile, legacyRegionFile string, now time.Time) DownloadSourceState {
 	explicit := ""
 	if raw, ok := lookupEnvCaseInsensitive(environment, "SIMPLEX_REGION"); ok {
 		explicit = parseExplicitRegion(raw)
 	}
 	record, ok := readRegionRecord(regionFile)
-	user := ok && record.Method == "user"
+	userRecord, hasUser := regionRecord{}, false
+	if ok && record.Method == "user" {
+		userRecord, hasUser = record, true
+	} else if legacy, legacyOK := readRegionRecord(legacyRegionFile); legacyOK && legacy.Method == "user" {
+		userRecord, hasUser = legacy, true
+	}
 	if explicit != "" {
 		preference := explicit
-		if user {
-			preference = record.Region
+		if hasUser {
+			preference = userRecord.Region
 		}
 		return DownloadSourceState{
 			Preference: preference, EffectiveRegion: explicit, Method: "env", EnvForced: true,
 		}
 	}
-	if user {
+	if hasUser {
 		return DownloadSourceState{
-			Preference: record.Region, EffectiveRegion: record.Region, Method: "user",
-			ResolvedAt: record.ResolvedAt,
+			Preference: userRecord.Region, EffectiveRegion: userRecord.Region, Method: "user",
+			ResolvedAt: userRecord.ResolvedAt,
 		}
 	}
 	if ok && regionRecordFresh(record, now) && (record.Method == "probe" || record.Method == "fallback") {
@@ -53,8 +61,10 @@ func ReadDownloadSourceState(environment map[string]string, regionFile string, n
 	return DownloadSourceState{Preference: "auto"}
 }
 
-// SetDownloadSourcePreference writes method user, or removes region.json for auto.
-func SetDownloadSourcePreference(environment map[string]string, regionFile, preference string) (DownloadSourceState, error) {
+// SetDownloadSourcePreference writes method:user to regionFile (clearing any
+// legacyRegionFile), or removes both files for auto. It never touches
+// $LOCALMODELS_STATE/region.json.
+func SetDownloadSourcePreference(environment map[string]string, regionFile, legacyRegionFile, preference string) (DownloadSourceState, error) {
 	if regionFile == "" {
 		return DownloadSourceState{}, errors.New("region file is not configured")
 	}
@@ -66,19 +76,30 @@ func SetDownloadSourcePreference(environment map[string]string, regionFile, pref
 		if err := removeRegionFile(regionFile); err != nil {
 			return DownloadSourceState{}, err
 		}
+		if legacyRegionFile != "" && legacyRegionFile != regionFile {
+			if err := removeRegionFile(legacyRegionFile); err != nil {
+				return DownloadSourceState{}, err
+			}
+		}
 	case "cn", "global":
 		if err := writeUserRegion(regionFile, preference, time.Now().UTC()); err != nil {
 			return DownloadSourceState{}, err
 		}
+		if legacyRegionFile != "" && legacyRegionFile != regionFile {
+			if err := removeRegionFile(legacyRegionFile); err != nil {
+				return DownloadSourceState{}, err
+			}
+		}
 	default:
 		return DownloadSourceState{}, errors.New("preference must be auto, cn, or global")
 	}
-	return ReadDownloadSourceState(environment, regionFile, time.Now().UTC()), nil
+	return ReadDownloadSourceState(environment, regionFile, legacyRegionFile, time.Now().UTC()), nil
 }
 
-// RedetectDownloadSource drops a probe or fallback cache. A user preference
-// and an explicit environment region stay as they are.
-func RedetectDownloadSource(environment map[string]string, regionFile string) (DownloadSourceState, error) {
+// RedetectDownloadSource drops Linger's probe or fallback cache. A user
+// preference and an explicit environment region stay as they are, and
+// $LOCALMODELS_STATE/region.json is never touched.
+func RedetectDownloadSource(environment map[string]string, regionFile, legacyRegionFile string) (DownloadSourceState, error) {
 	if regionFile == "" {
 		return DownloadSourceState{}, errors.New("region file is not configured")
 	}
@@ -90,7 +111,14 @@ func RedetectDownloadSource(environment map[string]string, regionFile string) (D
 			return DownloadSourceState{}, err
 		}
 	}
-	return ReadDownloadSourceState(environment, regionFile, time.Now().UTC()), nil
+	if legacyRegionFile != "" && legacyRegionFile != regionFile {
+		if legacy, ok := readRegionRecord(legacyRegionFile); !ok || legacy.Method != "user" {
+			if err := removeRegionFile(legacyRegionFile); err != nil {
+				return DownloadSourceState{}, err
+			}
+		}
+	}
+	return ReadDownloadSourceState(environment, regionFile, legacyRegionFile, time.Now().UTC()), nil
 }
 
 func removeRegionFile(path string) error {
@@ -108,22 +136,16 @@ func removeRegionFile(path string) error {
 }
 
 func writeUserRegion(path, region string, now time.Time) error {
-	doc := map[string]any{}
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= maxRegionFileBytes {
-		if raw, readErr := readBounded(path, maxRegionFileBytes); readErr == nil {
-			_ = json.Unmarshal(raw, &doc)
-		}
-	} else if err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		if removeErr := os.Remove(path); removeErr != nil {
 			return removeErr
 		}
 	}
-	if doc == nil {
-		doc = map[string]any{}
+	doc := map[string]any{
+		"schema":      installerRegionSchema,
+		"region":      region,
+		"resolved_at": now.Format(time.RFC3339Nano),
+		"method":      "user",
 	}
-	doc["schema"] = regionSchema
-	doc["region"] = region
-	doc["resolved_at"] = now.Format(time.RFC3339Nano)
-	doc["method"] = "user"
 	return writePrivateJSON(path, doc)
 }

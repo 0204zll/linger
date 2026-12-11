@@ -2,16 +2,29 @@
   "platform": "win32",
   "arch": "x64",
   "localmodelsTool": {
-    "version": "0.1.0.dev116",
-    "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev116/win32-x64.tgz",
+    "version": "0.2.0",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.2.0/win32-x64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-win32-x64/-/localmodels-win32-x64-0.1.0-dev.116.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-win32-x64/0.1.0-dev.116/localmodels-win32-x64-0.1.0-dev.116.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-win32-x64/-/localmodels-win32-x64-0.2.0.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-win32-x64/0.2.0/localmodels-win32-x64-0.2.0.tgz"
     ],
-    "sha256": "f0e2d035403976316954281792f57eaec2a941bfca40978bfd7fed877dcf51d5",
-    "bytes": 23757298,
-    "sourceCommit": "1189436d40ed6430e969c7896f64c91a30aeb838",
-    "manifestSha256": "426b96061a2f7bf00d9edc0464f054eb4602795ed22191740927da78475c8837",
+    "sha256": "e23e79c42d5496dc1a71b7857e25b9d11373659ecfad9bc1398ad37b93063269",
+    "bytes": 2189587,
+    "sourceCommit": "2b2e3b266ec72c7258579f3344592817fd67c82c",
+    "manifestSha256": "e01998e94a9439da17d999bacf0d4cd76065ed3ca2a22f571604f0055afed04a",
+    "pythonRuntime": {
+      "package": "@simplexai/localmodels-python-win32-x64",
+      "version": "3.12.16-r20261026.hd8863e436db8",
+      "url": "https://releases.heylinger.com/cli/localmodels/python/3.12.16-r20261026.hd8863e436db8/win32-x64.tgz",
+      "mirrors": [
+        "https://registry.npmjs.org/@simplexai/localmodels-python-win32-x64/-/localmodels-python-win32-x64-3.12.16-r20261026.hd8863e436db8.tgz",
+        "https://cdn.npmmirror.com/packages/@simplexai/localmodels-python-win32-x64/3.12.16-r20261026.hd8863e436db8/localmodels-python-win32-x64-3.12.16-r20261026.hd8863e436db8.tgz"
+      ],
+      "sha256": "dca6c27739f09ecc32873c6931e6079d3481ff0aef2c1d384b918c5d1dbd50c4",
+      "bytes": 11460639,
+      "manifestSha256": "254b07445ced23c9ebea3f4777145ca3c47aa53ec900a4fdd3eeac93307dfbe8",
+      "python": "python/python.exe"
+    },
     "runtimeVersions": {
       "antigravity": "1.5.20",
       "claude": "2.1.326",

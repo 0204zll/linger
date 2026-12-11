@@ -94,14 +94,15 @@ func TestReadDiskLibraryJobStates(t *testing.T) {
 		"done":             400,
 		"total":            1000,
 		"bytes_per_second": 50,
+		"source":           "modelscope",
 		"updated_at":       "2026-12-04T00:00:00Z",
 		"error":            nil,
 		"pid":              selfPID,
 	}, selfPID, selfIdent)
 
 	job, st := readDiskLibraryJob(stateDir, testModel)
-	if st != diskJobActive || job.Kind != "download" || job.Phase != "download" || job.Done != 400 || job.Total != 1000 || job.BytesPerSecond != 50 {
-		t.Fatalf("expected active disk library job, got state=%v job=%+v", st, job)
+	if st != diskJobActive || job.Kind != "download" || job.Phase != "download" || job.Done != 400 || job.Total != 1000 || job.BytesPerSecond != 50 || job.Source != "modelscope" {
+		t.Fatalf("expected active disk library job with source, got state=%v job=%+v", st, job)
 	}
 
 	// 2. Bare .pid without identity receipt is still active for current user PID.
@@ -272,6 +273,7 @@ func TestLibraryPollAdoptedWatchesDiskJobWithZeroPythonForks(t *testing.T) {
 		"done":             250,
 		"total":            1000,
 		"bytes_per_second": 50,
+		"source":           "huggingface",
 		"updated_at":       "2026-12-04T00:00:01Z",
 		"pid":              selfPID,
 	}, selfPID, selfIdent)
@@ -298,12 +300,39 @@ func TestLibraryPollAdoptedWatchesDiskJobWithZeroPythonForks(t *testing.T) {
 	}
 	beforeCalls := len(nonEmptyCalls(fake.calls()))
 
-	// Tick 1: progress advances from 100 -> 250 with 0 Python calls.
-	waitFor(t, "library disk progress 250", func() bool {
+	// Tick 1: progress advances from 100 -> 250 with source forwarded and 0 Python calls.
+	waitFor(t, "library disk progress 250 with huggingface source", func() bool {
 		pubMu.Lock()
 		defer pubMu.Unlock()
 		for _, snap := range published {
-			if len(snap.Models) == 1 && snap.Models[0].Download != nil && snap.Models[0].Download.DoneBytes == 250 {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil &&
+				snap.Models[0].Download.DoneBytes == 250 && snap.Models[0].Download.Source == "huggingface" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Tick 1b: source switches on disk from huggingface -> modelscope at same counters.
+	writeDiskJobFiles(t, fake.state, "library", testModel, map[string]any{
+		"schema":           libraryJobSchema,
+		"kind":             "download",
+		"model":            testModel,
+		"phase":            "download",
+		"done":             250,
+		"total":            1000,
+		"bytes_per_second": 50,
+		"source":           "modelscope",
+		"updated_at":       "2026-12-04T00:00:01Z",
+		"pid":              selfPID,
+	}, selfPID, selfIdent)
+
+	waitFor(t, "library disk source switch to modelscope", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil &&
+				snap.Models[0].Download.DoneBytes == 250 && snap.Models[0].Download.Source == "modelscope" {
 				return true
 			}
 		}

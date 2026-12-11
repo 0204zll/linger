@@ -59,6 +59,7 @@ type diskLibraryJob struct {
 	Done           uint64
 	Total          uint64
 	BytesPerSecond uint64
+	Source         string
 	UpdatedAt      string
 }
 
@@ -245,6 +246,7 @@ func readDiskLibraryJob(stateDir, modelID string) (diskLibraryJob, diskJobState)
 		Done           float64         `json:"done"`
 		Total          float64         `json:"total"`
 		BytesPerSecond float64         `json:"bytes_per_second"`
+		Source         string          `json:"source"`
 		UpdatedAt      string          `json:"updated_at"`
 		Error          json.RawMessage `json:"error"`
 		PID            int             `json:"pid"`
@@ -285,6 +287,7 @@ func readDiskLibraryJob(stateDir, modelID string) (diskLibraryJob, diskJobState)
 		Done:           bytesValue(doc.Done),
 		Total:          bytesValue(doc.Total),
 		BytesPerSecond: bytesValue(doc.BytesPerSecond),
+		Source:         clip(strings.TrimSpace(doc.Source), 200),
 		UpdatedAt:      strings.TrimSpace(doc.UpdatedAt),
 	}, diskJobActive
 }

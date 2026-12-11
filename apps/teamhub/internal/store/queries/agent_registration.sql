@@ -386,7 +386,9 @@ SELECT EXISTS(
 -- name: IsTenantDirectRoom :one
 SELECT EXISTS(
   SELECT 1 FROM rooms
-  WHERE id=sqlc.arg(room_id)::text AND tenant_id=sqlc.arg(tenant_id)::text AND direct_agent_actor_id IS NOT NULL
+  WHERE id=sqlc.arg(room_id)::text
+    AND tenant_id=sqlc.arg(tenant_id)::text
+    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL)
 )::boolean;
 
 -- name: GetAgentLocalComputerPlacement :one

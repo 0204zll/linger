@@ -982,7 +982,9 @@ func (q *Queries) IsActiveRoomMember(ctx context.Context, arg IsActiveRoomMember
 const isTenantDirectRoom = `-- name: IsTenantDirectRoom :one
 SELECT EXISTS(
   SELECT 1 FROM rooms
-  WHERE id=$1::text AND tenant_id=$2::text AND direct_agent_actor_id IS NOT NULL
+  WHERE id=$1::text
+    AND tenant_id=$2::text
+    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL)
 )::boolean
 `
 

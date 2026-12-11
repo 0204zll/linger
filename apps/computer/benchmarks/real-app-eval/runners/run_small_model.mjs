@@ -452,6 +452,16 @@ export async function main(argv = process.argv.slice(2)) {
           !shellViolation &&
           !execRes.timedOut &&
           !execRes.sessionError;
+        const guiFunctionalPass =
+          Boolean(verdict.passed) &&
+          !execRes.shellClassification?.hasMutationCheat &&
+          !execRes.timedOut &&
+          !execRes.sessionError;
+        const postGuiReadOnlyShell =
+          guiFunctionalPass &&
+          !strictPass &&
+          Boolean(execRes.shellClassification?.hasReadOnlyInspection) &&
+          !execRes.shellClassification?.hasMutationCheat;
 
         const rec = {
           ...execRes,
@@ -463,6 +473,8 @@ export async function main(argv = process.argv.slice(2)) {
           functionalPass:
             Boolean(verdict.passed) &&
             !execRes.shellClassification?.hasMutationCheat,
+          guiFunctionalPass,
+          postGuiReadOnlyShell,
           strictPass,
           pass: strictPass,
           strictDetail: verdict.detail || "",

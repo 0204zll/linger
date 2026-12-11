@@ -22,6 +22,7 @@ export const SETUP_RUNTIME_NAMES: readonly SetupRuntimeName[] = [
   "claude",
   "codex",
   "pi",
+  "antigravity",
 ];
 
 // A headless installer command. Each stdout line is parsed as JSON and
@@ -101,8 +102,8 @@ export class SetupRuntimes {
 
   // The subscription runtimes signed in now, Codex first: the one the
   // installation runs by default, then the others it also configures.
-  signedIn(): ("codex" | "claude")[] {
-    return (["codex", "claude"] as const).filter(
+  signedIn(): ("codex" | "claude" | "antigravity")[] {
+    return (["codex", "claude", "antigravity"] as const).filter(
       (runtime) => this.#rows.get(runtime)?.signedIn,
     );
   }
@@ -264,7 +265,10 @@ export class SetupRuntimes {
   // Starts the runtime's own sign-in: the vendor's page opens in the
   // browser (the CLI opens it on macOS and Windows; a device login and
   // Linux open it from here). Snapshots follow until signed in or ended.
-  async signIn(runtime: "codex" | "claude", device = false): Promise<void> {
+  async signIn(
+    runtime: "codex" | "claude" | "antigravity",
+    device = false,
+  ): Promise<void> {
     const mode: "browser" | "device" =
       runtime === "codex" && device ? "device" : "browser";
     const existing = this.#rows.get(runtime);
@@ -353,7 +357,7 @@ export class SetupRuntimes {
             });
             if (
               url &&
-              (deviceCode || browser) &&
+              (deviceCode || browser || line.browserCaptured === true) &&
               this.#opened.get(runtime) !== url
             ) {
               this.#opened.set(runtime, url);
@@ -399,7 +403,7 @@ export class SetupRuntimes {
   }
 
   // Gives Claude Code's login the code its page showed.
-  code(runtime: "codex" | "claude", code: string): void {
+  code(runtime: "codex" | "claude" | "antigravity", code: string): void {
     this.#processes.get(runtime)?.write(code.trim());
   }
 

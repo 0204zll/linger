@@ -53,4 +53,40 @@ func TestMacCGQueryEmbeddedSwiftMatchesWindowShareQueryHandler(t *testing.T) {
 	if queryIdx < 0 || appIdx < 0 || queryIdx > appIdx {
 		t.Fatalf("linger-window-share.swift must handle --query-daemon via dropFirst() before NSApplication.shared (queryIdx=%d appIdx=%d)", queryIdx, appIdx)
 	}
+
+	// Verify Stop-while-paused emits stopped_by_user before tearing down the PiP controller,
+	// and FloatingPIP.swift does not emit pause_toggled on teardown.
+	stopFnIdx := strings.Index(wsSrc, "func stopByUser(")
+	if stopFnIdx < 0 {
+		t.Fatal("linger-window-share.swift missing stopByUser")
+	}
+	stopFnBody := wsSrc[stopFnIdx:]
+	if nextFn := strings.Index(stopFnBody[1:], "\n    func "); nextFn > 0 {
+		stopFnBody = stopFnBody[:nextFn+1]
+	}
+	emitIdx := strings.Index(stopFnBody, `"stopped_by_user": windowID`)
+	removeIdx := strings.Index(stopFnBody, "pipController?.removeWindow")
+	if emitIdx < 0 || removeIdx < 0 || emitIdx > removeIdx {
+		t.Fatalf("stopByUser must emit stopped_by_user before removing window from FloatingPIPController (emitIdx=%d removeIdx=%d)", emitIdx, removeIdx)
+	}
+
+	pipSwiftPath := filepath.Join("..", "..", "..", "..", "..", "desktop", "packaging", "mac", "FloatingPIP.swift")
+	pipRaw, err := os.ReadFile(pipSwiftPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", pipSwiftPath, err)
+	}
+	pipSrc := string(pipRaw)
+	if strings.Contains(pipSrc, `"paused": false`) && strings.Contains(pipSrc, "func removeWindow") {
+		removeIdx := strings.Index(pipSrc, "func removeWindow")
+		if strings.Contains(pipSrc[removeIdx:], `"pause_toggled": true`) {
+			t.Fatal("FloatingPIP.swift teardown must not emit pause_toggled after stop")
+		}
+	}
+
+	// Verify AX background type/press safety invariants in the shared query block.
+	for _, want := range []string{`"window_mismatch"`, `"tree_truncated"`, "insetBy(dx: -4, dy: -4).contains(pt)"} {
+		if !strings.Contains(embeddedSrc, want) {
+			t.Fatalf("mac_cg_query_darwin.swift missing AX safety invariant %q", want)
+		}
+	}
 }

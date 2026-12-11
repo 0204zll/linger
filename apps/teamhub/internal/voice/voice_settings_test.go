@@ -284,6 +284,11 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zm_yunyang"},
 		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Yuewen"},
 		{pgtype.Text{}, "Ava"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Claire"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Caro"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Stuart"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Bill"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Peter"},
 	} {
 		row := store.VoiceSetting{
 			TtsEngine:  TtsEngineLocal,
@@ -295,6 +300,18 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		if cfg.TtsVoice == nil || *cfg.TtsVoice != tc.voice || cfg.TtsSpeed != 1.1 {
 			t.Fatalf("active voice %q should be preserved: %+v", tc.voice, cfg)
 		}
+	}
+
+	// Cohere Transcribe 2 Nano is a selectable local speech model and is not retired.
+	if !selectableModelID("cohere-transcribe-2.0-nano") || RetiredLocalModel("cohere-transcribe-2.0-nano") {
+		t.Fatal("expected cohere-transcribe-2.0-nano to be selectable and not retired")
+	}
+	cohereRow := store.VoiceSetting{
+		SpeechProvider: SpeechProviderLocal,
+		LocalModelID:   pgtype.Text{String: "cohere-transcribe-2.0-nano", Valid: true},
+	}
+	if cfg := settingsFromRow(cohereRow); cfg.LocalModelID == nil || *cfg.LocalModelID != "cohere-transcribe-2.0-nano" {
+		t.Fatalf("expected cohere-transcribe-2.0-nano to be preserved in settings: %+v", cfg)
 	}
 
 	// RetiredLocalVoice treats retired Kokoro Chinese voices and the MOSS Studio- prefix case-insensitively.

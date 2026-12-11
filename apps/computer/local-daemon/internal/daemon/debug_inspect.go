@@ -163,11 +163,6 @@ func (d *Daemon) inspectAntigravityHistory(
 	threadID, cursor string,
 	limit int,
 ) (runtimehistory.Page, error) {
-	if d.antigravityHome != "" {
-		return runtimehistory.InspectAntigravity(ctx, runtimehistory.Request{
-			CodexHome: d.antigravityHome, ThreadID: threadID, Cursor: cursor, Limit: limit,
-		}), nil
-	}
 	if d.runtimeHomeRoot != "" {
 		runtimeHome, err := localworkspace.RuntimeHomePath(d.runtimeHomeRoot, identity)
 		if err != nil {
@@ -178,7 +173,11 @@ func (d *Daemon) inspectAntigravityHistory(
 			CodexHome: isolatedAppData, ThreadID: threadID, Cursor: cursor, Limit: limit,
 		})
 		if page.Status == "unavailable" && page.Reason == "transcript_unavailable" {
-			if legacyHome, legacyErr := localworkspace.AntigravitySourceHome(nil); legacyErr == nil && legacyHome != "" {
+			legacyHome := d.antigravityHome
+			if legacyHome == "" {
+				legacyHome, _ = localworkspace.AntigravitySourceHome(nil)
+			}
+			if legacyHome != "" {
 				fallbackPage := runtimehistory.InspectAntigravity(ctx, runtimehistory.Request{
 					CodexHome: legacyHome, ThreadID: threadID, Cursor: cursor, Limit: limit,
 				})
@@ -188,6 +187,11 @@ func (d *Daemon) inspectAntigravityHistory(
 			}
 		}
 		return page, nil
+	}
+	if d.antigravityHome != "" {
+		return runtimehistory.InspectAntigravity(ctx, runtimehistory.Request{
+			CodexHome: d.antigravityHome, ThreadID: threadID, Cursor: cursor, Limit: limit,
+		}), nil
 	}
 	legacyHome, err := localworkspace.AntigravitySourceHome(nil)
 	if err != nil {

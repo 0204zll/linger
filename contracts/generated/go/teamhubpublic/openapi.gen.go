@@ -1934,6 +1934,87 @@ func (e GoogleCalendarAccessRole) Valid() bool {
 	}
 }
 
+// Defines values for IMChannelPairingStatus.
+const (
+	IMChannelPairingStatusConfirmed         IMChannelPairingStatus = "confirmed"
+	IMChannelPairingStatusExpired           IMChannelPairingStatus = "expired"
+	IMChannelPairingStatusFailed            IMChannelPairingStatus = "failed"
+	IMChannelPairingStatusNeedVerifyCode    IMChannelPairingStatus = "need_verify_code"
+	IMChannelPairingStatusScanned           IMChannelPairingStatus = "scanned"
+	IMChannelPairingStatusVerifyCodeBlocked IMChannelPairingStatus = "verify_code_blocked"
+	IMChannelPairingStatusWaitingScan       IMChannelPairingStatus = "waiting_scan"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPairingStatus enum.
+func (e IMChannelPairingStatus) Valid() bool {
+	switch e {
+	case IMChannelPairingStatusConfirmed:
+		return true
+	case IMChannelPairingStatusExpired:
+		return true
+	case IMChannelPairingStatusFailed:
+		return true
+	case IMChannelPairingStatusNeedVerifyCode:
+		return true
+	case IMChannelPairingStatusScanned:
+		return true
+	case IMChannelPairingStatusVerifyCodeBlocked:
+		return true
+	case IMChannelPairingStatusWaitingScan:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelProvider.
+const (
+	IMChannelProviderWechat IMChannelProvider = "wechat"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelProvider enum.
+func (e IMChannelProvider) Valid() bool {
+	switch e {
+	case IMChannelProviderWechat:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelRuntimeStatus.
+const (
+	IMChannelRuntimeStatusAuthExpired  IMChannelRuntimeStatus = "auth_expired"
+	IMChannelRuntimeStatusConflict     IMChannelRuntimeStatus = "conflict"
+	IMChannelRuntimeStatusConnected    IMChannelRuntimeStatus = "connected"
+	IMChannelRuntimeStatusCooldown     IMChannelRuntimeStatus = "cooldown"
+	IMChannelRuntimeStatusDisconnected IMChannelRuntimeStatus = "disconnected"
+	IMChannelRuntimeStatusError        IMChannelRuntimeStatus = "error"
+	IMChannelRuntimeStatusStarting     IMChannelRuntimeStatus = "starting"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelRuntimeStatus enum.
+func (e IMChannelRuntimeStatus) Valid() bool {
+	switch e {
+	case IMChannelRuntimeStatusAuthExpired:
+		return true
+	case IMChannelRuntimeStatusConflict:
+		return true
+	case IMChannelRuntimeStatusConnected:
+		return true
+	case IMChannelRuntimeStatusCooldown:
+		return true
+	case IMChannelRuntimeStatusDisconnected:
+		return true
+	case IMChannelRuntimeStatusError:
+		return true
+	case IMChannelRuntimeStatusStarting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalAgentRuntimeStatusComputerStatus.
 const (
 	LocalAgentRuntimeStatusComputerStatusOffline LocalAgentRuntimeStatusComputerStatus = "offline"
@@ -3845,6 +3926,27 @@ func (e MailCanvasStateStatus) Valid() bool {
 	}
 }
 
+// Defines values for ManagedSetupRuntime.
+const (
+	ManagedSetupRuntimeAntigravity ManagedSetupRuntime = "antigravity"
+	ManagedSetupRuntimeClaude      ManagedSetupRuntime = "claude"
+	ManagedSetupRuntimeCodex       ManagedSetupRuntime = "codex"
+)
+
+// Valid indicates whether the value is a known member of the ManagedSetupRuntime enum.
+func (e ManagedSetupRuntime) Valid() bool {
+	switch e {
+	case ManagedSetupRuntimeAntigravity:
+		return true
+	case ManagedSetupRuntimeClaude:
+		return true
+	case ManagedSetupRuntimeCodex:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemoryEntryKind.
 const (
 	MemoryEntryKindDaily   MemoryEntryKind = "daily"
@@ -4105,14 +4207,17 @@ func (e ModelSourceMode) Valid() bool {
 
 // Defines values for ModelSourceRuntime.
 const (
-	ModelSourceRuntimeClaude ModelSourceRuntime = "claude"
-	ModelSourceRuntimeCodex  ModelSourceRuntime = "codex"
-	ModelSourceRuntimePi     ModelSourceRuntime = "pi"
+	ModelSourceRuntimeAntigravity ModelSourceRuntime = "antigravity"
+	ModelSourceRuntimeClaude      ModelSourceRuntime = "claude"
+	ModelSourceRuntimeCodex       ModelSourceRuntime = "codex"
+	ModelSourceRuntimePi          ModelSourceRuntime = "pi"
 )
 
 // Valid indicates whether the value is a known member of the ModelSourceRuntime enum.
 func (e ModelSourceRuntime) Valid() bool {
 	switch e {
+	case ModelSourceRuntimeAntigravity:
+		return true
 	case ModelSourceRuntimeClaude:
 		return true
 	case ModelSourceRuntimeCodex:
@@ -4285,22 +4390,22 @@ func (e PersonalProfileTimelineEntryKind) Valid() bool {
 
 // Defines values for PersonalWikiFailureReason.
 const (
-	PersonalWikiFailureReasonComputerOffline     PersonalWikiFailureReason = "computer_offline"
-	PersonalWikiFailureReasonRuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
-	PersonalWikiFailureReasonRuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
-	PersonalWikiFailureReasonRuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
+	ComputerOffline     PersonalWikiFailureReason = "computer_offline"
+	RuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
+	RuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
+	RuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
 )
 
 // Valid indicates whether the value is a known member of the PersonalWikiFailureReason enum.
 func (e PersonalWikiFailureReason) Valid() bool {
 	switch e {
-	case PersonalWikiFailureReasonComputerOffline:
+	case ComputerOffline:
 		return true
-	case PersonalWikiFailureReasonRuntimeAuthRequired:
+	case RuntimeAuthRequired:
 		return true
-	case PersonalWikiFailureReasonRuntimeIncompatible:
+	case RuntimeIncompatible:
 		return true
-	case PersonalWikiFailureReasonRuntimeUnavailable:
+	case RuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -4376,6 +4481,24 @@ func (e RoomBackgroundTaskCancelResultStatus) Valid() bool {
 	case RoomBackgroundTaskCancelResultStatusCanceled:
 		return true
 	case RoomBackgroundTaskCancelResultStatusNotRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomChannel.
+const (
+	RoomChannelImessage RoomChannel = "imessage"
+	RoomChannelWechat   RoomChannel = "wechat"
+)
+
+// Valid indicates whether the value is a known member of the RoomChannel enum.
+func (e RoomChannel) Valid() bool {
+	switch e {
+	case RoomChannelImessage:
+		return true
+	case RoomChannelWechat:
 		return true
 	default:
 		return false
@@ -4811,6 +4934,84 @@ func (e RuntimePermissionDecisionViewKind) Valid() bool {
 	case RuntimePermissionDecisionViewKindCode:
 		return true
 	case RuntimePermissionDecisionViewKindGui:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupAction.
+const (
+	RuntimeSetupActionCancel     RuntimeSetupAction = "cancel"
+	RuntimeSetupActionInstall    RuntimeSetupAction = "install"
+	RuntimeSetupActionLogin      RuntimeSetupAction = "login"
+	RuntimeSetupActionSubmitCode RuntimeSetupAction = "submit_code"
+	RuntimeSetupActionUpdate     RuntimeSetupAction = "update"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupAction enum.
+func (e RuntimeSetupAction) Valid() bool {
+	switch e {
+	case RuntimeSetupActionCancel:
+		return true
+	case RuntimeSetupActionInstall:
+		return true
+	case RuntimeSetupActionLogin:
+		return true
+	case RuntimeSetupActionSubmitCode:
+		return true
+	case RuntimeSetupActionUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupLoginMethod.
+const (
+	RuntimeSetupLoginMethodBrowser RuntimeSetupLoginMethod = "browser"
+	RuntimeSetupLoginMethodDevice  RuntimeSetupLoginMethod = "device"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupLoginMethod enum.
+func (e RuntimeSetupLoginMethod) Valid() bool {
+	switch e {
+	case RuntimeSetupLoginMethodBrowser:
+		return true
+	case RuntimeSetupLoginMethodDevice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupPhase.
+const (
+	RuntimeSetupPhaseAwaitingOauth RuntimeSetupPhase = "awaiting_oauth"
+	RuntimeSetupPhaseCompleting    RuntimeSetupPhase = "completing"
+	RuntimeSetupPhaseFailed        RuntimeSetupPhase = "failed"
+	RuntimeSetupPhaseIdle          RuntimeSetupPhase = "idle"
+	RuntimeSetupPhaseInstalled     RuntimeSetupPhase = "installed"
+	RuntimeSetupPhaseInstalling    RuntimeSetupPhase = "installing"
+	RuntimeSetupPhaseReady         RuntimeSetupPhase = "ready"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupPhase enum.
+func (e RuntimeSetupPhase) Valid() bool {
+	switch e {
+	case RuntimeSetupPhaseAwaitingOauth:
+		return true
+	case RuntimeSetupPhaseCompleting:
+		return true
+	case RuntimeSetupPhaseFailed:
+		return true
+	case RuntimeSetupPhaseIdle:
+		return true
+	case RuntimeSetupPhaseInstalled:
+		return true
+	case RuntimeSetupPhaseInstalling:
+		return true
+	case RuntimeSetupPhaseReady:
 		return true
 	default:
 		return false
@@ -5911,22 +6112,22 @@ func (e WorkItemPriority) Valid() bool {
 
 // Defines values for WorkItemResolution.
 const (
-	Completed  WorkItemResolution = "completed"
-	Duplicate  WorkItemResolution = "duplicate"
-	Failed     WorkItemResolution = "failed"
-	NotPlanned WorkItemResolution = "not_planned"
+	WorkItemResolutionCompleted  WorkItemResolution = "completed"
+	WorkItemResolutionDuplicate  WorkItemResolution = "duplicate"
+	WorkItemResolutionFailed     WorkItemResolution = "failed"
+	WorkItemResolutionNotPlanned WorkItemResolution = "not_planned"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemResolution enum.
 func (e WorkItemResolution) Valid() bool {
 	switch e {
-	case Completed:
+	case WorkItemResolutionCompleted:
 		return true
-	case Duplicate:
+	case WorkItemResolutionDuplicate:
 		return true
-	case Failed:
+	case WorkItemResolutionFailed:
 		return true
-	case NotPlanned:
+	case WorkItemResolutionNotPlanned:
 		return true
 	default:
 		return false
@@ -8176,6 +8377,78 @@ type HumanRoomCreateRequest struct {
 	Name        string  `json:"name"`
 }
 
+// IMChannelBinding defines model for IMChannelBinding.
+type IMChannelBinding struct {
+	// CooldownUntil UTC timestamp in RFC 3339 format with an explicit offset.
+	CooldownUntil *Timestamp `json:"cooldown_until,omitempty"`
+
+	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CreatedAt    Timestamp `json:"created_at"`
+	DisplayLabel *string   `json:"display_label,omitempty"`
+	Enabled      bool      `json:"enabled"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id Id `json:"id"`
+
+	// LastInboundAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastInboundAt *Timestamp `json:"last_inbound_at,omitempty"`
+
+	// LastOutboundAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastOutboundAt *Timestamp `json:"last_outbound_at,omitempty"`
+
+	// Provider Network IM channel provider identifier.
+	Provider         IMChannelProvider `json:"provider"`
+	RemoteUserId     *string           `json:"remote_user_id,omitempty"`
+	RuntimeErrorCode *string           `json:"runtime_error_code,omitempty"`
+
+	// RuntimeStatus Live operational state of one IM channel binding.
+	RuntimeStatus IMChannelRuntimeStatus `json:"runtime_status"`
+
+	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	UpdatedAt Timestamp `json:"updated_at"`
+}
+
+// IMChannelListResponse defines model for IMChannelListResponse.
+type IMChannelListResponse struct {
+	// Available True when secret storage and Node Services channel supervision are available.
+	Available          bool                `json:"available"`
+	Bindings           []IMChannelBinding  `json:"bindings"`
+	SupportedProviders []IMChannelProvider `json:"supported_providers"`
+}
+
+// IMChannelPairingSession defines model for IMChannelPairingSession.
+type IMChannelPairingSession struct {
+	Binding   *IMChannelBinding `json:"binding,omitempty"`
+	ErrorCode *string           `json:"error_code,omitempty"`
+	PairingId string            `json:"pairing_id"`
+
+	// Provider Network IM channel provider identifier.
+	Provider  IMChannelProvider `json:"provider"`
+	QrCodeUrl *string           `json:"qr_code_url,omitempty"`
+
+	// Status Lifecycle state of an interactive IM channel pairing session.
+	Status IMChannelPairingStatus `json:"status"`
+}
+
+// IMChannelPairingStatus Lifecycle state of an interactive IM channel pairing session.
+type IMChannelPairingStatus string
+
+// IMChannelPairingVerifyRequest defines model for IMChannelPairingVerifyRequest.
+type IMChannelPairingVerifyRequest struct {
+	VerifyCode string `json:"verify_code"`
+}
+
+// IMChannelProvider Network IM channel provider identifier.
+type IMChannelProvider string
+
+// IMChannelRuntimeStatus Live operational state of one IM channel binding.
+type IMChannelRuntimeStatus string
+
+// IMChannelUpdateRequest defines model for IMChannelUpdateRequest.
+type IMChannelUpdateRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
 // Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 type Id = string
 
@@ -8334,11 +8607,13 @@ type LocalComputerPage struct {
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {
-	ErrorCode *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Message   *string                          `json:"message,omitempty"`
-	Models    []AgentModel                     `json:"models"`
-	Status    LocalRuntimeDiagnosticStatus     `json:"status"`
-	Type      LocalRuntimeType                 `json:"type"`
+	// AvailableVersion Newer pinned version available for one-click update on this Computer when strictly higher than the active version.
+	AvailableVersion *string                          `json:"available_version,omitempty"`
+	ErrorCode        *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Message          *string                          `json:"message,omitempty"`
+	Models           []AgentModel                     `json:"models"`
+	Status           LocalRuntimeDiagnosticStatus     `json:"status"`
+	Type             LocalRuntimeType                 `json:"type"`
 
 	// Version Observed diagnostic value; never a compatibility gate.
 	Version *string `json:"version,omitempty"`
@@ -9583,6 +9858,9 @@ type MailCanvasState struct {
 // MailCanvasStateStatus defines model for MailCanvasState.Status.
 type MailCanvasStateStatus string
 
+// ManagedSetupRuntime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+type ManagedSetupRuntime string
+
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string
 
@@ -9939,6 +10217,9 @@ type MessageSearchPage struct {
 
 // MessageSearchRoom defines model for MessageSearchRoom.
 type MessageSearchRoom struct {
+	// Channel External messaging channel bridged to this Room.
+	Channel *RoomChannel `json:"channel,omitempty"`
+
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id   Id       `json:"id"`
 	Kind RoomKind `json:"kind"`
@@ -10537,6 +10818,9 @@ type ReferenceSegmentTargetType string
 
 // Room A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID.
 type Room struct {
+	// Channel External messaging channel bridged to this Room.
+	Channel *RoomChannel `json:"channel,omitempty"`
+
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt        Timestamp `json:"created_at"`
 	CreatedBy        ActorRef  `json:"created_by"`
@@ -10595,6 +10879,9 @@ type RoomBackgroundTaskList struct {
 	// Items Oldest first. Waiting for an approval counts as running; a Task leaves the list once it is idle, failed or canceled.
 	Items []RoomBackgroundTask `json:"items"`
 }
+
+// RoomChannel External messaging channel bridged to this Room.
+type RoomChannel string
 
 // RoomCreationDecisionView defines model for RoomCreationDecisionView.
 type RoomCreationDecisionView struct {
@@ -10758,6 +11045,9 @@ type RoomKind string
 
 // RoomListItem Room metadata plus the current Human's durable attention projection. The latest message is omitted until the Room has a Message. Counts exclude Messages authored by the caller and clear only through an explicit monotonic read-state update. Thread rooms are included for current parent Room members who opened the Thread, posted a non-seed reply, or were mentioned.
 type RoomListItem struct {
+	// Channel External messaging channel bridged to this Room.
+	Channel *RoomChannel `json:"channel,omitempty"`
+
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt        Timestamp `json:"created_at"`
 	CreatedBy        ActorRef  `json:"created_by"`
@@ -11204,8 +11494,72 @@ type RuntimePresentationEventRecord struct {
 	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	MessageId *Id `json:"message_id,omitempty"`
 
+	// MessageRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageRoomId *Id `json:"message_room_id,omitempty"`
+
 	// SegmentId Stable TeamHub identity of the presentation Segment containing this event.
 	SegmentId string `json:"segment_id"`
+}
+
+// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+type RuntimeSetupAction string
+
+// RuntimeSetupError Structured failure reported by the Local Computer during runtime setup.
+type RuntimeSetupError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+// RuntimeSetupLoginMethod Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+type RuntimeSetupLoginMethod string
+
+// RuntimeSetupPhase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+type RuntimeSetupPhase string
+
+// RuntimeSetupProgress Byte-level download progress reported while installing a runtime.
+type RuntimeSetupProgress struct {
+	Completed int64  `json:"completed"`
+	Total     *int64 `json:"total,omitempty"`
+}
+
+// RuntimeSetupRequest Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
+type RuntimeSetupRequest struct {
+	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+	Action RuntimeSetupAction `json:"action"`
+
+	// Code Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.
+	Code *string `json:"code,omitempty"`
+
+	// Method Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+	Method *RuntimeSetupLoginMethod `json:"method,omitempty"`
+
+	// Runtime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+}
+
+// RuntimeSetupStatus Current installation and OAuth sign-in state for one managed local runtime on a Computer.
+type RuntimeSetupStatus struct {
+	// AcceptsCode True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code.
+	AcceptsCode *bool `json:"accepts_code,omitempty"`
+
+	// AuthUrl HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in.
+	AuthUrl *string `json:"auth_url,omitempty"`
+
+	// Error Structured failure reported by the Local Computer during runtime setup.
+	Error *RuntimeSetupError `json:"error,omitempty"`
+
+	// Phase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+	Phase RuntimeSetupPhase `json:"phase"`
+
+	// Progress Byte-level download progress reported while installing a runtime.
+	Progress *RuntimeSetupProgress `json:"progress,omitempty"`
+
+	// Runtime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+
+	// UserCode Device authorization code when the provider uses an RFC 8628 device-code flow.
+	UserCode *string `json:"user_code,omitempty"`
 }
 
 // SaveExternalProviderKeyRequest defines model for SaveExternalProviderKeyRequest.
@@ -13215,6 +13569,12 @@ type ChangePasswordJSONRequestBody = PasswordChangeRequest
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
 
+// SubmitIMChannelPairingVerifyCodeJSONRequestBody defines body for SubmitIMChannelPairingVerifyCode for application/json ContentType.
+type SubmitIMChannelPairingVerifyCodeJSONRequestBody = IMChannelPairingVerifyRequest
+
+// UpdateIMChannelJSONRequestBody defines body for UpdateIMChannel for application/json ContentType.
+type UpdateIMChannelJSONRequestBody = IMChannelUpdateRequest
+
 // DecideDecisionJSONRequestBody defines body for DecideDecision for application/json ContentType.
 type DecideDecisionJSONRequestBody = DecisionRequest
 
@@ -13421,6 +13781,9 @@ type TestLocalComputerModelSourceJSONRequestBody = ByokTestRequest
 
 // ActOnLocalComputerPermissionJSONRequestBody defines body for ActOnLocalComputerPermission for application/json ContentType.
 type ActOnLocalComputerPermissionJSONRequestBody = ComputerPermissionAction
+
+// ActOnLocalComputerRuntimeSetupJSONRequestBody defines body for ActOnLocalComputerRuntimeSetup for application/json ContentType.
+type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalSkillsJSONRequestBody defines body for ScanLocalSkills for application/json ContentType.
 type ScanLocalSkillsJSONRequestBody = LocalSkillScanRequest

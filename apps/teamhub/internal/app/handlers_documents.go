@@ -200,6 +200,15 @@ func (a *App) downloadLatestDocument(c *gin.Context) {
 	if a.writeUnifiedDocumentError(c, "download latest Document", err) {
 		return
 	}
+	a.writeLatestDownloadContent(c, content)
+}
+
+func (a *App) writeLatestDownloadContent(c *gin.Context, content document.LatestDownloadContent) {
+	if content.IsProjection {
+		c.Header("X-Linger-Document-Projection", "true")
+	} else {
+		c.Header("X-Linger-Document-Projection", "false")
+	}
 	if content.InlineBytes != nil {
 		a.writeLatestObjectContentHeaders(c, immutableObjectContent{filename: content.Filename, mediaType: content.MediaType, sha256: content.SHA256, sizeBytes: content.SizeBytes})
 		http.ServeContent(c.Writer, c.Request, content.Filename, time.Time{}, bytes.NewReader(content.InlineBytes))

@@ -1,5 +1,6 @@
 const legacyPlaceholderPrefix = /^click to edit (?:the )?/i;
 const pptxSlideCanvasSelector = ".ofv-pptx-viewer > div > div > div";
+const whiteRgb: Rgb = [255, 255, 255];
 
 export function normalizeOfficePreviewOnce(
   container: HTMLElement,
@@ -11,6 +12,24 @@ export function normalizeOfficePreviewOnce(
   } else if (extension === "pptx") {
     repairUnreadablePptxBackgrounds(container);
   }
+}
+
+export function observeOfficePreviewNormalization(
+  container: HTMLElement,
+  filename: string,
+): () => void {
+  normalizeOfficePreviewOnce(container, filename);
+  if (fileExtension(filename) !== "pptx") {
+    return () => {};
+  }
+
+  const target =
+    container.querySelector<HTMLElement>(".ofv-pptx-viewer") ?? container;
+  const observer = new MutationObserver(() => {
+    repairUnreadablePptxBackgrounds(target);
+  });
+  observer.observe(target, { childList: true, subtree: true });
+  return () => observer.disconnect();
 }
 
 function removeLegacyPowerPointPlaceholders(container: HTMLElement) {
@@ -25,9 +44,17 @@ function removeLegacyPowerPointPlaceholders(container: HTMLElement) {
 }
 
 function repairUnreadablePptxBackgrounds(container: HTMLElement) {
-  for (const canvas of container.querySelectorAll<HTMLElement>(
-    pptxSlideCanvasSelector,
-  )) {
+  const selector = container.classList.contains("ofv-pptx-viewer")
+    ? ":scope > div > div > div"
+    : pptxSlideCanvasSelector;
+  for (const canvas of container.querySelectorAll<HTMLElement>(selector)) {
+    if (
+      canvas.dataset.lingerBackgroundChecked === "true" ||
+      canvas.dataset.lingerBackgroundRepaired === "true"
+    ) {
+      continue;
+    }
+
     const background = parseRgb(getComputedStyle(canvas).backgroundColor);
     if (!background || relativeLuminance(background) > 0.03) {
       continue;
@@ -49,10 +76,18 @@ function repairUnreadablePptxBackgrounds(container: HTMLElement) {
       continue;
     }
 
-    const unreadableTextCount = textColors.filter(
+    canvas.dataset.lingerBackgroundChecked = "true";
+
+    const unreadableOnDarkCount = textColors.filter(
       (color) => contrastRatio(background, color) < 2.5,
     ).length;
-    if (unreadableTextCount / textColors.length < 0.6) {
+    const unreadableOnWhiteCount = textColors.filter(
+      (color) => contrastRatio(whiteRgb, color) < 2.5,
+    ).length;
+    if (
+      unreadableOnDarkCount / textColors.length < 0.4 ||
+      unreadableOnDarkCount <= unreadableOnWhiteCount
+    ) {
       continue;
     }
 

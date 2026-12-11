@@ -1,8 +1,5 @@
 import { Cancel01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
-import {
-  INKLING_2_MINI_ANNOUNCEMENT_URL,
-  INKLING_2_MINI_HF_URL,
-} from "@linger/service-kit/featured-models";
+import { INKLING_2_MINI_ANNOUNCEMENT_URL } from "@linger/service-kit/featured-models";
 import type { ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -89,15 +86,6 @@ export function FeaturedModelSpotlight({
             target="_blank"
           >
             <span>{t(m.featuredReadAnnouncement)}</span>
-            <Icon className="shrink-0" icon={LinkSquare02Icon} size={13} />
-          </a>
-          <a
-            className="inline-flex items-center gap-1 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-            href={INKLING_2_MINI_HF_URL}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            <span>{t(m.featuredHuggingFace)}</span>
             <Icon className="shrink-0" icon={LinkSquare02Icon} size={13} />
           </a>
           <button

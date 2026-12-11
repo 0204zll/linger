@@ -2,6 +2,7 @@ import { type ReactNode, useId } from "react";
 
 import { localModelsMessages } from "@/features/local-models/local-models.messages";
 import type { Translate } from "@/i18n/language";
+import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
@@ -10,6 +11,8 @@ import { formatSpeechSize } from "./voice-speech-copy";
 
 /** Small enough to call a model Tiny when it reports no quality tier. */
 const TINY_MODEL_BYTES = 300 * 1024 * 1024;
+/** Compact high-multilingual speech models (e.g. Cohere Nano) take the Tiny slot instead of colliding with Accurate. */
+export const COMPACT_MULTILINGUAL_MAX_BYTES = 550 * 1024 * 1024;
 /** Language count from which a model reads as Multilingual. */
 const MULTILINGUAL_LANGUAGE_COUNT = 10;
 
@@ -17,17 +20,76 @@ interface VoiceModelTraits {
   readonly disk_size_bytes: number;
   readonly id: string;
   readonly language_count: number;
+  readonly languages?: readonly string[];
   readonly quality_rating?: string;
 }
 
+const LANGUAGE_NAME_MESSAGES: Readonly<Record<string, Message<string>>> = {
+  ar: m.languageAr,
+  de: m.languageDe,
+  en: m.languageEn,
+  es: m.languageEs,
+  fr: m.languageFr,
+  hi: m.languageHi,
+  ja: m.languageJa,
+  ko: m.languageKo,
+  pt: m.languagePt,
+  ru: m.languageRu,
+  yue: m.languageYue,
+  zh: m.languageZh,
+};
+
 type CapabilityMessage =
   | typeof m.capabilityAccurate
+  | typeof m.capabilityLegacy
   | typeof m.capabilityMultilingual
   | typeof m.capabilityStandard
   | typeof m.capabilityTiny;
 
-function baseCapability(model: VoiceModelTraits): CapabilityMessage {
-  if (model.quality_rating === "fast-cjk") return m.capabilityTiny;
+export function isCompactMultilingualSpeechModel(
+  model: Pick<VoiceModelTraits, "disk_size_bytes" | "quality_rating">,
+): boolean {
+  return (
+    model.quality_rating === "high-multilingual" &&
+    model.disk_size_bytes > 0 &&
+    model.disk_size_bytes < COMPACT_MULTILINGUAL_MAX_BYTES
+  );
+}
+
+/**
+ * True when the catalog advertises both a full-size `high-multilingual` model
+ * (Accurate) and a compact `< 550 MiB` `high-multilingual` peer (Tiny, such as
+ * Cohere Nano). Requiring both peers keeps single-model catalogs and older kits
+ * on `Accurate` + `Tiny` without hiding `fast-cjk`.
+ */
+export function hasCompactMultilingualPeer(
+  models: readonly Pick<
+    VoiceModelTraits,
+    "disk_size_bytes" | "quality_rating"
+  >[],
+): boolean {
+  let hasLarge = false;
+  let hasCompact = false;
+  for (const model of models) {
+    if (model.quality_rating !== "high-multilingual") continue;
+    if (isCompactMultilingualSpeechModel(model)) {
+      hasCompact = true;
+    } else {
+      hasLarge = true;
+    }
+  }
+  return hasLarge && hasCompact;
+}
+
+function baseCapability(
+  model: VoiceModelTraits,
+  compactPeerPresent: boolean,
+): CapabilityMessage {
+  if (model.quality_rating === "fast-cjk") {
+    return compactPeerPresent ? m.capabilityLegacy : m.capabilityTiny;
+  }
+  if (compactPeerPresent && isCompactMultilingualSpeechModel(model))
+    return m.capabilityTiny;
   if (model.quality_rating === "high-multilingual") return m.capabilityAccurate;
   if (model.language_count >= MULTILINGUAL_LANGUAGE_COUNT)
     return m.capabilityMultilingual;
@@ -45,9 +107,10 @@ export function voiceModelCapabilityLabels(
   models: readonly VoiceModelTraits[],
   t: Translate,
 ): ReadonlyMap<string, string> {
+  const compactPeerPresent = hasCompactMultilingualPeer(models);
   const groups = new Map<CapabilityMessage, VoiceModelTraits[]>();
   for (const model of models) {
-    const base = baseCapability(model);
+    const base = baseCapability(model, compactPeerPresent);
     groups.set(base, [...(groups.get(base) ?? []), model]);
   }
   const labels = new Map<string, string>();
@@ -73,11 +136,52 @@ export function voiceModelCapabilityLabels(
   return labels;
 }
 
-/** The one line under a model's trait: how many languages, and its size. */
+function resolveNamedLanguages(
+  model: VoiceModelTraits,
+  t: Translate,
+): string | undefined {
+  if (
+    model.language_count < 1 ||
+    model.language_count > 2 ||
+    !model.languages ||
+    model.languages.length === 0
+  ) {
+    return undefined;
+  }
+  const codes: string[] = [];
+  for (const raw of model.languages) {
+    const primary = raw.trim().toLowerCase().split(/[-_]/u)[0] ?? "";
+    if (!primary || !Object.hasOwn(LANGUAGE_NAME_MESSAGES, primary)) {
+      return undefined;
+    }
+    if (!codes.includes(primary)) {
+      codes.push(primary);
+    }
+  }
+  if (codes.length !== model.language_count) {
+    return undefined;
+  }
+  codes.sort((left, right) => Number(right === "en") - Number(left === "en"));
+  const names = codes.map((code) => t(LANGUAGE_NAME_MESSAGES[code]!));
+  if (names.length === 1) {
+    return names[0];
+  }
+  return t(m.languagePair, { first: names[0]!, second: names[1]! });
+}
+
+/** The one line under a model's trait: named languages (up to 2) or count, and its size. */
 export function voiceModelSummary(model: VoiceModelTraits, t: Translate) {
+  const size = formatSpeechSize(model.disk_size_bytes, t);
+  const namedLanguages = resolveNamedLanguages(model, t);
+  if (namedLanguages) {
+    return t(m.modelSummaryNamed, {
+      languages: namedLanguages,
+      size,
+    });
+  }
   return t(m.modelSummary, {
     count: model.language_count,
-    size: formatSpeechSize(model.disk_size_bytes, t),
+    size,
   });
 }
 

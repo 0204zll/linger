@@ -18,9 +18,10 @@ const FIRST_CHUNK_MAX_WEIGHT = 72;
 // comfortably under model frame limits (~30 s for 12.5 Hz codec models).
 const STREAM_MAX_CHUNK_WEIGHT = 220;
 // Frame-streaming autoregressive TTS (MOSS) starts audio in ~160 ms regardless
-// of chunk length, so consecutive short sentences can pack together from chunk
-// 0 up to this budget (~74 CJK chars / ~260 ASCII chars) for steady prosody.
-const FRAME_STREAM_MAX_CHUNK_WEIGHT = 260;
+// of chunk length and synthesizes up to 30 s per stream, so consecutive
+// sentences pack up to ~103 CJK / ~360 ASCII chars to avoid cold-start timbre
+// switches across mid-paragraph chunk boundaries.
+const FRAME_STREAM_MAX_CHUNK_WEIGHT = 360;
 
 // Each chunk is synthesized while the previous one plays, so a chunk may be at
 // most this many times longer than the one before it; a short first fragment
@@ -37,6 +38,11 @@ const MIXED_QUESTION_EXCLAIM_RE =
 const FULLWIDTH_EXCLAIM_RE = /\uff01+/gu;
 const ASCII_EXCLAIM_RE = /!+/gu;
 const EXPRESSIVE_TILDE_RE = /[~\uff5e]+/gu;
+// Em-dashes, horizontal bars, repeated en/ASCII dashes, and spaced en-dashes
+// cause autoregressive TTS (MOSS) to sample multi-second dead pauses and lose
+// prosody/timbre continuity; unspaced single en-dashes (e.g. `3-5`) stay intact.
+const PAUSE_DASH_RE =
+  /\s*(?:[\u2014\u2015]+|[\u2013]{2,}|--+)\s*|[ \t]+\u2013[ \t]+/gu;
 const TILDE_STOP_AFTER_RE =
   /[.!?,;:\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\u2026"')\]}\u201d\u2019\u300d\u300f\u3011\uff09]/u;
 const INTER_SENTENCE_PAUSE_MS = 360;
@@ -71,10 +77,12 @@ export function isFrameStreamingAutoregressiveTts(
 }
 
 /**
- * Softens high-arousal punctuation (`!`, fullwidth `!`, drawl `~`) before
- * autoregressive TTS synthesis (MOSS) so excited marks do not trigger
- * exaggerated pitch swings or drawn-out delivery, while preserving numeric
- * ranges (`3~5`), ellipses (`...`), and question inflection (`?!` -> `?`).
+ * Softens high-arousal punctuation (`!`, fullwidth `!`, drawl `~`) and
+ * long-pause dashes (`—`, `--`, spaced `–`) before autoregressive TTS
+ * synthesis (MOSS) so excited marks or em-dashes do not trigger exaggerated
+ * pitch swings, multi-second dead silence, or timbre drift, while preserving
+ * numeric ranges (`3~5`, `3–5`), ellipses (`...`), and question inflection
+ * (`?!` -> `?`).
  */
 export function softenAutoregressiveTtsPunctuation(text: string): string {
   if (!text) return "";
@@ -93,6 +101,25 @@ export function softenAutoregressiveTtsPunctuation(text: string): string {
   out = out.replace(ASCII_EXCLAIM_RE, (_match, offset: number, src: string) => {
     const prev = offset > 0 ? src[offset - 1]! : "";
     return CJK_CHAR_RE.test(prev) ? "\u3002" : ".";
+  });
+  out = out.replace(PAUSE_DASH_RE, (match, offset: number, src: string) => {
+    const prevNonSpace = src.slice(0, offset).trimEnd().slice(-1);
+    const nextNonSpace = src
+      .slice(offset + match.length)
+      .trimStart()
+      .slice(0, 1);
+    if (!prevNonSpace || !nextNonSpace) {
+      return "";
+    }
+    const isCjk =
+      CJK_CHAR_RE.test(prevNonSpace) || CJK_CHAR_RE.test(nextNonSpace);
+    if (
+      TILDE_STOP_AFTER_RE.test(prevNonSpace) ||
+      TILDE_STOP_AFTER_RE.test(nextNonSpace)
+    ) {
+      return isCjk ? "" : " ";
+    }
+    return isCjk ? "\u3002" : ". ";
   });
   out = out.replace(
     EXPRESSIVE_TILDE_RE,

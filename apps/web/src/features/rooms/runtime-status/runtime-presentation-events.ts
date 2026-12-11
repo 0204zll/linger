@@ -1,6 +1,19 @@
 import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/teamhub-types";
 
 type RuntimeEvent = TeamHubRuntimePresentationEventRecord["event"];
+
+export function runtimeStoppedEvent(
+  records: readonly TeamHubRuntimePresentationEventRecord[] | undefined,
+) {
+  if (!records) return undefined;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const event = records[i]?.event;
+    if (event?.type === "status.changed" && event.status === "stopped")
+      return event;
+  }
+  return undefined;
+}
+
 export type RuntimeExecutionFailure = NonNullable<
   Extract<RuntimeEvent, { status: "stopped" }>["failure"]
 >;
@@ -52,6 +65,7 @@ export type RuntimeChatPresentationItem =
       marks?: readonly RuntimeStatusMark[];
       outputs?: readonly RuntimeOutputPresentation[];
       plan?: RuntimePlanPresentation;
+      queueAhead?: number;
       segmentId: string;
       stage?: RuntimeStatusStage;
       status: "queued" | "working" | "thinking" | "waiting_background";
@@ -69,6 +83,7 @@ export type RuntimeChatPresentationItem =
     };
 
 export interface RuntimeChatPresentation {
+  currentQueueAhead?: number;
   currentStage?: RuntimeStatusStage;
   currentStatus?: "queued" | "working" | "thinking" | "waiting_background";
   currentTitle?: string;
@@ -86,6 +101,7 @@ interface MutableSegment {
   messageId?: string;
   outputs: RuntimeOutputPresentation[];
   plan?: RuntimePlanPresentation;
+  queueAhead?: number;
   segmentId: string;
   stage?: RuntimeStatusStage;
   status?: "queued" | "working" | "thinking" | "waiting_background";
@@ -102,6 +118,7 @@ export function projectRuntimeChatPresentation(
   const items: RuntimeChatPresentationItem[] = [];
   const activities = new Map<string, MutableActivity>();
   let currentPlan: RuntimePlanPresentation | undefined;
+  let currentQueueAhead: number | undefined;
   let currentStage: RuntimeStatusStage | undefined;
   let currentStatus:
     | "queued"
@@ -145,6 +162,9 @@ export function projectRuntimeChatPresentation(
     items.push({
       key: segment.segmentId,
       segmentId: segment.segmentId,
+      ...(segment.queueAhead === undefined
+        ? {}
+        : { queueAhead: segment.queueAhead }),
       ...(segment.stage === undefined ? {} : { stage: segment.stage }),
       status: segment.status ?? "working",
       ...(segment.title === undefined ? {} : { title: segment.title }),
@@ -192,6 +212,9 @@ export function projectRuntimeChatPresentation(
       marks: [],
       outputs: [],
       segmentId: record.segment_id,
+      ...(currentQueueAhead === undefined
+        ? {}
+        : { queueAhead: currentQueueAhead }),
       ...(currentStage === undefined ? {} : { stage: currentStage }),
       ...(currentStatus === undefined ? {} : { status: currentStatus }),
       ...(currentTitle === undefined ? {} : { title: currentTitle }),
@@ -207,15 +230,19 @@ export function projectRuntimeChatPresentation(
         selected.status ??= currentStatus ?? "working";
         selected.title ??= currentTitle;
         selected.stage = undefined;
+        selected.queueAhead = undefined;
         selected.terminalOutcome = event.outcome;
         selected.unconfirmedInputIds = event.unconfirmed_input_ids;
         selected.failure =
           event.outcome === "failed" ? event.failure : undefined;
         currentStage = undefined;
+        currentQueueAhead = undefined;
         currentStatus = undefined;
         currentTitle = undefined;
       } else {
         currentStatus = event.status;
+        currentQueueAhead =
+          event.status === "queued" ? event.queue_ahead : undefined;
         currentStage = event.status === "queued" ? event.stage : undefined;
         currentTitle =
           event.status === "working" || event.status === "waiting_background"
@@ -223,6 +250,7 @@ export function projectRuntimeChatPresentation(
             : event.title;
         selected.status = currentStatus;
         selected.stage = currentStage;
+        selected.queueAhead = currentQueueAhead;
         selected.title = currentTitle;
         if (event.status === "thinking") {
           selected.marks.push({
@@ -305,6 +333,7 @@ export function projectRuntimeChatPresentation(
 
   flushSegment();
   return {
+    ...(currentQueueAhead === undefined ? {} : { currentQueueAhead }),
     ...(currentStage === undefined ? {} : { currentStage }),
     ...(currentStatus === undefined ? {} : { currentStatus }),
     ...(currentTitle === undefined ? {} : { currentTitle }),

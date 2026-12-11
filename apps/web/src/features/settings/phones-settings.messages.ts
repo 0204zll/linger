@@ -1,9 +1,7 @@
 import { defineMessages } from "@/i18n/messages";
 
 export const phonesMessages = defineMessages("phones", {
-  comingSoonTitle: "Mobile app coming soon",
-  comingSoonDescription:
-    "The Linger mobile app is not available yet. When it launches, you will be able to pair your phone here.",
+  comingSoonTitle: "Linger mobile coming soon",
   pairPhone: "Pair a phone",
   listLabel: "Paired phones",
   empty: "No phones yet.",

@@ -23,11 +23,13 @@ JOIN active_room_members membership
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=$2::text
   AND voice.auth_session_id=$3::text
-  AND (voice.purpose='hardware_control' OR room.direct_agent_actor_id IS NULL OR EXISTS (
-    SELECT 1 FROM agent_registrations registration
-    WHERE registration.actor_id=room.direct_agent_actor_id
-      AND registration.tenant_id=room.tenant_id AND registration.status='active'
-  ))
+  AND (voice.purpose='hardware_control'
+    OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
+    OR EXISTS (
+      SELECT 1 FROM agent_registrations registration
+      WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
+        AND registration.tenant_id=room.tenant_id AND registration.status='active'
+    ))
 `
 
 type GetVoiceStreamStateParams struct {

@@ -65,10 +65,10 @@ describe("Direct Agent runtime settings", () => {
     );
     fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
     fireEvent.click(await screen.findByRole("option", { name: /5\.4 Luna/u }));
-    const thinking = screen.getByRole("radiogroup", {
-      name: "Agent thinking depth",
-    });
-    fireEvent.click(within(thinking).getByRole("radio", { name: "High" }));
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Agent thinking depth" }),
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "High" }));
     expect(updateTenantAgent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
     await waitFor(() =>

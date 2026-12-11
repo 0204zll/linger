@@ -2,6 +2,18 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
+import {
+  buildUiObservationMaskStub,
+  extractUiExecObservationMeta,
+  isPlainRecord,
+  positiveInt,
+} from "./pi-ui-obs-meta.mjs";
+import { buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl } from "./pi-ui-compaction.mjs";
+import { registerUiObservationMasking as registerUiObservationMaskingImpl } from "./pi-ui-masking.mjs";
+import {
+  THINKING_GEAR_REACTION_TOKENS,
+  registerThinkingBudgetGears as registerThinkingBudgetGearsImpl,
+} from "./pi-think-gears.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -23,16 +35,79 @@ delete process.env.LINGER_PI_GIT_BASH_PATH;
 // immediately so child processes never observe it.
 const strataPinEnvRaw = process.env.LINGER_PI_STRATA_PIN;
 delete process.env.LINGER_PI_STRATA_PIN;
+// Rollout toggles forwarded from the Daemon; consumed once at extension load
+// so child shells never inherit internal control variables.
+const uiFeaturesEnvRaw = process.env.LINGER_PI_UI_FEATURES;
+delete process.env.LINGER_PI_UI_FEATURES;
+
+const UI_FEATURE_KEYS = [
+  "guide_v2",
+  "settle_v2",
+  "save_v2",
+  "ax_boost",
+  "browser_fast",
+  "mask",
+  "think_gears",
+  "micro_prefix",
+  "app_hints",
+  "pip",
+];
+
+/**
+ * Reads the canonical boolean map forwarded by Go's computerconfig.UIFeatures
+ * (JSON), with a minimal "off" fallback for older daemons or standalone runs.
+ */
+export function resolveUiFeatures(raw) {
+  const features = {};
+  for (const key of UI_FEATURE_KEYS) features[key] = true;
+  if (typeof raw !== "string") return features;
+  const trimmed = raw.trim();
+  if (!trimmed) return features;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const key of UI_FEATURE_KEYS) {
+          if (typeof parsed[key] === "boolean") features[key] = parsed[key];
+        }
+        return features;
+      }
+    } catch {
+      return features;
+    }
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "off" ||
+    lower === "none" ||
+    lower === "false" ||
+    lower === "0"
+  ) {
+    for (const key of UI_FEATURE_KEYS) features[key] = false;
+  }
+  return features;
+}
+
+const activeUiFeatures = resolveUiFeatures(uiFeaturesEnvRaw);
+
+/** Returns the active rollout feature flags resolved when the extension loaded. */
+export function getActiveUiFeatures() {
+  return { ...activeUiFeatures };
+}
 // An installed Pi may alias bare package imports to its own version. Resolve
 // the pinned public entry by URL so this adapter keeps its shipped API.
 const {
+  DEFAULT_COMPACTION_SETTINGS,
   SettingsManager,
+  buildSessionProjection,
+  calculateContextTokens,
   compact,
   convertToLlm,
   createBashToolDefinition,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
+  estimateTokens,
   getPowerShellConfig,
   serializeConversation,
 } = await import(
@@ -499,7 +574,7 @@ const MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3;
 const MCP_UI_TOTAL_WARN_THRESHOLD = 4;
 const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
 const PURE_UI_HELP_PATTERN =
-  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
+  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
 
 const LEADING_JS_COMMENTS_PATTERN =
   /^(?:\s*(?:\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/))+/u;
@@ -904,7 +979,11 @@ export async function reviewToolCall(event, ui, signal) {
   if (!reviewedTool(event.toolName)) return undefined;
   const answer = await ui.input(
     PERMISSION_REVIEW,
-    JSON.stringify({ toolName: event.toolName, input: event.input ?? {} }),
+    JSON.stringify({
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      input: event.input ?? {},
+    }),
     signal ? { signal } : undefined,
   );
   let verdict;
@@ -1191,10 +1270,6 @@ export function registerStrataPinHooks(pi, pinSpec) {
 }
 
 export const PROVIDER_REQUEST_STATUS_KEY = "linger.provider_request";
-
-function positiveInt(value) {
-  return Number.isInteger(value) && value > 0 ? value : undefined;
-}
 
 /**
  * Extracts the outgoing provider request's effective output-token cap across
@@ -2110,10 +2185,6 @@ function extractStructuredFieldsFromText(text, state) {
   }
 }
 
-function isPlainRecord(value) {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function extractProviderStreamErrorEvent(streamEvent) {
   if (!isPlainRecord(streamEvent)) {
     return undefined;
@@ -2780,10 +2851,22 @@ export function registerCompactionGuard(
     if (event?.reason === "manual") {
       return undefined;
     }
+    const preparation = event?.preparation
+      ? carryManagedCompactionFileOps(event.preparation, event.branchEntries)
+      : undefined;
+    if (preparation) {
+      const zeroLlmCompaction = buildZeroLlmUiCompaction(
+        { ...event, preparation },
+        ctx,
+      );
+      if (zeroLlmCompaction) {
+        return { compaction: zeroLlmCompaction };
+      }
+    }
     const phaseAtStart = runPhase;
     const contextWindow = positiveInt(ctx?.model?.contextWindow);
     if (
-      !event?.preparation ||
+      !preparation ||
       !ctx?.model ||
       contextWindow === undefined ||
       typeof ctx?.modelRegistry?.streamSimple !== "function"
@@ -2791,10 +2874,6 @@ export function registerCompactionGuard(
       return undefined;
     }
 
-    const preparation = carryManagedCompactionFileOps(
-      event.preparation,
-      event.branchEntries,
-    );
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
     const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
 
@@ -3142,6 +3221,38 @@ export function registerIncompleteResponseGuard(pi) {
   return true;
 }
 
+export {
+  THINKING_GEAR_REACTION_TOKENS,
+  buildUiObservationMaskStub,
+  extractUiExecObservationMeta,
+};
+
+export function buildZeroLlmUiCompaction(event, ctx, opts = {}) {
+  return buildZeroLlmUiCompactionImpl(event, ctx, {
+    activeUiFeatures,
+    ...opts,
+  });
+}
+
+export function registerUiObservationMasking(pi, opts = {}) {
+  return registerUiObservationMaskingImpl(pi, opts, {
+    DEFAULT_COMPACTION_SETTINGS,
+    SettingsManager,
+    activeUiFeatures,
+    buildSessionProjection,
+    calculateContextTokens,
+    estimateTokens,
+  });
+}
+
+export function registerThinkingBudgetGears(pi, opts = {}) {
+  return registerThinkingBudgetGearsImpl(pi, opts, {
+    activeUiFeatures,
+    extractRequestMaxTokens,
+    extractStructuredFieldsFromText,
+  });
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -3160,6 +3271,8 @@ export default async function managedExtension(pi) {
     registerStrataPinHooks(pi, strataPinConfig);
   } else {
     registerIncompleteResponseGuard(pi);
+    registerUiObservationMasking(pi);
+    registerThinkingBudgetGears(pi);
   }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;

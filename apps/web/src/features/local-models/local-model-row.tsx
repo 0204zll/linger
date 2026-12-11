@@ -403,7 +403,7 @@ export function ModelRow({
   return (
     <article
       className={cn(
-        "@container overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
+        "@container relative overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
         rowTone(
           status === "unavailable" && !mutedRow ? "available" : status,
           expanded,

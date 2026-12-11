@@ -379,9 +379,8 @@ describe("Room Chat", () => {
       name: "Open Agents working activity",
     });
     // The Run's earlier search plays first, then the line rests on its last step.
-    await waitFor(
-      () => expect(status).toHaveAttribute("title", "Codex: Using tools"),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(status).toHaveAttribute("title", "Codex: Running step"),
     );
     expect(
       screen.queryByRole("article", { name: "Live Agent status from Codex" }),

@@ -23,6 +23,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalTtsStreamExecute
   | CapabilityModelSource
   | CapabilityDownloadSource
+  | CapabilityRuntimeSetup
   | OperationPrepare
   | ProviderPrepare
   | SessionCompact
@@ -54,6 +55,7 @@ export type ServiceFeature =
   | "runtime_failure_detail"
   | "operation_background_wait"
   | "dynamic_reasoning_efforts"
+  | "runtime_available_version"
   | "antigravity_history"
   | "antigravity_usage_provider"
   | "pi_usage_provider"
@@ -76,7 +78,8 @@ export type ServiceFeature =
   | "local_models_kit_current_engines"
   | "local_models_engine_upgrade"
   | "byok_concurrency"
-  | "model_invoke_delta";
+  | "model_invoke_delta"
+  | "antigravity_model_source";
 export type JsonValue =
   | null
   | boolean
@@ -297,7 +300,7 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
   kind: "model_source";
   action: "status" | "test" | "models" | "apply";
   mode?: "local" | "subscription" | "byok";
-  runtime?: "claude" | "codex" | "pi";
+  runtime?: "claude" | "codex" | "pi" | "antigravity";
   local_model_id?: LocalModelId;
   byok?: ByokConfigInput;
 };
@@ -314,6 +317,14 @@ export type CapabilityDownloadSource = LocalSkillCommandIdentity & {
   kind: "download_source";
   action: "status" | "set" | "redetect";
   preference?: "auto" | "cn" | "global";
+};
+export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "antigravity";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
+  method?: "browser" | "device";
+  code?: string;
 };
 export type OperationPrepare = OperationIdentity & {
   type: "prepare";
@@ -429,6 +440,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityModelSourceFailed
   | CapabilityDownloadSourceSucceeded
   | CapabilityDownloadSourceFailed
+  | CapabilityRuntimeSetupSucceeded
+  | CapabilityRuntimeSetupFailed
   | OperationPrepared
   | ProviderPrepared
   | SessionCompacted
@@ -1100,6 +1113,22 @@ export type CapabilityDownloadSourceFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "download_source";
   action: "status" | "set" | "redetect";
+  error: AgentRunnerError;
+  outcome: "failed";
+};
+export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "antigravity";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
+  status: RuntimeSetupStatus;
+  outcome: "succeeded";
+};
+export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "antigravity";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -1824,6 +1853,7 @@ export interface RuntimeDiagnostic {
   protocol: "app-server" | "stream-json" | "rpc" | "acp";
   checked_at: Timestamp;
   version?: string;
+  available_version?: string;
   /**
    * @maxItems 100
    */
@@ -3435,7 +3465,10 @@ export interface LocalTtsActionRefusal {
 }
 export interface ModelSourceStatus {
   mode: "local" | "subscription" | "byok";
-  runtime: "claude" | "codex" | "pi";
+  /**
+   * Active runtime for the model source; "antigravity" is sent only after a runner.welcome whose service_features names antigravity_model_source.
+   */
+  runtime: "claude" | "codex" | "pi" | "antigravity";
   /**
    * After apply, the model the Computer's Agents run: the target model when the active Runtime offers it, else that Runtime's default.
    */
@@ -3492,6 +3525,26 @@ export interface DownloadSourceState {
   method?: "env" | "user" | "probe" | "fallback";
   resolved_at?: Timestamp;
   env_forced: boolean;
+}
+export interface RuntimeSetupStatus {
+  runtime: "codex" | "claude" | "antigravity";
+  phase:
+    | "idle"
+    | "installing"
+    | "installed"
+    | "awaiting_oauth"
+    | "completing"
+    | "ready"
+    | "failed";
+  auth_url?: string;
+  user_code?: string;
+  accepts_code?: boolean;
+  progress?: RuntimeSetupProgress;
+  error?: AgentRunnerError;
+}
+export interface RuntimeSetupProgress {
+  completed: number;
+  total?: number;
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;

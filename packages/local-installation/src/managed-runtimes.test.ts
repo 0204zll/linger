@@ -1505,3 +1505,43 @@ it("probes host codex directly via daemon when only another runtime has a manage
   });
   expect(localmodels).toHaveBeenCalledTimes(1);
 });
+
+it("installNativeRuntime keeps Pi on direct localmodels harness installation instead of daemon runtime-setup", async () => {
+  const options = await fixture();
+  const id = "b".repeat(64);
+  const installWithDaemon = vi.fn(async () => {
+    throw new Error("runtime-setup install must not be invoked for pi");
+  });
+  const localmodels = vi.fn(
+    async (_home: string, args: string[], _opts?: unknown) => {
+      if (args[1] === "plan") {
+        await writeFile(
+          args[args.indexOf("--out") + 1]!,
+          JSON.stringify({
+            schema: "localmodels.harness-plan/v1",
+            id,
+            runtime: "pi",
+          }),
+        );
+      }
+      return {
+        code: 0,
+        stdout: args[1] === "apply" ? JSON.stringify(status("pi", false)) : "",
+        stderr: "",
+      };
+    },
+  );
+
+  const outcome = await installNativeRuntime("pi", options, {
+    installWithDaemon,
+    localmodels,
+    probeRuntimes: noDaemon,
+  });
+
+  expect(outcome.code).toBe(0);
+  expect(installWithDaemon).not.toHaveBeenCalled();
+  expect(localmodels.mock.calls.map(([, args]) => args[1])).toEqual([
+    "plan",
+    "apply",
+  ]);
+});

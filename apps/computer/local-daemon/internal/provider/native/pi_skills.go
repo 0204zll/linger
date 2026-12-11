@@ -15,7 +15,11 @@ import (
 // in apps/node-services/src/agent/prompt/instruction-tier.ts: models at or below
 // this window omit Pi's full-description --skill expansion and read a compact
 // inline skill index instead. Keep both constants equal.
-const piMinimalSkillsMaxContextWindow = 16 * 1024
+// Note: disabling micro_prefix on the Local Computer Daemon reverts only this
+// local Pi skill-index cutoff to 16K; Agent Service's server-side 32K minimal
+// prompt tier remains a static cross-service baseline.
+const piMinimalSkillsMaxContextWindow = 32 * 1024
+const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
 
 const (
 	piSkillFrontmatterReadLimit = 16 * 1024
@@ -24,7 +28,11 @@ const (
 )
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
-	return spec.ContextWindow > 0 && spec.ContextWindow <= piMinimalSkillsMaxContextWindow
+	limit := piMinimalSkillsMaxContextWindow
+	if spec.DisableMicroPrefix {
+		limit = piLegacyMinimalSkillsMaxContextWindow
+	}
+	return spec.ContextWindow > 0 && spec.ContextWindow <= limit
 }
 
 // piEffectiveSystemPrompt returns spec.SystemPrompt with the compact skill

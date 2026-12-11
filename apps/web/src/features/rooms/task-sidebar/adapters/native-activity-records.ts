@@ -85,6 +85,9 @@ function contentBlockCategory(type: unknown): HistoryCategory | undefined {
     case "tool_result":
       return "tool_result";
     default:
+      if (typeof type === "string" && type.endsWith("_tool_result")) {
+        return "tool_result";
+      }
       return undefined;
   }
 }
@@ -176,6 +179,13 @@ function decodeAntigravityArgs(args: JsonObject): JsonObject {
 }
 
 function decodeAntigravityArgValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(decodeAntigravityArgValue);
+  }
+  const object = asObject(value);
+  if (object) {
+    return decodeAntigravityArgs(object);
+  }
   if (typeof value !== "string") return value;
   const trimmed = value.trim();
   if (
@@ -224,7 +234,7 @@ export function nativeContentBlock(
     case "tool_result":
       return blocks.find(
         (block) =>
-          block.type === "tool_result" &&
+          contentBlockCategory(block.type) === "tool_result" &&
           (!record.tool_call_id || block.tool_use_id === record.tool_call_id),
       );
     case "reasoning":
@@ -249,6 +259,64 @@ export function isAssistantMessage(record: TeamHubMessageActivityRecord) {
 
 export function isEventRecord(record: TeamHubMessageActivityRecord) {
   return record.native_type.startsWith("event_msg.");
+}
+
+const FAILED_TOOL_STATUSES = new Set([
+  "failed",
+  "error",
+  "cancelled",
+  "canceled",
+  "declined",
+  "ERROR",
+  "CORTEX_STEP_STATUS_ERROR",
+  "CANCELED",
+  "CANCELLED",
+]);
+
+/** Whether a native tool result record reports a failed, denied, or canceled call. */
+export function nativeToolResultFailed(
+  record: TeamHubMessageActivityRecord,
+): boolean {
+  const native = asObject(record.native_record);
+  const payload = nativePayload(record);
+  const block = nativeContentBlock(record, payload);
+  if (
+    block?.is_error === true ||
+    payload?.is_error === true ||
+    payload?.isError === true ||
+    native?.isError === true ||
+    native?.is_error === true
+  ) {
+    return true;
+  }
+  const blockContent = asObject(block?.content);
+  if (blockContent) {
+    if (stringValue(blockContent.error_code)) return true;
+    const contentType = stringValue(blockContent.type);
+    if (contentType && contentType.endsWith("_error")) return true;
+  }
+  const payloadStatus = stringValue(payload?.status);
+  if (payloadStatus && FAILED_TOOL_STATUSES.has(payloadStatus)) return true;
+  const nativeStatus = stringValue(native?.status);
+  if (nativeStatus && FAILED_TOOL_STATUSES.has(nativeStatus)) return true;
+  if (typeof payload?.exit_code === "number" && payload.exit_code !== 0) {
+    return true;
+  }
+  if (typeof native?.exit_code === "number" && native.exit_code !== 0) {
+    return true;
+  }
+  return false;
+}
+
+/** Whether Daemon page-fitting omitted this native record because of its size. */
+export function isOmittedTooLarge(
+  record: TeamHubMessageActivityRecord,
+): boolean {
+  const native = asObject(record.native_record);
+  if (native?.omitted_too_large === true) return true;
+  return record.redacted_fields.some(
+    (field) => field.reason === "omitted_too_large" && field.path === "",
+  );
 }
 
 function textContent(value: unknown): string | undefined {

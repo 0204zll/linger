@@ -171,6 +171,7 @@ func inspectPi(ctx context.Context, request Request) (Page, error) {
 	records = branch
 	instructions := Instructions{Status: "unavailable", Source: "pi_session", Reason: "Native session has no instruction snapshot", Blocks: []InstructionBlock{}}
 	sections := make(map[string]InstructionBlock)
+	turnLinks := readTurnLinks(root, filepath.Join(directory, turnLinksFileName))
 	turn := ""
 	for i := range records {
 		item := &records[i]
@@ -179,17 +180,37 @@ func inspectPi(ctx context.Context, request Request) (Page, error) {
 		item.history.NativeType = kind
 		item.history.Role = stringValue(message, "role", 64)
 		// A turn is everything after one user message, so its records share
-		// that message's ID.
+		// that message's ID, mapped to the Daemon turn ID when recorded.
 		id := stringValue(item.original, "id", 256)
 		if kind == "message" && item.history.Role == "user" {
 			turn = id
 		}
-		item.history.TurnID = first(turn, id)
+		nativeTurn := first(turn, id)
+		if mapped := turnLinks[nativeTurn]; mapped != "" {
+			item.history.TurnID = mapped
+		} else {
+			item.history.TurnID = nativeTurn
+		}
 		item.history.Category = "lifecycle"
 		if kind == "message" {
 			switch item.history.Role {
-			case "user", "assistant", "custom":
+			case "user", "custom":
 				item.history.Category = "message"
+			case "assistant":
+				item.history.Category = "message"
+				if content, ok := message["content"].([]any); ok {
+					for _, rawBlock := range content {
+						block := objectValue(rawBlock)
+						if stringValue(block, "type", 64) != "toolCall" {
+							continue
+						}
+						if callID := stringValue(block, "id", 256); callID != "" {
+							item.history.ToolCallID = callID
+							item.history.ToolName = stringValue(block, "name", 256)
+							break
+						}
+					}
+				}
 			case "toolResult":
 				item.history.Category = "tool_result"
 				item.history.ToolCallID = stringValue(message, "toolCallId", 256)

@@ -129,6 +129,7 @@ export async function managedRuntimeEnvironment(
   const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
   const observations = await probe({
     runtimes: [choice],
+    harnessRoot: path.join(path.resolve(home), "runtime", "harness"),
     ...(configured ? { configuredPaths: { [choice]: configured } } : {}),
     includeBundled: true,
     env: { ...(dependencies.env ?? process.env), ...profileEnv },

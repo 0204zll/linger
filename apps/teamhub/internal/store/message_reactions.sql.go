@@ -46,6 +46,7 @@ SELECT message.id AS message_id,message.tenant_id,message.room_id,
        collaboration_membership_room_id(message.room_id) AS membership_room_id,
        (message.message_kind='conversation'
         AND message.card_context_message_id IS NULL
+        AND room.channel_kind IS NULL
         AND NOT EXISTS(SELECT 1 FROM message_cards card WHERE card.message_id=message.id)
        )::boolean AS supported
 FROM messages message
@@ -91,6 +92,7 @@ const getHumanMessageReactionAuthority = `-- name: GetHumanMessageReactionAuthor
 SELECT message.id AS message_id,message.tenant_id,message.room_id,caller.id AS actor_id,
        (message.message_kind='conversation'
         AND message.card_context_message_id IS NULL
+        AND room.channel_kind IS NULL
         AND NOT EXISTS(SELECT 1 FROM message_cards card WHERE card.message_id=message.id)
        )::boolean AS supported
 FROM messages message
@@ -102,6 +104,8 @@ JOIN room_members membership
   ON membership.tenant_id=message.tenant_id
  AND membership.room_id=collaboration_membership_room_id(message.room_id)
  AND membership.actor_id=caller.id
+JOIN rooms room
+  ON room.id=membership.room_id AND room.tenant_id=membership.tenant_id AND room.deletion_started_at IS NULL
 WHERE message.id=$2::text
   AND message.room_id=$3::text
 FOR KEY SHARE OF message,membership

@@ -73,6 +73,15 @@ func TestVersionTokens(t *testing.T) {
 	if _, _, err := versionToken("9.99999999999999999999.1"); err == nil || err.Error() != "Runtime version component exceeds numeric range" {
 		t.Fatalf("overflow error = %v", err)
 	}
+	if !VersionNewer("0.171.0-alpha.14", "0.171.0-alpha.2") {
+		t.Fatal("0.171.0-alpha.14 must be newer than 0.171.0-alpha.2")
+	}
+	if !VersionNewer("0.171.0", "0.171.0-alpha.14") {
+		t.Fatal("release 0.171.0 must be newer than pre-release 0.171.0-alpha.14")
+	}
+	if VersionNewer("0.171.0-alpha.2", "0.171.0-alpha.14") {
+		t.Fatal("0.171.0-alpha.2 must not be newer than 0.171.0-alpha.14")
+	}
 }
 
 func TestProbeVersionWithFixture(t *testing.T) {
@@ -120,5 +129,34 @@ func TestExplainExecError(t *testing.T) {
 	notExist := &os.PathError{Op: "open", Path: "/missing", Err: os.ErrNotExist}
 	if got := ExplainExecError(notExist); got != error(notExist) { //nolint:errorlint // the same error value must come back, not an equal one
 		t.Fatal("unrelated error was changed")
+	}
+}
+
+func TestCompareVersionsAndVersionNewer(t *testing.T) {
+	cases := []struct {
+		left, right string
+		wantCmp     int
+		wantOK      bool
+		wantNewer   bool
+	}{
+		{"0.180.0", "0.171.0", 1, true, true},
+		{"codex 0.180.0", "codex 0.171.0", 1, true, true},
+		{"0.171.0", "0.180.0", -1, true, false},
+		{"0.180.0", "0.180.0", 0, true, false},
+		{"0.180.0", "0.180.0-alpha.1", 1, true, true},
+		{"0.180.0-alpha.1", "0.180.0", -1, true, false},
+		{"2.1.330", "2.1.326", 1, true, true},
+		{"1.5.20", "1.5.12", 1, true, true},
+		{"dev", "0.171.0", 0, false, false},
+		{"0.171.0", "", 0, false, false},
+	}
+	for _, tc := range cases {
+		cmp, ok := CompareVersions(tc.left, tc.right)
+		if cmp != tc.wantCmp || ok != tc.wantOK {
+			t.Errorf("CompareVersions(%q, %q) = (%d, %v), want (%d, %v)", tc.left, tc.right, cmp, ok, tc.wantCmp, tc.wantOK)
+		}
+		if got := VersionNewer(tc.left, tc.right); got != tc.wantNewer {
+			t.Errorf("VersionNewer(%q, %q) = %v, want %v", tc.left, tc.right, got, tc.wantNewer)
+		}
 	}
 }

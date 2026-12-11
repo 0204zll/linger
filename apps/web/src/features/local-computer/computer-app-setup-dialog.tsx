@@ -3,7 +3,13 @@ import {
   Loading03Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -18,12 +24,17 @@ import { cn } from "@/lib/cn";
 
 import { AppBrandIcon } from "./computer-app-brand-icon";
 import { Hint } from "./computer-hint";
+import { ManagedSetupSection } from "./computer-managed-setup-section";
 import {
   appNames,
   appStatus,
   appSupported,
   subscriptionAppOrder,
 } from "./computer-readiness";
+import {
+  isManagedSetupRuntime,
+  type RuntimeSetupStatus,
+} from "./computer-runtime-setup-api";
 import { CopyValueButton } from "./computer-setup-instructions";
 import { computersMessages } from "./computers.messages";
 import { useDesktopComputer } from "./desktop-computer";
@@ -38,34 +49,66 @@ type LocalComputer = TeamHubLocalComputerPage["items"][number];
 const readyCloseDelayMs = 1_200;
 
 /**
- * Installs and signs in to one AI app on a Computer. The browser cannot run
- * commands there, so each step hands over a command and the live inventory
- * moves the steps forward.
+ * Installs, updates, and signs in to one AI app on a Computer. Managed
+ * runtimes run zero-terminal pinned-package installation/update and browser
+ * OAuth directly on the online Computer through the same daemon engine as
+ * Desktop Setup, with terminal commands available as a fallback when an older
+ * Computer does not support it.
  */
 export function AppSetupDialog({
   app: initialApp,
   choosable = false,
   computer,
   onClose,
+  tenantId,
 }: {
   app: TeamHubLocalRuntimeType;
   /** Lets the user pick which app to set up when none is installed yet. */
   choosable?: boolean;
   computer: LocalComputer;
   onClose: () => void;
+  tenantId?: string;
 }) {
   const t = useT();
   const desktop = useDesktopComputer();
   const [app, setApp] = useState(initialApp);
   const [waiting, setWaiting] = useState(false);
-  const status = appStatus(computer, app);
-  const outdated = status === "incompatible";
-  const installed = status !== "not_installed" && !outdated;
-  const ready = status === "ready";
+  const [managedStatus, setManagedStatus] = useState<RuntimeSetupStatus | null>(
+    null,
+  );
+  const [managedUnsupported, setManagedUnsupported] = useState(false);
   const online = computer.status === "online";
+  const useManagedSetup =
+    isManagedSetupRuntime(app) &&
+    Boolean(tenantId) &&
+    online &&
+    !managedUnsupported;
+  const runtime = computer.runtimes.find((item) => item.type === app);
+  const status = appStatus(computer, app);
+  const availableUpdate =
+    isManagedSetupRuntime(app) &&
+    Boolean(runtime?.available_version) &&
+    (status === "ready" || status === "authentication_required");
+  const readyUpdateAvailable = status === "ready" && availableUpdate;
+  const [updatingReady, setUpdatingReady] = useState(readyUpdateAvailable);
+  const [updatingAvailable, setUpdatingAvailable] = useState(availableUpdate);
+  const outdated =
+    status === "incompatible" || (useManagedSetup && updatingAvailable);
+  // An incompatible app or available managed update runs Step 1 before advancing.
+  const installed =
+    (status !== "not_installed" && !outdated) ||
+    managedStatus?.phase === "installed" ||
+    managedStatus?.phase === "awaiting_oauth" ||
+    managedStatus?.phase === "completing" ||
+    managedStatus?.phase === "ready";
+  const ready = updatingReady
+    ? managedStatus?.phase === "ready"
+    : status === "ready" || managedStatus?.phase === "ready";
   const name = appNames[app];
   // Only an app that becomes ready while the dialog is open closes it.
-  const [readyWhenShown, setReadyWhenShown] = useState(ready);
+  const [readyWhenShown, setReadyWhenShown] = useState(
+    status === "ready" && !readyUpdateAvailable,
+  );
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -79,6 +122,15 @@ export function AppSetupDialog({
     );
     return () => window.clearTimeout(timer);
   }, [ready, readyWhenShown]);
+
+  const handleUnsupported = useCallback(() => {
+    setManagedUnsupported(true);
+    setUpdatingReady(false);
+    setUpdatingAvailable(false);
+    if (status === "ready") {
+      setReadyWhenShown(true);
+    }
+  }, [status]);
 
   const login = signInCommand(app, computer, desktop);
   const setup = outdated
@@ -106,6 +158,47 @@ export function AppSetupDialog({
                 <Icon icon={Tick02Icon} size={14} />
                 {t(computersMessages.appReady, { app: name })}
               </>
+            ) : useManagedSetup && managedStatus?.phase === "installing" ? (
+              <>
+                <Icon
+                  className="animate-spin motion-reduce:animate-none"
+                  icon={Loading03Icon}
+                  size={14}
+                />
+                <span className="town-shimmer-text">
+                  {t(
+                    outdated
+                      ? computersMessages.autoUpdating
+                      : computersMessages.autoInstalling,
+                    {
+                      app: name,
+                      computer: computer.display_name,
+                    },
+                  )}
+                </span>
+              </>
+            ) : useManagedSetup && managedStatus?.phase === "awaiting_oauth" ? (
+              <>
+                <Icon
+                  className="animate-spin motion-reduce:animate-none"
+                  icon={Loading03Icon}
+                  size={14}
+                />
+                <span className="town-shimmer-text">
+                  {t(computersMessages.waitingForOAuth)}
+                </span>
+              </>
+            ) : useManagedSetup && managedStatus?.phase === "completing" ? (
+              <>
+                <Icon
+                  className="animate-spin motion-reduce:animate-none"
+                  icon={Loading03Icon}
+                  size={14}
+                />
+                <span className="town-shimmer-text">
+                  {t(computersMessages.completingSetup, { app: name })}
+                </span>
+              </>
             ) : waiting ? (
               <>
                 <Icon
@@ -128,12 +221,12 @@ export function AppSetupDialog({
       size="lg"
       title={
         <span className="flex flex-wrap items-center gap-2">
-          <AppBrandIcon active app={app} size={16} />
+          <AppBrandIcon active={ready} app={app} size={16} />
           {t(
-            outdated
-              ? computersMessages.updateApp
-              : installed
-                ? computersMessages.signInToApp
+            !ready && installed
+              ? computersMessages.signInToApp
+              : outdated
+                ? computersMessages.updateApp
                 : computersMessages.setUpApp,
             { app: name },
           )}
@@ -154,7 +247,7 @@ export function AppSetupDialog({
     >
       <div className="px-5 py-4">
         {choosable ? (
-          <div className="mb-4 inline-flex rounded-full bg-muted p-0.5">
+          <div className="mb-4 inline-flex flex-wrap rounded-full bg-muted p-0.5">
             {subscriptionAppOrder
               .filter((option) => appSupported(computer, option))
               .map((option) => (
@@ -167,14 +260,31 @@ export function AppSetupDialog({
                   )}
                   key={option}
                   onClick={() => {
+                    const nextRuntime = computer.runtimes.find(
+                      (item) => item.type === option,
+                    );
+                    const nextStatus = appStatus(computer, option);
+                    const nextAvailableUpdate =
+                      isManagedSetupRuntime(option) &&
+                      Boolean(nextRuntime?.available_version) &&
+                      (nextStatus === "ready" ||
+                        nextStatus === "authentication_required");
+                    const nextReadyUpdate =
+                      nextStatus === "ready" && nextAvailableUpdate;
                     setApp(option);
-                    setReadyWhenShown(appStatus(computer, option) === "ready");
+                    setUpdatingReady(nextReadyUpdate);
+                    setUpdatingAvailable(nextAvailableUpdate);
+                    setReadyWhenShown(
+                      nextStatus === "ready" && !nextReadyUpdate,
+                    );
                     setWaiting(false);
+                    setManagedStatus(null);
+                    setManagedUnsupported(false);
                   }}
                   type="button"
                 >
                   <AppBrandIcon
-                    active={option === app}
+                    active={appStatus(computer, option) === "ready"}
                     app={option}
                     size={14}
                   />
@@ -193,7 +303,24 @@ export function AppSetupDialog({
             number={1}
             state={installed ? "done" : "current"}
           >
-            <MiniTerminal command={setup} />
+            {useManagedSetup ? (
+              <MiniWindow>
+                {installed ? (
+                  <StepTick />
+                ) : (
+                  <Icon
+                    className="animate-spin text-muted-foreground motion-reduce:animate-none"
+                    icon={Loading03Icon}
+                    size={16}
+                  />
+                )}
+                <span className="text-[11px] font-medium text-foreground">
+                  {name}
+                </span>
+              </MiniWindow>
+            ) : (
+              <MiniTerminal command={setup} />
+            )}
           </VisualStep>
           <VisualStep
             hint={t(computersMessages.signInPageHint)}
@@ -201,15 +328,24 @@ export function AppSetupDialog({
             number={2}
             state={ready ? "done" : installed ? "current" : "todo"}
           >
-            <div className="grid w-full justify-items-center gap-2">
-              <MiniTerminal command={login} />
+            {useManagedSetup ? (
               <MiniWindow>
-                <AppBrandIcon active app={app} size={14} />
-                <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+                <AppBrandIcon active={ready} app={app} size={14} />
+                <span className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
                   {t(computersMessages.signIn)}
                 </span>
               </MiniWindow>
-            </div>
+            ) : (
+              <div className="grid w-full justify-items-center gap-2">
+                <MiniTerminal command={login} />
+                <MiniWindow>
+                  <AppBrandIcon active={ready} app={app} size={14} />
+                  <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+                    {t(computersMessages.signIn)}
+                  </span>
+                </MiniWindow>
+              </div>
+            )}
           </VisualStep>
           <VisualStep
             label={t(computersMessages.ready)}
@@ -217,14 +353,35 @@ export function AppSetupDialog({
             state={ready ? "done" : "todo"}
           >
             <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
-              <AppBrandIcon active app={app} size={14} />
+              <AppBrandIcon active={ready} app={app} size={14} />
               {name}
               {ready ? <StepTick /> : null}
             </span>
           </VisualStep>
         </ol>
-        {current ? (
+        {useManagedSetup && tenantId ? (
+          <ManagedSetupSection
+            app={app}
+            availableVersion={runtime?.available_version}
+            computer={computer}
+            initiallyInstalled={status !== "not_installed" && !outdated}
+            initiallyReady={status === "ready" && !updatingReady}
+            key={`${computer.computer_id}-${app}`}
+            needsCheck={status === "error" || status === "unknown"}
+            onStatusChange={setManagedStatus}
+            onUnsupported={handleUnsupported}
+            outdated={outdated}
+            tenantId={tenantId}
+          />
+        ) : current ? (
           <div className="mt-4">
+            {managedUnsupported ? (
+              <p className="mb-2 text-xs text-muted-foreground">
+                {t(computersMessages.setupUnsupportedComputer, {
+                  computer: computer.display_name,
+                })}
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {current === "install"
                 ? t(computersMessages.pasteIntoTerminal, {

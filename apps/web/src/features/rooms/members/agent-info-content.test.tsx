@@ -282,7 +282,7 @@ describe("Agent Info", () => {
     });
 
     const edit = await screen.findByRole("button", { name: "Edit name Codex" });
-    expect(edit.querySelector(".inline-name-pencil")).not.toBeNull();
+    expect(edit).toBeVisible();
 
     const footer = screen.getByRole("group", { name: "Agent actions" });
     expect(footer).toHaveClass("sticky", "bottom-0", "bg-card", "border-t");

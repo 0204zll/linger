@@ -1,0 +1,358 @@
+// Shared UI observation metadata parsing, allowlist normalization, and mask
+// stub builders for the managed Pi extension (staged alongside pi-mcp.mjs).
+
+export const UI_OBS_DETAILS_KEY = "lingerUiObsMeta";
+
+const UI_OBS_ESTIMATED_IMAGE_CHARS = 4800;
+const UI_OBS_ERROR_CODE_PATTERN =
+  /^(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]{1,48}$/u;
+const UI_OBS_RECEIPT_SERVERS = new Set(["browser", "computer"]);
+const UI_OBS_RECEIPT_METHOD_PATTERN = /^[a-z][a-z0-9_]{0,47}$/u;
+const UI_OBS_RECEIPT_STATUSES = new Set([
+  "confirmed",
+  "dispatched",
+  "failed",
+  "not_dispatched",
+  "unknown",
+]);
+const UI_OBS_RECEIPT_TOKEN_PATTERN =
+  /^(browser|computer)\.([a-z][a-z0-9_]{0,47}):(confirmed|dispatched|failed|not_dispatched|unknown)$/u;
+const UI_OBS_READ_ONLY_METHODS = new Set([
+  "browser_console_messages",
+  "browser_network_requests",
+  "browser_snapshot",
+  "browser_tabs",
+  "browser_take_screenshot",
+  "get_window_state",
+  "inspect_window",
+  "list_windows",
+  "read_screen",
+  "screenshot",
+]);
+const UI_OBS_ESCALATIONS = new Set([
+  "ask_user",
+  "retry",
+  "stop",
+  "use_different_tool",
+]);
+const UI_OBS_MAX_RECEIPTS = 6;
+
+export function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+export function positiveInt(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function nonNegativeSafeInt(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function finiteNonNegative(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+export function isUiExecToolName(toolName) {
+  return toolName === "mcp__computer__ui_exec" || toolName === "ui_exec";
+}
+
+export function estimateContentCharsAndImages(content) {
+  if (typeof content === "string") {
+    return { charLen: content.length, imageCount: 0, textBlocks: [content] };
+  }
+  if (!Array.isArray(content)) {
+    return { charLen: 0, imageCount: 0, textBlocks: [] };
+  }
+  let charLen = 0;
+  let imageCount = 0;
+  const textBlocks = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") {
+      continue;
+    }
+    if (block.type === "text" && typeof block.text === "string") {
+      charLen += block.text.length;
+      textBlocks.push(block.text);
+    } else if (block.type === "image") {
+      imageCount += 1;
+    }
+  }
+  return { charLen, imageCount, textBlocks };
+}
+
+export function estimateContentTokens(content) {
+  const { charLen, imageCount } = estimateContentCharsAndImages(content);
+  return Math.ceil((charLen + imageCount * UI_OBS_ESTIMATED_IMAGE_CHARS) / 4);
+}
+
+function isTrustedUiExecSummaryObject(obj) {
+  return (
+    isPlainRecord(obj) &&
+    nonNegativeSafeInt(obj.generation) !== undefined &&
+    "receipts" in obj &&
+    (Array.isArray(obj.receipts) || obj.receipts === null)
+  );
+}
+
+function parseLastTextBlockSummary(textBlocks) {
+  for (let i = textBlocks.length - 1; i >= 0; i -= 1) {
+    const trimmed = textBlocks[i].trim();
+    if (
+      trimmed.startsWith("[Linger loop guard]") ||
+      trimmed.startsWith("<ui_state_ledger>")
+    ) {
+      continue;
+    }
+    if (!trimmed.startsWith("{")) {
+      return undefined;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isTrustedUiExecSummaryObject(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function parseTrustedSummaryFromToolResultEvent(event) {
+  const outer = event?.structuredContent;
+  if (isPlainRecord(outer)) {
+    if (isTrustedUiExecSummaryObject(outer.structuredContent)) {
+      return outer.structuredContent;
+    }
+    if (Array.isArray(outer.content)) {
+      const { textBlocks } = estimateContentCharsAndImages(outer.content);
+      const fromRawContent = parseLastTextBlockSummary(textBlocks);
+      if (fromRawContent) {
+        return fromRawContent;
+      }
+    }
+    if (isTrustedUiExecSummaryObject(outer)) {
+      return outer;
+    }
+  }
+  const { textBlocks } = estimateContentCharsAndImages(event?.content);
+  return parseLastTextBlockSummary(textBlocks);
+}
+
+function emptyUiSummaryFields() {
+  return {
+    summaryParsed: false,
+    errorCode: null,
+    escalation: null,
+    receipts: [],
+    hadGuide: false,
+    generation: null,
+    stateReset: false,
+    currentGeneration: null,
+    hasUnknownActions: false,
+    stateLedger: null,
+    appHint: null,
+  };
+}
+
+function normalizeReceiptList(rawReceipts) {
+  const priorityReceipts = [];
+  const readReceipts = [];
+  const seen = new Set();
+  let sawUnknown = false;
+  if (!Array.isArray(rawReceipts)) {
+    return { receipts: [], sawUnknown };
+  }
+  for (const item of rawReceipts) {
+    let token;
+    let method;
+    let status;
+    if (typeof item === "string") {
+      const match = UI_OBS_RECEIPT_TOKEN_PATTERN.exec(item);
+      if (!match) {
+        continue;
+      }
+      token = item;
+      method = match[2];
+      status = match[3];
+    } else if (isPlainRecord(item)) {
+      const server =
+        typeof item.server === "string" &&
+        UI_OBS_RECEIPT_SERVERS.has(item.server)
+          ? item.server
+          : "";
+      method =
+        typeof item.method === "string" &&
+        UI_OBS_RECEIPT_METHOD_PATTERN.test(item.method)
+          ? item.method
+          : "";
+      status =
+        typeof item.status === "string" &&
+        UI_OBS_RECEIPT_STATUSES.has(item.status)
+          ? item.status
+          : "";
+      if (!server || !method || !status) {
+        continue;
+      }
+      token = `${server}.${method}:${status}`;
+    } else {
+      continue;
+    }
+    if (status === "unknown") {
+      sawUnknown = true;
+    }
+    if (seen.has(token)) {
+      continue;
+    }
+    seen.add(token);
+    if (status === "confirmed" && UI_OBS_READ_ONLY_METHODS.has(method)) {
+      readReceipts.push(token);
+    } else {
+      priorityReceipts.push(token);
+    }
+  }
+  return {
+    receipts: [...priorityReceipts, ...readReceipts].slice(
+      0,
+      UI_OBS_MAX_RECEIPTS,
+    ),
+    sawUnknown,
+  };
+}
+
+/**
+ * Single allowlist normalizer shared by live ui_exec JSON summaries (snake_case
+ * + structured receipts) and persisted lingerUiObsMeta details (camelCase +
+ * receipt tokens).
+ */
+export function normalizeAllowlistedUiSummary(
+  raw,
+  { fromPersisted = false } = {},
+) {
+  if (!isPlainRecord(raw)) {
+    return fromPersisted ? undefined : emptyUiSummaryFields();
+  }
+  if (fromPersisted && raw.summaryParsed !== true) {
+    return undefined;
+  }
+
+  const rawErrorCode = fromPersisted ? raw.errorCode : raw.error_code;
+  const errorCode =
+    typeof rawErrorCode === "string" &&
+    UI_OBS_ERROR_CODE_PATTERN.test(rawErrorCode)
+      ? rawErrorCode
+      : null;
+
+  const escalation =
+    typeof raw.escalation === "string" && UI_OBS_ESCALATIONS.has(raw.escalation)
+      ? raw.escalation
+      : null;
+
+  const rawLedger = fromPersisted ? raw.stateLedger : raw.ui_state_ledger;
+  const stateLedger =
+    typeof rawLedger === "string" &&
+    rawLedger.startsWith("<ui_state_ledger>") &&
+    rawLedger.length <= 640
+      ? rawLedger
+      : null;
+
+  const rawAppHint = fromPersisted ? raw.appHint : raw.app_hint;
+  const appHint =
+    typeof rawAppHint === "string" &&
+    rawAppHint.trim().length > 0 &&
+    rawAppHint.length <= 480
+      ? rawAppHint.trim()
+      : null;
+
+  const { receipts, sawUnknown } = normalizeReceiptList(raw.receipts);
+  const hadGuide = fromPersisted
+    ? raw.hadGuide === true
+    : typeof raw.ui_guide === "string" && raw.ui_guide.length > 0;
+  const generation = nonNegativeSafeInt(raw.generation) ?? null;
+  const stateReset =
+    (fromPersisted ? raw.stateReset : raw.state_reset) === true;
+  const currentGeneration =
+    nonNegativeSafeInt(
+      fromPersisted ? raw.currentGeneration : raw.current_generation,
+    ) ?? null;
+  const hasUnknownActions =
+    (fromPersisted
+      ? raw.hasUnknownActions === true
+      : Array.isArray(raw.unknown_actions) && raw.unknown_actions.length > 0) ||
+    errorCode === "COMPUTER_ACTION_UNKNOWN" ||
+    sawUnknown;
+
+  return {
+    summaryParsed: true,
+    errorCode,
+    escalation,
+    receipts,
+    hadGuide,
+    generation,
+    stateReset,
+    currentGeneration,
+    hasUnknownActions,
+    stateLedger,
+    appHint,
+  };
+}
+
+export function extractUiExecObservationMeta(result) {
+  const { charLen, imageCount, textBlocks } = estimateContentCharsAndImages(
+    result?.content,
+  );
+  const approxTokens = Math.ceil(
+    (charLen + imageCount * UI_OBS_ESTIMATED_IMAGE_CHARS) / 4,
+  );
+  const isError = Boolean(result?.isError);
+  const persisted = normalizeAllowlistedUiSummary(
+    result?.details?.[UI_OBS_DETAILS_KEY],
+    { fromPersisted: true },
+  );
+  const summaryFields =
+    persisted ??
+    normalizeAllowlistedUiSummary(
+      isTrustedUiExecSummaryObject(result?.details?.structuredContent)
+        ? result.details.structuredContent
+        : parseLastTextBlockSummary(textBlocks),
+    );
+  return {
+    charLen,
+    imageCount,
+    approxTokens,
+    isError,
+    ...summaryFields,
+  };
+}
+
+export function buildUiObservationMaskStub(entry) {
+  const statusPart = `status=${entry.isError ? "error" : "ok"}`;
+  const errorPart = entry.errorCode ? `, error_code=${entry.errorCode}` : "";
+  const escalationPart = entry.escalation
+    ? `, escalation=${entry.escalation}`
+    : "";
+  const unknownPart = entry.hasUnknownActions ? ", unknown_actions=true" : "";
+  const receiptsPart =
+    Array.isArray(entry.receipts) && entry.receipts.length > 0
+      ? `, receipts=${entry.receipts.join(",")}`
+      : "";
+  let statePart;
+  if (entry.summaryParsed === false) {
+    statePart = "QuickJS state unknown";
+  } else if (entry.stateReset) {
+    const gen = entry.currentGeneration ?? entry.generation;
+    statePart =
+      gen !== null && gen !== undefined
+        ? `QuickJS state reset (gen=${gen})`
+        : "QuickJS state reset";
+  } else if (entry.generation !== null && entry.generation !== undefined) {
+    statePart = `QuickJS state persists (gen=${entry.generation})`;
+  } else {
+    statePart = "QuickJS state persists";
+  }
+  const guidePart = entry.hadGuide
+    ? "; call ui.help('guide') if playbook needed"
+    : "";
+  return `[ui_exec obs #${entry.seq} masked (${entry.charLen} chars, ${entry.imageCount} image(s)); ${statusPart}${errorPart}${escalationPart}${unknownPart}${receiptsPart}; ${statePart}${guidePart}; current UI is in latest ui_exec]`;
+}

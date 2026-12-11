@@ -30,7 +30,9 @@ func TestDaemonReportsAModelTheLoginRefused(t *testing.T) {
 		want    []string
 	}{
 		{"refused", native.Outcome{Status: "failed", Error: "model refused", FailureCode: "model_unavailable"}, []string{"codex", "gpt-pro-only"}},
+		{"refused by Codex", native.Outcome{Status: "failed", Error: "refused", Diagnostics: native.RuntimeFailureDiagnostics{Code: "modelNotFound"}}, []string{"codex", "gpt-pro-only"}},
 		{"other failure", native.Outcome{Status: "failed", Error: "model refused", Diagnostics: native.RuntimeFailureDiagnostics{Code: "unauthorized"}}, nil},
+		{"prose about the model", native.Outcome{Status: "failed", Error: "model_not_found: the model gpt-pro-only does not exist", Diagnostics: native.RuntimeFailureDiagnostics{Code: "other"}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			device, err := transport.GenerateIdentity()

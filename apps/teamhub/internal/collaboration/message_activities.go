@@ -109,25 +109,13 @@ func findMessageActivityIdentity(
 			return identity, nil
 		}
 		for _, record := range page.Records {
-			if record.ToolCallID != "" {
-				digest := sha256.Sum256([]byte(record.ToolCallID))
-				_, hashed := activityIDs["native-"+hex.EncodeToString(digest[:])]
-				_, direct := activityIDs[record.ToolCallID]
-				// Local Computer persists a hash of Operation + native call ID.
-				// Resolve against durable execution receipts, including recovery.
-				for _, operationID := range operationIDs {
-					localDigest := sha256.Sum256([]byte(operationID + "\x00" + record.ToolCallID))
-					if _, found := activityIDs["activity-"+hex.EncodeToString(localDigest[:16])]; found {
-						hashed = true
-						break
-					}
+			for _, callID := range recordToolCallIDs(record) {
+				if activityIDsMatchCallID(callID, activityIDs, operationIDs) {
+					identity.callIDs[callID] = struct{}{}
 				}
-				if hashed || direct {
-					identity.callIDs[record.ToolCallID] = struct{}{}
+				if _, exact := identity.callIDs[callID]; exact && record.TurnID != "" {
+					identity.turnIDs[record.TurnID] = struct{}{}
 				}
-			}
-			if _, exact := identity.callIDs[record.ToolCallID]; exact && record.TurnID != "" {
-				identity.turnIDs[record.TurnID] = struct{}{}
 			}
 			if _, recorded := recordedTurns[record.TurnID]; recorded && record.TurnID != "" {
 				identity.turnIDs[record.TurnID] = struct{}{}
@@ -212,8 +200,97 @@ func messageActivityRecordMatches(
 	if len(turnIDs) > 0 && record.TurnID != "" {
 		return false
 	}
-	_, call := callIDs[record.ToolCallID]
-	return call
+	for _, callID := range recordToolCallIDs(record) {
+		if _, call := callIDs[callID]; call {
+			return true
+		}
+	}
+	return false
+}
+
+// recordToolCallIDs returns every native tool call ID present on a sanitized
+// history record, including multi-call assistant content blocks (Claude/Pi)
+// and Antigravity planner tool_calls.
+func recordToolCallIDs(record roomagent.RuntimeHistoryRecord) []string {
+	var ids []string
+	seen := map[string]struct{}{}
+	add := func(value any) {
+		id, ok := value.(string)
+		if !ok || id == "" {
+			return
+		}
+		if _, exists := seen[id]; exists {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	add(record.ToolCallID)
+	native := record.NativeRecord
+	if native == nil {
+		return ids
+	}
+	add(native["tool_call_id"])
+	if toolCalls, ok := native["tool_calls"].([]any); ok {
+		for _, item := range toolCalls {
+			if call, ok := item.(map[string]any); ok {
+				add(call["id"])
+			}
+		}
+	}
+	if message, ok := native["message"].(map[string]any); ok {
+		if content, ok := message["content"].([]any); ok {
+			for _, item := range content {
+				block, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				blockType, _ := block["type"].(string)
+				switch blockType {
+				case "tool_use", "server_tool_use", "toolCall":
+					add(block["id"])
+				case "tool_result":
+					add(block["tool_use_id"])
+				default:
+					if len(blockType) > len("_tool_result") && blockType[len(blockType)-len("_tool_result"):] == "_tool_result" {
+						add(block["tool_use_id"])
+					}
+				}
+			}
+		}
+	}
+	return ids
+}
+
+// activityIDsMatchCallID checks whether any published activity ID belongs to
+// callID across direct IDs, legacy native hashes, and Local Computer operation
+// hashes (including Pi and Antigravity adapter-hashed invocation IDs).
+func activityIDsMatchCallID(callID string, activityIDs map[string]struct{}, operationIDs []string) bool {
+	if callID == "" || len(activityIDs) == 0 {
+		return false
+	}
+	rawDigest := sha256.Sum256([]byte(callID))
+	rawHex := hex.EncodeToString(rawDigest[:])
+	if _, found := activityIDs["native-"+rawHex]; found {
+		return true
+	}
+	candidates := [...]string{
+		callID,
+		"pi-call-" + rawHex,
+		"antigravity-call-" + rawHex,
+	}
+	for _, candidate := range candidates {
+		if _, found := activityIDs[candidate]; found {
+			return true
+		}
+		for _, operationID := range operationIDs {
+			localDigest := sha256.Sum256([]byte(operationID + "\x00" + candidate))
+			if _, found := activityIDs["activity-"+hex.EncodeToString(localDigest[:16])]; found {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func messageActivityLogFromIdentity(

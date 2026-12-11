@@ -10,7 +10,18 @@ import { useLocation } from "react-router";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
-import { extractRenderedDocumentHeadings } from "./document-headings";
+import {
+  extractRenderedDocumentHeadings,
+  headingAnchorSlug,
+} from "./document-headings";
+
+function uniqueSlug(base: string, used: Set<string>): string {
+  let slug = base;
+  let suffix = 0;
+  while (used.has(slug)) slug = `${base}-${++suffix}`;
+  used.add(slug);
+  return slug;
+}
 
 export function scrollToDocumentAnchor(root: HTMLElement | null, hash: string) {
   if (!root || !hash.startsWith("#")) return false;
@@ -24,23 +35,25 @@ export function scrollToDocumentAnchor(root: HTMLElement | null, hash: string) {
     root.scrollTo({ top: 0, behavior: "smooth" });
     return true;
   }
-  const used = new Set<string>();
+  const usedVisible = new Set<string>();
+  const usedCanonical = new Set<string>();
   for (const heading of extractRenderedDocumentHeadings(root)) {
-    const base = heading.text
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, "")
-      .replace(/\s/gu, "-");
-    let slug = base;
-    let suffix = 0;
-    while (used.has(slug)) slug = `${base}-${++suffix}`;
-    used.add(slug);
+    const slug = uniqueSlug(headingAnchorSlug(heading.text), usedVisible);
+    const canonicalSlug = heading.anchorSlug
+      ? uniqueSlug(heading.anchorSlug, usedCanonical)
+      : undefined;
     const block = root.querySelector<HTMLElement>(
       `[data-id="${CSS.escape(heading.id)}"]`,
     );
     const explicit = block?.matches("h1,h2,h3,h4,h5,h6")
       ? block.id
       : block?.querySelector<HTMLElement>("h1,h2,h3,h4,h5,h6")?.id;
-    if (target === slug || target === heading.id || target === explicit) {
+    if (
+      target === slug ||
+      target === canonicalSlug ||
+      target === heading.id ||
+      target === explicit
+    ) {
       block?.scrollIntoView({ behavior: "smooth", block: "start" });
       return Boolean(block);
     }

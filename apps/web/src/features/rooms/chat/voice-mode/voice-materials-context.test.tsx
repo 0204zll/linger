@@ -23,10 +23,16 @@ beforeEach(() => {
 });
 
 describe("roomOffersVoiceMaterials", () => {
-  it("offers Add to voice in group and direct Rooms but not in Threads", () => {
+  it("offers Add to voice in group and direct Rooms but not in Threads or Channel Rooms", () => {
     expect(roomOffersVoiceMaterials({ kind: "room" })).toBe(true);
     expect(roomOffersVoiceMaterials({ kind: "direct" })).toBe(true);
     expect(roomOffersVoiceMaterials({ kind: "thread" })).toBe(false);
+    expect(roomOffersVoiceMaterials({ kind: "room", channel: "wechat" })).toBe(
+      false,
+    );
+    expect(
+      roomOffersVoiceMaterials({ kind: "room", channel: "imessage" }),
+    ).toBe(false);
   });
 });
 

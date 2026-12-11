@@ -15,14 +15,43 @@ import type {
   TeamHubTaskExecution,
 } from "@/features/teamhub/teamhub-types";
 import { roomMessagesQueryKey } from "@/features/rooms/room-queries";
+import type { RuntimeActivityLifecycle } from "@/features/rooms/runtime-status/runtime-activity-path";
 import { tenantWorkItemTargetQueryOptions } from "./work-item-queries";
 
 export function taskActivitiesQueryKey(tenantId: string, taskId: string) {
   return ["teamhub", tenantId, "task-activities", taskId] as const;
 }
 
-export function taskExecutionStopped(execution?: TeamHubTaskExecution | null) {
-  return Boolean(execution && execution.status !== "running");
+/** Resolves the Task and its selected Run into the same display lifecycle. */
+export function taskExecutionLifecycle(
+  execution?: { status: TeamHubTaskExecution["status"] | "completed" } | null,
+  runStatus?: Pick<TeamHubRunStatus, "status" | "stop_reason">,
+) {
+  const status = execution?.status;
+  let lifecycle: RuntimeActivityLifecycle;
+  if (runStatus?.status === "completed" || status === "completed") {
+    lifecycle = "ended";
+  } else if (status === "failed" || status === "canceled") {
+    lifecycle = "interrupted";
+  } else if (runStatus?.status === "aborted") {
+    lifecycle =
+      runStatus.stop_reason === "task_terminal" ? "ended" : "interrupted";
+  } else if (status === "waiting_for_approval") {
+    lifecycle = "paused";
+  } else if (
+    status === "running" ||
+    (status === undefined && runStatus?.status === "active")
+  ) {
+    lifecycle = "active";
+  } else {
+    lifecycle = "ended";
+  }
+  return {
+    active: lifecycle === "active",
+    paused: lifecycle === "paused",
+    stopped: lifecycle === "interrupted",
+    lifecycle,
+  };
 }
 
 export function isTaskActivityNotFound(error: unknown) {
@@ -68,14 +97,11 @@ export function useTaskActivities({
     enabled: enabled && Boolean(item.data),
     // A delegated Task has no terminal state: its Meta can wake an idle,
     // failed or canceled Task at any time, so those are polled slowly.
-    refetchInterval: (query) =>
-      !enabled || query.state.data === null
-        ? false
-        : ["idle", "failed", "canceled"].includes(
-              query.state.data?.status ?? "",
-            )
-          ? 10_000
-          : 2_000,
+    refetchInterval: (query) => {
+      if (!enabled || query.state.data === null) return false;
+      const { active, paused } = taskExecutionLifecycle(query.state.data);
+      return !query.state.data || active || paused ? 2_000 : 10_000;
+    },
   });
   const activities = useInfiniteQuery({
     queryKey: taskActivitiesQueryKey(tenantId, taskId),

@@ -210,7 +210,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       page.getByRole("heading", { level: 1, name: "Voice", exact: true }),
     ).toBeVisible();
 
-    const voiceModeSwitch = page.getByRole("radiogroup", {
+    const voiceModeSwitch = page.getByRole("tablist", {
       name: "Voice mode",
       exact: true,
     });
@@ -218,7 +218,6 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
     const localPanel = page.locator('[data-voice-source-panel="local"]');
 
     // Unified Settings Voice replaces separate Voice Mode engine / Manage… / Advanced sections.
-    await expect(page.getByRole("tablist")).toHaveCount(0);
     await expect(
       page.getByRole("heading", { name: "Voice Mode engine", exact: true }),
     ).toHaveCount(0);
@@ -238,11 +237,11 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       await expect(voiceModeSwitch).toBeVisible();
       // With no online local Computer and speech_provider=auto, Cloud starts selected.
       await expect(
-        voiceModeSwitch.getByRole("radio", { name: "Cloud", exact: true }),
-      ).toBeChecked();
+        voiceModeSwitch.locator('[data-voice-source="cloud"] [role="tab"]'),
+      ).toHaveAttribute("aria-selected", "true");
       await expect(
-        voiceModeSwitch.getByRole("radio", { name: "Local", exact: true }),
-      ).not.toBeChecked();
+        voiceModeSwitch.locator('[data-voice-source="local"] [role="tab"]'),
+      ).toHaveAttribute("aria-selected", "false");
     }
 
     // Cloud panel exposes inline xAI (Live voice calls) and Soniox (Meeting recording) rows plus Language & Input.
@@ -270,23 +269,14 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
     ).toBeVisible();
     await expect(cloudPanel.getByText("Input", { exact: true })).toBeVisible();
 
-    // Expanding Soniox surfaces the storage-key notice when TEAMHUB_SECRET_ENCRYPTION_KEY is unset.
-    await sonioxRow
-      .getByRole("button", { name: "Soniox", exact: true })
-      .click();
+    // Soniox shows the server-not-set subtitle when TEAMHUB_SECRET_ENCRYPTION_KEY is unset.
     await expect(
-      sonioxRow.getByRole("button", { name: "Soniox", exact: true }),
-    ).toHaveAttribute("aria-expanded", "true");
-    await expect(
-      sonioxRow.getByText("TEAMHUB_SECRET_ENCRYPTION_KEY", { exact: false }),
+      sonioxRow.getByText("Not set on this server.", { exact: true }),
     ).toBeVisible();
     await page.screenshot({
       path: info.outputPath("settings-voice-cloud.png"),
       fullPage: true,
     });
-    await sonioxRow
-      .getByRole("button", { name: "Soniox", exact: true })
-      .click();
 
     // Update Language through the UI.
     const languageSave = page.waitForResponse(
@@ -310,24 +300,24 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           res.status() === 200,
       );
       await voiceModeSwitch
-        .getByRole("radio", { name: "Local", exact: true })
+        .locator('[data-voice-source="local"] [role="tab"]')
         .click();
       await localModeSave;
       await expect(
-        voiceModeSwitch.getByRole("radio", { name: "Local", exact: true }),
-      ).toBeChecked();
+        voiceModeSwitch.locator('[data-voice-source="local"] [role="tab"]'),
+      ).toHaveAttribute("aria-selected", "true");
       await expect(localPanel).toBeVisible();
       await expect(
         localPanel.getByRole("heading", {
           level: 2,
-          name: "Listening",
+          name: "Speech to text",
           exact: true,
         }),
       ).toBeVisible();
       await expect(
         localPanel.getByRole("heading", {
           level: 2,
-          name: "Speaking",
+          name: "Text to speech",
           exact: true,
         }),
       ).toBeVisible();
@@ -372,7 +362,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       ).toContainText("Japanese");
       if (expectLocalSpeechDisabled) {
         await expect(
-          fresh.getByRole("radiogroup", { name: "Voice mode", exact: true }),
+          fresh.getByRole("tablist", { name: "Voice mode", exact: true }),
         ).toHaveCount(0);
         await expect(
           fresh.locator('[data-voice-source-panel="cloud"]'),
@@ -380,9 +370,9 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       } else {
         await expect(
           fresh
-            .getByRole("radiogroup", { name: "Voice mode", exact: true })
-            .getByRole("radio", { name: "Local", exact: true }),
-        ).toBeChecked();
+            .getByRole("tablist", { name: "Voice mode", exact: true })
+            .locator('[data-voice-source="local"] [role="tab"]'),
+        ).toHaveAttribute("aria-selected", "true");
         await expect(
           fresh.locator('[data-voice-source-panel="local"]'),
         ).toBeVisible();
@@ -418,10 +408,8 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
         ),
       ).toBeVisible();
       await expect(
-        cloudPanel
-          .locator('[data-voice-provider-key="soniox"]')
-          .getByRole("button", { name: "Soniox", exact: true }),
-      ).toHaveAttribute("aria-expanded", "true");
+        cloudPanel.locator('[data-voice-provider-key="soniox"]'),
+      ).toBeVisible();
 
       // Switch back to Cloud so subsequent Room VoiceKeyDialog checks open immediately without local-computer wait.
       const cloudSwitchSave = page.waitForResponse(

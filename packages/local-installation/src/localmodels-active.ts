@@ -25,7 +25,18 @@ export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;
 export const ACTIVE_KIT_RECORD_SCHEMA = "linger.localmodels-active/v1";
 export const ACTIVE_KIT_FILE_NAME = "active.json";
 export const SUPPORTED_CLI_CONTRACT_MAJOR = 3;
+export const SUPPORTED_CLI_CONTRACT_MAJOR_V4 = 4;
+export const SUPPORTED_CLI_CONTRACT_MAJORS = [
+  SUPPORTED_CLI_CONTRACT_MAJOR,
+  SUPPORTED_CLI_CONTRACT_MAJOR_V4,
+] as const;
 export const SUPPORTED_ARCHIVE_LAYOUT = "npm-package-v1";
+export const SUPPORTED_ARCHIVE_LAYOUT_V2 = "npm-package-v2";
+export const SUPPORTED_ARCHIVE_LAYOUTS = [
+  SUPPORTED_ARCHIVE_LAYOUT,
+  SUPPORTED_ARCHIVE_LAYOUT_V2,
+] as const;
+export const KIT_RUNTIMES_DIR_NAME = "python";
 export const DEFAULT_MAX_CATALOG_MODELS = 1024;
 export const MAX_KIT_ARCHIVE_BYTES = 5 * 1024 ** 3;
 export const MAX_KIT_MIRRORS = 4;
@@ -132,6 +143,17 @@ export interface KitManifestEngine {
   platforms: string[];
 }
 
+export interface KitManifestPythonRuntime {
+  package: string;
+  version: string;
+  url: string;
+  mirrors?: string[];
+  sha256: string;
+  bytes: number;
+  manifestSha256: string;
+  python: string;
+}
+
 export interface KitManifestTarget {
   url: string;
   mirrors?: string[];
@@ -139,6 +161,7 @@ export interface KitManifestTarget {
   bytes: number;
   sourceCommit: string;
   manifestSha256: string;
+  pythonRuntime?: KitManifestPythonRuntime;
 }
 
 export interface KitManifestV2 {
@@ -217,13 +240,36 @@ export interface EffectiveToolSourceResolution {
   error?: unknown;
 }
 
+interface KitToolManifestPythonRuntime {
+  package: string;
+  version: string;
+  sha256: string;
+  bytes: number;
+  manifestSha256: string;
+  python: string;
+}
+
 interface KitToolManifest {
   schemaVersion: number;
+  archiveLayout?: string;
   platform: string;
   arch: string;
   sourceCommit: string;
   python: string;
+  pythonRuntime?: KitToolManifestPythonRuntime;
   moduleDir: string;
+  assets: Record<string, string>;
+}
+
+interface KitRuntimeManifest {
+  schemaVersion: number;
+  kind: string;
+  platform: string;
+  arch: string;
+  pythonVersion?: string;
+  pythonRelease?: string;
+  sourceSha256?: string;
+  python: string;
   assets: Record<string, string>;
 }
 
@@ -639,7 +685,11 @@ function parseManifestStructure(raw: Record<string, unknown>): KitManifestV2 {
         `invalid kit target key "${target}"`,
       );
     }
-    kits[target] = parseKitTargetEntry(targetValue);
+    kits[target] = parseKitTargetEntry(
+      target,
+      targetValue,
+      compatibility.archiveLayout,
+    );
   }
 
   return {
@@ -753,7 +803,121 @@ function parseCompatibilityObject(
   };
 }
 
-function parseKitTargetEntry(raw: unknown): KitManifestTarget {
+export function isSupportedCliContractMajor(major: number): boolean {
+  return (
+    major === SUPPORTED_CLI_CONTRACT_MAJOR ||
+    major === SUPPORTED_CLI_CONTRACT_MAJOR_V4
+  );
+}
+
+export function isSupportedArchiveLayout(layout: string): boolean {
+  return (
+    layout === SUPPORTED_ARCHIVE_LAYOUT ||
+    layout === SUPPORTED_ARCHIVE_LAYOUT_V2
+  );
+}
+
+function parseKitPythonRuntimeEntry(
+  target: string,
+  raw: unknown,
+): KitManifestPythonRuntime {
+  if (!isPlainRecord(raw)) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime must be an object",
+    );
+  }
+  const expectedPkg = `@simplexai/localmodels-python-${target}`;
+  if (typeof raw.package !== "string" || raw.package !== expectedPkg) {
+    const gotPkg = typeof raw.package === "string" ? raw.package : "";
+    throw new KitManifestError(
+      "invalid_kit",
+      `kit pythonRuntime package "${gotPkg}" does not match "${expectedPkg}"`,
+    );
+  }
+  if (typeof raw.version !== "string" || !isValidSemver(raw.version)) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.version must be valid semver",
+    );
+  }
+  if (typeof raw.url !== "string") {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.url must be a string",
+    );
+  }
+  validatePublicHttpsUrl(raw.url, "kit pythonRuntime url");
+
+  let mirrors: string[] | undefined;
+  if (raw.mirrors !== undefined) {
+    if (!Array.isArray(raw.mirrors) || raw.mirrors.length > MAX_KIT_MIRRORS) {
+      throw new KitManifestError(
+        "invalid_kit",
+        `kit pythonRuntime mirrors must be an array of at most ${MAX_KIT_MIRRORS} URLs`,
+      );
+    }
+    mirrors = [];
+    for (const mirror of raw.mirrors) {
+      if (typeof mirror !== "string") {
+        throw new KitManifestError(
+          "invalid_kit",
+          "kit pythonRuntime mirror url must be a string",
+        );
+      }
+      validatePublicHttpsUrl(mirror, "kit pythonRuntime mirror url");
+      mirrors.push(mirror);
+    }
+  }
+  if (typeof raw.sha256 !== "string" || !HEX64_PATTERN.test(raw.sha256)) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.sha256 must be 64 lowercase hex characters",
+    );
+  }
+  if (
+    typeof raw.manifestSha256 !== "string" ||
+    !HEX64_PATTERN.test(raw.manifestSha256)
+  ) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.manifestSha256 must be 64 lowercase hex characters",
+    );
+  }
+  if (
+    typeof raw.bytes !== "number" ||
+    !Number.isSafeInteger(raw.bytes) ||
+    raw.bytes <= 0 ||
+    raw.bytes > MAX_KIT_ARCHIVE_BYTES
+  ) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.bytes must be positive and within bounds",
+    );
+  }
+  if (typeof raw.python !== "string" || !safeRelativeKitPath(raw.python)) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "kit pythonRuntime.python path is invalid",
+    );
+  }
+  return {
+    package: raw.package,
+    version: raw.version,
+    url: raw.url,
+    ...(mirrors && mirrors.length > 0 ? { mirrors } : {}),
+    sha256: raw.sha256,
+    bytes: raw.bytes,
+    manifestSha256: raw.manifestSha256,
+    python: raw.python,
+  };
+}
+
+function parseKitTargetEntry(
+  target: string,
+  raw: unknown,
+  archiveLayout?: string,
+): KitManifestTarget {
   if (!isPlainRecord(raw)) {
     throw new KitManifestError("invalid_kit", "kit entry must be an object");
   }
@@ -817,6 +981,25 @@ function parseKitTargetEntry(raw: unknown): KitManifestTarget {
       "kit bytes must be positive and within bounds",
     );
   }
+  let pythonRuntime: KitManifestPythonRuntime | undefined;
+  if (archiveLayout === SUPPORTED_ARCHIVE_LAYOUT_V2) {
+    if (raw.pythonRuntime === undefined) {
+      throw new KitManifestError(
+        "invalid_kit",
+        `archiveLayout "${SUPPORTED_ARCHIVE_LAYOUT_V2}" requires pythonRuntime for target "${target}"`,
+      );
+    }
+    pythonRuntime = parseKitPythonRuntimeEntry(target, raw.pythonRuntime);
+  } else if (archiveLayout === SUPPORTED_ARCHIVE_LAYOUT) {
+    if (raw.pythonRuntime !== undefined) {
+      throw new KitManifestError(
+        "invalid_kit",
+        `kit pythonRuntime is not allowed for archiveLayout "${archiveLayout}"`,
+      );
+    }
+  } else if (raw.pythonRuntime !== undefined) {
+    pythonRuntime = parseKitPythonRuntimeEntry(target, raw.pythonRuntime);
+  }
   return {
     url: raw.url,
     ...(mirrors && mirrors.length > 0 ? { mirrors } : {}),
@@ -824,6 +1007,7 @@ function parseKitTargetEntry(raw: unknown): KitManifestTarget {
     bytes: raw.bytes,
     sourceCommit: raw.sourceCommit,
     manifestSha256: raw.manifestSha256,
+    ...(pythonRuntime ? { pythonRuntime } : {}),
   };
 }
 
@@ -1023,13 +1207,13 @@ export function validateLocalmodelsManifestCompatibility(
   const compat = manifest.compatibility;
   const cliMatch = MAJOR_MINOR_PATTERN.exec(compat.cliContract.trim());
   const cliMajor = cliMatch ? Number.parseInt(cliMatch[1]!, 10) : Number.NaN;
-  if (!cliMatch || cliMajor !== SUPPORTED_CLI_CONTRACT_MAJOR) {
+  if (!cliMatch || !isSupportedCliContractMajor(cliMajor)) {
     throw new KitManifestError(
       "incompatible_cli_contract",
-      `cliContract "${compat.cliContract}" is not supported (requires major ${SUPPORTED_CLI_CONTRACT_MAJOR})`,
+      `cliContract "${compat.cliContract}" is not supported (requires major ${SUPPORTED_CLI_CONTRACT_MAJOR} or ${SUPPORTED_CLI_CONTRACT_MAJOR_V4})`,
     );
   }
-  if (compat.archiveLayout !== SUPPORTED_ARCHIVE_LAYOUT) {
+  if (!isSupportedArchiveLayout(compat.archiveLayout)) {
     throw new KitManifestError(
       "incompatible_archive_layout",
       `archiveLayout "${compat.archiveLayout}" is not supported`,
@@ -1180,7 +1364,16 @@ export function validateLocalmodelsManifestCompatibility(
       `manifest has no kit for target "${target}"`,
     );
   }
-  parseKitTargetEntry(kit);
+  parseKitTargetEntry(target, kit, compat.archiveLayout);
+  if (
+    compat.archiveLayout === SUPPORTED_ARCHIVE_LAYOUT_V2 &&
+    !kit.pythonRuntime
+  ) {
+    throw new KitManifestError(
+      "invalid_kit",
+      `archiveLayout "${SUPPORTED_ARCHIVE_LAYOUT_V2}" requires pythonRuntime for target "${target}"`,
+    );
+  }
   return kit;
 }
 
@@ -1501,6 +1694,50 @@ export async function clearActiveKitRecord(toolsRoot: string): Promise<void> {
   await rm(activeKitFilePath(toolsRoot), { force: true });
 }
 
+export async function verifySharedRuntimeContainer(
+  toolsRoot: string,
+  runtimeDir: string,
+  sha256: string,
+) {
+  const cleanRoot = path.resolve(toolsRoot);
+  const pythonParent = path.join(cleanRoot, KIT_RUNTIMES_DIR_NAME);
+  const parentInfo = await lstat(pythonParent);
+  if (
+    parentInfo.isSymbolicLink() ||
+    !parentInfo.isDirectory() ||
+    (process.platform !== "win32" && parentInfo.uid !== process.getuid?.())
+  ) {
+    throw new Error(
+      "Upstream tool kit runtime parent must be an owned directory.",
+    );
+  }
+  const runtimeInfo = await lstat(runtimeDir);
+  if (
+    runtimeInfo.isSymbolicLink() ||
+    !runtimeInfo.isDirectory() ||
+    (process.platform !== "win32" && runtimeInfo.uid !== process.getuid?.())
+  ) {
+    throw new Error(
+      "Upstream tool kit shared runtime must be an owned directory.",
+    );
+  }
+  const [resolvedRoot, resolvedRuntime] = await Promise.all([
+    realpath(cleanRoot),
+    realpath(runtimeDir),
+  ]);
+  if (
+    !samePathString(
+      resolvedRuntime,
+      path.join(resolvedRoot, KIT_RUNTIMES_DIR_NAME, sha256),
+    )
+  ) {
+    throw new Error(
+      "Upstream tool kit shared runtime escapes owned directory.",
+    );
+  }
+  return runtimeInfo;
+}
+
 export async function readVerifiedActiveKit(
   toolsRoot: string,
   options: VerifyLocalmodelsManifestOptions & {
@@ -1607,25 +1844,105 @@ export async function readVerifiedActiveKit(
   const toolManifest = JSON.parse(
     toolJsonRaw.toString("utf8"),
   ) as Partial<KitToolManifest>;
-  if (
-    toolManifest.schemaVersion !== 1 ||
-    typeof toolManifest.platform !== "string" ||
-    typeof toolManifest.arch !== "string" ||
-    `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
-    toolManifest.sourceCommit !== kit.sourceCommit ||
-    !toolManifest.assets ||
-    typeof toolManifest.python !== "string" ||
-    !toolManifest.assets[toolManifest.python] ||
-    typeof toolManifest.moduleDir !== "string"
-  ) {
-    throw new Error("active kit tool.json metadata mismatch");
+  let python: string;
+  if (manifest.compatibility.archiveLayout === SUPPORTED_ARCHIVE_LAYOUT_V2) {
+    const expectedRuntime = kit.pythonRuntime;
+    const declaredRuntime = toolManifest.pythonRuntime;
+    if (
+      !expectedRuntime ||
+      toolManifest.schemaVersion !== 2 ||
+      toolManifest.archiveLayout !== SUPPORTED_ARCHIVE_LAYOUT_V2 ||
+      typeof toolManifest.platform !== "string" ||
+      typeof toolManifest.arch !== "string" ||
+      `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
+      toolManifest.sourceCommit !== kit.sourceCommit ||
+      !isPlainRecord(toolManifest.assets) ||
+      typeof toolManifest.python !== "string" ||
+      toolManifest.python !== expectedRuntime.python ||
+      typeof toolManifest.moduleDir !== "string" ||
+      !isPlainRecord(declaredRuntime) ||
+      declaredRuntime.package !== expectedRuntime.package ||
+      declaredRuntime.version !== expectedRuntime.version ||
+      declaredRuntime.sha256 !== expectedRuntime.sha256 ||
+      declaredRuntime.bytes !== expectedRuntime.bytes ||
+      declaredRuntime.manifestSha256 !== expectedRuntime.manifestSha256 ||
+      declaredRuntime.python !== expectedRuntime.python
+    ) {
+      throw new Error("active kit tool.json metadata mismatch");
+    }
+
+    const runtimeDir = path.join(
+      cleanRoot,
+      KIT_RUNTIMES_DIR_NAME,
+      expectedRuntime.sha256,
+    );
+    await verifySharedRuntimeContainer(
+      cleanRoot,
+      runtimeDir,
+      expectedRuntime.sha256,
+    );
+    const runtimeJsonPath = await verifyRelativeKitEntry(
+      runtimeDir,
+      "runtime.json",
+      false,
+    );
+    const runtimeJsonInfo = await lstat(runtimeJsonPath);
+    if (runtimeJsonInfo.size > MAX_TOOL_MANIFEST_BYTES) {
+      throw new Error("active kit runtime.json exceeds maximum size");
+    }
+    const runtimeJsonRaw = await readFile(runtimeJsonPath);
+    const actualRuntimeHash = createHash("sha256")
+      .update(runtimeJsonRaw)
+      .digest("hex");
+    if (actualRuntimeHash !== expectedRuntime.manifestSha256) {
+      throw new Error("active kit runtime.json sha256 mismatch");
+    }
+    const runtimeManifest = JSON.parse(
+      runtimeJsonRaw.toString("utf8"),
+    ) as Partial<KitRuntimeManifest>;
+    if (
+      runtimeManifest.schemaVersion !== 1 ||
+      runtimeManifest.kind !== "python-runtime" ||
+      typeof runtimeManifest.platform !== "string" ||
+      typeof runtimeManifest.arch !== "string" ||
+      `${runtimeManifest.platform}-${runtimeManifest.arch}` !==
+        expectedTarget ||
+      !isPlainRecord(runtimeManifest.assets) ||
+      typeof runtimeManifest.python !== "string" ||
+      runtimeManifest.python !== expectedRuntime.python ||
+      !runtimeManifest.assets[runtimeManifest.python]
+    ) {
+      throw new Error("active kit runtime.json metadata mismatch");
+    }
+    python = await verifyRelativeKitEntry(
+      runtimeDir,
+      runtimeManifest.python,
+      false,
+    );
+  } else {
+    if (
+      toolManifest.schemaVersion !== 1 ||
+      (toolManifest.archiveLayout !== undefined &&
+        toolManifest.archiveLayout !== SUPPORTED_ARCHIVE_LAYOUT) ||
+      toolManifest.pythonRuntime !== undefined ||
+      typeof toolManifest.platform !== "string" ||
+      typeof toolManifest.arch !== "string" ||
+      `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
+      toolManifest.sourceCommit !== kit.sourceCommit ||
+      !toolManifest.assets ||
+      typeof toolManifest.python !== "string" ||
+      !toolManifest.assets[toolManifest.python] ||
+      typeof toolManifest.moduleDir !== "string"
+    ) {
+      throw new Error("active kit tool.json metadata mismatch");
+    }
+    python = await verifyRelativeKitEntry(
+      expectedDir,
+      toolManifest.python,
+      false,
+    );
   }
 
-  const python = await verifyRelativeKitEntry(
-    expectedDir,
-    toolManifest.python,
-    false,
-  );
   const moduleDir = await verifyRelativeKitEntry(
     expectedDir,
     toolManifest.moduleDir,
@@ -1648,6 +1965,23 @@ export async function readVerifiedActiveKit(
     version: manifest.version,
     sourceCommit: kit.sourceCommit,
     manifestSha256: kit.manifestSha256,
+    ...(kit.pythonRuntime
+      ? {
+          pythonRuntime: {
+            package: kit.pythonRuntime.package,
+            version: kit.pythonRuntime.version,
+            url: kit.pythonRuntime.url,
+            ...(kit.pythonRuntime.mirrors &&
+            kit.pythonRuntime.mirrors.length > 0
+              ? { mirrors: [...kit.pythonRuntime.mirrors] }
+              : {}),
+            sha256: kit.pythonRuntime.sha256,
+            bytes: kit.pythonRuntime.bytes,
+            manifestSha256: kit.pythonRuntime.manifestSha256,
+            python: kit.pythonRuntime.python,
+          },
+        }
+      : {}),
     ...(Object.keys(runtimeBaselines).length > 0 ? { runtimeBaselines } : {}),
   };
 

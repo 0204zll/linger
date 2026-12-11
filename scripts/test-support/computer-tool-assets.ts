@@ -3,6 +3,7 @@ import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   COMPUTER_TOOL_VERSIONS,
+  PI_EXTENSION_ASSETS,
   QUICKJS_TOOL_ASSETS,
   piRuntimeEntry,
 } from "../computer-tool-bundle.mjs";
@@ -17,7 +18,7 @@ export const stageFixtureComputerTools = async (
   const root = path.join(bundle, "cli/computer-tools");
   const piEntry = piRuntimeEntry(target);
   const files = [
-    "extensions/pi-mcp.mjs",
+    ...PI_EXTENSION_ASSETS,
     "node_modules/@playwright/mcp/cli.js",
     piEntry,
     ...QUICKJS_TOOL_ASSETS,

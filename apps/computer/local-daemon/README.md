@@ -231,8 +231,15 @@ names the tool: `python`, `module_directory` (the sealed kit, used as
 and `base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
 sibling `tools` (`LOCALMODELS_TOOLS_DIR`).
 
-The Daemon clears inherited `LOCALMODELS_STATE` and `LOCALMODELS_TOOLS_DIR`
-values before setting per-home isolated paths on tool calls. When the installer
+The Daemon clears inherited `LOCALMODELS_STATE`, `LOCALMODELS_TOOLS_DIR`,
+`SIMPLEX_REGION`, and `SIMPLEX_REGION_FILE` values before setting per-home
+isolated paths on tool calls. It passes `SIMPLEX_REGION` (`cn` or `global` only
+for an explicit env or saved `method: "user"` preference, otherwise `"auto"`)
+and never sets `SIMPLEX_REGION_FILE`, so `localmodels` exclusively owns
+`$LOCALMODELS_STATE/region.json` while Linger owns `<home>/installer/region.json`
+(used by `KitUpdater`, `SearchCustomHub`, and `download_source` commands;
+legacy `<home>/runtime/region.json` is consulted only for `method: "user"` and
+removed on convergence). When the installer
 recorded a shared tools directory in the sibling `tools-dir` file (a home from
 before per-home isolation), the Daemon reuses that directory as
 `LOCALMODELS_TOOLS_DIR`. No Bifrost gateway or port allocation is used.
@@ -382,10 +389,12 @@ before a Run, the downloaded model that Run's Agent names.
   `.pid` and `.pid.identity.json` receipts). While an adopted download or load
   job is active on disk with a verified live OS process identity (`job_disk.go`,
   rejecting symlinks, path traversal, and reused PIDs), the 2-second poll loop
-  reads progress directly from disk and publishes throttled snapshots with zero
-  Python forks; once the job finishes, disappears, records an error, or its OS
-  PID exits (or when on-disk job state is absent or malformed), the Daemon runs
-  one authoritative `Refresh` to reconcile terminal state. A failed status read
+  reads progress directly from disk (including optional `source` updates on
+  library, speech, and TTS download jobs) and publishes throttled snapshots
+  with zero Python forks; once the job finishes, disappears, records an error,
+  or its OS PID exits (or when on-disk job state is absent, malformed, or uses
+  an unknown future schema), the Daemon runs one authoritative `Refresh` to
+  reconcile terminal state. A failed status read
   (including the first one after connecting) is retried with backoff up to one
   minute until a read succeeds, so a transient failure never ends the watch.
 - Snapshots. `runner.local_models` carries `library-status/v1` mapped to
@@ -584,9 +593,31 @@ do not expose the routes return a partial snapshot.
 `internal/localmodels/hub_search.go` (`SearchCustomHub`) searches Hugging Face
 and ModelScope in process. `hub=all` queries both with a short per-hub timeout
 and returns the successful side plus `Warnings` when the other is unreachable.
-China-region searches try `hf-mirror.com` before `huggingface.co`. Hub tokens
-stay in memory, are removed on cross-origin redirects, and are scrubbed from
-errors. Repo probe, custom download, and smoke-test stay on the Python CLI.
+Each search resolves its region once (`req.Region`, else `SIMPLEX_REGION`, else
+Linger's `<home>/installer/region.json` derived only from an absolute
+`LINGER_LOCALMODELS_STATE` plus legacy `runtime/region.json` `method: "user"`,
+defaulting to `global`), and China-region searches try `hf-mirror.com` before
+`huggingface.co`. Hub tokens stay in memory, are removed on cross-origin
+redirects, and are scrubbed from errors. Repo probe, custom download, and
+smoke-test stay on the Python CLI.
+
+## 2×2 Version-Skew Compatibility (`linger` × `localmodels`)
+
+Because `linger` and `simplex-localmodels` release independently (including
+in-place `KitUpdater` swaps), every boundary contract must remain safe across
+both `Old Linger + New kit` and `New Linger + Old kit`:
+
+- **Single-writer file ownership**: Linger never writes or deletes files owned
+  by `localmodels` (`$LOCALMODELS_STATE/region.json`, `runtime-index.json`,
+  `library/models/*.json`, `{library,speech,tts}/jobs/*`,
+  `{speech,tts}/runtime.json`); `localmodels` never writes Linger's private
+  `<home>/installer/region.json`.
+- **Additive-only decoders**: Go decoders for CLI JSON/JSONL and read-only disk
+  fast paths accept minimal older payloads missing optional fields (such as
+  omitted `source`, `sidecars`, or `capabilities`), ignore unknown
+  extra fields from newer releases, degrade unknown extensible enums safely,
+  and fall back to authoritative Python CLI `Refresh` on unknown future schema
+  versions (enforced by `skew_compat_test.go`).
 
 ## Model source
 
@@ -2168,6 +2199,12 @@ with `schtasks /IT`.
 
 During development, `LINGER_COMPUTER_CUA_PATH` makes the Daemon use an already
 authorized Cua executable.
+
+`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 10 CUA and
+Browser-Use runtime feature flags (`guide_v2`, `settle_v2`, `save_v2`,
+`ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
+`app_hints`, `pip`). Disable individual flags with `-<flag>` (for example
+`"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
 
 Before delivery, still run `make check BASE=<target-branch>` from the repository
 root; it includes the Computer's fast checks.

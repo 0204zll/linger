@@ -15,8 +15,11 @@ import type { TeamHubTaskExecution } from "@/features/teamhub/teamhub-types";
 import { tenantWorkItemTargetQueryOptions } from "@/features/work-items/work-item-queries";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
-import { RunningDots } from "../task-sidebar/running-dots";
+import { ActivityPureCard } from "./runtime-activity-entries";
+import { runtimeActivityOutcomeLabel } from "./runtime-live-status";
+import type { RuntimeActivityPresentation } from "./runtime-presentation-events";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import type { TaskCommand } from "./task-command";
 
@@ -55,18 +58,19 @@ const GLYPHS = {
 };
 
 /**
- * One `teamhub task …` step of a Meta's activity: what it did, to which Task,
- * and that Task's current state. Opening it shows the Task's own activity.
+ * One `teamhub task …` step of a Meta's activity: rendered as a single-row
+ * pure white hairline card with a 24px rounded tile icon, calm title/summary,
+ * and plain-text status on the right (no pill badges).
  */
 export function TaskActivityBlock({
   active = false,
   command,
-  failed = false,
+  outcome,
   taskId,
 }: {
   active?: boolean;
   command: TaskCommand;
-  failed?: boolean;
+  outcome?: RuntimeActivityPresentation["outcome"];
   taskId?: string;
 }) {
   const t = useT();
@@ -103,62 +107,107 @@ export function TaskActivityBlock({
     taskId && title !== undefined && links?.openTask
       ? () => links.openTask?.(taskId, title)
       : undefined;
+
+  const subtitle =
+    command.operation === "send" && command.message
+      ? `“${command.message}”`
+      : undefined;
+
+  const unsuccessful = outcome && outcome !== "succeeded" ? outcome : undefined;
+  const stateLabel = unsuccessful
+    ? runtimeActivityOutcomeLabel(t, unsuccessful)
+    : execution.data
+      ? taskStateLabel(t, execution.data.status)
+      : active
+        ? t(m.taskStatusRunning)
+        : undefined;
+  const isRunningState =
+    !unsuccessful && (execution.data?.status === "running" || active);
+
   const row = (
-    <>
-      <Icon className="shrink-0" icon={GLYPHS[command.operation]} size={15} />
-      <span className={`shrink-0 ${active ? "town-shimmer-text" : ""}`}>
-        {t(VERBS[command.operation])}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-app-ink">{title}</span>
-      {failed ? (
-        <span className="shrink-0 text-app-danger">
-          {t(m.taskStatusFailed)}
+    <div className="flex w-full items-center justify-between gap-2.5 px-4 py-3 text-left">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-app-surface-soft text-app-activity-muted-hover">
+          <Icon icon={GLYPHS[command.operation]} size={14} />
         </span>
-      ) : execution.data ? (
-        <TaskState execution={execution.data} />
-      ) : null}
-    </>
-  );
-  const rowClass = "flex min-h-8 w-full items-center gap-2 py-1.5 text-left";
-  return (
-    <li className="runtime-activity-step text-app-muted">
-      {open ? (
-        <button
-          aria-label={t(m.openTask, { title: title ?? "" })}
-          className={`${rowClass} rounded-md hover:text-app-body focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus`}
-          onClick={open}
-          type="button"
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-baseline gap-1.5 text-[13px] leading-[1.4]">
+            <span
+              className={cn(
+                "shrink-0 text-app-activity-muted",
+                active && "activity-shimmer",
+              )}
+            >
+              {t(VERBS[command.operation])}
+            </span>
+            {title ? (
+              <span className="min-w-0 truncate text-app-ink">{title}</span>
+            ) : null}
+          </div>
+          {subtitle ? (
+            <p className="mt-0.5 line-clamp-2 text-[12px] leading-[1.4] text-app-activity-muted">
+              {subtitle}
+            </p>
+          ) : null}
+        </div>
+      </div>
+      {stateLabel ? (
+        <span
+          className={cn(
+            "shrink-0 text-[12px] whitespace-nowrap",
+            unsuccessful === "failed" ||
+              (!unsuccessful && execution.data?.status === "failed")
+              ? "text-app-danger"
+              : isRunningState
+                ? "activity-shimmer"
+                : "text-app-activity-muted",
+          )}
         >
-          {row}
-        </button>
-      ) : (
-        <span className={rowClass}>{row}</span>
-      )}
-      {command.operation === "send" && command.message ? (
-        <p className="-mt-1 mb-1 line-clamp-2 pl-[1.45rem] text-app-muted">
-          “{command.message}”
-        </p>
+          {stateLabel}
+        </span>
       ) : null}
+    </div>
+  );
+
+  return (
+    <li className="activity-stage-enter mb-5 last:mb-0">
+      <ActivityPureCard>
+        {open ? (
+          <button
+            aria-label={t(m.openTask, { title: title ?? "" })}
+            className="block w-full cursor-pointer text-left transition-colors duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus"
+            onClick={open}
+            type="button"
+          >
+            {row}
+          </button>
+        ) : (
+          row
+        )}
+      </ActivityPureCard>
     </li>
   );
 }
 
-function TaskState({ execution }: { execution: TeamHubTaskExecution }) {
-  const t = useT();
-  return execution.status === "running" ? (
-    <span
-      aria-label={t(m.taskRunning)}
-      className="flex shrink-0 items-center text-app-info"
-      role="img"
-    >
-      <RunningDots />
-    </span>
-  ) : (
-    <TaskStatusPill status={execution.status} />
-  );
+function taskStateLabel(
+  t: ReturnType<typeof useT>,
+  status: TeamHubTaskExecution["status"],
+): string {
+  switch (status) {
+    case "running":
+      return t(m.taskStatusRunning);
+    case "waiting_for_approval":
+      return t(m.taskStatusNeedsApproval);
+    case "idle":
+      return t(m.taskStatusFinished);
+    case "failed":
+      return t(m.taskStatusFailed);
+    case "canceled":
+      return t(m.taskStatusStopped);
+  }
 }
 
-/** A Task's execution state in a word, as its block and its conversation show it. */
+/** A Task's execution state in a word, as its conversation header shows it. */
 export function TaskStatusPill({
   status,
 }: {

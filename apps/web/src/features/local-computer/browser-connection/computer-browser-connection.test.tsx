@@ -66,7 +66,7 @@ type StatusHandler = () => Promise<TeamHubBrowserConnectionStatus>;
 
 function setup(
   getStatus: StatusHandler,
-  variant: "chip" | "row" = "chip",
+  variant: "row" | "summary" = "summary",
   online = true,
 ) {
   const statusCalls = vi.fn(getStatus);
@@ -120,64 +120,7 @@ afterEach(() => {
 });
 
 describe("ComputerBrowserConnection", () => {
-  it("opens the dialog without looping when the status endpoint returns BROWSER_CONNECTION_UNSUPPORTED", async () => {
-    const requests: Deferred<TeamHubBrowserConnectionStatus>[] = [];
-    const unsupportedError = () =>
-      new TeamHubError({
-        code: "BROWSER_CONNECTION_UNSUPPORTED",
-        message: "Upgrade the Local Computer before connecting your browser",
-        status: 409,
-      });
-    const { statusCalls } = setup(() => {
-      const request = createDeferred<TeamHubBrowserConnectionStatus>();
-      requests.push(request);
-      return request.promise;
-    });
-
-    await waitFor(() => expect(requests).toHaveLength(1));
-    rejectRequest(requests, 0, unsupportedError());
-
-    const chip = await screen.findByRole("button", { name: /Connect Chrome/ });
-    expect(statusCalls).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(chip);
-
-    const dialog = await screen.findByRole("dialog", {
-      name: "Connect Chrome",
-    });
-    await waitFor(() => expect(requests).toHaveLength(2));
-    // While the dialog refetch is in flight, both the dialog and chip stay mounted.
-    expect(
-      await within(dialog).findByText("Checking browser status…"),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: /Connect Chrome/ }),
-    ).toBeVisible();
-
-    rejectRequest(requests, 1, unsupportedError());
-    expect(
-      await within(dialog).findByText(
-        /Linger Computer on this Computer is out of date/,
-      ),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: /Connect Chrome/ }),
-    ).toBeVisible();
-
-    await sleep(0);
-    expect(statusCalls).toHaveBeenCalledTimes(2);
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(
-      screen.getByRole("button", { name: /Connect Chrome/ }),
-    ).toBeVisible();
-    expect(statusCalls).toHaveBeenCalledTimes(2);
-  });
-
-  it("opens the dialog and allows replacing a damaged saved connection without looping", async () => {
+  it("opens the dialog from the Access row and allows replacing a damaged saved connection without looping", async () => {
     const requests: Deferred<TeamHubBrowserConnectionStatus>[] = [];
     const invalidError = () =>
       new TeamHubError({
@@ -190,13 +133,12 @@ describe("ComputerBrowserConnection", () => {
       const request = createDeferred<TeamHubBrowserConnectionStatus>();
       requests.push(request);
       return request.promise;
-    });
+    }, "row");
 
     await waitFor(() => expect(requests).toHaveLength(1));
     rejectRequest(requests, 0, invalidError());
 
-    const chip = await screen.findByRole("button", { name: /Connect Chrome/ });
-    fireEvent.click(chip);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
 
     const dialog = await screen.findByRole("dialog", {
       name: "Connect Chrome",
@@ -220,72 +162,41 @@ describe("ComputerBrowserConnection", () => {
     expect(statusCalls).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the chip visible while a refetch runs after an earlier error", async () => {
-    const secondRequest = createDeferred<TeamHubBrowserConnectionStatus>();
-    let attempt = 0;
-    const { queryClient } = setup(async () => {
-      attempt += 1;
-      if (attempt === 1) {
-        throw new TeamHubError({
-          code: "BROWSER_CONNECTION_TIMEOUT",
-          message: "Timed out",
-          status: 503,
-        });
-      }
-      return secondRequest.promise;
-    });
-
-    const chip = await screen.findByRole("button", { name: /Connect Chrome/ });
-    expect(chip).toBeVisible();
-
-    const refetchPromise = queryClient.refetchQueries({
-      queryKey: browserConnectionQueryKey(tenantId, computerId),
-    });
-
-    await waitFor(() => expect(attempt).toBe(2));
-    expect(
-      screen.getByRole("button", { name: /Connect Chrome/ }),
-    ).toBeVisible();
-
-    secondRequest.resolve(isolatedPairingReady);
-    await refetchPromise;
-    expect(
-      screen.getByRole("button", { name: /Connect Chrome/ }),
-    ).toBeVisible();
-  });
-
-  it("hides the chip during the initial status check and stays hidden for unsupported Computers", async () => {
-    const firstRequest = createDeferred<TeamHubBrowserConnectionStatus>();
-    const { queryClient, statusCalls } = setup(() => firstRequest.promise);
-
-    await waitFor(() => expect(statusCalls).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("button")).toBeNull();
-
-    firstRequest.resolve({
-      ...isolatedPairingReady,
-      pairing_supported: false,
-      state: "unsupported",
-    });
-
+  it("reports Chrome in the Access summary only once connected", async () => {
+    const { container, queryClient, unmount } = setup(
+      async () => isolatedPairingReady,
+    );
     await waitFor(() =>
       expect(
         queryClient.getQueryState<TeamHubBrowserConnectionStatus>(
           browserConnectionQueryKey(tenantId, computerId),
         )?.data?.state,
-      ).toBe("unsupported"),
+      ).toBe("isolated"),
     );
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+
+    const connected = async () => ({
+      ...isolatedPairingReady,
+      state: "connected" as const,
+    });
+    const summary = setup(connected);
+    await waitFor(() =>
+      expect(summary.container).toHaveTextContent("\u00b7 Chrome"),
+    );
   });
 
   it("keeps an open dialog mounted if the Computer reports unsupported while open", async () => {
     let currentState: TeamHubBrowserConnectionStatus["state"] = "isolated";
-    const { queryClient } = setup(async () => ({
-      ...isolatedPairingReady,
-      state: currentState,
-    }));
+    const { queryClient } = setup(
+      async () => ({
+        ...isolatedPairingReady,
+        state: currentState,
+      }),
+      "row",
+    );
 
-    const chip = await screen.findByRole("button", { name: /Connect Chrome/ });
-    fireEvent.click(chip);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     const dialog = await screen.findByRole("dialog", {
       name: "Connect Chrome",
     });
@@ -304,9 +215,6 @@ describe("ComputerBrowserConnection", () => {
     expect(
       screen.getByRole("dialog", { name: "Connect Chrome" }),
     ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: /Connect Chrome/ }),
-    ).not.toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() =>

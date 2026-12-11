@@ -17,6 +17,9 @@ import {
   FALLBACK_TTL_MS,
   forcedRegion,
   formatRegionDownloadEvent,
+  LEGACY_REGION_SCHEMA,
+  legacyRuntimeRegionFile,
+  localmodelsRegionValue,
   PROBE_TTL_MS,
   readCachedRegion,
   recordRegionFallback,
@@ -29,7 +32,21 @@ import {
 } from "./region.js";
 
 const roots: string[] = [];
-beforeEach(() => vi.stubEnv("SIMPLEX_REGION", ""));
+beforeEach(() => {
+  vi.stubEnv("SIMPLEX_REGION", "");
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+  ]) {
+    vi.stubEnv(key, "");
+  }
+});
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0))
@@ -86,7 +103,7 @@ it("takes SIMPLEX_REGION over a saved user preference without rewriting the file
   expect(await resolveRegion(directory, { fetcher })).toBe("global");
   expect(fetcher).not.toHaveBeenCalled();
   expect(await read(directory)).toMatchObject({
-    schema: "simplex.region/v1",
+    schema: REGION_SCHEMA,
     region: "cn",
     method: "user",
   });
@@ -857,4 +874,166 @@ it("ignores a symlink region.json", async () => {
   await symlink(outside, regionFile(directory));
   expect(await readCachedRegion(directory)).toBeUndefined();
   expect(await cachedRegion(directory)).toBeUndefined();
+});
+
+it("stores the installer region cache privately under <home>/installer/region.json without touching runtime/ or localmodels state", async () => {
+  const directory = await home();
+  expect(regionFile(directory)).toBe(
+    path.join(path.resolve(directory), "installer", "region.json"),
+  );
+  expect(legacyRuntimeRegionFile(directory)).toBe(
+    path.join(path.resolve(directory), "runtime", "region.json"),
+  );
+
+  expect(await resolveRegion(directory, { fetcher: probe(4096, 16) })).toBe(
+    "cn",
+  );
+  const raw = JSON.parse(
+    await readFile(regionFile(directory), "utf8"),
+  ) as Record<string, unknown>;
+  expect(raw).toMatchObject({
+    schema: REGION_SCHEMA,
+    region: "cn",
+    method: "probe",
+  });
+  expect(Object.keys(raw).sort()).toEqual([
+    "method",
+    "region",
+    "resolved_at",
+    "schema",
+  ]);
+  await expect(readFile(legacyRuntimeRegionFile(directory))).rejects.toThrow();
+  await expect(
+    readFile(
+      path.join(directory, "runtime", "localmodels", "state", "region.json"),
+    ),
+  ).rejects.toThrow();
+});
+
+it("keeps installer/region.json free of proxy credentials and reusable across proxy env differences", async () => {
+  const directory = await home();
+  vi.stubEnv("HTTPS_PROXY", "http://user:super-secret-pass@127.0.0.1:7890");
+  expect(await resolveRegion(directory, { fetcher: probe(16, 4096) })).toBe(
+    "global",
+  );
+  const rawText = await readFile(regionFile(directory), "utf8");
+  expect(rawText).not.toContain("super-secret-pass");
+  expect(rawText).not.toContain("127.0.0.1");
+  expect(rawText).not.toContain("proxied");
+  expect(JSON.parse(rawText)).toMatchObject({
+    schema: REGION_SCHEMA,
+    region: "global",
+    method: "probe",
+  });
+
+  // Clearing or changing proxy env vars (e.g. --inspect vs #launchInstaller or
+  // daemon system-proxy injection) still reuses the fresh installer cache.
+  vi.stubEnv("HTTPS_PROXY", "");
+  expect(await readCachedRegion(directory)).toBe("global");
+  expect(await cachedRegion(directory)).toBe("global");
+  const fetcher = probe(4096, 16);
+  expect(await resolveRegion(directory, { fetcher })).toBe("global");
+  expect(fetcher).not.toHaveBeenCalled();
+
+  const cnHome = await home();
+  await saved(cnHome, { region: "cn", method: "probe" });
+  vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+  expect(await readCachedRegion(cnHome)).toBe("cn");
+  expect(await cachedRegion(cnHome)).toBe("cn");
+});
+
+it("accepts minimal older simplex.region/v1 records and newer records with unknown extra fields", async () => {
+  const oldHome = await home();
+  await mkdir(path.dirname(regionFile(oldHome)), { recursive: true });
+  await writeFile(
+    regionFile(oldHome),
+    JSON.stringify({
+      schema: LEGACY_REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date().toISOString(),
+      method: "probe",
+    }),
+  );
+  vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+  expect(await readCachedRegion(oldHome)).toBe("cn");
+  expect(await cachedRegion(oldHome)).toBe("cn");
+
+  const futureHome = await home();
+  await mkdir(path.dirname(regionFile(futureHome)), { recursive: true });
+  await writeFile(
+    regionFile(futureHome),
+    JSON.stringify({
+      schema: REGION_SCHEMA,
+      region: "global",
+      resolved_at: new Date().toISOString(),
+      method: "probe",
+      ecosystems: { npm: { region: "global" } },
+      host_net_fp: "future-opaque-value",
+      extra_v2_meta: { nested: true },
+    }),
+  );
+  expect(await readCachedRegion(futureHome)).toBe("global");
+  expect(await cachedRegion(futureHome)).toBe("global");
+
+  // Rewriting on fallback produces clean Linger-only fields (no foreign metadata).
+  expect(await recordRegionFallback(futureHome, "cn")).toBe(true);
+  const rewritten = JSON.parse(
+    await readFile(regionFile(futureHome), "utf8"),
+  ) as Record<string, unknown>;
+  expect(rewritten).toMatchObject({
+    schema: REGION_SCHEMA,
+    region: "cn",
+    method: "fallback",
+  });
+  expect(Object.keys(rewritten).sort()).toEqual([
+    "method",
+    "region",
+    "resolved_at",
+    "schema",
+  ]);
+  expect(rewritten.ecosystems).toBeUndefined();
+  expect(rewritten.host_net_fp).toBeUndefined();
+  expect(rewritten.extra_v2_meta).toBeUndefined();
+});
+
+it("ignores non-user legacy runtime/region.json while honoring legacy method:user until cleared", async () => {
+  const probeLegacyHome = await home();
+  await mkdir(path.dirname(legacyRuntimeRegionFile(probeLegacyHome)), {
+    recursive: true,
+  });
+  await writeFile(
+    legacyRuntimeRegionFile(probeLegacyHome),
+    JSON.stringify({
+      schema: LEGACY_REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date().toISOString(),
+      method: "probe",
+    }),
+  );
+  expect(await readCachedRegion(probeLegacyHome)).toBeUndefined();
+  expect(await cachedRegion(probeLegacyHome)).toBeUndefined();
+  expect(await localmodelsRegionValue(probeLegacyHome)).toBe("auto");
+
+  const userLegacyHome = await home();
+  await mkdir(path.dirname(legacyRuntimeRegionFile(userLegacyHome)), {
+    recursive: true,
+  });
+  await writeFile(
+    legacyRuntimeRegionFile(userLegacyHome),
+    JSON.stringify({
+      schema: LEGACY_REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date(Date.now() - 48 * hour).toISOString(),
+      method: "user",
+    }),
+  );
+  // Even if installer/region.json holds a fresh probe, legacy method:user still wins.
+  await saved(userLegacyHome, { region: "global", method: "probe" });
+  expect(await readCachedRegion(userLegacyHome)).toBe("cn");
+  expect(await cachedRegion(userLegacyHome)).toBe("cn");
+  expect(await localmodelsRegionValue(userLegacyHome)).toBe("cn");
+  const fetcher = probe(1, 4096);
+  expect(await resolveRegion(userLegacyHome, { fetcher })).toBe("cn");
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(await recordRegionFallback(userLegacyHome, "global")).toBe(false);
 });
