@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import type { TeamHubRoomListItem } from "@/features/teamhub/teamhub-types";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
 import { anotherMeNotice } from "./another-me-notifications";
+import { cardPromptsMessages } from "./cards/card-prompts.messages";
 
 const agent = {
   id: "actor_agent",
@@ -46,6 +49,7 @@ function room(
 }
 
 describe("anotherMeNotice", () => {
+  afterEach(() => resetLanguageForTest());
   it("announces a new Message from the Another Me as plain text", () => {
     expect(anotherMeNotice(room({}), agent.id, "msg_1")).toEqual({
       messageId: "msg_2",
@@ -74,5 +78,16 @@ describe("anotherMeNotice", () => {
       "msg_1",
     );
     expect(notice?.body).toHaveLength(161);
+  });
+
+  it("localizes built-in profile setup prompts in zh-CN", async () => {
+    await setLanguage("zh-CN");
+    expect(
+      anotherMeNotice(
+        room({ raw_message: cardPromptsMessages.profileSetupSources.source }),
+        agent.id,
+        "msg_1",
+      )?.body,
+    ).toBe(zhCN.cardPrompts.profileSetupSources);
   });
 });

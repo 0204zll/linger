@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   TeamHubActorRef,
   TeamHubMessage,
 } from "@/features/teamhub/teamhub-types";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
 import { RoomNoticeRow } from "./room-notice-row";
 import { orderRoomMessages } from "./use-room-conversation";
@@ -70,6 +72,7 @@ function renderNotice(
 }
 
 describe("RoomNoticeRow", () => {
+  afterEach(() => resetLanguageForTest());
   it("announces an Agent created here and opens its profile", () => {
     const onOpenProfile = vi.fn();
     const row = renderNotice(
@@ -122,7 +125,7 @@ describe("RoomNoticeRow", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("shows an Agent setting up its own identity", () => {
+  it("shows an Agent setting up its own identity", async () => {
     const row = renderNotice(
       notice(reviewer, {
         agent: reviewer,
@@ -137,6 +140,8 @@ describe("RoomNoticeRow", () => {
     expect(row).toHaveTextContent(
       "New Agent set up its identity as Release Reviewer",
     );
+    await act(() => setLanguage("zh-CN"));
+    expect(row).toHaveTextContent(zhCN.starterAgent.newAgentName);
   });
 
   it("keeps the changes of an identity update folded until asked", () => {

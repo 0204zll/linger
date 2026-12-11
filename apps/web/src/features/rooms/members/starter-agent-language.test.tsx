@@ -1,16 +1,18 @@
+import { GENERAL_AGENT_DEFAULT_NAME } from "@linger/service-kit/agent-defaults";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resultTarget } from "@/features/search/global-search-model";
 import { starterAgentMessages } from "@/features/teamhub/starter-agent.messages";
+import { agentDisplayName } from "@/features/teamhub/starter-agent-text";
 import {
   createTeamHubMessageContent,
   formatTeamHubMentionToken,
 } from "@/features/teamhub/teamhub-message-content";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
-import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTeamHubTestSeed } from "@/test/teamhub-seed";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
@@ -280,5 +282,29 @@ describe("Starter Agent display language", () => {
     expect(
       screen.queryByText(starterAgentMessages.researchName.source),
     ).not.toBeInTheDocument();
+  });
+
+  it("localizes the default New Agent name while keeping mentions canonical", async () => {
+    expect(starterAgentMessages.newAgentName.source).toBe(
+      GENERAL_AGENT_DEFAULT_NAME,
+    );
+    const seed = createTeamHubTestSeed();
+    const base = seed.tenantAgents.find(
+      (item) => item.agent_type === "general",
+    )!;
+    const blankAgent = {
+      ...base.actor,
+      display_name: GENERAL_AGENT_DEFAULT_NAME,
+    };
+    expect(agentDisplayName(blankAgent.display_name, translate)).toBe(
+      GENERAL_AGENT_DEFAULT_NAME,
+    );
+    await setLanguage("zh-CN");
+    expect(agentDisplayName(blankAgent.display_name, translate)).toBe(
+      zhCN.starterAgent.newAgentName,
+    );
+    expect(formatTeamHubMentionToken(blankAgent)).toBe(
+      `@${GENERAL_AGENT_DEFAULT_NAME}`,
+    );
   });
 });

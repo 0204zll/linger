@@ -720,18 +720,19 @@ computer` group. An absent model is downloadable unless the Computer refuses
     language switch and a reload. `pending-message-failure.ts` is the pattern:
     the Outbox stores `failure.reason`, the hook words it with `t`.
   - Names and text that people or Agents wrote (Agent names, message
-    previews) are data and are shown as they are. Fixed starter Agent profile
-    fields (names, descriptions, instructions) and Another Me default
-    instructions are worded at display time when they exactly match their
-    defaults, and edit controls prefill that localized text while keeping save
-    disabled until the Human changes it (persisting edits verbatim and skipping
-    no-op writes matching the stored English default). `@mention` tokens always
-    use the stored TeamHub name.
+    previews) are data and are shown as they are. Built-in default Agent
+    profile fields (`New Agent`, starter Agent names/descriptions/instructions,
+    and Another Me default instructions) are worded at display time when they
+    exactly match their defaults, and edit controls prefill that localized text
+    while keeping save disabled until the Human changes it (persisting edits
+    verbatim and skipping no-op writes matching the stored English default).
+    `@mention` tokens always use the stored TeamHub name.
   - TeamHub stores blank Agent and Another Me openings in canonical English
     with stable option IDs (`opening_*`). This client localizes both openings
-    at display time, and submits the localized choice label when a Human clicks
-    a blank Agent opening preset in a non-English UI so TeamHub hands off that
-    language to the Agent.
+    at display time (including Direct Room latest-message previews), and
+    submits the localized choice label when a Human clicks a blank Agent
+    opening preset in a non-English UI so TeamHub hands off that language to
+    the Agent.
   - The client usually words TeamHub's own copy from what it means, such as
     a status from its stable code
     (`agent-availability-text.ts`), a card's ask from its kind and fields

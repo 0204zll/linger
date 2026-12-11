@@ -2185,6 +2185,7 @@
   },
   "starterAgent": {
     "anotherMeDescription": "{name} 的私人助手",
+    "newAgentName": "新 Agent",
     "researchName": "研究分析员",
     "reviewName": "代码审查员",
     "researchDescription": "围绕问题和资料开展研究，整理附带来源、可供决策的简报。",

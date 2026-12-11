@@ -31,6 +31,8 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 import { TeamHubTestServer } from "@/test/teamhub-test-server";
 
 import * as avatarImages from "./members/actor-avatar-image";
+import { agentOpeningMessages } from "./cards/agent-opening.messages";
+import { cardPromptsMessages } from "./cards/card-prompts.messages";
 import { roomQueryKey, tenantRoomsQueryKey } from "./room-queries";
 import { roomListMessages } from "./room-list.messages";
 import { RoomSecondaryNavigation } from "./room-secondary-navigation";
@@ -716,6 +718,7 @@ describe("Room navigation pins", () => {
     // Identity and Agent reads fail unless a test routes them, which leaves
     // Agent deletion unavailable.
     server = new TeamHubTestServer().allowUnhandledRoutes(),
+    anotherMeRoomId?: string,
   ) {
     const updateRoomPin = vi.fn((roomId: string, pinned: boolean) => ({
       room_id: roomId,
@@ -736,6 +739,7 @@ describe("Room navigation pins", () => {
         <TeamHubRuntimeProvider runtime={runtime}>
           <MemoryRouter>
             <RoomSecondaryNavigation
+              anotherMeRoomId={anotherMeRoomId}
               onCloseMobile={() => undefined}
               onCreateRoom={() => undefined}
               rooms={rooms}
@@ -1032,6 +1036,103 @@ describe("Room navigation pins", () => {
         body: { expected_configuration_revision: 7, name: "Architect" },
       }),
     );
+  });
+
+  it("localizes default New Agent names and built-in opening previews in the sidebar", async () => {
+    const base = deletedDirectRoom();
+    const blankPeer = {
+      ...base.direct_peer!,
+      id: "actor-new-agent",
+      display_name: "New Agent",
+    };
+    const blankRoom: TeamHubRoomListItem = {
+      ...base,
+      id: "room-new-agent",
+      name: "New Agent",
+      direct_peer: blankPeer,
+      direct_peer_active: true,
+      latest_room_seq: 2,
+      latest_message: {
+        id: "msg-opening-card",
+        room_seq: 2,
+        author: blankPeer,
+        raw_message: agentOpeningMessages.title.source,
+        created_at: "2026-08-20T09:00:00Z",
+      },
+    };
+    const laterPeer = {
+      ...base.direct_peer!,
+      id: "actor-later",
+      display_name: "Custom Agent",
+    };
+    const laterRoom: TeamHubRoomListItem = {
+      ...base,
+      id: "room-later",
+      name: "Custom Agent",
+      direct_peer: laterPeer,
+      direct_peer_active: true,
+      latest_room_seq: 5,
+      latest_message: {
+        id: "msg-later",
+        room_seq: 5,
+        author: laterPeer,
+        raw_message: agentOpeningMessages.title.source,
+        created_at: "2026-08-20T09:01:00Z",
+      },
+    };
+    const anotherMePeer = {
+      ...base.direct_peer!,
+      id: "actor-another-me",
+      display_name: "Linger",
+    };
+    const anotherMeRoom: TeamHubRoomListItem = {
+      ...base,
+      id: "room-another-me",
+      name: "Linger",
+      direct_peer: anotherMePeer,
+      direct_peer_active: true,
+      latest_room_seq: 2,
+      latest_message: {
+        id: "msg-setup-apps",
+        room_seq: 2,
+        author: anotherMePeer,
+        raw_message: cardPromptsMessages.profileSetupApps.source,
+        created_at: "2026-08-20T09:02:00Z",
+      },
+    };
+    const server = new TeamHubTestServer().allowUnhandledRoutes();
+    renderPinnedNavigation(
+      [anotherMeRoom, blankRoom, laterRoom],
+      server,
+      anotherMeRoom.id,
+    );
+    expect(screen.getByRole("link", { name: "New Agent" })).toBeVisible();
+    await act(() => setLanguage("zh-CN"));
+
+    expect(
+      screen.getByRole("link", { name: zhCN.starterAgent.newAgentName }),
+    ).toBeVisible();
+    expect(screen.getByText(zhCN.agentOpening.title)).toBeVisible();
+    expect(screen.getByText(zhCN.cardPrompts.profileSetupApps)).toBeVisible();
+    // A later message with the same text is not treated as an opening card.
+    expect(screen.getByText(agentOpeningMessages.title.source)).toBeVisible();
+
+    const sourcesAnotherMe: TeamHubRoomListItem = {
+      ...anotherMeRoom,
+      id: "room-another-me-sources",
+      latest_room_seq: 5,
+      latest_message: {
+        id: "msg-setup-sources",
+        room_seq: 5,
+        author: anotherMePeer,
+        raw_message: cardPromptsMessages.profileSetupSources.source,
+        created_at: "2026-08-20T09:03:00Z",
+      },
+    };
+    renderPinnedNavigation([sourcesAnotherMe], server, sourcesAnotherMe.id);
+    expect(
+      screen.getByText(zhCN.cardPrompts.profileSetupSources),
+    ).toBeVisible();
   });
 
   it("disables inline rename for an Agent while its room is running", async () => {

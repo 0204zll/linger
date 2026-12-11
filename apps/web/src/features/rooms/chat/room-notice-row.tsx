@@ -2,6 +2,10 @@ import { UserAdd01Icon, UserEdit01Icon } from "@hugeicons/core-free-icons";
 import { useId, useState, type ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import {
+  actorDisplayName,
+  agentDisplayName,
+} from "@/features/teamhub/starter-agent-text";
 import type {
   TeamHubActorRef,
   TeamHubMessage,
@@ -112,8 +116,8 @@ function NoticeLine({
         author: authorName,
       };
       const names = {
-        agent: notice.agent.display_name,
-        author: author.display_name,
+        agent: actorDisplayName(notice.agent, t),
+        author: actorDisplayName(author, t),
       };
       return (
         <Pill icon={UserAdd01Icon}>
@@ -133,7 +137,7 @@ function NoticeLine({
             <RichMessage
               message={chatMessages.noticeAgentCreatedAfterApproval}
               tags={tags}
-              values={{ ...names, approver: approver.display_name }}
+              values={{ ...names, approver: actorDisplayName(approver, t) }}
             />
           )}
           {approver && onOpenDirectChat ? (
@@ -163,16 +167,20 @@ function NoticeLine({
               member: () => <ActorName actor={notice.member} />,
             }}
             values={{
-              author: author.display_name,
-              member: notice.member.display_name,
+              author: actorDisplayName(author, t),
+              member: actorDisplayName(notice.member, t),
             }}
           />
         </Pill>
       );
     case "agent_profile_changed": {
-      const before =
+      const before = agentDisplayName(
         notice.changes.find((change) => change.field === "name")?.before ??
-        notice.agent.display_name;
+          notice.agent.display_name,
+        t,
+      );
+      const agentDisplay = actorDisplayName(notice.agent, t);
+      const authorDisplay = actorDisplayName(author, t);
       const agentName = () => <ActorName actor={notice.agent} />;
       if (notice.initialized) {
         return (
@@ -181,15 +189,15 @@ function NoticeLine({
               <RichMessage
                 message={chatMessages.noticeAgentSetUpOwnIdentity}
                 tags={{ agent: agentName }}
-                values={{ agent: notice.agent.display_name, before }}
+                values={{ agent: agentDisplay, before }}
               />
             ) : (
               <RichMessage
                 message={chatMessages.noticeAgentSetUpBy}
                 tags={{ agent: agentName, author: authorName }}
                 values={{
-                  agent: notice.agent.display_name,
-                  author: author.display_name,
+                  agent: agentDisplay,
+                  author: authorDisplay,
                   before,
                 }}
               />
@@ -209,8 +217,8 @@ function NoticeLine({
               message={chatMessages.noticeAgentUpdated}
               tags={{ agent: agentName, author: authorName }}
               values={{
-                agent: notice.agent.display_name,
-                author: author.display_name,
+                agent: agentDisplay,
+                author: authorDisplay,
               }}
             />
             <Separator />
@@ -283,6 +291,7 @@ function Pill({
 }
 
 function ActorName({ actor }: { actor: TeamHubActorRef }) {
+  const t = useT();
   return (
     <span className="inline-flex items-center gap-1 font-medium text-foreground">
       <ActorAvatar
@@ -291,7 +300,7 @@ function ActorName({ actor }: { actor: TeamHubActorRef }) {
         name={actor.display_name}
         size="micro"
       />
-      {` ${actor.display_name} `}
+      {` ${actorDisplayName(actor, t)} `}
     </span>
   );
 }

@@ -34,6 +34,7 @@ elsewhere.
 | Task                          | 任务                       |                                                   |
 | Messages                      | 消息                       |                                                   |
 | Chat                          | 对话                       |                                                   |
+| New Agent                     | 新 Agent                   | Default name of a blank general Agent.            |
 | Research Analyst              | 研究分析员                 | Starter Agent name.                               |
 | Code Reviewer                 | 代码审查员                 | Starter Agent name.                               |
 | Library                       | 资料库                     |                                                   |

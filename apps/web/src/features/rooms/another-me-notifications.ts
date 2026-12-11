@@ -2,7 +2,11 @@ import { useEffect, useRef } from "react";
 
 import { desktopPlatform } from "@/app/desktop-shell";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import type { TeamHubRoomListItem } from "@/features/teamhub/teamhub-types";
+import { translate, type Translate } from "@/i18n/language";
+
+import { displayRoomLatestMessage } from "./cards/agent-opening";
 
 const BODY_LIMIT = 160;
 
@@ -21,16 +25,17 @@ export function anotherMeNotice(
   room: TeamHubRoomListItem | undefined,
   agentActorId: string | undefined,
   seenMessageId: string | null | undefined,
+  t: Translate = translate,
 ): AnotherMeNotice | undefined {
   const message = room?.latest_message;
   if (!message || !agentActorId || seenMessageId === undefined) return;
   if (message.id === seenMessageId || message.author.id !== agentActorId)
     return;
-  const text = markdownPlainText(message.raw_message).trim();
+  const text = markdownPlainText(displayRoomLatestMessage(room, t)).trim();
   if (!text) return;
   return {
     messageId: message.id,
-    title: message.author.display_name,
+    title: actorDisplayName(message.author, t),
     body: text.length > BODY_LIMIT ? `${text.slice(0, BODY_LIMIT)}…` : text,
   };
 }

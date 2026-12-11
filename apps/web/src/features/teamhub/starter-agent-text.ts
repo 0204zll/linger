@@ -6,6 +6,7 @@ import type { TeamHubActorRef, TeamHubTenantAgent } from "./teamhub-types";
 /** Word the built-in labels at the point of display. Actors in the directory
  * still carry the names used by the composer and TeamHub. */
 export function agentDisplayName(name: string, t: Translate): string {
+  if (name === m.newAgentName.source) return t(m.newAgentName);
   if (name === m.researchName.source) return t(m.researchName);
   if (name === m.reviewName.source) return t(m.reviewName);
   return name;

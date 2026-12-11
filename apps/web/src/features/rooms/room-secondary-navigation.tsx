@@ -37,6 +37,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 
 import { ChannelBrandIcon } from "./channel-icon";
+import { displayRoomLatestMessage } from "./cards/agent-opening";
 import { ActorAvatar } from "./members/actor-avatar";
 import { useAgentAvatarRecord } from "./members/actor-avatar-image";
 import {
@@ -780,7 +781,7 @@ function DirectRoomLink({
           <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
             {inactive
               ? t(roomListMessages.deleted)
-              : markdownPlainText(room.latest_message!.raw_message)}
+              : markdownPlainText(displayRoomLatestMessage(room, t))}
           </span>
         ) : null}
       </span>
@@ -941,7 +942,7 @@ function AnotherMeCard({
           </span>
           <span className="another-me-card-sub mt-0.5 block truncate text-xs leading-4 text-app-muted">
             {room.latest_message
-              ? markdownPlainText(room.latest_message.raw_message)
+              ? markdownPlainText(displayRoomLatestMessage(room, t))
               : t(roomListMessages.personalAgent)}
           </span>
         </span>

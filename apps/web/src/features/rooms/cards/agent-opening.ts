@@ -1,4 +1,7 @@
-import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubMessage,
+  TeamHubRoomListItem,
+} from "@/features/teamhub/teamhub-types";
 import {
   SOURCE_LANGUAGE,
   type Language,
@@ -6,6 +9,7 @@ import {
 } from "@/i18n/language";
 
 import { agentOpeningMessages as m } from "./agent-opening.messages";
+import { cardPromptsMessages } from "./card-prompts.messages";
 import type { DecisionMessageCard } from "./decision-card";
 import { knownRoomMessageCard } from "./room-message-card";
 
@@ -137,4 +141,43 @@ export function displayAgentOpeningGreeting(
     if (name === "there") return t(m.blankGreetingUnnamed);
     if (name) return t(m.blankGreeting, { name });
   }
+}
+
+/**
+ * Localizes TeamHub's built-in opening card prompts and greetings in a Direct
+ * Room's latest-message preview (sidebar rows and desktop notices), while
+ * leaving ordinary messages untouched.
+ */
+export function displayRoomLatestMessage(
+  room: Pick<TeamHubRoomListItem, "kind" | "direct_peer" | "latest_message">,
+  t: Translate,
+): string {
+  const latest = room.latest_message;
+  if (!latest) return "";
+  const raw = latest.raw_message;
+  if (
+    room.kind !== "direct" ||
+    latest.author.kind !== "agent" ||
+    (room.direct_peer &&
+      (room.direct_peer.kind !== "agent" ||
+        latest.author.id !== room.direct_peer.id))
+  ) {
+    return raw;
+  }
+  if (raw === m.title.source && latest.room_seq <= 2) return t(m.title);
+  if (raw === cardPromptsMessages.profileSetupApps.source) {
+    return t(cardPromptsMessages.profileSetupApps);
+  }
+  if (raw === cardPromptsMessages.profileSetupSources.source) {
+    return t(cardPromptsMessages.profileSetupSources);
+  }
+  if (latest.room_seq === 1) {
+    const blankName = greetingName(raw, m.blankGreeting.source);
+    if (blankName === "there") return t(m.blankGreetingUnnamed);
+    if (blankName) return t(m.blankGreeting, { name: blankName });
+    const anotherMeName = greetingName(raw, m.anotherMeGreeting.source);
+    if (anotherMeName === "there") return t(m.anotherMeGreetingUnnamed);
+    if (anotherMeName) return t(m.anotherMeGreeting, { name: anotherMeName });
+  }
+  return raw;
 }

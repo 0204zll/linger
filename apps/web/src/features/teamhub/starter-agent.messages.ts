@@ -2,6 +2,7 @@ import { defineMessages } from "@/i18n/messages";
 
 export const starterAgentMessages = defineMessages("starterAgent", {
   anotherMeDescription: "Private delegate for {name}",
+  newAgentName: "New Agent",
   researchName: "Research Analyst",
   reviewName: "Code Reviewer",
   researchDescription:
