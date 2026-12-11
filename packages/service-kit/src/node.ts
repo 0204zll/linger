@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export { renameRetrying, type RenameRetryOptions } from "./rename-retrying.js";
 export {
   createJsonLogger,
   type JsonLogLevel,

@@ -1,4 +1,6 @@
 import { assertDirectoryLock, withDirectoryLock } from "../filesystem-lock.js";
+import { isNodeError } from "@linger/service-kit";
+import { renameRetrying } from "@linger/service-kit/node";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
@@ -718,7 +720,15 @@ export async function readRawSource(
   const text = await readWorkspaceText(
     workspaceRoot,
     `${current.directory}/${source.contentHash}.md`,
-  );
+  ).catch(async (error: unknown) => {
+    if (process.platform === "win32" && isNodeError(error, "EPERM")) {
+      // An open racing with pruning can see a delete-pending file on Windows.
+      const latest = await readRawManifest(workspaceRoot, current.directory);
+      if (latest.source && latest.source.contentHash !== source.contentHash)
+        return undefined;
+    }
+    throw error;
+  });
   return text !== undefined && contentHash(text) === source.contentHash
     ? text
     : undefined;
@@ -1006,8 +1016,13 @@ async function atomicWrite(target: string, content: string): Promise<void> {
   try {
     assertDirectoryLock();
     await fs.writeFile(temporary, content, { flag: "wx", mode: 0o600 });
-    assertDirectoryLock();
-    await fs.rename(temporary, target);
+    await renameRetrying(temporary, target, {
+      timeoutMs: 2_000,
+      rename(from, to) {
+        assertDirectoryLock();
+        return fs.rename(from, to);
+      },
+    });
   } finally {
     await fs.unlink(temporary).catch((error: unknown) => {
       if (!isMissing(error)) throw error;

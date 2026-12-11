@@ -50,7 +50,7 @@ installation core.
   `{name}` placeholders and `<tag>` spans), exported as
   `@linger/service-kit/messages` for the Web client and the desktop shell.
   It holds no catalog and no language choice.
-- `src/node.ts`: Node-only entry (`sha256Hex`, `createJsonLogger`,
+- `src/node.ts`: Node-only entry (`sha256Hex`, `renameRetrying`, `createJsonLogger`,
   `serviceCredential`, `isLoopbackLiveKitUrl`, `sanitizeLiveKitProxyEnv`,
   `applyLiveKitProxyEnv`). `serviceCredential` takes the environment from its
   caller and is checked against `contracts/fixtures/service-credentials/vectors.json`.

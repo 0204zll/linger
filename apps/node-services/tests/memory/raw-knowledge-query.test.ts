@@ -1029,6 +1029,76 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     expect(await fs.readdir(rawDirectory(f.workspace))).toHaveLength(2);
   });
 
+  it.runIf(process.platform === "win32")(
+    "publishes a Raw snapshot after a temporary Windows manifest lock",
+    async () => {
+      const f = await fixture();
+      const manifest = path.join(rawDirectory(f.workspace), "manifest.json");
+      const rename = fs.rename.bind(fs);
+      let blocked = false;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === manifest && !blocked) {
+          blocked = true;
+          throw Object.assign(new Error("manifest is busy"), { code: "EPERM" });
+        }
+        return rename(from, to);
+      });
+
+      f.collection.rooms[0]!.messages[0]!.body =
+        "Cobalt replacement after sharing violation";
+      await storeSessionSource(f.root, f.collection);
+      expect(blocked).toBe(true);
+      const [source] = await listRawSources(f.workspace, identity);
+      expect(await readRawSource(f.workspace, source!)).toContain(
+        "Cobalt replacement after sharing violation",
+      );
+      expect(await fs.readdir(rawDirectory(f.workspace))).toHaveLength(2);
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "recognizes a Raw snapshot pruned while a reader opens it",
+    async () => {
+      const f = await fixture();
+      const [before] = await listRawSources(f.workspace, identity);
+      const oldFile = path.join(
+        rawDirectory(f.workspace),
+        before!.contentHash + ".md",
+      );
+      const open = fs.open.bind(fs);
+      let replace = false;
+      let retired = false;
+      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        if (args[0] === oldFile && !retired) {
+          if (!replace)
+            throw Object.assign(new Error("current snapshot is unavailable"), {
+              code: "EPERM",
+            });
+          retired = true;
+          f.collection.rooms[0]!.messages[0]!.body = "Cobalt newer snapshot";
+          await stageSessionSource(f.root, f.collection);
+          throw Object.assign(new Error("old snapshot is being deleted"), {
+            code: "EPERM",
+          });
+        }
+        return open(...args);
+      });
+
+      await expect(readRawSource(f.workspace, before!)).rejects.toMatchObject({
+        code: "EPERM",
+      });
+      replace = true;
+      await expect(
+        readRawSource(f.workspace, before!),
+      ).resolves.toBeUndefined();
+      expect(retired).toBe(true);
+      const [current] = await listRawSources(f.workspace, identity);
+      expect(await readRawSource(f.workspace, current!)).toContain(
+        "Cobalt newer snapshot",
+      );
+    },
+  );
+
   it("rejects invalid business dates, misplaced manifests and symlinked date directories", async () => {
     const f = await fixture();
     for (const date of ["2026-02-30", "2026/09/15", "../../outside"]) {
