@@ -47,7 +47,7 @@ describe("Document Runtime import contract", () => {
 
     expect(response.status).toBe(200);
     expect(globalThis.File).toBe(NodeFile);
-  });
+  }, 15_000);
 
   it("returns deterministic BlockNote Yjs state for Markdown", async () => {
     const request = {

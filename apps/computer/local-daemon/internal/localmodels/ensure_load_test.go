@@ -294,13 +294,22 @@ func TestAQueuedRunKeepsWaitingAfterAnotherRunsBudgetRanOut(t *testing.T) {
 func TestAQueuedRunSharesAFailedLoadsError(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
-	fake.script("load", fakeScript{Lines: []fakeLine{{Line: errorLine(testModel, "LOAD_NO_ROOM", ""), DelayMS: 300}}, Exit: 2})
+	gate := filepath.Join(fake.state, "load-fail-hold")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := func() { _ = os.Remove(gate) }
+	t.Cleanup(release)
+	fake.script("load", fakeScript{Lines: []fakeLine{{Line: errorLine(testModel, "LOAD_NO_ROOM", ""), WaitFile: "load-fail-hold"}}, Exit: 2})
 	library := newEnsureLibrary(t, fake, 0)
 	first := make(chan error, 1)
 	go func() { first <- library.EnsureLoaded(context.Background(), testPiModel) }()
 	waitFor(t, "the load call", func() bool { return len(callsWithPrefix(fake, "load ")) == 1 })
+	statusBefore := len(callsWithPrefix(fake, "status"))
 	second := make(chan error, 1)
 	go func() { second <- library.EnsureLoaded(context.Background(), testPiModel) }()
+	waitFor(t, "the queued caller to start refreshing", func() bool { return len(callsWithPrefix(fake, "status")) > statusBefore })
+	release()
 	for _, done := range []chan error{first, second} {
 		if code := loadCode(<-done); code != "LOAD_NO_ROOM" {
 			t.Fatalf("code = %q", code)

@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { sleep } from "@linger/service-kit";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   configuredNpmRegistry,
@@ -18,7 +18,12 @@ const slow = (bytes: number) =>
     }),
   );
 
-const timed = (totalBytes: number, durationMs: number, chunks = 4) =>
+const timed = (
+  totalBytes: number,
+  durationMs: number,
+  chunks = 4,
+  signal?: AbortSignal,
+) =>
   new Response(
     new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -26,7 +31,11 @@ const timed = (totalBytes: number, durationMs: number, chunks = 4) =>
         let sent = 0;
         const stepMs = durationMs / chunks;
         for (let i = 0; i < chunks && sent < totalBytes; i += 1) {
-          await delay(stepMs);
+          try {
+            await sleep(stepMs, signal);
+          } catch {
+            return;
+          }
           const size = Math.min(chunkSize, totalBytes - sent);
           sent += size;
           try {
@@ -45,74 +54,110 @@ const timed = (totalBytes: number, durationMs: number, chunks = 4) =>
   );
 
 it("puts the registry that delivers more of the probe first", async () => {
-  const requested: string[] = [];
-  const order = await probeNpmRegistries(
-    new AbortController().signal,
-    async (url, init) => {
-      requested.push((url as URL | string).toString());
-      expect(init?.redirect).toBe("error");
-      return (url as URL | string).toString().includes("npmmirror")
-        ? slow(4096)
-        : slow(16);
-    },
-    50,
-  );
-  expect(order).toMatchObject([
-    { registry: "https://registry.npmmirror.com/", bytes: 4096 },
-    { registry: "https://registry.npmjs.org/", bytes: 16 },
-  ]);
-  expect(requested.sort()).toEqual([
-    "https://cdn.npmmirror.com/packages/pnpm/11.7.0/pnpm-11.7.0.tgz",
-    "https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz",
-  ]);
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "performance"],
+  });
+  try {
+    const requested: string[] = [];
+    const probe = probeNpmRegistries(
+      new AbortController().signal,
+      async (url, init) => {
+        requested.push((url as URL | string).toString());
+        expect(init?.redirect).toBe("error");
+        return (url as URL | string).toString().includes("npmmirror")
+          ? slow(4096)
+          : slow(16);
+      },
+      50,
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    const order = await probe;
+    expect(order).toMatchObject([
+      { registry: "https://registry.npmmirror.com/", bytes: 4096 },
+      { registry: "https://registry.npmjs.org/", bytes: 16 },
+    ]);
+    expect(requested.sort()).toEqual([
+      "https://cdn.npmmirror.com/packages/pnpm/11.7.0/pnpm-11.7.0.tgz",
+      "https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("prefers the faster registry when both finish the full tarball within the probe window", async () => {
-  const order = await probeNpmRegistries(
-    new AbortController().signal,
-    async (url) =>
-      (url as URL | string).toString().includes("npmmirror")
-        ? timed(32 * 1024, 15)
-        : timed(32 * 1024, 140),
-    400,
-  );
-  expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
-  expect(order[1]?.registry).toBe("https://registry.npmjs.org/");
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "performance"],
+  });
+  try {
+    const probe = probeNpmRegistries(
+      new AbortController().signal,
+      async (url, init) =>
+        (url as URL | string).toString().includes("npmmirror")
+          ? timed(32 * 1024, 16, 4, init?.signal ?? undefined)
+          : timed(32 * 1024, 140, 4, init?.signal ?? undefined),
+      400,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    const order = await probe;
+    expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
+    expect(order[1]?.registry).toBe("https://registry.npmjs.org/");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stops a probe round early once one registry delivers the probe target", async () => {
-  const target = 1024 * 1024;
-  const startedAt = Date.now();
-  const order = await probeNpmRegistries(
-    new AbortController().signal,
-    async (url) => {
-      if ((url as URL | string).toString().includes("npmmirror"))
-        return new Response(new Uint8Array(target * 2));
-      return new Response(
-        new ReadableStream({ pull: () => new Promise(() => {}) }),
-      );
-    },
-    4_000,
-  );
-  expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
-  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "performance"],
+  });
+  try {
+    const target = 1024 * 1024;
+    const startedAt = performance.now();
+    const order = await probeNpmRegistries(
+      new AbortController().signal,
+      async (url) => {
+        if ((url as URL | string).toString().includes("npmmirror"))
+          return new Response(new Uint8Array(target * 2));
+        return new Response(
+          new ReadableStream({ pull: () => new Promise(() => {}) }),
+        );
+      },
+      4_000,
+    );
+    expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
+    expect(performance.now() - startedAt).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("recovers from a single-round hiccup through best-of-three confirmation", async () => {
-  let mirrorCalls = 0;
-  const order = await probeNpmRegistries(
-    new AbortController().signal,
-    async (url) => {
-      if ((url as URL | string).toString().includes("npmmirror")) {
-        mirrorCalls += 1;
-        return mirrorCalls === 1 ? timed(32 * 1024, 160) : timed(32 * 1024, 15);
-      }
-      return timed(32 * 1024, 90);
-    },
-    400,
-  );
-  expect(mirrorCalls).toBe(3);
-  expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "performance"],
+  });
+  try {
+    let mirrorCalls = 0;
+    const probe = probeNpmRegistries(
+      new AbortController().signal,
+      async (url, init) => {
+        if ((url as URL | string).toString().includes("npmmirror")) {
+          mirrorCalls += 1;
+          return mirrorCalls === 1
+            ? timed(32 * 1024, 160, 4, init?.signal ?? undefined)
+            : timed(32 * 1024, 16, 4, init?.signal ?? undefined);
+        }
+        return timed(32 * 1024, 80, 4, init?.signal ?? undefined);
+      },
+      400,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    const order = await probe;
+    expect(mirrorCalls).toBe(3);
+    expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("confirms across rounds when a slow cold-start first round has only a modest lead under the default 4s window", async () => {

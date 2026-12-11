@@ -21,3 +21,7 @@ export function rememberOwnSend(messageId: string, sentAt: number) {
 export function ownSendStartedAt(messageId: string): number | undefined {
   return startedAt.get(messageId);
 }
+
+export function resetRecentOwnSendsForTest() {
+  startedAt.clear();
+}

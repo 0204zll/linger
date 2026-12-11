@@ -390,8 +390,18 @@ func (f *claudeFake) resident() int {
 			}}})
 		}
 		if strings.Contains(prompt, "pause") {
-			// Long enough for a test to act 300ms into the turn.
-			time.Sleep(600 * time.Millisecond)
+			if gate := os.Getenv("CLAUDE_FAKE_GATE"); gate != "" {
+				_ = os.WriteFile(gate+".started", []byte("x"), 0o600)
+				for {
+					if _, err := os.Stat(gate); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			} else {
+				// Long enough for a test to act 300ms into the turn.
+				time.Sleep(600 * time.Millisecond)
+			}
 		}
 		reason := "completed"
 		if strings.Contains(prompt, "reason") {

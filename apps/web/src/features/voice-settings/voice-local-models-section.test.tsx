@@ -1050,9 +1050,7 @@ describe("VoiceLocalModelsSection", () => {
       senseVoice({ state: "idle" }),
       "2026-11-28T10:00:12Z",
     );
-    expect(
-      await within(row).findByText("In use", undefined, { timeout: 4000 }),
-    ).toBeInTheDocument();
+    expect(await within(row).findByText("In use")).toBeInTheDocument();
   });
 
   it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
@@ -1078,9 +1076,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:09Z",
     );
-    expect(
-      await within(row).findByText("Failed", undefined, { timeout: 4000 }),
-    ).toBeInTheDocument();
+    expect(await within(row).findByText("Failed")).toBeInTheDocument();
     expect(within(row).getByRole("alert")).toHaveTextContent(
       "network unreachable",
     );
@@ -1109,13 +1105,11 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:40Z",
     );
-    await waitFor(
-      () =>
-        expect(within(row).getByRole("progressbar")).toHaveAttribute(
-          "aria-valuenow",
-          "25",
-        ),
-      { timeout: 4000 },
+    await waitFor(() =>
+      expect(within(row).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      ),
     );
     const radio = within(row).getByRole("radio");
     expect(radio).toHaveTextContent(/Downloading · 25%/);
@@ -1136,13 +1130,11 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:45Z",
     );
-    await waitFor(
-      () =>
-        expect(within(row).getByRole("progressbar")).toHaveAttribute(
-          "aria-valuenow",
-          "25",
-        ),
-      { timeout: 4000 },
+    await waitFor(() =>
+      expect(within(row).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      ),
     );
     expect(within(row).getByRole("radio")).toHaveTextContent(
       /Downloading · 25%/,
@@ -1259,12 +1251,8 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:03Z",
     );
-    await waitFor(
-      () =>
-        expect(
-          row.querySelector('[data-download-step="verify"]'),
-        ).not.toBeNull(),
-      { timeout: 4000 },
+    await waitFor(() =>
+      expect(row.querySelector('[data-download-step="verify"]')).not.toBeNull(),
     );
     expect(within(row).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
@@ -1285,13 +1273,11 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:05Z",
     );
-    await waitFor(
-      () =>
-        expect(within(row).getByRole("progressbar")).toHaveAttribute(
-          "aria-valuenow",
-          "23",
-        ),
-      { timeout: 4000 },
+    await waitFor(() =>
+      expect(within(row).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "23",
+      ),
     );
     expect(within(row).getByRole("radio")).toHaveTextContent(
       /Downloading · 23%/,
@@ -1386,11 +1372,7 @@ describe("VoiceLocalModelsSection", () => {
     // the model's state change still ends the wait.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
     expect(
-      await within(row).findByRole(
-        "button",
-        { name: /^Download /u },
-        { timeout: 4000 },
-      ),
+      await within(row).findByRole("button", { name: /^Download /u }),
     ).toBeInTheDocument();
   });
 

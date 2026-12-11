@@ -110,9 +110,11 @@ it("cancel invalidates an in-flight inspection without canceling a later retry",
   expect(await pending).toEqual({ state: "idle" });
   await expect(readFile(starts)).rejects.toMatchObject({ code: "ENOENT" });
   await manager.start(input);
-  await expect.poll(() => readFile(starts, "utf8")).toBe("retry\n");
   await expect
-    .poll(async () => (await manager.status(input)).state)
+    .poll(() => readFile(starts, "utf8"), { timeout: 5_000 })
+    .toBe("retry\n");
+  await expect
+    .poll(async () => (await manager.status(input)).state, { timeout: 5_000 })
     .toBe("waiting_user");
   expect(await readFile(starts, "utf8")).toBe("retry\n");
 });
@@ -194,7 +196,9 @@ it("reports an active inspection failure and allows a subsequent start", async (
   clean.push(async () => manager.close());
   await expect(manager.start(input)).rejects.toBe(error);
   expect((await manager.start(input)).state).toBe("starting");
-  await expect.poll(() => readFile(starts, "utf8")).toBe("retry\n");
+  await expect
+    .poll(() => readFile(starts, "utf8"), { timeout: 5_000 })
+    .toBe("retry\n");
 });
 
 it("cancel aborts the pending inspector and settles its start as idle", async () => {

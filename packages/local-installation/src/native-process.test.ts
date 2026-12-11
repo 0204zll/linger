@@ -238,8 +238,16 @@ test("redacts complete lines before persisting split writes and known secrets", 
     env: { ...process.env, PGPASSWORD: "bare-private-value" },
     redactions: ["generated-opaque-secret"],
   });
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  const log = await readFile(path.join(root, "native/logs/web.log"), "utf8");
+  const logPath = path.join(root, "native/logs/web.log");
+  await expect
+    .poll(
+      async () =>
+        (await readFile(logPath, "utf8").catch(() => "")).match(/\[REDACTED\]/g)
+          ?.length ?? 0,
+      { timeout: 5_000 },
+    )
+    .toBeGreaterThanOrEqual(2);
+  const log = await readFile(logPath, "utf8");
   expect(log).not.toContain("generated-");
   expect(log).not.toContain("opaque-secret");
   expect(log).not.toContain("bare-private-value");

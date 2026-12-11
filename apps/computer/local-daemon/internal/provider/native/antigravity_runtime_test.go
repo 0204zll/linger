@@ -1128,13 +1128,21 @@ func TestAntigravitySteerRefusalsAndCancellation(t *testing.T) {
 	}
 
 	// Cancelling the steer context withdraws unconsumed steer cleanly.
+	steerQueued := make(chan struct{}, 2)
+	antigravityOnSteerQueued = func() { steerQueued <- struct{}{} }
+	t.Cleanup(func() { antigravityOnSteerQueued = nil })
+
 	steerCtx, cancelSteer := context.WithCancel(t.Context())
 	steerDone := make(chan error, 1)
 	go func() {
 		_, err := run.Steer(steerCtx, SteerRequest{ExpectedTurnID: turnID, Input: "withdrawn"})
 		steerDone <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-steerQueued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("steer was not queued in time")
+	}
 	cancelSteer()
 	steerErr = nil
 	if err := <-steerDone; !errors.As(err, &steerErr) || steerErr.Effect != "definitely_not_applied" {
@@ -1147,7 +1155,11 @@ func TestAntigravitySteerRefusalsAndCancellation(t *testing.T) {
 		_, err := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: turnID, Input: "too late"})
 		pendingErr <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-steerQueued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second steer was not queued in time")
+	}
 	cancelRun()
 	drainAgy(t, run)
 	steerErr = nil
@@ -2571,4 +2583,202 @@ func TestAntigravityRespondingUsesOnlyVisibleSessionChunks(t *testing.T) {
 	if got := <-turn.events; got.Kind != EventText || !got.StreamingText || got.Body != "visible" {
 		t.Fatal(got)
 	}
+}
+
+type agyWriteFunc func([]byte) (int, error)
+
+func (f agyWriteFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.T) {
+	t.Run("429_delivered_immediately_before_conn_closed", func(t *testing.T) {
+		dir := t.TempDir()
+		for i := range 20 {
+			runCtx, cancelRun := context.WithCancel(t.Context())
+			stdinReader, stdinWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var conn *acpConn
+			conn = newACPConn(agyWriteFunc(func(p []byte) (int, error) {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if err := json.Unmarshal(p, &req); err != nil {
+					return 0, err
+				}
+				if req.Method == "session/prompt" {
+					// Deliver the 429 JSON-RPC error and hit EOF synchronously
+					// so both the prompt queue and conn.closed are ready before
+					// exchange enters its loop.
+					frame := `{"jsonrpc":"2.0","id":` + string(req.ID) + `,"error":{"code":-32603,"message":"rate limited","data":{"status":429,"code":"RESOURCE_EXHAUSTED"}}}` + "\n"
+					conn.serve(strings.NewReader(frame))
+				}
+				return len(p), nil
+			}), nil)
+
+			exited := make(chan struct{})
+			close(exited)
+			proc := &acpProcess{
+				cmd:              &exec.Cmd{},
+				stdin:            stdinWriter,
+				conn:             conn,
+				exited:           exited,
+				sessionID:        "sess-429-race",
+				systemPromptHash: antigravityPromptHash(""),
+			}
+			turn := newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{Dir: dir}, proc, true, false, releaseFence{}, nil)
+			if err := proc.bind(turn); err != nil {
+				t.Fatal(err)
+			}
+
+			turn.drive("hi", nil)
+			outcome := <-turn.outcome
+			_ = stdinReader.Close()
+			_ = stdinWriter.Close()
+			cancelRun()
+
+			if outcome.Status != statusFailed || outcome.FailureCode != "rate_limited" ||
+				outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 429 {
+				t.Fatalf("iter %d: outcome=%+v diagnostics=%+v, want rate_limited 429", i, outcome, outcome.Diagnostics)
+			}
+		}
+	})
+
+	t.Run("gen1_and_gen2_replies_aggregate_in_wire_order", func(t *testing.T) {
+		dir := t.TempDir()
+		for i := range 20 {
+			runCtx, cancelRun := context.WithCancel(t.Context())
+			stdinReader, stdinWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var conn *acpConn
+			var turn *antigravityTurn
+			var gen1ID json.RawMessage
+			stdoutR, stdoutW := io.Pipe()
+			serveDone := make(chan struct{})
+			conn = newACPConn(agyWriteFunc(func(p []byte) (int, error) {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if err := json.Unmarshal(p, &req); err != nil {
+					return 0, err
+				}
+				if req.Method != "session/prompt" {
+					return len(p), nil
+				}
+				if len(gen1ID) == 0 {
+					gen1ID = append([]byte(nil), req.ID...)
+					// Queue a steer and wake exchange before gen=1 replies so
+					// gen=2 is launched while gen=1 is still pending.
+					turn.mu.Lock()
+					turn.steers = append(turn.steers, &antigravitySteer{text: "follow up", done: make(chan error, 1)})
+					turn.mu.Unlock()
+					turn.triggerWake()
+					return len(p), nil
+				}
+				// Write gen=1 then gen=2 replies back-to-back in wire order
+				// followed immediately by EOF.
+				go func(id1, id2 json.RawMessage) {
+					_, _ = io.WriteString(stdoutW,
+						`{"jsonrpc":"2.0","id":`+string(id1)+`,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":2}}}`+"\n"+
+							`{"jsonrpc":"2.0","id":`+string(id2)+`,"result":{"stopReason":"end_turn","usage":{"inputTokens":20,"outputTokens":5}}}`+"\n",
+					)
+					_ = stdoutW.Close()
+				}(gen1ID, append([]byte(nil), req.ID...))
+				return len(p), nil
+			}), nil)
+			go func() {
+				defer close(serveDone)
+				conn.serve(stdoutR)
+			}()
+
+			exited := make(chan struct{})
+			close(exited)
+			proc := &acpProcess{
+				cmd:              &exec.Cmd{},
+				stdin:            stdinWriter,
+				conn:             conn,
+				exited:           exited,
+				sessionID:        "sess-order-race",
+				systemPromptHash: antigravityPromptHash(""),
+			}
+			turn = newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{Dir: dir}, proc, true, false, releaseFence{}, nil)
+			if err := proc.bind(turn); err != nil {
+				t.Fatal(err)
+			}
+
+			turn.drive("first", nil)
+			outcome := <-turn.outcome
+			<-serveDone
+			_ = stdoutR.Close()
+			_ = stdinReader.Close()
+			_ = stdinWriter.Close()
+			cancelRun()
+
+			if outcome.Status != statusCompleted {
+				t.Fatalf("iter %d: outcome=%+v, want completed", i, outcome)
+			}
+			if usage := outcome.Usage[antigravityDefaultModel]; usage.Input != 30 || usage.Output != 7 {
+				t.Fatalf("iter %d: aggregated usage=%+v, want input=30 output=7", i, usage)
+			}
+			conn.mu.Lock()
+			leaked := len(conn.pending)
+			conn.mu.Unlock()
+			if leaked != 0 {
+				t.Fatalf("iter %d: conn.pending leaked %d entries", i, leaked)
+			}
+		}
+	})
+
+	t.Run("steer_cancel_after_claim_preserves_resolution_when_turn_done", func(t *testing.T) {
+		t.Cleanup(func() { antigravityOnSteerQueued = nil })
+		for i := range 100 {
+			runCtx, cancelRun := context.WithCancel(t.Context())
+			turn := newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{}, &acpProcess{}, false, false, releaseFence{}, nil)
+			steerCtx, cancelSteer := context.WithCancel(t.Context())
+
+			queued := make(chan struct{}, 1)
+			release := make(chan struct{})
+			antigravityOnSteerQueued = func() {
+				queued <- struct{}{}
+				<-release
+			}
+			resultCh := make(chan struct {
+				ack SteerAck
+				err error
+			}, 1)
+			go func() {
+				ack, err := turn.steer(steerCtx, SteerRequest{ExpectedTurnID: turn.turnID, Input: "hi"})
+				resultCh <- struct {
+					ack SteerAck
+					err error
+				}{ack: ack, err: err}
+			}()
+			<-queued
+
+			// Hold turn.steer before its select until claim, resolution,
+			// turn.done, and steerCtx cancellation are all complete so every
+			// select case is simultaneously ready.
+			turn.mu.Lock()
+			steers := turn.takeSteersLocked()
+			turn.mu.Unlock()
+			for _, s := range steers {
+				s.resolve(nil)
+			}
+			close(turn.done)
+			cancelSteer()
+			close(release)
+
+			res := <-resultCh
+			cancelRun()
+			if res.err != nil || res.ack.TurnID != turn.turnID {
+				t.Fatalf("iter %d: steer ack=%+v err=%v, want turnID=%q nil err", i, res.ack, res.err, turn.turnID)
+			}
+		}
+	})
 }

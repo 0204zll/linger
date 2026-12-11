@@ -256,10 +256,25 @@ func TestDesktopChannelWithoutHelloReportsUnavailable(t *testing.T) {
 	}
 }
 
+func (f *fakeDesktop) awaitPermissions(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f.channel.mu.Lock()
+		ready := f.channel.permissions
+		f.channel.mu.Unlock()
+		if ready {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("desktop channel did not record permissions.v1 hello")
+}
+
 func TestDesktopChannelRoundTripsRequestsBesideStatusLines(t *testing.T) {
 	desktop := startFakeDesktop(t, 5*time.Second)
 	desktop.send(t, `{"type":"hello","features":["permissions.v1"]}`)
-	time.Sleep(20 * time.Millisecond)
+	desktop.awaitPermissions(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	source := &fakeStatusSource{state: "connecting"}
@@ -318,7 +333,7 @@ func TestDesktopChannelRoundTripsRequestsBesideStatusLines(t *testing.T) {
 func TestDesktopChannelRequestTimesOut(t *testing.T) {
 	desktop := startFakeDesktop(t, 30*time.Millisecond)
 	desktop.send(t, `{"type":"hello","features":["permissions.v1"]}`)
-	time.Sleep(20 * time.Millisecond)
+	desktop.awaitPermissions(t)
 	result := make(chan error, 1)
 	go func() {
 		_, err := desktop.channel.LingerPermissions(t.Context(), "status", "")
@@ -337,6 +352,7 @@ func TestDesktopChannelRequestTimesOut(t *testing.T) {
 		t.Fatalf("pending = %d", pending)
 	}
 
+	desktop.channel.timeout = 2 * time.Second
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		_, err := desktop.channel.LingerPermissions(ctx, "status", "")
@@ -352,7 +368,7 @@ func TestDesktopChannelRequestTimesOut(t *testing.T) {
 func TestDesktopChannelFailsPendingRequestsAtEOF(t *testing.T) {
 	desktop := startFakeDesktop(t, 5*time.Second)
 	desktop.send(t, `{"type":"hello","features":["permissions.v1"]}`)
-	time.Sleep(20 * time.Millisecond)
+	desktop.awaitPermissions(t)
 	result := make(chan error, 1)
 	go func() {
 		_, err := desktop.channel.LingerPermissions(t.Context(), "relaunch", "")

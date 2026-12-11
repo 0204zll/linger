@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineGlobalProperty } from "@/test/global-properties";
 import { useRoomTimelineScroll } from "./use-room-timeline-scroll";
 
 function Timeline({
@@ -378,7 +379,10 @@ describe("Live smooth auto-follow", () => {
     );
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
     const scrollTo = vi.fn();
-    Element.prototype.scrollTo = scrollTo;
+    defineGlobalProperty(Element.prototype, "scrollTo", {
+      configurable: true,
+      value: scrollTo,
+    });
 
     const view = render(
       <Timeline visible smoothAutoFollow messageCount={10} />,
@@ -429,7 +433,10 @@ describe("Live smooth auto-follow", () => {
     );
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
     const scrollTo = vi.fn();
-    Element.prototype.scrollTo = scrollTo;
+    defineGlobalProperty(Element.prototype, "scrollTo", {
+      configurable: true,
+      value: scrollTo,
+    });
 
     const scopeA = { accountId: "a", roomId: "room-a", tenantId: "t" };
     const scopeB = { accountId: "a", roomId: "room-b", tenantId: "t" };

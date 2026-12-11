@@ -57,16 +57,21 @@ async function verifyProxyControls(options: {
       .map((line) => JSON.parse(line));
   try {
     let port = 0;
-    await vi.waitFor(async () => {
-      port = JSON.parse(await readFile(ready, "utf8")).port;
-      expect(port).toBeGreaterThan(0);
-    });
+    await vi.waitFor(
+      async () => {
+        port = JSON.parse(await readFile(ready, "utf8")).port;
+        expect(port).toBeGreaterThan(0);
+      },
+      { timeout: 5_000 },
+    );
     const connect = async () => {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/runner-gateway`);
       clients.push(socket);
       socket.on("message", (data) => messages.push(webSocketMessageText(data)));
       await once(socket, "open");
-      await vi.waitFor(() => expect(upstreams).toHaveLength(clients.length));
+      await vi.waitFor(() => expect(upstreams).toHaveLength(clients.length), {
+        timeout: 5_000,
+      });
       return socket;
     };
     const client = await connect();
@@ -76,10 +81,12 @@ async function verifyProxyControls(options: {
     );
     expect((await received)[0].toString()).toContain("private-proxy-token");
     options.blockAcks(proxy);
-    await vi.waitFor(async () =>
-      expect(await records()).toContainEqual(
-        expect.objectContaining({ mode: "operation_ack_only" }),
-      ),
+    await vi.waitFor(
+      async () =>
+        expect(await records()).toContainEqual(
+          expect.objectContaining({ mode: "operation_ack_only" }),
+        ),
+      { timeout: 5_000 },
     );
     const ack = {
       type: "operation.ack",

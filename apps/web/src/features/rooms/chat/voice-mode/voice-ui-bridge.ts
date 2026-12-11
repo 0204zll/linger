@@ -911,6 +911,7 @@ function moveNative(element: HTMLElement, direction: VoiceScrollDirection) {
 
 export function resetVoiceUiForTest() {
   shell = undefined;
+  roomFiles = undefined;
   searchSurface = undefined;
   openedByVoice = undefined;
   lastQuery = "";

@@ -48,7 +48,7 @@ describe("Document Runtime apply contract", () => {
     expect(
       readRoomDocumentBlocks(row.state).map((block) => block.content),
     ).toMatchObject([[{ text: "Body" }], [{ text: "Appended" }]]);
-  });
+  }, 15_000);
 
   it("returns a typed conflict and saves nothing", async () => {
     const { bodies, post } = await applyFixture("Body");

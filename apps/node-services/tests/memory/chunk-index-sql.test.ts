@@ -156,7 +156,7 @@ describe.runIf(Boolean(databaseUrl))(
           sourceIds: [],
         }),
       ).toEqual([]);
-    });
+    }, 20_000);
 
     it("finds a translated source through alternates and keeps an unchanged source", async () => {
       await publish(

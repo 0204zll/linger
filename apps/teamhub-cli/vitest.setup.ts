@@ -11,4 +11,11 @@ const home = mkdtempSync(path.join(tmpdir(), "teamhub-cli-home-"));
 process.env.HOME = home;
 delete process.env.XDG_CONFIG_HOME;
 delete process.env.TEAMHUB_STATE_ROOT;
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+afterAll(() =>
+  rmSync(home, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 50,
+  }),
+);

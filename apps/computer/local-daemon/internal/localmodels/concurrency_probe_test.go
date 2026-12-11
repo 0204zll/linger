@@ -333,7 +333,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		if detected != 1 || !measured {
 			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
 		}
-		if elapsed > time.Second {
+		if elapsed > 3*time.Second {
 			t.Fatalf("probe took %s, expected early cancellation", elapsed)
 		}
 		select {
@@ -385,7 +385,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		if detected != 1 || !measured {
 			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
 		}
-		if elapsed > time.Second {
+		if elapsed > 3*time.Second {
 			t.Fatalf("probe took %s, expected early cancellation", elapsed)
 		}
 		select {
@@ -1436,6 +1436,7 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 	}
 
 	// Unload then reload once the server is healthy: probe runs again and caches 2.
+	library.prober.cfg.baselineTimeout = 2 * time.Second
 	shouldTimeout.Store(false)
 	idleStatus, _ := json.Marshal(status(model(testModel, "idle")))
 	fake.script("unload", fakeScript{

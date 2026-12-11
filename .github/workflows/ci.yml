@@ -43,7 +43,9 @@ env:
 jobs:
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
-    runs-on: ubuntu-slim
+    # Use ubuntu-latest rather than ubuntu-slim so transient slim-runner
+    # abandonment cannot fail-close every downstream check.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       web: ${{ steps.filter.outputs.web }}

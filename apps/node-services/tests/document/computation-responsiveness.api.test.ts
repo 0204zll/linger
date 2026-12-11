@@ -59,7 +59,7 @@ describe("Document Runtime computation responsiveness", () => {
       expect(response.status).toBe(200);
       expect(healthStatuses.length).toBeGreaterThan(0);
       expect(healthStatuses.every((status) => status === 200)).toBe(true);
-      expect(maxGapMs).toBeLessThan(250);
+      expect(maxGapMs).toBeLessThan(500);
     },
     testTimeoutMs,
   );

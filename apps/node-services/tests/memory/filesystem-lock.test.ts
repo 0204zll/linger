@@ -72,7 +72,7 @@ describe("Wiki filesystem writer lock", () => {
     await expect(fs.stat(`${root}.lock`)).rejects.toMatchObject({
       code: "ENOENT",
     });
-  });
+  }, 15_000);
 
   it("recovers an expired lock left by a killed CLI process", async () => {
     const root = await fixture();
@@ -104,7 +104,7 @@ describe("Wiki filesystem writer lock", () => {
       if (child.exitCode === null && child.signalCode === null)
         child.kill("SIGKILL");
     }
-  });
+  }, 15_000);
 
   it("rejects a symlink write root", async (ctx) => {
     const root = await fixture();

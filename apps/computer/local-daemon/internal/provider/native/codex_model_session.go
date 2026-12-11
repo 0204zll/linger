@@ -520,6 +520,12 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		answer.Text = turn.partial()
 		return answer, context.Cause(ctx)
 	case <-s.transport.dead:
+		select {
+		case <-turn.done:
+			turn.drainDeltas(ctx)
+			return turn.result()
+		default:
+		}
 		turn.cancelDeltas()
 		answer := turn.usageSnapshot()
 		answer.Text = turn.partial()

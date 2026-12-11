@@ -37,6 +37,7 @@ var (
 	errAntigravityWake          = errors.New("Antigravity woken by user input")
 	antigravityHookEndpointFunc = AntigravitySharedHookEndpoint
 	antigravityBeforeWakePrompt func()
+	antigravityOnSteerQueued    func()
 )
 
 func antigravityHookConfig(logger *slog.Logger) (*AntigravityHookEndpoint, []string) {
@@ -337,6 +338,48 @@ type acpPromptResult struct {
 	err error
 }
 
+// acpPromptQueue preserves wire-order prompt replies delivered on the ACP
+// reader goroutine without blocking it.
+type acpPromptQueue struct {
+	mu    sync.Mutex
+	items []acpPromptResult
+	ready chan struct{}
+}
+
+func newACPPromptQueue() *acpPromptQueue {
+	return &acpPromptQueue{ready: make(chan struct{}, 1)}
+}
+
+func (q *acpPromptQueue) push(res acpPromptResult) {
+	q.mu.Lock()
+	q.items = append(q.items, res)
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+}
+
+func (q *acpPromptQueue) pop() (acpPromptResult, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) == 0 {
+		return acpPromptResult{}, false
+	}
+	res := q.items[0]
+	q.items[0] = acpPromptResult{}
+	q.items = q.items[1:]
+	if len(q.items) == 0 {
+		q.items = nil
+	} else {
+		select {
+		case q.ready <- struct{}{}:
+		default:
+		}
+	}
+	return res, true
+}
+
 // antigravityTurn is the one prompt of an Operation.
 type antigravityTurn struct {
 	profile    Profile
@@ -514,6 +557,9 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 	t.steers = append(t.steers, steer)
 	wake := t.phase == "waiting_background"
 	t.mu.Unlock()
+	if fn := antigravityOnSteerQueued; fn != nil {
+		fn()
+	}
 	if wake {
 		t.triggerWake()
 	}
@@ -565,6 +611,14 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 			}
 			return SteerAck{TurnID: t.turnID}, nil
 		case <-t.done:
+			select {
+			case err := <-steer.done:
+				if err != nil {
+					return SteerAck{}, err
+				}
+				return SteerAck{TurnID: t.turnID}, nil
+			default:
+			}
 			return SteerAck{}, &SteerError{
 				Effect:         "uncertain",
 				Reason:         "transport",
@@ -1068,38 +1122,48 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 		code, diag := acpErrorFailure(err)
 		return promptFailed(code, "Antigravity session/prompt failed: "+err.Error(), diag)
 	}
-	results := make(chan acpPromptResult, 8)
+	queue := newACPPromptQueue()
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	var activeGen uint64 = 1
-	if err := t.launchPrompt(sessionID, prompt, activeGen, results); err != nil {
+	release, err := t.launchPrompt(sessionID, prompt, activeGen, queue)
+	if err != nil {
 		return promptErrOutcome(err)
 	}
+	releases = append(releases, release)
 
 	var stopReason string
 	for {
-		var res acpPromptResult
-		select {
-		case res = <-results:
-		case <-t.wakeCh:
-			_, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
-			if wakeErr != nil {
-				return promptErrOutcome(wakeErr)
-			}
-			continue
-		case <-t.runCtx.Done():
-			_, _ = t.cancelPrompt(sessionID)
-			return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error(), RuntimeFailureDiagnostics{})
-		case <-t.proc.conn.closed:
+		res, ok := queue.pop()
+		if !ok {
 			select {
-			case res = <-results:
-			default:
-				return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
+			case <-queue.ready:
+				continue
+			case <-t.wakeCh:
+				_, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
+				if wakeErr != nil {
+					return promptErrOutcome(wakeErr)
+				}
+				continue
+			case <-t.runCtx.Done():
+				_, _ = t.cancelPrompt(sessionID)
+				return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error(), RuntimeFailureDiagnostics{})
+			case <-t.proc.conn.closed:
+				res, ok = queue.pop()
+				if !ok {
+					return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
+				}
 			}
 		}
 		if res.err != nil {
 			if res.gen < activeGen {
-				if errors.Is(res.err, errACPClosed) {
-					return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
-				}
 				continue
 			}
 			if t.runCtx.Err() != nil {
@@ -1139,7 +1203,10 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			}
 			if hasSteers {
 				t.mu.Unlock()
-				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
+				sent, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
 				if wakeErr != nil {
 					return promptErrOutcome(wakeErr)
 				}
@@ -1160,7 +1227,10 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			}
 			bgErr := t.awaitBackgroundOrWake()
 			if errors.Is(bgErr, errAntigravityWake) {
-				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
+				sent, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
 				if wakeErr != nil {
 					return promptErrOutcome(wakeErr)
 				}
@@ -1228,23 +1298,25 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	return outcome
 }
 
-func (t *antigravityTurn) launchPrompt(sessionID, text string, gen uint64, results chan<- acpPromptResult) error {
-	reply, release, err := t.proc.conn.sendRequest("session/prompt", map[string]any{
+func (t *antigravityTurn) launchPrompt(sessionID, text string, gen uint64, queue *acpPromptQueue) (func(), error) {
+	release, err := t.proc.conn.sendRequestCallback("session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []any{map[string]any{"type": "text", "text": text}},
+	}, func(frame acpFrame) {
+		var rpcErr error
+		if frame.Error != nil {
+			rpcErr = frame.Error
+		}
+		queue.push(acpPromptResult{gen: gen, raw: frame.Result, err: rpcErr})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	t.requests.begin("", time.Now())
-	go func() {
-		raw, awaitErr := t.proc.conn.awaitReply(t.runCtx, reply, release)
-		results <- acpPromptResult{gen: gen, raw: raw, err: awaitErr}
-	}()
-	return nil
+	return release, nil
 }
 
-func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, results chan<- acpPromptResult) (bool, error) {
+func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, queue *acpPromptQueue) (bool, func(), error) {
 	if fn := antigravityBeforeWakePrompt; fn != nil {
 		fn()
 	}
@@ -1252,7 +1324,7 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 	steers := t.takeSteersLocked()
 	if len(steers) == 0 {
 		t.mu.Unlock()
-		return false, nil
+		return false, nil, nil
 	}
 	wasWaiting := t.phase == "waiting_background"
 	t.phase = "running"
@@ -1271,7 +1343,8 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 		parts = append(parts, s.text)
 	}
 	*activeGen++
-	if err := t.launchPrompt(sessionID, strings.Join(parts, "\n\n"), *activeGen, results); err != nil {
+	release, err := t.launchPrompt(sessionID, strings.Join(parts, "\n\n"), *activeGen, queue)
+	if err != nil {
 		for _, s := range steers {
 			s.resolve(&SteerError{
 				Effect:         "definitely_not_applied",
@@ -1281,12 +1354,12 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 				Message:        "Antigravity prompt wake could not be sent: " + err.Error(),
 			})
 		}
-		return false, err
+		return false, nil, err
 	}
 	for _, s := range steers {
 		s.resolve(nil)
 	}
-	return true, nil
+	return true, release, nil
 }
 
 func (t *antigravityTurn) recordPromptUsage(model string, raw json.RawMessage, total, last map[string]TokenCount) (string, bool, bool) {

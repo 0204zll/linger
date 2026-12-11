@@ -507,7 +507,7 @@ describe("native-process-worker Windows stop_requested fast exit", () => {
         stderr += chunk.toString("utf8");
       });
       const waitForLog = async (needle: string) => {
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + 10_000;
         while (Date.now() < deadline) {
           const text = await readFile(logFile, "utf8").catch(() => "");
           if (text.includes(needle)) return;
@@ -533,7 +533,7 @@ describe("native-process-worker Windows stop_requested fast exit", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   async function spawnSimulatedWin32LiveWorker(options: {
     name: string;

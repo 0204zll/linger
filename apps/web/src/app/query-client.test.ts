@@ -20,9 +20,7 @@ describe("App QueryClient connectivity policy", () => {
       .catch(() => undefined);
 
     try {
-      await vi.waitFor(() => expect(queryFn).toHaveBeenCalledOnce(), {
-        timeout: 250,
-      });
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalledOnce());
     } finally {
       await queryClient.cancelQueries();
       queryClient.clear();

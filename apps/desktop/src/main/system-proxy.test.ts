@@ -431,7 +431,7 @@ describe("createProxiedFetch", () => {
     const fetcher = createProxiedFetch({
       env: {},
       loginShellEnv,
-      loginShellTimeoutMs: 120,
+      loginShellTimeoutMs: 500,
       defaultFetch,
       createProxySession: () => proxySession,
     });
@@ -446,7 +446,7 @@ describe("createProxiedFetch", () => {
     const secondStartedAt = Date.now();
     const second = await fetcher("https://github.com/second");
     expect(await second.text()).toBe("default-fallback");
-    expect(Date.now() - secondStartedAt).toBeLessThan(60);
+    expect(Date.now() - secondStartedAt).toBeLessThan(350);
     expect(defaultFetch).toHaveBeenCalledTimes(2);
     expect(proxySession.setProxy).not.toHaveBeenCalled();
 

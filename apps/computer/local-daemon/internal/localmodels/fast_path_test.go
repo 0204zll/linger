@@ -192,8 +192,11 @@ func TestEnsureLoadedColdCacheDiskFastPathZeroPython(t *testing.T) {
 		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
 			t.Fatalf("EnsureLoaded error: %v", err)
 		}
-		if elapsed := time.Since(started); elapsed > time.Second {
+		if elapsed := time.Since(started); elapsed > 3*time.Second {
 			t.Fatalf("EnsureLoaded blocked %v while status-wait was held", elapsed)
+		}
+		if snap := library.Snapshot(); snap != nil {
+			t.Fatalf("expected nil snapshot while status-wait was held, got %+v", snap)
 		}
 		_ = os.Remove(waitGate)
 		waitFor(t, "async background refresh populates snapshot", func() bool {

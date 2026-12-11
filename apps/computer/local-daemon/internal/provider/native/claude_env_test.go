@@ -98,9 +98,9 @@ func TestClaudeRuntimeAndPrestartDisableNonessentialTraffic(t *testing.T) {
 	}
 	// Parked pre-start resident process also receives the default and matches
 	// shape when adopted by the subsequent turn.
+	dir := t.TempDir()
 	withResidentCap(t, claudeResidents, DefaultResidentCap)
 	t.Cleanup(func() { _, _ = StopAllParkedResidents() })
-	dir := t.TempDir()
 	root := filepath.Join(dir, "sessions")
 	env := map[string]string{
 		"CLAUDE_FAKE_DIR":                        dir,

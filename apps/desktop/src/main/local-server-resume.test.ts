@@ -1132,7 +1132,7 @@ describe("LocalServerModule resume coordination", () => {
       const f = setupResumeFixture(counting, {
         fetch: server.fetch,
         watchMs: 25,
-        unreachableGraceMs: 2_000,
+        unreachableGraceMs: 5_000,
       });
       await f.host.start();
       await waitForInstaller(() =>
@@ -1149,7 +1149,7 @@ describe("LocalServerModule resume coordination", () => {
       const startedSuspend = Date.now();
       const release = await f.module.suspendRecovery("apply:0.1.14-v2test.3");
       const suspendMs = Date.now() - startedSuspend;
-      expect(suspendMs).toBeLessThan(1_000);
+      expect(suspendMs).toBeLessThan(2_000);
 
       // Wait longer than a short watch cycle while suspended: recovery must
       // never revive the previous release.

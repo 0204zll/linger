@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,6 +91,7 @@ type mcpFront struct {
 	mu        sync.RWMutex
 	targets   map[string]*url.URL
 	closeOnce sync.Once
+	closed    atomic.Bool
 }
 
 func newMCPFront() (*mcpFront, error) {
@@ -181,8 +183,13 @@ func (f *mcpFront) Close() {
 	f.closeOnce.Do(func() {
 		f.Unbind()
 		_ = f.server.Close()
+		f.closed.Store(true)
 		f.transport.CloseIdleConnections()
 	})
+}
+
+func (f *mcpFront) isClosed() bool {
+	return f != nil && f.closed.Load()
 }
 
 func (f *mcpFront) target(r *http.Request) *url.URL {

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,29 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
+
+func recvEnvelope(t *testing.T, ch <-chan map[string]any) map[string]any {
+	t.Helper()
+	select {
+	case env, ok := <-ch:
+		if !ok {
+			t.Fatal("gateway test server closed before delivering envelope")
+		}
+		return env
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for gateway envelope")
+		return nil
+	}
+}
+
+func waitChan(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
 
 func TestGatewayControlPlaneUsesBearerAndRoundTripsJSON(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -70,7 +94,9 @@ func TestGatewayControlPlaneUsesBearerAndRoundTripsJSON(t *testing.T) {
 func TestGatewayOperationPrepareUsesAdditiveExactWireShape(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	received := make(chan map[string]any, 1)
+	var closeReceived sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer closeReceived.Do(func() { close(received) })
 		socket, err := upgrader.Upgrade(writer, request, nil)
 		if err != nil {
 			t.Error(err)
@@ -130,7 +156,7 @@ func TestGatewayOperationPrepareUsesAdditiveExactWireShape(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	wire := <-received
+	wire := recvEnvelope(t, received)
 	if wire["type"] != "prepared" || wire["target"] != "operation" || wire["prepared"] != true || wire["prepare_command_id"] != "prepare-1" {
 		t.Fatalf("prepared event=%+v", wire)
 	}
@@ -142,14 +168,17 @@ func TestGatewayOperationPrepareUsesAdditiveExactWireShape(t *testing.T) {
 func TestGatewayStreamReceiveStopsWhenContextIsCanceled(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	connected := make(chan struct{})
+	var closeConnected sync.Once
+	markConnected := func() { closeConnected.Do(func() { close(connected) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer markConnected()
 		socket, err := upgrader.Upgrade(writer, request, nil)
 		if err != nil {
 			t.Error(err)
 			return
 		}
 		defer socket.Close()
-		close(connected)
+		markConnected()
 		_, _, _ = socket.ReadMessage()
 	}))
 	defer server.Close()
@@ -159,7 +188,7 @@ func TestGatewayStreamReceiveStopsWhenContextIsCanceled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	<-connected
+	waitChan(t, connected, "websocket server connection")
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -315,7 +344,9 @@ func TestGatewayStreamDecodesRuntimeRegistrationSnapshot(t *testing.T) {
 func TestGatewayStreamEncodesStrictOperationEvent(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	received := make(chan map[string]any, 1)
+	var closeReceived sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer closeReceived.Do(func() { close(received) })
 		socket, err := upgrader.Upgrade(writer, request, nil)
 		if err != nil {
 			t.Error(err)
@@ -347,7 +378,7 @@ func TestGatewayStreamEncodesStrictOperationEvent(t *testing.T) {
 	if err := stream.Send(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
-	envelope := <-received
+	envelope := recvEnvelope(t, received)
 	if envelope["event"] == nil || envelope["registration_id"] != "registration-codex" || envelope["seq"] != float64(5) || envelope["host_access"] != "trusted" {
 		t.Fatalf("unexpected Operation envelope: %+v", envelope)
 	}
@@ -362,7 +393,9 @@ func TestGatewayStreamEncodesStrictOperationEvent(t *testing.T) {
 func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	received := make(chan map[string]any, 3)
+	var closeReceived sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer closeReceived.Do(func() { close(received) })
 		socket, err := upgrader.Upgrade(writer, request, nil)
 		if err != nil {
 			t.Error(err)
@@ -392,7 +425,7 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	envelope := <-received
+	envelope := recvEnvelope(t, received)
 	items, ok := envelope["runtime_diagnostics"].([]any)
 	if envelope["type"] != protocol.EventRuntimeDiagnostics || envelope["revision"] != float64(2) || !ok || len(items) != 3 {
 		t.Fatalf("Runtime diagnostics envelope = %+v", envelope)
@@ -412,7 +445,7 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	withBash := <-received
+	withBash := recvEnvelope(t, received)
 	if withBash["windows_git_bash"] != true {
 		t.Fatalf("Runtime diagnostics envelope missing windows_git_bash=true: %+v", withBash)
 	}
@@ -425,7 +458,7 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	withoutBash := <-received
+	withoutBash := recvEnvelope(t, received)
 	if val, present := withoutBash["windows_git_bash"]; !present || val != false {
 		t.Fatalf("Runtime diagnostics envelope missing explicit windows_git_bash=false: %+v", withoutBash)
 	}

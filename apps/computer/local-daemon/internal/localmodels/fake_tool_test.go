@@ -638,6 +638,12 @@ func newFakeTool(t *testing.T) *fakeTool {
 		waitFor(t, "the fake tool's jobs to exit", func() bool {
 			return !hasRunningFakeJobs(root)
 		})
+		// On Windows, an exiting child holds an open working-directory handle on
+		// kit until kernel process teardown finishes after marker removal.
+		waitFor(t, "the fake tool's kit directory to be removable", func() bool {
+			err := os.RemoveAll(filepath.Join(root, "kit"))
+			return err == nil || os.IsNotExist(err)
+		})
 	})
 	executable, err := os.Executable()
 	if err != nil {

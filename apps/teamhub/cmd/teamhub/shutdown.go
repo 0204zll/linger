@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,6 +29,10 @@ func shutdownSignals() (context.Context, context.CancelFunc) {
 
 // The watchdog covers startup and cleanup, including operations that ignore ctx.
 func serve(signalContext context.Context, cfg config.Config, logger *slog.Logger, initialize func(context.Context) (shutdownApplication, error)) int {
+	return serveWithListener(signalContext, cfg, nil, logger, initialize)
+}
+
+func serveWithListener(signalContext context.Context, cfg config.Config, listener net.Listener, logger *slog.Logger, initialize func(context.Context) (shutdownApplication, error)) int {
 	finished := make(chan struct{})
 	defer close(finished)
 	var phase atomic.Value
@@ -71,6 +76,11 @@ func serve(signalContext context.Context, cfg config.Config, logger *slog.Logger
 		server = &http.Server{Addr: cfg.HTTPAddress, Handler: application.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 		serverErrors := make(chan error, 1)
 		go func() {
+			if listener != nil {
+				logger.Info("TeamHub listening", "address", listener.Addr().String())
+				serverErrors <- server.Serve(listener)
+				return
+			}
 			logger.Info("TeamHub listening", "address", cfg.HTTPAddress)
 			serverErrors <- server.ListenAndServe()
 		}()

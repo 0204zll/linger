@@ -394,24 +394,31 @@ describe("document normalization", () => {
   });
 
   it("converts one document at a time and gives each conversion its own deadline", async () => {
-    let running = 0;
-    let peak = 0;
-    const normalizer = new WorkerDocumentNormalizer({
-      execute: async () => {
-        running += 1;
-        peak = Math.max(peak, running);
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        running -= 1;
-        return new TextEncoder().encode("ok\n");
-      },
-      timeoutMs: 100,
-    });
+    vi.useFakeTimers();
+    try {
+      let running = 0;
+      let peak = 0;
+      const normalizer = new WorkerDocumentNormalizer({
+        execute: async () => {
+          running += 1;
+          peak = Math.max(peak, running);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          running -= 1;
+          return new TextEncoder().encode("ok\n");
+        },
+        timeoutMs: 100,
+      });
 
-    // The second request finishes after 120 ms, past one timeout.
-    await expect(
-      Promise.all([1, 2].map(() => normalizer.normalizeDocument(pdf()))),
-    ).resolves.toHaveLength(2);
-    expect(peak).toBe(1);
+      // The second request finishes after 120 ms, past one timeout.
+      const pending = Promise.all(
+        [1, 2].map(() => normalizer.normalizeDocument(pdf())),
+      );
+      await vi.advanceTimersByTimeAsync(120);
+      await expect(pending).resolves.toHaveLength(2);
+      expect(peak).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("converts text in process without waiting for the worker", async () => {

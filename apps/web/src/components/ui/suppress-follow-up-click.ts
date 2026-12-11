@@ -77,3 +77,7 @@ export function suppressFollowUpClick(originEvent: PointerEvent) {
   window.addEventListener("blur", cleanup);
   clearSuppressedClick = cleanup;
 }
+
+export function resetSuppressedFollowUpClickForTest() {
+  clearSuppressedClick?.();
+}

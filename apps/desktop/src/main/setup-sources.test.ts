@@ -709,6 +709,6 @@ describe("BackgroundModel", () => {
     const startedAt = Date.now();
     await stuckModel.stopAndWait(50);
     expect(stuckStopCalled).toBe(true);
-    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 });

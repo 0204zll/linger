@@ -313,6 +313,7 @@ function renderPage(fixture: ReturnType<typeof setupTtsFixture>) {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

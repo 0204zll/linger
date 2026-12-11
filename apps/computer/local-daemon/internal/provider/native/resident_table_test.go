@@ -306,22 +306,24 @@ func TestResidentPrestartHasNoDeadlineAndAdoptionClearsIt(t *testing.T) {
 // Only a prestart no Run has taken is reclaimed when idle; a process a Run
 // parked, including a prestart a Run adopted and parked again, stays.
 func TestResidentIdleReclaimsOnlyPrestarts(t *testing.T) {
-	var logs bytes.Buffer
+	var logs piSyncBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
 	table := newFakeTable(8)
-	table.setIdle(40 * time.Millisecond)
-	prepared := newFakeResident("prepared", nil)
-	table.park(prepared, fakeFence(), true, quietLogger(), nil)
-	ran := newFakeResident("ran", nil)
-	table.park(ran, fakeFence(), false, quietLogger(), nil)
 	adopted := newFakeResident("adopted", nil)
 	table.park(adopted, fakeFence(), true, quietLogger(), nil)
 	if got, wasPrestart, err := table.take("adopted", compatible, quietLogger(), nil); got != adopted || !wasPrestart || err != nil {
 		t.Fatalf("take = %v %v %v", got, wasPrestart, err)
 	}
 	table.park(adopted, fakeFence(), false, quietLogger(), nil)
+	// Lower the idle delay only after adopted is taken so scheduler stalls
+	// cannot evict adopted while it is still a prestart.
+	table.setIdle(40 * time.Millisecond)
+	prepared := newFakeResident("prepared", nil)
+	table.park(prepared, fakeFence(), true, quietLogger(), nil)
+	ran := newFakeResident("ran", nil)
+	table.park(ran, fakeFence(), false, quietLogger(), nil)
 	awaitTrue(t, "prestart idle reclaim", 5*time.Second, func() bool { return prepared.dead.Load() })
 	time.Sleep(200 * time.Millisecond)
 	// The reclaim runs outside any Operation, so it must reach the Daemon log.

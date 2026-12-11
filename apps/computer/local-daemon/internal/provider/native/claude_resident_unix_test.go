@@ -93,6 +93,8 @@ type claudeResidentHome struct {
 func claudeNewResidentHome(t *testing.T, extra map[string]string) *claudeResidentHome {
 	t.Helper()
 	home := &claudeResidentHome{dir: t.TempDir(), logs: &claudeLogCapture{}}
+	// Stop parked residents before t.TempDir() removes home.dir (LIFO cleanup).
+	t.Cleanup(func() { _, _ = StopAllParkedResidents() })
 	home.root = filepath.Join(home.dir, "sessions")
 	env := map[string]string{"CLAUDE_FAKE_DIR": home.dir, "CLAUDE_FAKE_SESSION": claudeTestSession, claudeSessionRoot: home.root}
 	for key, value := range extra {

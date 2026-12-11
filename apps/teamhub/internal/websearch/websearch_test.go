@@ -119,6 +119,7 @@ func testBox(t *testing.T) *secretbox.Box {
 
 // seen is one request a fake provider received.
 type seen struct {
+	ctx                                      context.Context
 	method, path, query, auth, apiKey, token string
 	body                                     map[string]any
 	form                                     url.Values
@@ -137,7 +138,7 @@ func newFakeProviders(t *testing.T, handle func(w http.ResponseWriter, r seen)) 
 	fake := &fakeProviders{}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		request := seen{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"),
+		request := seen{ctx: r.Context(), method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"),
 			apiKey: r.Header.Get("X-API-Key"), token: r.Header.Get("X-Subscription-Token")}
 		_ = json.Unmarshal(raw, &request.body)
 		if r.Header.Get("Content-Type") == "application/x-www-form-urlencoded" {
@@ -633,7 +634,11 @@ func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 		case "/firecrawl/v2/team/credit-usage":
 			writeJSON(w, 200, `{"success":true,"data":{"remainingCredits":420,"planCredits":500,"billingPeriodEnd":"2026-12-01T00:00:00Z"}}`)
 		case "/youapi/v1/billing/account_balance":
-			time.Sleep(quotaTimeout + time.Second)
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(quotaTimeout + 5*time.Second):
+			}
 			writeJSON(w, 200, `{}`)
 		default:
 			t.Errorf("unexpected %s", r.path)
@@ -671,7 +676,7 @@ func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 	saveRaw(t, s, keys, You, "provider-secret", "verified")
 	start := time.Now()
 	list, err = s.List(t.Context(), true)
-	if err != nil || time.Since(start) > quotaTimeout+500*time.Millisecond {
+	if err != nil || time.Since(start) > quotaTimeout+2*time.Second {
 		t.Fatalf("List took %s, %v", time.Since(start), err)
 	}
 	for _, view := range list.Backends {

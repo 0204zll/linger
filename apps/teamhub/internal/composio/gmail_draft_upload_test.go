@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -88,11 +89,11 @@ func assertGmailUploadHeader(t *testing.T, request proxyRequest, name, value str
 func TestLargeGmailDraftStopsAfterInvalidUploadResponse(t *testing.T) {
 	for _, failure := range []string{"location", "range", "transport", "wrong_draft"} {
 		t.Run(failure, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			message := bytes.Repeat([]byte("x"), gmailDraftChunkBytes+1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if calls == 1 {
+				n := calls.Add(1)
+				if n == 1 {
 					host := "www.googleapis.com"
 					if failure == "location" {
 						host = "untrusted.example"
@@ -109,7 +110,7 @@ func TestLargeGmailDraftStopsAfterInvalidUploadResponse(t *testing.T) {
 					_, _ = w.Write([]byte(`{"status":308,"headers":{"range":"bytes=0-1"}}`))
 					return
 				}
-				if calls == 2 {
+				if n == 2 {
 					_ = json.NewEncoder(w).Encode(proxyResponse{Status: 308, Headers: map[string]string{"Range": fmt.Sprintf("bytes=0-%d", gmailDraftChunkBytes-1)}})
 					return
 				}
@@ -123,9 +124,10 @@ func TestLargeGmailDraftStopsAfterInvalidUploadResponse(t *testing.T) {
 			if _, err := client.SaveGmailDraft(context.Background(), "ca_1", "r-1", base64.RawURLEncoding.EncodeToString(message)); err == nil {
 				t.Fatal("invalid upload result was accepted")
 			}
+			server.Close()
 			wantCalls := map[string]int{"location": 1, "range": 2, "transport": 2, "wrong_draft": 3}[failure]
-			if calls != wantCalls {
-				t.Fatalf("upload retried or continued: calls=%d want=%d", calls, wantCalls)
+			if got := int(calls.Load()); got != wantCalls {
+				t.Fatalf("upload retried or continued: calls=%d want=%d", got, wantCalls)
 			}
 		})
 	}

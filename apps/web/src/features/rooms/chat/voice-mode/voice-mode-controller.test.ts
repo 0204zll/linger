@@ -41,25 +41,31 @@ const tick = async () => {
 
 describe("Voice Mode turn delivery", () => {
   it("reconnects after a transient voice connection loss and preserves the draft", async () => {
-    const f = setup();
-    await f.controller.start();
-    f.receive({
-      kind: "partial",
-      text: "draft before disconnect",
-      endOffsetMs: 100,
-    });
-    f.fail(
-      new VoiceModeDisconnectedError(
-        "Voice connection was lost. Your unsent text is kept.",
-      ),
-    );
-    expect(f.controller.getState()).toMatchObject({ status: "connecting" });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(f.open).toHaveBeenCalledTimes(2);
-    expect(f.controller.getState()).toMatchObject({
-      status: "listening",
-      text: "draft before disconnect",
-    });
+    vi.useFakeTimers();
+    try {
+      const f = setup();
+      await f.controller.start();
+      f.receive({
+        kind: "partial",
+        text: "draft before disconnect",
+        endOffsetMs: 100,
+      });
+      f.fail(
+        new VoiceModeDisconnectedError(
+          "Voice connection was lost. Your unsent text is kept.",
+        ),
+      );
+      expect(f.controller.getState()).toMatchObject({ status: "connecting" });
+      await tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.open).toHaveBeenCalledTimes(2);
+      expect(f.controller.getState()).toMatchObject({
+        status: "listening",
+        text: "draft before disconnect",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("holds the speech-loading state until the Runtime reports the model ready", async () => {
@@ -76,12 +82,18 @@ describe("Voice Mode turn delivery", () => {
   });
 
   it("does not reconnect for a plain error carrying disconnect text", async () => {
-    const f = setup();
-    await f.controller.start();
-    f.fail(new Error("Voice connection was lost. Your unsent text is kept."));
-    expect(f.controller.getState().status).not.toBe("connecting");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(f.open).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      const f = setup();
+      await f.controller.start();
+      f.fail(new Error("Voice connection was lost. Your unsent text is kept."));
+      expect(f.controller.getState().status).not.toBe("connecting");
+      await tick();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(f.open).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("applies a mute request made before the connection finishes opening", async () => {

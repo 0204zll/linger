@@ -435,6 +435,7 @@ func TestActiveDisconnectStopsInUseSessionAndSettlesActionJournal(t *testing.T) 
 	}
 
 	// Start a mock MCP server that answers initialize and then hangs on tools/call until killed.
+	calledMarker := filepath.Join(t.TempDir(), "tools-call-started")
 	script := filepath.Join(t.TempDir(), "hang-mcp.sh")
 	body := `#!/bin/sh
 while IFS= read -r line; do
@@ -444,6 +445,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id"
       ;;
     *'"method":"tools/call"'*)
+      : > "$HANG_MCP_CALLED"
       sleep 30
       ;;
   esac
@@ -452,7 +454,7 @@ done
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	client, err := startClient(t.Context(), "/bin/sh", []string{script}, workDir, nil)
+	client, err := startClient(t.Context(), "/bin/sh", []string{script}, workDir, append(os.Environ(), "HANG_MCP_CALLED="+calledMarker))
 	if err != nil {
 		t.Fatalf("startClient: %v", err)
 	}
@@ -496,8 +498,17 @@ done
 		_, callErr = op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://example.com"}`))
 	}()
 
-	// Give the tool call a moment to enter requestBrowser, then revoke from the extension side.
-	time.Sleep(150 * time.Millisecond)
+	// Wait until the mock MCP server has received tools/call before revoking from the extension side.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(calledMarker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for mock MCP server to receive tools/call")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	revoked, mismatch, err := m.revokeGrantByID("grant-active", "inst-active")
 	if err != nil || mismatch || !revoked {
 		t.Fatalf("expected revokeGrantByID to match stored grant, revoked=%v mismatch=%v err=%v", revoked, mismatch, err)

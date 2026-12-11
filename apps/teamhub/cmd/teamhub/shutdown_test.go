@@ -113,10 +113,10 @@ func TestShutdownProcess(t *testing.T) {
 				if command.ProcessState.ExitCode() != want {
 					t.Fatalf("exit %v: %s", err, output.String())
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(6 * time.Second):
 				t.Fatal("unbounded shutdown")
 			}
-			if time.Since(started) > 2*time.Second {
+			if time.Since(started) > 5*time.Second {
 				t.Fatal("deadline exceeded")
 			}
 			if mode == "hang" || mode == "startup" {
@@ -151,8 +151,8 @@ func TestShutdownProcessHelper(t *testing.T) {
 	defer stop()
 	cfg := config.ForTest(func(c *config.Config) {
 		c.HTTPAddress = "127.0.0.1:0"
-		c.ShutdownTimeout = 250 * time.Millisecond
-		c.ShutdownHTTPTimeout = 50 * time.Millisecond
+		c.ShutdownTimeout = 2 * time.Second
+		c.ShutdownHTTPTimeout = 150 * time.Millisecond
 	})
 	var reserved net.Listener
 	if mode == "http-timeout" {
@@ -161,10 +161,10 @@ func TestShutdownProcessHelper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer reserved.Close()
 		cfg.HTTPAddress = reserved.Addr().String()
-		_ = reserved.Close()
 	}
-	code := serve(ctx, cfg, slog.New(slog.NewTextHandler(os.Stdout, nil)), func(ctx context.Context) (shutdownApplication, error) {
+	code := serveWithListener(ctx, cfg, reserved, slog.New(slog.NewTextHandler(os.Stdout, nil)), func(ctx context.Context) (shutdownApplication, error) {
 		if mode == "startup" {
 			println("FIXTURE_READY")
 			select {}

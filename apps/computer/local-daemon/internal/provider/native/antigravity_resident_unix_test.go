@@ -42,7 +42,9 @@ func TestAntigravityResidentExternalCrashSIGKILLRecoversCleanly(t *testing.T) {
 	if !ok || proc1.front == nil {
 		t.Fatalf("turn1 did not park with mcpFront")
 	}
-	front1URL := proc1.front.URL("teamhub")
+	front1 := proc1.front
+	front1Addr := front1.address
+	front1URL := front1.URL("teamhub")
 
 	// Externally kill the parked resident process.
 	if err := syscall.Kill(proc1.pid, syscall.SIGKILL); err != nil {
@@ -77,7 +79,23 @@ func TestAntigravityResidentExternalCrashSIGKILLRecoversCleanly(t *testing.T) {
 	if _, err := os.Stat(temp1); !os.IsNotExist(err) {
 		t.Fatalf("crashed resident temp1 was not released: %v", err)
 	}
-	if resp, err := http.Post(front1URL, "application/json", strings.NewReader(`{}`)); err == nil {
+	if !front1.isClosed() {
+		t.Fatal("crashed resident mcpFront was not closed")
+	}
+	proc2, _, ok := residentEntryOf(antigravityResidents, h.profile.ContextKey)
+	if !ok {
+		t.Fatal("turn2 did not park")
+	}
+	resp, err := http.Post(front1URL, "application/json", strings.NewReader(`{}`))
+	if proc2 != nil && proc2.front != nil && proc2.front.address == front1Addr {
+		if err != nil {
+			t.Fatalf("reused front address failed unexpectedly: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("stale front1 token on reused address got status %d, want 503", resp.StatusCode)
+		}
+	} else if err == nil {
 		_ = resp.Body.Close()
 		t.Fatalf("crashed resident mcpFront stayed open with status %d", resp.StatusCode)
 	}
@@ -86,10 +104,6 @@ func TestAntigravityResidentExternalCrashSIGKILLRecoversCleanly(t *testing.T) {
 	}
 
 	// Kill the second parked resident and verify PrepareOnly respawns cleanly.
-	proc2, _, ok := residentEntryOf(antigravityResidents, h.profile.ContextKey)
-	if !ok {
-		t.Fatal("turn2 did not park")
-	}
 	if err := syscall.Kill(proc2.pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}

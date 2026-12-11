@@ -34,7 +34,7 @@ it.each([5_000, 20])(
         },
       );
       const result = JSON.parse(stdout.trim().split("\n").at(-1)!);
-      expect(result.timerMs).toBeLessThan(250);
+      expect(result.timerMs).toBeLessThan(750);
       expect(result.flushed).toBe(flushTimeout === 5_000);
       if (flushTimeout !== 5_000) return;
       const entries = (

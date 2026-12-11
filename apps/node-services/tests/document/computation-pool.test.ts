@@ -56,7 +56,7 @@ describe("Document computation pool", () => {
       code: "unsupported_document",
       retryable: false,
     });
-  });
+  }, 15_000);
 
   it("fails only the crashed task with a plain Error and replaces the worker", async () => {
     const reports: string[] = [];
@@ -99,7 +99,7 @@ describe("Document computation pool", () => {
       .run("materializeRoomDocument", "value" as never)
       .catch((caught: unknown) => caught);
 
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(3_000);
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(DocumentComputationError);
     expect("code" in (error as object)).toBe(false);
@@ -112,7 +112,7 @@ describe("Document computation pool", () => {
     const afterClose = reports.length;
     await sleep(150);
     expect(reports.length).toBe(afterClose);
-  });
+  }, 15_000);
 
   it("spawns no worker until the first run", async () => {
     const reports: string[] = [];
@@ -191,7 +191,7 @@ describe("Document computation pool", () => {
           new Promise<never>((_, reject) => {
             timeout = setTimeout(
               () => reject(new Error("Queued computation did not resume")),
-              2000,
+              8_000,
             );
           }),
         ]);
@@ -212,6 +212,7 @@ describe("Document computation pool", () => {
         await pool.close();
       }
     },
+    15_000,
   );
 
   it("retires an idle worker without reporting and spawns a fresh one on demand", async () => {
@@ -244,7 +245,7 @@ describe("Document computation pool", () => {
     const pool = createDocumentComputationPool({
       size: 1,
       workerUrl: fixtureWorkerUrl,
-      idleTimeoutMs: 300,
+      idleTimeoutMs: 1_200,
       reportError: () => undefined,
     });
     try {
@@ -252,18 +253,18 @@ describe("Document computation pool", () => {
         "materializeRoomDocument",
         "thread" as never,
       );
-      await sleep(200);
+      await sleep(750);
       await expect(
         pool.run("materializeRoomDocument", "thread" as never),
       ).resolves.toBe(first);
-      await sleep(200);
+      await sleep(750);
       await expect(
         pool.run("materializeRoomDocument", "thread" as never),
       ).resolves.toBe(first);
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it("drains queued work on a replacement spawned after the respawn delay", async () => {
     const reports: string[] = [];

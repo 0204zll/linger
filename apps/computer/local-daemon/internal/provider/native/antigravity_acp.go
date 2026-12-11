@@ -72,13 +72,13 @@ type acpConn struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	nextID  int64
-	pending map[string]chan acpFrame
+	pending map[string]func(acpFrame)
 	closed  chan struct{}
 	readErr error
 }
 
 func newACPConn(writer io.Writer, handle func(acpFrame)) *acpConn {
-	return &acpConn{writer: writer, handle: handle, pending: map[string]chan acpFrame{}, closed: make(chan struct{})}
+	return &acpConn{writer: writer, handle: handle, pending: map[string]func(acpFrame){}, closed: make(chan struct{})}
 }
 
 // serve reads frames until the stream ends. It returns after closed is
@@ -93,11 +93,11 @@ func (c *acpConn) serve(reader io.Reader) {
 		}
 		if frame.Method == "" && len(frame.ID) > 0 {
 			c.mu.Lock()
-			pending := c.pending[string(frame.ID)]
+			deliver := c.pending[string(frame.ID)]
 			delete(c.pending, string(frame.ID))
 			c.mu.Unlock()
-			if pending != nil {
-				pending <- frame
+			if deliver != nil {
+				deliver(frame)
 			}
 			continue
 		}
@@ -131,14 +131,14 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 	return c.awaitReply(ctx, reply, release)
 }
 
-// sendRequest writes one request synchronously and returns its single-reply
-// channel plus a cleanup callback to unregister it.
-func (c *acpConn) sendRequest(method string, params any) (<-chan acpFrame, func(), error) {
+// sendRequestCallback writes one request synchronously and invokes deliver on
+// the reader goroutine in strict wire order before c.closed closes. deliver
+// must never block.
+func (c *acpConn) sendRequestCallback(method string, params any, deliver func(acpFrame)) (func(), error) {
 	c.mu.Lock()
 	c.nextID++
 	id := strconv.FormatInt(c.nextID, 10)
-	reply := make(chan acpFrame, 1)
-	c.pending[id] = reply
+	c.pending[id] = deliver
 	c.mu.Unlock()
 	release := func() {
 		c.mu.Lock()
@@ -147,6 +147,19 @@ func (c *acpConn) sendRequest(method string, params any) (<-chan acpFrame, func(
 	}
 	if err := c.write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": method, "params": params}); err != nil {
 		release()
+		return func() {}, err
+	}
+	return release, nil
+}
+
+// sendRequest writes one request synchronously and returns its single-reply
+// channel plus a cleanup callback to unregister it.
+func (c *acpConn) sendRequest(method string, params any) (<-chan acpFrame, func(), error) {
+	reply := make(chan acpFrame, 1)
+	release, err := c.sendRequestCallback(method, params, func(frame acpFrame) {
+		reply <- frame
+	})
+	if err != nil {
 		return nil, func() {}, err
 	}
 	return reply, release, nil

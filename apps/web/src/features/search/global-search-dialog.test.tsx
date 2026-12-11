@@ -742,7 +742,7 @@ function messageHit(
 /** Rest the pointer on a row long enough for it to become the active row. */
 async function hover(element: Element) {
   fireEvent.mouseMove(element);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  await waitFor(() => expect(element).toHaveAttribute("aria-selected", "true"));
 }
 
 function createTestStorage(): Storage {

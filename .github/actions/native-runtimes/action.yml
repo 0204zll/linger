@@ -34,6 +34,10 @@ runs:
         CODEX: ${{ inputs.codex }}
         CLAUDE: ${{ inputs.claude }}
         CLAUDE_BASE: https://downloads.claude.ai/claude-code-releases
+        npm_config_fetch_retries: "5"
+        npm_config_fetch_retry_mintimeout: "5000"
+        npm_config_fetch_retry_maxtimeout: "60000"
+        npm_config_fetch_timeout: "120000"
       run: |
         set -euo pipefail
         stable='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -42,7 +46,7 @@ runs:
           [[ "$CODEX" =~ $stable ]] || { echo "::error::not a stable Codex version: $CODEX"; exit 1; }
         fi
         if [ -n "$CLAUDE" ]; then
-          [ "$CLAUDE" != stable ] || CLAUDE=$(curl -fsSL "$CLAUDE_BASE/stable")
+          [ "$CLAUDE" != stable ] || CLAUDE=$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 180 "$CLAUDE_BASE/stable")
           [[ "$CLAUDE" =~ $stable ]] || { echo "::error::not a stable Claude Code version: $CLAUDE"; exit 1; }
         fi
         echo "codex=$CODEX" >>"$GITHUB_OUTPUT"
@@ -61,6 +65,10 @@ runs:
         CODEX: ${{ steps.resolve.outputs.codex }}
         CLAUDE: ${{ steps.resolve.outputs.claude }}
         CLAUDE_BASE: https://downloads.claude.ai/claude-code-releases
+        npm_config_fetch_retries: "5"
+        npm_config_fetch_retry_mintimeout: "5000"
+        npm_config_fetch_retry_maxtimeout: "60000"
+        npm_config_fetch_timeout: "120000"
       run: |
         set -euo pipefail
         cache="$HOME/.cache/linger-native-runtimes"
@@ -81,8 +89,8 @@ runs:
           # A cached binary is checked against the checksum stored beside it
           # when it was downloaded, so a hit needs no release server.
           if ! (cd "$dir" && sha256sum -c --status claude.sha256 2>/dev/null); then
-            checksum=$(curl -fsSL "$CLAUDE_BASE/$CLAUDE/manifest.json" | jq -er '.platforms["linux-x64"].checksum')
-            curl -fsSL -o "$dir/claude" "$CLAUDE_BASE/$CLAUDE/linux-x64/claude"
+            checksum=$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 180 "$CLAUDE_BASE/$CLAUDE/manifest.json" | jq -er '.platforms["linux-x64"].checksum')
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 180 -o "$dir/claude" "$CLAUDE_BASE/$CLAUDE/linux-x64/claude"
             echo "$checksum  claude" >"$dir/claude.sha256"
             (cd "$dir" && sha256sum -c claude.sha256)
           fi

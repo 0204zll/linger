@@ -184,103 +184,122 @@ describe("Room Runtime presentations", () => {
   });
 
   it("coalesces fast wake revisions into one follow-up request", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const listRoomRuntimePresentationEvents = vi.fn<TestRouteHandler>(
-      ({ query }) =>
-        query.get("after") === "0"
-          ? eventPage(["1"], "1")
-          : eventPage(["2", "3"], "3"),
-    );
-    runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          {children}
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    );
-    const { result, rerender } = renderHook(
-      ({ revision }) =>
-        useRoomRuntimePresentations({
-          runStatuses: [testRunStatus(revision)],
-          roomId: "room-1",
-          tenantId: "tenant-1",
-        }),
-      { initialProps: { revision: 1 }, wrapper },
-    );
+    vi.useFakeTimers();
+    try {
+      const runtime = createTestTeamHubRuntime();
+      const listRoomRuntimePresentationEvents = vi.fn<TestRouteHandler>(
+        ({ query }) =>
+          query.get("after") === "0"
+            ? eventPage(["1"], "1")
+            : eventPage(["2", "3"], "3"),
+      );
+      runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            {children}
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      );
+      const { result, rerender } = renderHook(
+        ({ revision }) =>
+          useRoomRuntimePresentations({
+            runStatuses: [testRunStatus(revision)],
+            roomId: "room-1",
+            tenantId: "tenant-1",
+          }),
+        { initialProps: { revision: 1 }, wrapper },
+      );
 
-    await waitFor(() =>
-      expect(result.current.progressVersion).toBe("run-status-1:1"),
-    );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current.progressVersion).toBe("run-status-1:1");
 
-    rerender({ revision: 2 });
-    rerender({ revision: 3 });
-    await act(
-      async () => await new Promise((resolve) => setTimeout(resolve, 25)),
-    );
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
+      rerender({ revision: 2 });
+      rerender({ revision: 3 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
 
-    await waitFor(() =>
-      expect(result.current.progressVersion).toBe("run-status-1:3"),
-    );
-    expect(listRoomRuntimePresentationEvents.mock.calls).toHaveLength(2);
-    expect(eventRead(listRoomRuntimePresentationEvents.mock.calls[1]!)).toEqual(
-      ["room-1", "run-status-1", "1", 200],
-    );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        // TanStack Query batches observer updates via setTimeout(..., 0), which
+        // fake timers schedule at now + 1ms when queued during a timer tick.
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(result.current.progressVersion).toBe("run-status-1:3");
+      expect(listRoomRuntimePresentationEvents.mock.calls).toHaveLength(2);
+      expect(
+        eventRead(listRoomRuntimePresentationEvents.mock.calls[1]!),
+      ).toEqual(["room-1", "run-status-1", "1", 200]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps one request in flight while wake revisions advance", async () => {
-    const firstRevision = deferred<TeamHubRuntimePresentationEventPage>();
-    const runtime = createTestTeamHubRuntime();
-    const listRoomRuntimePresentationEvents = vi
-      .fn<TestRouteHandler>()
-      .mockReturnValueOnce(firstRevision.promise)
-      .mockReturnValueOnce(eventPage(["2", "3"], "3"));
-    runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          {children}
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    );
-    const { result, rerender } = renderHook(
-      ({ revision }) =>
-        useRoomRuntimePresentations({
-          runStatuses: [testRunStatus(revision)],
-          roomId: "room-1",
-          tenantId: "tenant-1",
-        }),
-      { initialProps: { revision: 1 }, wrapper },
-    );
+    vi.useFakeTimers();
+    try {
+      const firstRevision = deferred<TeamHubRuntimePresentationEventPage>();
+      const runtime = createTestTeamHubRuntime();
+      const listRoomRuntimePresentationEvents = vi
+        .fn<TestRouteHandler>()
+        .mockReturnValueOnce(firstRevision.promise)
+        .mockReturnValueOnce(eventPage(["2", "3"], "3"));
+      runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            {children}
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      );
+      const { result, rerender } = renderHook(
+        ({ revision }) =>
+          useRoomRuntimePresentations({
+            runStatuses: [testRunStatus(revision)],
+            roomId: "room-1",
+            tenantId: "tenant-1",
+          }),
+        { initialProps: { revision: 1 }, wrapper },
+      );
 
-    await waitFor(() =>
-      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1),
-    );
-    rerender({ revision: 2 });
-    rerender({ revision: 3 });
-    await act(
-      async () => await new Promise((resolve) => setTimeout(resolve, 25)),
-    );
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
+      rerender({ revision: 2 });
+      rerender({ revision: 3 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      firstRevision.resolve(eventPage(["1"], "1"));
-      await firstRevision.promise;
-    });
-    await waitFor(() =>
-      expect(result.current.progressVersion).toBe("run-status-1:3"),
-    );
-    expect(listRoomRuntimePresentationEvents.mock.calls).toHaveLength(2);
-    expect(eventRead(listRoomRuntimePresentationEvents.mock.calls[1]!)).toEqual(
-      ["room-1", "run-status-1", "1", 200],
-    );
+      await act(async () => {
+        firstRevision.resolve(eventPage(["1"], "1"));
+        await firstRevision.promise;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(result.current.progressVersion).toBe("run-status-1:3");
+      expect(listRoomRuntimePresentationEvents.mock.calls).toHaveLength(2);
+      expect(
+        eventRead(listRoomRuntimePresentationEvents.mock.calls[1]!),
+      ).toEqual(["room-1", "run-status-1", "1", 200]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([0, 1])(
@@ -812,46 +831,54 @@ describe("Room Runtime presentations", () => {
   });
 
   it("retries a failed synchronization with backoff instead of waiting for a rerender", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const listRoomRuntimePresentationEvents = vi
-      .fn<TestRouteHandler>()
-      .mockImplementationOnce(() => {
-        throw new TypeError("network unavailable");
-      })
-      .mockReturnValueOnce(eventPage(["1"], "1"));
-    runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          {children}
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    );
-    const { result } = renderHook(
-      () =>
-        useRoomRuntimePresentations({
-          runStatuses: [testRunStatus(1)],
-          roomId: "room-1",
-          tenantId: "tenant-1",
-        }),
-      { wrapper },
-    );
+    vi.useFakeTimers();
+    try {
+      const runtime = createTestTeamHubRuntime();
+      const listRoomRuntimePresentationEvents = vi
+        .fn<TestRouteHandler>()
+        .mockImplementationOnce(() => {
+          throw new TypeError("network unavailable");
+        })
+        .mockReturnValueOnce(eventPage(["1"], "1"));
+      runtime.server.on("GET", EVENTS_PATH, listRoomRuntimePresentationEvents);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            {children}
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(
+        () =>
+          useRoomRuntimePresentations({
+            runStatuses: [testRunStatus(1)],
+            roomId: "room-1",
+            tenantId: "tenant-1",
+          }),
+        { wrapper },
+      );
 
-    await waitFor(() =>
-      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1),
-    );
-    await act(
-      async () => await new Promise((resolve) => setTimeout(resolve, 100)),
-    );
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(1);
 
-    await waitFor(() =>
-      expect(result.current.progressVersion).toBe("run-status-1:1"),
-    );
-    expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(result.current.progressVersion).toBe("run-status-1:1");
+      expect(listRoomRuntimePresentationEvents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["9", "2"])(

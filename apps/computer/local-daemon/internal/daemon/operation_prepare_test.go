@@ -369,7 +369,7 @@ func TestOperationStartJoinsInFlightPrepareAndReusesRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 		close(release)
 		<-startDone
 		d.WaitForOperations()
@@ -480,19 +480,22 @@ func TestOperationPrepareUnadoptedNativeFenceExpires(t *testing.T) {
 func testUnadoptedPreparationExpires(t *testing.T, backend *prepareBackend) {
 	t.Helper()
 	// The ready but unadopted preparation reaches its speculative deadline.
-	shortenForTest(t, &operationMCPPrepareTimeout, 500*time.Millisecond)
+	shortenForTest(t, &operationMCPPrepareTimeout, time.Second)
 	d, stream, command := prepareDaemonFixture(t, backend)
 	if err := d.handleOperationPrepare(t.Context(), stream, command); err != nil {
 		t.Fatal(err)
 	}
-	d.preparationWG.Wait()
 	d.preparationMu.Lock()
 	prepared := d.preparedOperations[command.OperationID]
 	d.preparationMu.Unlock()
+	d.preparationWG.Wait()
+	if prepared == nil {
+		t.Fatal("prepared operation was not registered")
+	}
 	defer d.discardPreparedOperation(prepared, "test_cleanup")
 	select {
 	case <-prepared.cleanupDone:
-	case <-time.After(operationMCPPrepareTimeout + time.Second):
+	case <-time.After(operationMCPPrepareTimeout + 2*time.Second):
 		t.Fatal("ready-but-unadopted proxy outlived its speculative budget")
 	}
 	if occupied, _ := d.operationOccupancy(OperationIdentity{}); occupied != 0 {

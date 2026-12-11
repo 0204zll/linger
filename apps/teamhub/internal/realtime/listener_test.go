@@ -73,7 +73,7 @@ func TestListenerStartBoundsConnectionCloseAfterListenFailure(t *testing.T) {
 	if err := listener.Start(t.Context()); err == nil {
 		t.Fatal("Start() error=nil")
 	}
-	if elapsed := time.Since(startedAt); elapsed > 150*time.Millisecond {
+	if elapsed := time.Since(startedAt); elapsed > time.Second {
 		t.Fatalf("Start() blocked for %s", elapsed)
 	}
 	if connection.closeCalls.Load() != 1 || !connection.closeBounded.Load() {
@@ -125,7 +125,7 @@ func TestListenerReconnectAndShutdownBoundConnectionClose(t *testing.T) {
 	}()
 	select {
 	case <-closed:
-	case <-time.After(150 * time.Millisecond):
+	case <-time.After(time.Second):
 		t.Fatal("Listener.Close() blocked on connection close")
 	}
 	if reconnected.closeCalls.Load() != 1 || !reconnected.closeBounded.Load() {

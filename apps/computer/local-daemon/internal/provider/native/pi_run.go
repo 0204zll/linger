@@ -321,6 +321,10 @@ func (t *piTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, err
 		return SteerAck{}, uncertain(fmt.Sprintf("Pi did not queue steer input (disposition %q)", data.Disposition))
 	}
 	settledCh := t.settledCh()
+	notApplied := func() error {
+		return &SteerError{Effect: "definitely_not_applied", Reason: "no_active_turn", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: t.id,
+			Message: "Pi ended the turn before applying the steered input"}
+	}
 	select {
 	case <-steering.consumed:
 		return SteerAck{TurnID: t.id}, nil
@@ -330,11 +334,30 @@ func (t *piTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, err
 			return SteerAck{TurnID: t.id}, nil
 		default:
 		}
-		return SteerAck{}, &SteerError{Effect: "definitely_not_applied", Reason: "no_active_turn", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: t.id,
-			Message: "Pi ended the turn before applying the steered input"}
+		return SteerAck{}, notApplied()
 	case <-t.proc.closed:
+		select {
+		case <-steering.consumed:
+			return SteerAck{TurnID: t.id}, nil
+		default:
+		}
+		select {
+		case <-settledCh:
+			return SteerAck{}, notApplied()
+		default:
+		}
 		return SteerAck{}, uncertain("Pi exited before showing the steered input")
 	case <-ctx.Done():
+		select {
+		case <-steering.consumed:
+			return SteerAck{TurnID: t.id}, nil
+		default:
+		}
+		select {
+		case <-settledCh:
+			return SteerAck{}, notApplied()
+		default:
+		}
 		return SteerAck{}, uncertain("the steer confirmation was abandoned")
 	}
 }

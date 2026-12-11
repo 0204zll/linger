@@ -117,12 +117,17 @@ func TestCodexExplicitStopReleasesTempLease(t *testing.T) {
 
 func TestClaudeAgentReleaseBeforeParkRefusesPark(t *testing.T) {
 	claudeEnableResidency(t, DefaultResidentCap)
-	home := claudeNewResidentHome(t, nil)
+	gate := filepath.Join(t.TempDir(), "gate")
+	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+	home := claudeNewResidentHome(t, map[string]string{"CLAUDE_FAKE_GATE": gate})
 	home.profile.AgentID = "agent-released"
 	run := claudeStart(t, home.profile, "pause", RunSpec{})
-	time.Sleep(300 * time.Millisecond)
+	codexAwaitFile(t, gate+".started")
 	if count, err := StopParkedResidentsForAgent("agent-released"); count != 0 || err != nil {
 		t.Fatalf("release = %d %v", count, err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if _, outcome := claudeFinish(t, run, 10*time.Second); outcome.Status != statusCompleted {
 		t.Fatalf("outcome = %+v", outcome)

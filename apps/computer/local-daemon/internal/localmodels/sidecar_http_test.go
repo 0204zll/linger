@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -893,12 +892,8 @@ func TestSpeechAndTtsDirectHTTPFallbackToCLI(t *testing.T) {
 				keyFile = filepath.Join(fake.state, "speech", "api-key")
 				writeSidecarAPIKeyFile(t, keyFile, "fallback-key")
 				if tc.closed {
-					ln, err := net.Listen("tcp", "127.0.0.1:0")
-					if err != nil {
-						t.Fatal(err)
-					}
-					baseURL = "http://" + ln.Addr().String()
-					_ = ln.Close()
+					// Use reserved loopback port 1 so parallel subtests cannot race on ephemeral port reuse.
+					baseURL = "http://127.0.0.1:1"
 				} else {
 					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						w.WriteHeader(tc.statusCode)
@@ -957,12 +952,7 @@ func TestSpeechAndTtsDirectHTTPFallbackToCLI(t *testing.T) {
 				keyFile = filepath.Join(fake.state, "tts", "api-key")
 				writeSidecarAPIKeyFile(t, keyFile, "fallback-key")
 				if tc.closed {
-					ln, err := net.Listen("tcp", "127.0.0.1:0")
-					if err != nil {
-						t.Fatal(err)
-					}
-					baseURL = "http://" + ln.Addr().String()
-					_ = ln.Close()
+					baseURL = "http://127.0.0.1:1"
 				} else {
 					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						w.WriteHeader(tc.statusCode)

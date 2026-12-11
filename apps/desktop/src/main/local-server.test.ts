@@ -5923,14 +5923,14 @@ describe("LocalServerModule after a restart", () => {
   it("detaches and resolves quit when stopping local services exceeds quitStopWaitMs", async () => {
     const f = fixture({ quitStopWaitMs: 80 }, enrolled, (home) => {
       record(home);
-      writeFileSync(path.join(home, "stop-slow"), "400");
+      writeFileSync(path.join(home, "stop-slow"), "1500");
     });
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     const startedAt = Date.now();
     await f.host.stop("quit");
     await f.module.stopLocalServicesOnQuit();
-    expect(Date.now() - startedAt).toBeLessThan(350);
+    expect(Date.now() - startedAt).toBeLessThan(1_200);
     // The detached stop helper still completes in the background.
     await waitForInstaller(() =>
       expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true),

@@ -679,13 +679,18 @@ describe("Room Chat", () => {
         screen.getByRole("button", { name: "Send message" }),
       ).toBeEnabled(),
     );
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    expect(await screen.findByText("cancel.txt")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("cancel.txt")).toBeVisible();
     // The status line appears only once the send has taken a moment.
     expect(screen.queryByText("Sending...")).toBeNull();
-    expect(
-      await screen.findByText("Sending...", undefined, { timeout: 2000 }),
-    ).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByText("Sending...")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Cancel upload" })).toBeNull();
   });
 

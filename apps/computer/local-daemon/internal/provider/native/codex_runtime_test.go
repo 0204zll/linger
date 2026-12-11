@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -729,8 +731,8 @@ func TestCodexNativeQuestion(t *testing.T) {
 	bridge := NewHumanInteractionBridge(func(event Event) { requests <- event })
 	spec := fake.spec()
 	spec.HumanInteraction = bridge
-	spec.FirstProgressBudget = 100 * time.Millisecond
-	spec.SilenceBudget = 100 * time.Millisecond
+	spec.FirstProgressBudget = 5 * time.Second
+	spec.SilenceBudget = 5 * time.Second
 	run, err := fake.runtime(nil).Start(context.Background(), "go", spec)
 	if err != nil {
 		t.Fatal(err)
@@ -739,12 +741,15 @@ func TestCodexNativeQuestion(t *testing.T) {
 		for range run.Events {
 		}
 	}()
-	request := <-requests
+	var request Event
+	select {
+	case request = <-requests:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for native question request")
+	}
 	if request.InvocationID != `codex-"q-7"` || request.Input["kind"] != "native_question" || request.Input["prompt"] != "Answer the Agent's question" {
 		t.Fatalf("request = %+v", request)
 	}
-	// A pending question suspends both budgets.
-	time.Sleep(300 * time.Millisecond)
 	if err := bridge.Respond(`codex-"q-7"`, json.RawMessage(`{"decision":"submit","answers":{"q1":"1"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -752,10 +757,63 @@ func TestCodexNativeQuestion(t *testing.T) {
 	if out.Status != statusTimeout {
 		t.Fatalf("outcome = %+v", out)
 	}
-	data, _ := os.ReadFile(fake.log)
-	if !strings.Contains(string(data), `"id":"q-7","jsonrpc":"2.0","result":{"answers":{"q1":{"answers":["B"]}}}`) {
+	want := `"id":"q-7","jsonrpc":"2.0","result":{"answers":{"q1":{"answers":["B"]}}}`
+	var data []byte
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if data, _ = os.ReadFile(fake.log); strings.Contains(string(data), want) {
+			break
+		}
+	}
+	if !strings.Contains(string(data), want) {
 		t.Fatalf("answer not sent: %s", data)
 	}
+}
+
+func TestCodexPendingQuestionSuspendsBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge := NewHumanInteractionBridge(func(Event) {})
+		if err := bridge.Request("q-1", map[string]any{"kind": "native_question"}, func(json.RawMessage) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		proc := &codexProcess{
+			home:      "/home",
+			transport: &codexTransport{dead: make(chan struct{})},
+		}
+		op := newCodexOperation(proc, Profile{}, RunSpec{
+			HumanInteraction:    bridge,
+			FirstProgressBudget: 100 * time.Millisecond,
+			SilenceBudget:       100 * time.Millisecond,
+		}, "go", 1, true, false, slog.New(slog.DiscardHandler))
+		op.turnStarted(&codexNotification{Turn: struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Error  *struct {
+				Message        string          `json:"message"`
+				CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+			} `json:"error"`
+			Usage json.RawMessage `json:"usage"`
+		}{ID: "turn-1"}})
+
+		done := make(chan codexFailure, 1)
+		go func() {
+			done <- op.waitTurn(context.Background())
+		}()
+		// Advance past 3x both budgets while the question is pending.
+		time.Sleep(350 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case failure := <-done:
+			t.Fatalf("pending question did not suspend budgets: %+v", failure)
+		default:
+		}
+		if err := bridge.Respond("q-1", json.RawMessage(`{"decision":"submit"}`)); err != nil {
+			t.Fatal(err)
+		}
+		failure := <-done
+		if failure.status != statusTimeout {
+			t.Fatalf("failure after response = %+v, want timeout", failure)
+		}
+	})
 }
 
 func TestCodexQuestionWithoutBridgeKeepsTurn(t *testing.T) {
@@ -786,14 +844,28 @@ func TestCodexServerRequestAnswers(t *testing.T) {
 	unknown := map[string]any{"id": 42, "method": "item/strange/request", "params": map[string]any{"threadId": "$THREAD"}}
 	// The delay lets the reply queue drain before the failed turn's stop
 	// closes stdin.
-	fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{permissions, approval, unknown}, DelayMs: 100}}, nil)
+	fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{permissions, approval, unknown}, DelayMs: 500}}, nil)
 	out, _ := codexDrain(t, fake.runtime(nil), "go", fake.spec())
-	data, _ := os.ReadFile(fake.log)
-	for _, want := range []string{
+	wants := []string{
 		`"id":"perm-1","jsonrpc":"2.0","result":{"permissions":{"network":{"enabled":true}},"scope":"turn"}`,
 		`"id":41,"jsonrpc":"2.0","result":{"decision":"accept"}`,
 		`"error":{"code":-32601,"message":"unsupported codex app-server request: item/strange/request"},"id":42`,
-	} {
+	}
+	var data []byte
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		data, _ = os.ReadFile(fake.log)
+		allPresent := true
+		for _, want := range wants {
+			if !strings.Contains(string(data), want) {
+				allPresent = false
+				break
+			}
+		}
+		if allPresent {
+			break
+		}
+	}
+	for _, want := range wants {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("missing %s in %s", want, data)
 		}

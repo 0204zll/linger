@@ -74,7 +74,7 @@ describe("Document Runtime Revision export contract", () => {
       },
       warnings: [],
     });
-  });
+  }, 15_000);
 });
 
 async function requestExport(body: unknown): Promise<Response> {

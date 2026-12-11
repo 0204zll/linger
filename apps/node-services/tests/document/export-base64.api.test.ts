@@ -66,7 +66,7 @@ describe("export Base64 boundary", () => {
     expect(result.sha256).toBe(
       createHash("sha256").update(content).digest("hex"),
     );
-  });
+  }, 15_000);
 
   it.each(["AAA", "AA-_", "AA\nA", "=AAA", "A===", "AA=A", "AB==", "AAB="])(
     "rejects noncanonical Base64 %j",

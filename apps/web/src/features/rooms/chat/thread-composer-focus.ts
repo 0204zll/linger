@@ -18,3 +18,8 @@ export function subscribeThreadComposerFocus(listener: () => void) {
 export function threadComposerFocusRequest() {
   return requestedAnchorMessageId;
 }
+
+export function resetThreadComposerFocusForTest() {
+  requestedAnchorMessageId = null;
+  listeners.clear();
+}

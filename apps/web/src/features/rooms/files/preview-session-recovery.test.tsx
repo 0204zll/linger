@@ -88,26 +88,25 @@ for (const surface of ["details", "attachment"] as const) {
       });
       expect(create).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => {
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(create).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            params: { documentVersionId: document.current_version!.id },
+          }),
+        );
+        expect(
+          screen.queryByRole("button", { name: "Refresh preview" }),
+        ).toBeNull();
+        const resource =
+          kind === "html"
+            ? screen.getByTitle(`Preview ${filename}`)
+            : screen.getByRole("img", { name: "Logo" });
+        expect(resource).toHaveAttribute(
+          "src",
+          expect.stringContaining("/token-2/"),
+        );
       });
-      expect(create).toHaveBeenCalledTimes(2);
-      expect(create).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          params: { documentVersionId: document.current_version!.id },
-        }),
-      );
-      expect(
-        screen.queryByRole("button", { name: "Refresh preview" }),
-      ).toBeNull();
-      const resource =
-        kind === "html"
-          ? screen.getByTitle(`Preview ${filename}`)
-          : screen.getByRole("img", { name: "Logo" });
-      expect(resource).toHaveAttribute(
-        "src",
-        expect.stringContaining("/token-2/"),
-      );
       view.unmount();
     });
   }

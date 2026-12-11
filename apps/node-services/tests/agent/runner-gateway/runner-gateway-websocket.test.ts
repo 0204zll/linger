@@ -390,7 +390,7 @@ describe("Runner Gateway WebSocket", () => {
     );
   });
   it("keeps received heartbeats live while a registry write blocks the business queue", async () => {
-    const fixture = await startFixture({ heartbeatTimeoutMs: 200 });
+    const fixture = await startFixture({ heartbeatTimeoutMs: 600 });
     const socket = new WebSocket(fixture.url, {
       headers: { Authorization: "Bearer runner-secret" },
     });
@@ -422,9 +422,11 @@ describe("Runner Gateway WebSocket", () => {
         );
       heartbeat();
       await vi.waitFor(() => expect(touch).toHaveBeenCalled());
-      for (let i = 0; i < 6; i += 1) {
+      // Send heartbeats for 800 ms (> 600 ms timeout) so the connection stays
+      // open only if received heartbeats refresh liveness while touch blocks.
+      for (let i = 0; i < 8; i += 1) {
         heartbeat();
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(socket.readyState).toBe(WebSocket.OPEN);
     } finally {

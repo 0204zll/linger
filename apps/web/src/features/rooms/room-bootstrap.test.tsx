@@ -192,12 +192,8 @@ describe("Room cached presentation during bootstrap", () => {
             teamHubErrorResponse(httpStatus, "UNAVAILABLE", "Room denied"),
           ),
         );
-        await waitFor(
-          () =>
-            expect(
-              screen.queryByText(/^Chat room-all:/),
-            ).not.toBeInTheDocument(),
-          { timeout: 500 },
+        await waitFor(() =>
+          expect(screen.queryByText(/^Chat room-all:/)).not.toBeInTheDocument(),
         );
         expect(subscriptions.starts).not.toHaveBeenCalled();
       } finally {

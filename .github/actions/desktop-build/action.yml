@@ -74,7 +74,11 @@ runs:
       with:
         path: ${{ runner.tool_cache }}/node/${{ steps.versions.outputs.node }}
         key: toolcache-node-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.node }}
+    # On Windows, setup-go installs into D:\hostedtoolcache and symlinks
+    # C:\hostedtoolcache\windows\go\<ver>\x64 there; caching runner.tool_cache
+    # archives a dangling symlink and triggers EEXIST on the next restore.
     - uses: actions/cache@v6
+      if: runner.os != 'Windows'
       with:
         path: ${{ runner.tool_cache }}/go/${{ steps.versions.outputs.go }}
         key: toolcache-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}

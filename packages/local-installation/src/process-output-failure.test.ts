@@ -28,7 +28,7 @@ it.each(["stdout", "stderr"])(
         ["--input-type=module", "-e", harness],
         {
           encoding: "utf8",
-          timeout: 5000,
+          timeout: 10_000,
         },
       );
       expect(result.status, result.stderr).toBe(0);
@@ -48,4 +48,5 @@ it.each(["stdout", "stderr"])(
       await rm(root, { recursive: true, force: true });
     }
   },
+  15_000,
 );

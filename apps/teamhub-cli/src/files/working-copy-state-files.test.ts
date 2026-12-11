@@ -18,7 +18,14 @@ const STATE_FILE = `${"a".repeat(64)}.json`;
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(
-    roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
+    roots.splice(0).map((root) =>
+      rm(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      }),
+    ),
   );
 });
 async function fixture() {
@@ -177,7 +184,7 @@ describe("pinned working-copy metadata", () => {
         "utf8",
       ),
     ).toBe("primary record");
-  });
+  }, 30_000);
 
   it("ignores symlinked legacy metadata directories without escaping", async () => {
     const stateRoot = await realpath(
@@ -281,5 +288,5 @@ describe("pinned working-copy metadata", () => {
         "utf8",
       ),
     ).toBe("scoped record");
-  });
+  }, 30_000);
 });

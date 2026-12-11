@@ -446,6 +446,19 @@ func piHeldReuse(t *testing.T, h *piResidentHome) (*piProcess, *Run, string) {
 	return proc, run, turn
 }
 
+func waitPiTurnUnadmitted(t *testing.T, proc *piProcess) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		bound := proc.boundTurn()
+		if bound == nil || !bound.admitted() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Pi turn stayed admitted after settle_later")
+}
+
 // Scenario 10.
 func TestPiReleaseDuringParkProbe(t *testing.T) {
 	for name, stop := range map[string]func(h *piResidentHome) (int, error){
@@ -456,8 +469,8 @@ func TestPiReleaseDuringParkProbe(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := piNewResidentHome(t, nil)
 			proc, run, _ := piHeldReuse(t, h)
-			// Let the turn settle and reach the park probe that waits on writeMu.
-			time.Sleep(piSettleLaterDelay + 300*time.Millisecond)
+			// Wait until agent_settled closes admission before stopping and releasing writeMu.
+			waitPiTurnUnadmitted(t, proc)
 			_, err := stop(h)
 			proc.writeMu.Unlock()
 			if err != nil {
@@ -495,8 +508,8 @@ func TestPiSteerRacingParkIsRejected(t *testing.T) {
 		_, err := run.Steer(context.Background(), SteerRequest{ExpectedTurnID: turn, Input: "late"})
 		steered <- err
 	}()
-	// Let the turn settle and reach the park probe that waits on writeMu.
-	time.Sleep(piSettleLaterDelay + 300*time.Millisecond)
+	// Wait until agent_settled closes admission before releasing writeMu.
+	waitPiTurnUnadmitted(t, proc)
 	proc.writeMu.Unlock()
 	var refused *SteerError
 	if err := <-steered; !errors.As(err, &refused) || refused.Effect != "definitely_not_applied" {
@@ -830,4 +843,115 @@ func TestPiContextWindowSamePlateauChangeRespawnsResident(t *testing.T) {
 	if h.lines("spawn") != 2 {
 		t.Fatalf("spawns after context window shrink = %d, want 2", h.lines("spawn"))
 	}
+}
+
+func TestPiSteerDrainsConsumedAndSettledOnCloseAndCancel(t *testing.T) {
+	runCase := func(t *testing.T, mode string) {
+		t.Helper()
+		for i := range 50 {
+			stdinR, stdinW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdoutR, stdoutW, err := os.Pipe()
+			if err != nil {
+				_ = stdinR.Close()
+				_ = stdinW.Close()
+				t.Fatal(err)
+			}
+
+			runCtx, cancelRun := context.WithCancel(t.Context())
+			steerCtx, cancelSteer := context.WithCancel(t.Context())
+			proc := &piProcess{
+				stdin:   stdinW,
+				stdout:  stdoutR,
+				closed:  make(chan struct{}),
+				exited:  make(chan struct{}),
+				pending: map[string]chan piReply{},
+			}
+			turn := newPiTurn(runCtx, cancelRun, proc, false, releaseFence{}, nil)
+			turn.mu.Lock()
+			turn.active = true
+			turn.mu.Unlock()
+			proc.mu.Lock()
+			proc.turn = turn
+			proc.mu.Unlock()
+
+			serverDone := make(chan struct{})
+			go func() {
+				defer close(serverDone)
+				var req struct {
+					ID string `json:"id"`
+				}
+				if err := json.NewDecoder(stdinR).Decode(&req); err != nil {
+					return
+				}
+				proc.mu.Lock()
+				pending := proc.pending[req.ID]
+				delete(proc.pending, req.ID)
+				proc.mu.Unlock()
+
+				// Hold turn.mu across reply delivery and state closure so
+				// turn.settledCh() blocks until both competing select cases
+				// are ready.
+				turn.mu.Lock()
+				if pending != nil {
+					pending <- piReply{piReplyFrame: piReplyFrame{
+						Type:    "response",
+						ID:      req.ID,
+						Command: "steer",
+						Success: true,
+						Data:    json.RawMessage(`{"disposition":"queued"}`),
+					}}
+				}
+				switch mode {
+				case "consumed_and_closed":
+					close(proc.closed)
+					close(turn.steering.consumed)
+					turn.steering = nil
+				case "settled_and_closed":
+					close(proc.closed)
+					turn.active = false
+					turn.settledClosed = true
+					close(turn.settled)
+				case "consumed_and_canceled":
+					cancelSteer()
+					close(turn.steering.consumed)
+					turn.steering = nil
+				case "settled_and_canceled":
+					cancelSteer()
+					turn.active = false
+					turn.settledClosed = true
+					close(turn.settled)
+				}
+				turn.mu.Unlock()
+			}()
+
+			ack, steerErr := turn.steer(steerCtx, SteerRequest{ExpectedTurnID: turn.id, Input: "follow up"})
+			<-serverDone
+			cancelSteer()
+			cancelRun()
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+			_ = stdoutR.Close()
+			_ = stdoutW.Close()
+
+			switch mode {
+			case "consumed_and_closed", "consumed_and_canceled":
+				if steerErr != nil || ack.TurnID != turn.id {
+					t.Fatalf("iter %d (%s): ack=%+v err=%v, want turnID=%q nil err", i, mode, ack, steerErr, turn.id)
+				}
+			case "settled_and_closed", "settled_and_canceled":
+				var se *SteerError
+				if !errors.As(steerErr, &se) || se.Effect != "definitely_not_applied" || se.Reason != "no_active_turn" {
+					t.Fatalf("iter %d (%s): err=%v se=%+v, want definitely_not_applied/no_active_turn", i, mode, steerErr, se)
+				}
+			}
+		}
+	}
+
+	t.Run("consumed_and_closed", func(t *testing.T) { runCase(t, "consumed_and_closed") })
+	t.Run("settled_and_closed", func(t *testing.T) { runCase(t, "settled_and_closed") })
+	t.Run("consumed_and_canceled", func(t *testing.T) { runCase(t, "consumed_and_canceled") })
+	t.Run("settled_and_canceled", func(t *testing.T) { runCase(t, "settled_and_canceled") })
 }

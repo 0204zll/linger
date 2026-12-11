@@ -92,4 +92,5 @@ it.each([true, false])(
       JSON.parse(await readFile(instance.computerConfig, "utf8")).runner_id,
     ).toBe("retained-identity");
   },
+  15_000,
 );

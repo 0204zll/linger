@@ -56,6 +56,9 @@ type modelSessionTurn struct {
 	// dropTransport closes the fake stdout pipe right after deltas and live
 	// token usage are emitted, before turn/completed.
 	dropTransport bool
+	// closeAfterComplete closes the fake stdout pipe immediately after
+	// turn/completed so turn.done and transport.dead race in runTurn.
+	closeAfterComplete bool
 	// turnStartGate delays the turn/start RPC result until closed.
 	turnStartGate chan struct{}
 }
@@ -205,6 +208,11 @@ func (f *modelSessionFake) finish(out io.Writer, thread string, turn modelSessio
 		completedTurn["usage"] = turn.turnUsage
 	}
 	f.send(out, map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": completedTurn}})
+	if turn.closeAfterComplete {
+		if closer, ok := out.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	}
 }
 
 func (f *modelSessionFake) methods(method string) []map[string]any {
@@ -405,6 +413,9 @@ func TestCodexModelSessionsDeclineServerRequestsAndInterruptOnCancel(t *testing.
 	if !answered {
 		t.Fatal("the approval request was not answered")
 	}
+	// Drain the signals emitted by the first turn before starting the gated one.
+	<-fake.started
+	<-fake.turnStarted
 
 	fake.script(modelSessionTurn{text: `{"ok":2}`, input: 100, gated: true})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -413,11 +424,16 @@ func TestCodexModelSessionsDeclineServerRequestsAndInterruptOnCancel(t *testing.
 		_, err := sessions.Run(ctx, CodexModelRuntime{}, modelSessionCall("context-a"))
 		done <- err
 	}()
-	<-fake.started
-	<-fake.started
-	// Let the turn/start reply arrive, so the call knows which turn to
-	// interrupt.
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-fake.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gated turn did not start in time")
+	}
+	select {
+	case <-fake.turnStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn/start reply did not arrive in time")
+	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled call: %v", err)
@@ -1110,5 +1126,39 @@ func TestCodexModelSessionsRetireReplyOverMaxBuffer(t *testing.T) {
 	}
 	if got := len(fake.methods("thread/start")); got != 2 {
 		t.Fatalf("thread/start count = %d, want 2 after retiring oversized thread", got)
+	}
+}
+
+func TestCodexModelServerRunTurnPreservesCompletedTurnOnImmediateEOF(t *testing.T) {
+	for i := range 50 {
+		fake := newModelSessionFake()
+		fake.script(modelSessionTurn{
+			text:               `{"ok":true}`,
+			input:              500,
+			closeAfterComplete: true,
+		})
+		sessions := &CodexModelSessions{
+			start: func(ctx context.Context, rt CodexModelRuntime) (*codexModelServer, error) {
+				server, err := fake.start(ctx, rt)
+				if err != nil {
+					return nil, err
+				}
+				// Wait until transport.dead closes (after turn/completed closed
+				// turn.done on readLoop) so both channels are ready when runTurn
+				// enters select.
+				server.onTurnStarted = func() {
+					select {
+					case <-server.transport.dead:
+					case <-time.After(5 * time.Second):
+					}
+				}
+				return server, nil
+			},
+		}
+		answer, err := sessions.Run(context.Background(), CodexModelRuntime{}, modelSessionCall("context-eof"))
+		sessions.Close()
+		if err != nil || answer.Text != `{"ok":true}` {
+			t.Fatalf("iter %d: answer=%+v err=%v, want completed answer", i, answer, err)
+		}
 	}
 }

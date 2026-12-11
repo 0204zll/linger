@@ -56,7 +56,14 @@ afterEach(async () => {
   rename.mockReset().mockImplementation(actual.rename);
   link.mockReset().mockImplementation(actual.link);
   await Promise.all(
-    roots.splice(0).map((value) => rm(value, { recursive: true, force: true })),
+    roots.splice(0).map((value) =>
+      rm(value, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      }),
+    ),
   );
 });
 
@@ -198,9 +205,12 @@ describe("replaceHostFile on Windows", () => {
       const source = path.join(directory, "book.tmp");
       await writeFile(target, "old");
       await writeFile(source, "new");
-      const { exited } = await holdOpen(target, 1_000);
-      await replaceHostFile(source, target);
-      await exited;
+      const { exited } = await holdOpen(target, 250);
+      try {
+        await replaceHostFile(source, target);
+      } finally {
+        await exited;
+      }
       expect(await readFile(target, "utf8")).toBe("new");
     },
     15_000,
@@ -215,12 +225,15 @@ describe("replaceHostFile on Windows", () => {
       await writeFile(target, "old");
       await writeFile(source, "new");
       const { exited } = await holdOpen(target, 6_000);
-      const error = await replaceHostFile(source, target).then(
-        () => null,
-        (reason: NodeJS.ErrnoException) => reason,
-      );
-      expect(["EPERM", "EACCES", "EBUSY"]).toContain(error?.code);
-      await exited;
+      try {
+        const error = await replaceHostFile(source, target).then(
+          () => null,
+          (reason: NodeJS.ErrnoException) => reason,
+        );
+        expect(["EPERM", "EACCES", "EBUSY"]).toContain(error?.code);
+      } finally {
+        await exited;
+      }
       expect(await readFile(target, "utf8")).toBe("old");
     },
     20_000,
