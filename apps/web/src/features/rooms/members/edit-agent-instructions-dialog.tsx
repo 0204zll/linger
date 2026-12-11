@@ -6,7 +6,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { agentInfoMessages } from "./agent-info.messages";
-import { presentAgentInstructions } from "./agent-instruction-text";
+import { displayAgentInstructions } from "./agent-instruction-text";
 
 export function EditAgentInstructionsDialog({
   instructions,
@@ -25,15 +25,19 @@ export function EditAgentInstructionsDialog({
 }) {
   const t = useT();
   const formId = useId();
-  const [draft, setDraft] = useState(() =>
-    presentAgentInstructions(instructions),
-  );
+  const initial = displayAgentInstructions(instructions, t);
+  // Keep draft unset until the Human edits so the editor opens in the current
+  // interface language and saves the edited text verbatim once changed.
+  const [draft, setDraft] = useState<string>();
+  const value = draft ?? initial;
+  const changed =
+    draft !== undefined && draft !== initial && draft !== instructions;
   const disabled = !canEdit || isPending;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || !draft.trim()) return;
-    onSave({ instructions: draft });
+    if (disabled || !value.trim() || !changed) return;
+    onSave({ instructions: value });
   }
 
   return (
@@ -48,7 +52,7 @@ export function EditAgentInstructionsDialog({
           </Button>
           {canEdit ? (
             <Button
-              disabled={disabled || !draft.trim()}
+              disabled={disabled || !value.trim() || !changed}
               form={formId}
               loading={isPending}
               tone="primary"
@@ -68,7 +72,7 @@ export function EditAgentInstructionsDialog({
           maxLength={50000}
           onChange={(event) => setDraft(event.target.value)}
           placeholder={t(agentInfoMessages.instructionsUnset)}
-          value={draft}
+          value={value}
         />
         {error ? (
           <p className="mt-3 text-sm text-app-danger" role="alert">

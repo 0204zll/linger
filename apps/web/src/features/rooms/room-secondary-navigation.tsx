@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { searchShortcutLabel } from "@/features/search/search-shortcut";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 
 import { AgentCreateMenu, navPlusButtonClass } from "./agent-create-menu";
@@ -472,6 +473,7 @@ export function RoomSecondaryNavigation({
                 }
                 const peer = room.direct_peer!;
                 const name = peer.display_name;
+                const displayName = actorDisplayName(peer, t);
                 const isWorking = runningRooms.has(room.id);
                 if (isRenamingRow && renaming.kind === "agent") {
                   return (
@@ -484,7 +486,8 @@ export function RoomSecondaryNavigation({
                           size="nav"
                         />
                       }
-                      initialName={name}
+                      initialName={displayName}
+                      storedName={name}
                       key={room.id}
                       onCancel={() =>
                         setRenaming((current) =>
@@ -513,7 +516,7 @@ export function RoomSecondaryNavigation({
                         }
                         anchorPoint={menuAnchor}
                         anotherMeRoomId={anotherMeRoomId}
-                        name={name}
+                        name={actorDisplayName(peer, t)}
                         onOpenChange={(nextOpen) =>
                           handleMenuOpenChange(room.id, nextOpen)
                         }
@@ -742,9 +745,9 @@ function DirectRoomLink({
   tenantId: string;
 }) {
   const peer = room.direct_peer!;
-  const displayName = peer.display_name;
   const inactive = room.direct_peer_active === false;
   const t = useT();
+  const displayName = actorDisplayName(peer, t);
   const [hovered, setHovered] = useState(false);
   return (
     <Link

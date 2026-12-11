@@ -13,6 +13,7 @@ import {
 import { useReducedMotion } from "motion/react";
 
 import { Button } from "@/components/ui/button";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -602,7 +603,7 @@ function MountedPanelTab({
     return (
       <AgentActivityTab
         actorId={tab.actorId ?? actor?.id ?? ""}
-        actorName={actor?.display_name ?? t(m.agentFallbackName)}
+        actorName={actor ? actorDisplayName(actor, t) : t(m.agentFallbackName)}
         currentActorId={currentActorId}
         hidden={hidden || !sidebarOpen}
         onChange={onAgentActivityChange}
@@ -618,7 +619,9 @@ function MountedPanelTab({
   if (tab.kind === "agentInfo") {
     const actor = resolvePanelAgentActor(actors, tab.actorId, directPeer);
     const activityActorId = tab.actorId ?? actor?.id ?? "";
-    const actorName = actor?.display_name ?? t(m.agentFallbackName);
+    const actorName = actor
+      ? actorDisplayName(actor, t)
+      : t(m.agentFallbackName);
     const nestedActivityMessage = tab.anchorMessageId
       ? roomMessages.find((message) => message.id === tab.anchorMessageId)
       : undefined;

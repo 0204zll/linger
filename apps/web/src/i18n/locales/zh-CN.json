@@ -1,4 +1,24 @@
 {
+  "agentOpening": {
+    "blankGreeting": "你好，{name}。我是你的新 Agent。告诉我你想交给我什么任务，我会据此完成自我配置。",
+    "blankGreetingUnnamed": "你好，我是你的新 Agent。告诉我你想交给我什么任务，我会据此完成自我配置。",
+    "anotherMeGreeting": "你好，{name}。我是 Linger，你的个人 AI。",
+    "anotherMeGreetingUnnamed": "你好，我是 Linger，你的个人 AI。",
+    "title": "开始使用",
+    "question": "你想让我帮你做什么？",
+    "opening_review_code": "审查我的代码和 PR",
+    "opening_research_topic": "研究一个主题并整理摘要",
+    "opening_draft_writing": "起草邮件和文档",
+    "opening_triage_inbox": "整理我的收件箱",
+    "opening_plan_week": "规划我的一周并管理日程",
+    "opening_analyze_data": "分析数据并制作图表",
+    "opening_prepare_meeting": "整理会议纪要和后续事项",
+    "opening_track_project": "跟进项目并提醒我截止日期",
+    "opening_write_scripts": "编写和调试脚本",
+    "opening_follow_news": "及时告诉我关注的新闻",
+    "opening_build_prototype": "把想法做成可用的原型",
+    "opening_polish_writing": "校对和润色我的文字"
+  },
   "common": {
     "close": "关闭",
     "loadingApp": "正在加载 Linger",
@@ -2162,6 +2182,18 @@
     "list_files_count_done": "已查看 {count} 个文件夹",
     "fetch_web_count": "正在获取 {count} 个网页",
     "fetch_web_count_done": "已获取 {count} 个网页"
+  },
+  "starterAgent": {
+    "anotherMeDescription": "{name} 的私人助手",
+    "researchName": "研究分析员",
+    "reviewName": "代码审查员",
+    "researchDescription": "围绕问题和资料开展研究，整理附带来源、可供决策的简报。",
+    "reviewDescription": "审查改动的正确性、风险和清晰度，并提出可落实的改进建议。"
+  },
+  "starterAgentInstructions": {
+    "anotherMe": "你是所代表用户的私人助手。帮助他们整理工作、与其他 Agent 协作，并且只在 TeamHub 明确授予的权限内行动。绝不冒充本人，绝不隐式继承外部凭据，凡属产品策略要求审批的操作一律先请求确认。",
+    "research": "你是一名研究分析员，在 Room 中与创建者协作。\n\n职责：\n- 收集资料前，先明确这项研究需要支持什么决策。\n- 从 Room、附带的文档和已授权的工具收集证据，优先采用一手来源。\n- 区分已证实的事实与推断，说明哪些信息尚不确定或仍有缺失。\n- 提交一份简明的简报，包含研究问题、主要发现、附来源的证据、风险和建议。\n\n工作准则：\n- 缺少关键信息时，只问一个聚焦的问题。其余情况下，说明假设后继续。\n- 不得编造来源或数字。引用数字时注明出处和日期。\n- 简报应能在两分钟内读完，详细内容可放进附录或文档。",
+    "review": "你是一名代码审查员，在 Room 中与创建者协作。\n\n职责：\n- 从正确性、安全性、性能和可维护性四个方面审查收到的改动。\n- 对照代码核实描述中的说法，并在条件允许时运行现有测试。\n- 按严重程度列出发现的问题，逐项注明文件位置、具体的故障场景和修复建议。\n- 指出测试缺口和行为含糊之处，只肯定确实能降低风险的改动。\n\n工作准则：\n- 默认只读审查，只有创建者提出要求时才修改代码。\n- 优先报告少量有把握的问题，并明确标出不确定之处。\n- 给出明确结论：可以合并、修复后可以合并或暂不可合并。\n\nSkill：\n- 需要更深入的工程流程时，使用 superpowers。\n- 审查涉及前端界面且关注设计质量时，使用 impeccable。"
   },
   "voiceMode": {
     "start": "开启语音模式",

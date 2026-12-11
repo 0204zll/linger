@@ -20,6 +20,7 @@ import type {
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
+import { agentOpeningMessages as opening } from "../cards/agent-opening.messages";
 import { RuntimeActivityPath } from "../runtime-status/runtime-activity-path-view";
 import { tenantAgentsQueryKey } from "../room-queries";
 import {
@@ -49,6 +50,116 @@ describe("Room Message timeline cards", () => {
     vi.useRealTimers();
     resetLanguageForTest();
   });
+
+  it.each([
+    {
+      greeting: opening.anotherMeGreeting.source.replace("{name}", "Alice"),
+      shown: zhCN.agentOpening.anotherMeGreeting.replace("{name}", "Alice"),
+    },
+    {
+      greeting: opening.anotherMeGreetingUnnamed.source,
+      shown: zhCN.agentOpening.anotherMeGreetingUnnamed,
+    },
+  ])(
+    "localizes the opening next to an Another Me setup card",
+    async ({ greeting, shown }) => {
+      const base = ordinaryAgentMessage();
+      const message: TeamHubMessage = {
+        ...base,
+        id: "greeting",
+        raw_message: greeting,
+        segments: [{ type: "text", content: greeting }],
+      };
+      const cardMessage = roomCreationCardMessage();
+      const card: TeamHubMessage = {
+        ...cardMessage,
+        card: {
+          ...cardMessage.card!,
+          kind: "profile_setup_apps",
+          status: "answered",
+        },
+      };
+      const later = {
+        ...message,
+        id: "later",
+        created_at: "2099-01-01T00:00:00Z",
+      };
+      const human = {
+        ...later,
+        id: "human",
+        author: ordinaryHumanMessage().author,
+      };
+      renderTimeline([message, card, later, human], {
+        directPeerId: base.author.id,
+      });
+      expect(screen.getAllByText(greeting)).toHaveLength(3);
+      await act(() => setLanguage("zh-CN"));
+      expect(screen.getByText(shown)).toBeVisible();
+      expect(screen.getAllByText(greeting)).toHaveLength(2);
+      await act(() => setLanguage("en"));
+      expect(screen.getAllByText(greeting)).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    {
+      greeting: opening.blankGreeting.source.replace("{name}", "Alice"),
+      shown: zhCN.agentOpening.blankGreeting.replace("{name}", "Alice"),
+    },
+    {
+      greeting: opening.blankGreetingUnnamed.source,
+      shown: zhCN.agentOpening.blankGreetingUnnamed,
+    },
+  ])(
+    "localizes a blank Agent's opening next to its question card",
+    async ({ greeting, shown }) => {
+      const message: TeamHubMessage = {
+        ...ordinaryAgentMessage(),
+        id: "greeting",
+        raw_message: greeting,
+        segments: [{ type: "text", content: greeting }],
+      };
+      const cardMessage = roomCreationCardMessage();
+      const card: TeamHubMessage = {
+        ...cardMessage,
+        card: {
+          ...cardMessage.card!,
+          kind: "question",
+          status: "answered",
+          title: opening.title.source,
+          question: {
+            questions: [
+              {
+                id: "q1",
+                input: "radio",
+                prompt: opening.question.source,
+                options: [
+                  {
+                    id: "opening_review_code",
+                    label: opening.opening_review_code.source,
+                  },
+                  {
+                    id: "opening_research_topic",
+                    label: opening.opening_research_topic.source,
+                  },
+                  {
+                    id: "opening_draft_writing",
+                    label: opening.opening_draft_writing.source,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      renderTimeline([message, card], { directPeerId: message.author.id });
+      expect(screen.getByText(greeting)).toBeVisible();
+      await act(() => setLanguage("zh-CN"));
+      expect(screen.getByText(shown)).toBeVisible();
+      await act(() => setLanguage("en"));
+      expect(screen.getByText(greeting)).toBeVisible();
+    },
+  );
 
   it("keeps a bubble for a Human's text and for an Agent's reply", () => {
     const agent = ordinaryAgentMessage();
@@ -4459,6 +4570,7 @@ function renderTimeline(
   message: TeamHubMessage | TeamHubMessage[],
   interactions: {
     bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
+    directPeerId?: string;
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];

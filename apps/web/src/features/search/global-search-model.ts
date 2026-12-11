@@ -20,6 +20,11 @@ import type {
   TeamHubRoomListItem,
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
+import {
+  actorDisplayName,
+  agentDisplayDescription,
+  agentDisplayName,
+} from "@/features/teamhub/starter-agent-text";
 import { type Translate, translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
@@ -173,14 +178,15 @@ export function matchRank(query: string, name: string) {
 function messageRoomLabel(
   room: TeamHubMessageSearchHit["room"],
   roomNames: Map<string, string>,
+  t: Translate,
 ) {
   if (room.kind === "thread") {
     const parentName = room.parent_room_id
       ? roomNames.get(room.parent_room_id)
       : undefined;
-    return translate(m.threadIn, { name: parentName ?? room.name });
+    return t(m.threadIn, { name: parentName ?? room.name });
   }
-  if (room.kind === "direct") return room.name;
+  if (room.kind === "direct") return agentDisplayName(room.name, t);
   return `#${room.name}`;
 }
 
@@ -205,12 +211,15 @@ function threadPath(
   return `${roomChatPath(tenantId, parentRoomId)}?thread=${encodeURIComponent(rootMessageId)}`;
 }
 
-function actorTarget(actor: {
-  display_name: string;
-  id: string;
-  kind: "agent" | "human";
-}): SearchTargetActor {
-  return { id: actor.id, kind: actor.kind, name: actor.display_name };
+function actorTarget(
+  actor: {
+    display_name: string;
+    id: string;
+    kind: "agent" | "human";
+  },
+  t: Translate,
+): SearchTargetActor {
+  return { id: actor.id, kind: actor.kind, name: actorDisplayName(actor, t) };
 }
 
 /** How a spoken request can name a result: its name, file name, or a message's room and text. */
@@ -224,12 +233,13 @@ export function voiceResultName(target: SearchTarget) {
 export function resultTarget(
   result: TargetResult,
   { directRoomIdByPeer, roomNames, tenantId }: TargetContext,
+  t: Translate = translate,
 ): SearchTarget {
   switch (result.kind) {
     case "message": {
       const { message, room } = result.hit;
       return {
-        author: actorTarget(message.author),
+        author: actorTarget(message.author, t),
         createdAt: message.created_at,
         id: message.id,
         kind: "message",
@@ -237,7 +247,7 @@ export function resultTarget(
           room.kind === "thread" && room.parent_room_id && room.root_message_id
             ? threadPath(tenantId, room.parent_room_id, room.root_message_id)
             : `${roomChatPath(tenantId, room.id)}?message=${encodeURIComponent(message.id)}`,
-        roomLabel: messageRoomLabel(room, roomNames),
+        roomLabel: messageRoomLabel(room, roomNames, t),
         text: markdownPlainText(message.raw_message).slice(
           0,
           MESSAGE_PREVIEW_LENGTH,
@@ -264,10 +274,10 @@ export function resultTarget(
       const directRoomId = directRoomIdByPeer.get(agent.actor.id);
       return {
         agentType: agent.agent_type,
-        description: agent.description,
+        description: agentDisplayDescription(agent, t),
         id: agent.actor.id,
         kind: "agent",
-        name: agent.actor.display_name,
+        name: actorDisplayName(agent.actor, t),
         ...(directRoomId ? { path: roomChatPath(tenantId, directRoomId) } : {}),
         ...(agent.avatar_key ? { avatarKey: agent.avatar_key } : {}),
       };
@@ -290,7 +300,11 @@ export function resultTarget(
         ...(room.description ? { description: room.description } : {}),
         ...(parentName ? { parentName } : {}),
         ...(room.member_preview?.length
-          ? { members: room.member_preview.map(actorTarget) }
+          ? {
+              members: room.member_preview.map((actor) =>
+                actorTarget(actor, t),
+              ),
+            }
           : {}),
       };
     }

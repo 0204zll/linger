@@ -17,6 +17,7 @@ elsewhere.
 | CLI, PowerShell, npm, Node.js        | Tools.                                             |
 | Claude Code, Codex, Pi, Antigravity  | App names.                                         |
 | API, URL, BYOK, PDF, Markdown        | Abbreviations and formats.                         |
+| PR                                   | Pull request.                                      |
 | Base URL, tokens, Dense, MoE         | Model terms people meet in provider documentation. |
 | Local Computer                       | Only when it names the background program.         |
 | Read All, Write All                  | Permission names in Composio's dashboard.          |
@@ -33,6 +34,8 @@ elsewhere.
 | Task                          | 任务                       |                                                   |
 | Messages                      | 消息                       |                                                   |
 | Chat                          | 对话                       |                                                   |
+| Research Analyst              | 研究分析员                 | Starter Agent name.                               |
+| Code Reviewer                 | 代码审查员                 | Starter Agent name.                               |
 | Library                       | 资料库                     |                                                   |
 | Connectors                    | 连接器                     |                                                   |
 | Feishu                        | 飞书                       | The product; Feishu Mail is 飞书邮箱.             |

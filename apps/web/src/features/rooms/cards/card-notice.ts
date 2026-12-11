@@ -9,6 +9,8 @@ import {
   type MessagePart,
 } from "@/i18n/messages";
 
+import { displayAgentOpeningQuestion } from "./agent-opening";
+import { decisionCardHeading } from "./card-prompts";
 import { cardsMessages } from "./cards.messages";
 import { connectedAppDisplayName } from "./connected-app-names";
 
@@ -88,18 +90,23 @@ export function cardNoticeLines(
 
   if (card.kind === "question") {
     if (card.status !== "answered") {
-      return [line(cardsMessages.noticeUnanswered, { title })];
+      return [
+        line(cardsMessages.noticeUnanswered, {
+          title: decisionCardHeading(card, t),
+        }),
+      ];
     }
     const given = card.answer?.answers ?? {};
-    const lines = (card.question?.questions ?? []).map((question) =>
-      line(cardsMessages.noticeAnswered, {
+    const lines = (card.question?.questions ?? []).map((stored) => {
+      const question = displayAgentOpeningQuestion(card, stored, t);
+      return line(cardsMessages.noticeAnswered, {
         answer:
           answerLabels(question, given[question.id], t) ||
           t(cardsMessages.noAnswer),
         question: question.prompt,
         who,
-      }),
-    );
+      });
+    });
     if (reason)
       lines.push(line(cardsMessages.noticeAddedNote, { note: reason, who }));
     return lines.length ? lines : [{ parts: [] }];

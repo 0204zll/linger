@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubActor } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 
 import { eligibleRoomAgents } from "../agent-admission";
@@ -75,9 +76,9 @@ export function RoomCreateMembers({
   };
   for (const actor of candidates) {
     if (
-      actor.display_name
-        .toLocaleLowerCase()
-        .includes(search.trim().toLocaleLowerCase())
+      [actor.display_name, actorDisplayName(actor, t)].some((name) =>
+        name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
+      )
     ) {
       matches[actor.kind].push(actor);
     }
@@ -187,10 +188,12 @@ export function RoomCreateMembers({
               name={actor.display_name}
               size="micro"
             />
-            <span className="truncate">{actor.display_name}</span>
+            <span className="truncate">{actorDisplayName(actor, t)}</span>
             <button
               data-voice-risk="never"
-              aria-label={t(m.removeMember, { name: actor.display_name })}
+              aria-label={t(m.removeMember, {
+                name: actorDisplayName(actor, t),
+              })}
               className="rounded-sm text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-app-focus"
               disabled={disabled}
               onClick={() => toggle(actor)}
@@ -304,7 +307,7 @@ export function RoomCreateMembers({
                         size="micro"
                       />
                       <span className="min-w-0 flex-1 truncate">
-                        {actor.display_name}
+                        {actorDisplayName(actor, t)}
                       </span>
                       {checked ? <Icon icon={Tick02Icon} size={14} /> : null}
                     </button>

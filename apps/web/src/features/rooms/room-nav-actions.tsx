@@ -430,11 +430,14 @@ export function AgentRowMenu({
 export function NavRowInlineRename({
   avatar,
   initialName,
+  storedName,
   onCancel,
   onCommit,
 }: {
   avatar: ReactNode;
   initialName: string;
+  /** Canonical stored name; typing it back counts as unchanged too. */
+  storedName?: string;
   onCancel: () => void;
   onCommit: (nextName: string) => Promise<unknown>;
 }) {
@@ -471,7 +474,11 @@ export function NavRowInlineRename({
   async function commit(source: "blur" | "explicit") {
     if (cancelledRef.current || savingRef.current) return;
     const trimmed = draft.trim();
-    if (!trimmed || trimmed === initialName) {
+    if (
+      !trimmed ||
+      trimmed === initialName ||
+      (storedName !== undefined && trimmed === storedName)
+    ) {
       cancelledRef.current = true;
       onCancel();
       return;

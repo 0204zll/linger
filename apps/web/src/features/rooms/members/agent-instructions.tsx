@@ -8,7 +8,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { agentInfoMessages } from "./agent-info.messages";
-import { presentAgentInstructions } from "./agent-instruction-text";
+import { displayAgentInstructions } from "./agent-instruction-text";
 
 const COLLAPSED_LINES = "line-clamp-4";
 
@@ -20,7 +20,7 @@ export function AgentInstructions({
   onEdit?: () => void;
 }) {
   const t = useT();
-  const presented = presentAgentInstructions(instructions);
+  const presented = displayAgentInstructions(instructions, t);
   const text = useRef<HTMLParagraphElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);

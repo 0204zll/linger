@@ -8,10 +8,14 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { translate } from "@/i18n/language";
-import { useT } from "@/i18n/use-translation";
+import { useT, useTranslation } from "@/i18n/use-translation";
 
 import { AutoHeight } from "@/components/ui/auto-height";
 
+import {
+  displayAgentOpeningQuestion,
+  openingSubmissionAnswers,
+} from "./agent-opening";
 import { CardBox, CardHeading } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 
@@ -44,7 +48,7 @@ export function QuestionDecision({
   messageId: string;
   onDecision: (decision: RoomCardDecision) => Promise<void> | void;
 }) {
-  const t = useT();
+  const { language, t } = useTranslation();
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<AnswerMap>({});
   const [stepIndex, setStepIndex] = useState(0);
@@ -54,7 +58,9 @@ export function QuestionDecision({
   const pending = card.status === "pending";
   const canDecide = pending && currentActorId === card.decision_owner.id;
   const questions: InteractionQuestion[] = card.question?.questions ?? [];
-  const activeQuestion = questions[stepIndex];
+  const question = questions[stepIndex];
+  const activeQuestion =
+    question && displayAgentOpeningQuestion(card, question, t);
   const isFinalStep = stepIndex >= questions.length - 1;
 
   async function submit(nextAnswers: AnswerMap = answers) {
@@ -62,7 +68,7 @@ export function QuestionDecision({
     setSubmitting(true);
     try {
       await onDecision({
-        answers: nextAnswers,
+        answers: openingSubmissionAnswers(card, nextAnswers, language, t),
         decision: "submit",
         expectedVersion: card.version,
         messageId,

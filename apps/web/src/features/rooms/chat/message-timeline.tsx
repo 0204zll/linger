@@ -88,6 +88,7 @@ import {
 } from "./voice-mode/voice-live-draft";
 import { collectPendingVoiceTurnIds } from "./voice-mode/voice-turn-key";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
+import { displayAgentOpeningGreeting } from "../cards/agent-opening";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
 import { ActorAvatar } from "../members/actor-avatar";
 import { isRunWorking } from "@/features/teamhub/run-status";
@@ -132,6 +133,7 @@ interface MessageTimelineProps {
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
+  directPeerId?: string;
   documentTitles?: Readonly<Record<string, string>>;
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
   loadingDocumentIds?: ReadonlySet<string>;
@@ -198,6 +200,7 @@ export function MessageTimeline({
   bottomClearance = "default",
   canLoadOlder,
   currentActorId,
+  directPeerId,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
@@ -381,6 +384,12 @@ export function MessageTimeline({
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
           message={message}
+          openingGreeting={displayAgentOpeningGreeting(
+            message,
+            candidateMessages[index + 1],
+            directPeerId,
+            t,
+          )}
           messageFilePreview={messageFilePreview}
           canMentionAuthor={mentionableActorIds.has(message.author.id)}
           isAuthorMember={memberActorIds.has(message.author.id)}

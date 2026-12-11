@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, type ComponentProps } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
@@ -132,6 +133,17 @@ export function RoomChatComposerSection({
   const showShareableDocumentsError =
     shareableDocuments.isError &&
     dismissedDocsErrorKey !== shareableDocuments.errorUpdatedAt;
+  const directPeerName = room.direct_peer
+    ? actorDisplayName(
+        {
+          display_name:
+            actorDisplayNames[room.direct_peer.id] ??
+            room.direct_peer.display_name,
+          kind: room.direct_peer.kind,
+        },
+        t,
+      )
+    : undefined;
 
   if (room.participation === "left") {
     return null;
@@ -280,7 +292,7 @@ export function RoomChatComposerSection({
                 roomId,
                 roomName:
                   room.kind === "direct"
-                    ? (room.direct_peer?.display_name ?? room.name)
+                    ? (directPeerName ?? room.name)
                     : room.name,
                 tenantId,
                 ...(room.kind === "direct" && room.direct_peer?.kind === "agent"
@@ -291,12 +303,8 @@ export function RoomChatComposerSection({
         }
         onStageAttachment={delivery.stageAttachment}
         placeholder={
-          room.kind === "direct" && room.direct_peer
-            ? t(composerMessages.messagePeer, {
-                name:
-                  actorDisplayNames[room.direct_peer?.id ?? ""] ??
-                  room.direct_peer?.display_name,
-              })
+          room.kind === "direct" && directPeerName
+            ? t(composerMessages.messagePeer, { name: directPeerName })
             : t(composerMessages.messageThisRoom)
         }
         ref={interactions.composerRef}

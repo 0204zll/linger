@@ -1,8 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { getTranslation } from "@/i18n/language";
+import { getTranslation, setLanguage, translate } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
+import { agentOpeningMessages as opening } from "./agent-opening.messages";
+import { decisionCardHeading } from "./card-prompts";
 import type { DecisionMessageCard } from "./decision-card";
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
 import { QuestionDecision } from "./decision-question-view";
@@ -99,6 +102,175 @@ describe("QuestionDecision", () => {
       />,
     );
   }
+
+  it("localizes a legacy opening and submits the localized choice in zh-CN", async () => {
+    const question = {
+      id: "q1",
+      input: "radio" as const,
+      prompt: opening.question.source,
+      options: [
+        { id: "o1", label: opening.opening_review_code.source },
+        { id: "o2", label: opening.opening_research_topic.source },
+        { id: "o3", label: opening.opening_draft_writing.source },
+      ],
+    };
+    const card = {
+      ...questionsCard("pending"),
+      title: opening.title.source,
+      question: { questions: [question] },
+    };
+    const onDecision = vi.fn();
+    renderCard(card, onDecision);
+    expect(
+      screen.getByRole("heading", { name: question.prompt }),
+    ).toBeVisible();
+    await act(() => setLanguage("zh-CN"));
+    expect(decisionCardHeading(card, translate)).toBe(zhCN.agentOpening.title);
+    expect(
+      screen.getByRole("heading", { name: zhCN.agentOpening.question }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: zhCN.agentOpening.opening_review_code,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(onDecision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          answers: { q1: zhCN.agentOpening.opening_review_code },
+        }),
+      ),
+    );
+
+    const answeredById: DecisionMessageCard = {
+      ...card,
+      status: "answered",
+      decided_by: assignee,
+      answer: { decision: "submit", answers: { q1: "o1" } },
+    };
+    const noticeById = noticeLines(answeredById, assignee.id)!.join("");
+    expect(noticeById).toContain(zhCN.agentOpening.question);
+    expect(noticeById).toContain(zhCN.agentOpening.opening_review_code);
+    const answeredByText: DecisionMessageCard = {
+      ...answeredById,
+      answer: {
+        decision: "submit",
+        answers: { q1: zhCN.agentOpening.opening_review_code },
+      },
+    };
+    expect(noticeLines(answeredByText, assignee.id)!.join("")).toContain(
+      zhCN.agentOpening.opening_review_code,
+    );
+
+    const ordinary = { ...answeredById, expires_at: "2099-01-01T00:00:00Z" };
+    expect(decisionCardHeading(ordinary, translate)).toBe(card.title);
+    expect(noticeLines(ordinary, assignee.id)!.join("")).toContain(
+      question.prompt,
+    );
+    expect(noticeLines(ordinary, assignee.id)!.join("")).toContain(
+      question.options[0]!.label,
+    );
+    const custom = {
+      ...answeredById,
+      question: {
+        questions: [
+          {
+            ...question,
+            options: [
+              ...question.options.slice(0, 2),
+              { id: "o3", label: "My own option" },
+            ],
+          },
+        ],
+      },
+    };
+    expect(decisionCardHeading(custom, translate)).toBe(custom.title);
+    expect(noticeLines(custom, assignee.id)!.join("")).toContain(
+      question.prompt,
+    );
+
+    await act(() => setLanguage("en"));
+    expect(
+      screen.getByRole("heading", { name: question.prompt }),
+    ).toBeVisible();
+    expect(noticeLines(answeredById, assignee.id)!.join("")).toContain(
+      question.options[0]!.label,
+    );
+  });
+
+  it("submits option IDs in English and localized labels in zh-CN for semantic opening keys", async () => {
+    const options = [
+      "opening_plan_week",
+      "opening_track_project",
+      "opening_write_scripts",
+    ] as const;
+    const card = {
+      ...questionsCard("pending"),
+      title: opening.title.source,
+      question: {
+        questions: [
+          {
+            id: "q1",
+            input: "radio" as const,
+            prompt: opening.question.source,
+            options: options.map((id) => ({
+              id,
+              label: opening[id].source,
+            })),
+          },
+        ],
+      },
+    };
+    const onDecision = vi.fn();
+    renderCard(card, onDecision);
+    expect(
+      screen.getByRole("heading", { name: opening.question.source }),
+    ).toBeVisible();
+    for (const id of options) {
+      expect(
+        screen.getByRole("button", { name: opening[id].source }),
+      ).toBeVisible();
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: opening.opening_plan_week.source }),
+    );
+    await vi.waitFor(() =>
+      expect(onDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ answers: { q1: "opening_plan_week" } }),
+      ),
+    );
+
+    await act(() => setLanguage("zh-CN"));
+    expect(
+      screen.getByRole("heading", { name: zhCN.agentOpening.question }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: zhCN.agentOpening.opening_track_project,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(onDecision).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          answers: { q1: zhCN.agentOpening.opening_track_project },
+        }),
+      ),
+    );
+
+    await act(() => setLanguage("en"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: opening.opening_write_scripts.source,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(onDecision).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          answers: { q1: "opening_write_scripts" },
+        }),
+      ),
+    );
+  });
 
   it("puts the question in the box as its heading, with plain option rows", async () => {
     const onDecision = vi.fn();

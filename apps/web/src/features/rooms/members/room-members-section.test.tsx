@@ -1,5 +1,6 @@
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,9 @@ import { Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAppQueryClient } from "@/app/query-client";
+import { starterAgentMessages } from "@/features/teamhub/starter-agent.messages";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   acceptRoomMembers,
   createTestTeamHubRuntime,
@@ -26,7 +30,10 @@ import {
 import { RoomMembersSection } from "./room-members-section";
 
 describe("RoomMembersSection", () => {
-  afterEach(() => onlineManager.setOnline(true));
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    resetLanguageForTest();
+  });
 
   it("issues Add member when the browser connectivity manager reports offline", async () => {
     const runtime = await runtimeWithOnlyCurrentMember();
@@ -277,6 +284,34 @@ describe("RoomMembersSection", () => {
     ).toBeVisible();
     expect(
       within(dialog).queryByText("@jenny_delegate"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("localizes starter Agent member rows in zh-CN", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomMembers(runtime);
+    const members = runtime.seed.membersByRoom.get("room-all")!;
+    const agentMember = members.find((item) => item.actor.kind === "agent")!;
+    runtime.server.on("GET", "/v0/rooms/{roomId}/members", () => ({
+      items: [
+        members[0]!,
+        {
+          ...agentMember,
+          actor: {
+            ...agentMember.actor,
+            display_name: starterAgentMessages.researchName.source,
+          },
+        },
+      ],
+      page: { has_more: false },
+    }));
+
+    await renderPanel(runtime);
+    await screen.findByText(starterAgentMessages.researchName.source);
+    await act(() => setLanguage("zh-CN"));
+    expect(screen.getByText(zhCN.starterAgent.researchName)).toBeVisible();
+    expect(
+      screen.queryByText(starterAgentMessages.researchName.source),
     ).not.toBeInTheDocument();
   });
 });

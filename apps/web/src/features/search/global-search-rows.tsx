@@ -161,7 +161,7 @@ export function ResultRow({
   const t = useT();
   if (result.kind === "scope") return null;
   const target =
-    result.kind === "query" ? undefined : resultTarget(result, context);
+    result.kind === "query" ? undefined : resultTarget(result, context, t);
   const meta =
     target?.kind === "message"
       ? relativeTimeLabel(target.createdAt, t)

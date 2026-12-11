@@ -26,10 +26,10 @@ func IsUninitializedAgentProfile(instructions string) bool {
 }
 
 // A General Agent whose identity is still uninitialized opens its Sponsor's
-// new direct chat with a greeting and one question. TeamHub writes both so the
-// Sponsor sees them at once instead of waiting for a Run; the answer reaches
-// the Agent as an ordinary question card handoff, which becomes the request
-// its identity is initialized from.
+// new direct chat with a greeting and one question. TeamHub writes both in
+// canonical English so the Sponsor sees them at once instead of waiting for a
+// Run; stable option IDs let clients display the opening in the interface
+// language and submit the Sponsor's localized choice text when answering.
 const (
 	blankAgentGreeting      = "Hi %s, I'm your new Agent. Tell me what you'd like me to take on, and I'll set myself up for it."
 	blankAgentCardTitle     = "Getting started"
@@ -38,20 +38,23 @@ const (
 )
 
 // blankAgentOptions are worded as the Sponsor's own reply, because the chosen
-// label is what the Agent reads.
-var blankAgentOptions = []string{
-	"Review my code and pull requests",
-	"Research a topic and summarize it",
-	"Draft emails and documents",
-	"Triage my inbox",
-	"Plan my week and manage my calendar",
-	"Analyze data and build charts",
-	"Prepare meeting notes and follow-ups",
-	"Track a project and remind me of deadlines",
-	"Write and debug scripts",
-	"Keep me updated on news I care about",
-	"Turn an idea into a working prototype",
-	"Proofread and polish my writing",
+// label is what the Agent reads. Stable IDs identify each built-in choice for
+// client localization.
+var blankAgentOptions = [...]struct {
+	id, label string
+}{
+	{"opening_review_code", "Review my code and pull requests"},
+	{"opening_research_topic", "Research a topic and summarize it"},
+	{"opening_draft_writing", "Draft emails and documents"},
+	{"opening_triage_inbox", "Triage my inbox"},
+	{"opening_plan_week", "Plan my week and manage my calendar"},
+	{"opening_analyze_data", "Analyze data and build charts"},
+	{"opening_prepare_meeting", "Prepare meeting notes and follow-ups"},
+	{"opening_track_project", "Track a project and remind me of deadlines"},
+	{"opening_write_scripts", "Write and debug scripts"},
+	{"opening_follow_news", "Keep me updated on news I care about"},
+	{"opening_build_prototype", "Turn an idea into a working prototype"},
+	{"opening_polish_writing", "Proofread and polish my writing"},
 }
 
 // postBlankAgentOpening writes the opening into a direct Room created in the
@@ -98,10 +101,9 @@ func PostAgentOpening(ctx context.Context, queries *store.Queries, tenantID, roo
 // the same for every new Agent.
 func blankAgentQuestion() typedcard.OpeningDecision {
 	options := make([]typedcard.DecisionQuestionOption, 0, blankAgentOfferedOption)
-	for index, pick := range rand.Perm(len(blankAgentOptions))[:blankAgentOfferedOption] {
-		options = append(options, typedcard.DecisionQuestionOption{
-			ID: fmt.Sprintf("o%d", index+1), Label: blankAgentOptions[pick],
-		})
+	for _, pick := range rand.Perm(len(blankAgentOptions))[:blankAgentOfferedOption] {
+		option := blankAgentOptions[pick]
+		options = append(options, typedcard.DecisionQuestionOption{ID: option.id, Label: option.label})
 	}
 	return typedcard.OpeningDecision{Kind: typedcard.DecisionKindQuestion, Prompt: blankAgentCardTitle, Questions: []typedcard.DecisionQuestion{{
 		ID: "q1", Prompt: blankAgentPrompt, Input: "radio", Options: options,

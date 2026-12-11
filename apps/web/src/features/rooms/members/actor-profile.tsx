@@ -35,6 +35,7 @@ import type {
   TeamHubTenantAgentUpdateInput,
 } from "@/features/teamhub/teamhub-types";
 import { formatLocale, translate } from "@/i18n/language";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { invalidateAgentProfileQueries } from "../room-nav-actions";
@@ -186,11 +187,12 @@ function AgentProfileDialogGroup({
     reset: () => void;
   };
 }) {
+  const t = useT();
   return (
     <AgentProfileDialogs
       actor={actor}
       client={client}
-      agentName={actor.display_name}
+      agentName={actorDisplayName(actor, t)}
       busy={(agentAvailability?.active_task_count ?? 0) > 0}
       canEditAvatar={canEditAvatar}
       canEditName={false}
@@ -633,7 +635,7 @@ function HumanProfileSections({
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">
-                    {createdAgent.display_name}
+                    {actorDisplayName(createdAgent, t)}
                   </span>
                   <span className="block truncate text-xs text-app-subtle">
                     {t(agentInfoMessages.agent)}

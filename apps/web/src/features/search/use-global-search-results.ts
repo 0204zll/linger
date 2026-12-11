@@ -14,6 +14,11 @@ import {
 } from "@/features/rooms/room-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
+import {
+  actorDisplayName,
+  agentDisplayDescription,
+  agentDisplayName,
+} from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -101,6 +106,7 @@ export function useSearchGroups({
   tab: GlobalSearchTab;
   tenantId: string;
 }) {
+  const t = useT();
   const backendQuery =
     debouncedQuery.length >= MIN_BACKEND_QUERY_LENGTH ? debouncedQuery : "";
   const wantsMessages = tab === "all" || tab === "messages";
@@ -146,9 +152,19 @@ export function useSearchGroups({
   const roomNames = useMemo(
     () =>
       new Map(
-        (rooms.data?.items ?? []).map((room) => [room.id, room.name] as const),
+        (rooms.data?.items ?? []).map(
+          (room) =>
+            [
+              room.id,
+              room.kind === "direct"
+                ? room.direct_peer
+                  ? actorDisplayName(room.direct_peer, t)
+                  : agentDisplayName(room.name, t)
+                : room.name,
+            ] as const,
+        ),
       ),
-    [rooms.data?.items],
+    [rooms.data?.items, t],
   );
   const directRoomIdByPeer = useMemo(
     () =>
@@ -180,11 +196,16 @@ export function useSearchGroups({
             agent.actor.display_name,
             agent.actor.handle,
             agent.description,
+            actorDisplayName(agent.actor, t),
+            agentDisplayDescription(agent, t),
           ]),
         )
         .map((agent) => ({
-          name: agent.actor.display_name,
-          rank: matchRank(debouncedQuery, agent.actor.display_name),
+          name: actorDisplayName(agent.actor, t),
+          rank: Math.min(
+            matchRank(debouncedQuery, agent.actor.display_name),
+            matchRank(debouncedQuery, actorDisplayName(agent.actor, t)),
+          ),
           result: {
             agent,
             id: agent.actor.id,
@@ -241,6 +262,7 @@ export function useSearchGroups({
     documentSearch.data,
     messageSearch.data,
     rooms.data?.items,
+    t,
   ]);
 
   const messagesLoading =

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubActor } from "@/features/teamhub/teamhub-types";
@@ -48,7 +49,9 @@ export function EditAgentProfileDialog({
   const formId = useId();
   const nameInputRef = useRef<HTMLInputElement>(null);
   const record = useAgentAvatarRecord(actor.id);
-  const [name, setName] = useState(actor.display_name);
+  const initialName = actorDisplayName(actor, t);
+  const [draftName, setDraftName] = useState<string>();
+  const name = draftName ?? initialName;
   // Drafts stay unset until the Human changes something, so the dialog keeps
   // following TeamHub's record even if it loads after the dialog opened, and
   // an untouched avatar is never written back over it.
@@ -81,7 +84,10 @@ export function EditAgentProfileDialog({
     },
   });
   const avatarChanged = avatarKey !== savedKey || image !== savedImage;
-  const nameChanged = name.trim() !== actor.display_name;
+  const nameChanged =
+    draftName !== undefined &&
+    name.trim() !== initialName &&
+    name.trim() !== actor.display_name;
   const saving = isPending || saveAvatar.isPending;
   // The avatar has its own endpoint; the name goes through the profile update.
   // Both stay editable while the Agent works.
@@ -155,7 +161,7 @@ export function EditAgentProfileDialog({
                 className="agent-profile-name-control h-7 w-auto max-w-[280px] shrink-0 border-0 bg-transparent px-1 text-center outline-none placeholder:text-app-placeholder focus-visible:ring-0"
                 disabled={disabled}
                 maxLength={120}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => setDraftName(event.target.value)}
                 placeholder={t(agentInfoMessages.agentName)}
                 ref={nameInputRef}
                 size={agentNameControlSize(name)}

@@ -73,6 +73,7 @@ export function RoomChatTimelineSection({
       bottomClearance={state.timelineBottomClearance}
       canLoadOlder={messages.hasNextPage}
       currentActorId={currentActorId}
+      directPeerId={room.kind === "direct" ? room.direct_peer?.id : undefined}
       documentTitles={documentTitles}
       documentMetadata={documentMetadata}
       loadingDocumentIds={loadingDocumentIds}

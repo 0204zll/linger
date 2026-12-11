@@ -23,6 +23,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Message } from "@/i18n/messages";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -163,6 +164,7 @@ export function RoomMembersSection({
               ? availabilityByActorId.get(member.actor.id)
               : undefined;
           const statusId = `room-member-status-${member.actor.id}`;
+          const displayName = actorDisplayName(member.actor, t);
           return (
             <div
               className="group flex w-full items-center transition-colors duration-150 hover:bg-accent/60"
@@ -171,7 +173,7 @@ export function RoomMembersSection({
               <button
                 aria-describedby={status ? statusId : undefined}
                 aria-label={t(agentInfoMessages.openProfile, {
-                  name: member.actor.display_name,
+                  name: displayName,
                 })}
                 className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 py-1.5 pl-3.5 pr-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
                 onClick={() => onOpenProfile?.(member.actor.id)}
@@ -202,7 +204,7 @@ export function RoomMembersSection({
                     non-member role is named. */}
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                   <span className="truncate text-[14px] font-medium leading-[18px]">
-                    {member.actor.display_name}
+                    {displayName}
                   </span>
                   {member.role !== "member" ? (
                     <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
@@ -220,7 +222,7 @@ export function RoomMembersSection({
                 <Button
                   data-voice-risk="never"
                   aria-label={t(m.removeMember, {
-                    name: member.actor.display_name,
+                    name: displayName,
                   })}
                   className="mr-1 opacity-70 group-hover:opacity-100"
                   onClick={() => {
@@ -229,7 +231,7 @@ export function RoomMembersSection({
                   }}
                   size="compactIcon"
                   title={t(m.removeMember, {
-                    name: member.actor.display_name,
+                    name: displayName,
                   })}
                   tone="ghost"
                 >
@@ -295,7 +297,7 @@ function RemoveMemberDialog({
   onRemove: () => void;
 }) {
   const t = useT();
-  const title = t(m.removeMemberTitle, { name: actor.display_name });
+  const title = t(m.removeMemberTitle, { name: actorDisplayName(actor, t) });
   return (
     <ModalDialog
       description={t(m.removeMemberDescription)}
@@ -399,7 +401,7 @@ function AddMemberDialog({
               />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">
-                  {actor.display_name}
+                  {actorDisplayName(actor, t)}
                 </span>
                 <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="truncate">

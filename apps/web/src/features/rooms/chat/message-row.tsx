@@ -33,6 +33,7 @@ import type {
   TeamHubVoiceLiveTurnMarker,
 } from "@/features/teamhub/teamhub-types";
 
+import { agentDisplayName } from "@/features/teamhub/starter-agent-text";
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
@@ -133,6 +134,7 @@ interface MessageRowProps {
   /** Documents whose metadata is still loading; their cards hold a placeholder. */
   loadingDocumentIds?: ReadonlySet<string>;
   message: TeamHubMessage;
+  openingGreeting?: string;
   messageFilePreview?: "enabled" | "disabled";
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
   onOpenArtifact: (document: TeamHubDocumentPreviewTarget) => void;
@@ -240,6 +242,7 @@ function ConversationMessageRow({
   documentMetadata,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
   message,
+  openingGreeting,
   messageFilePreview = "enabled",
   onCardDecision,
   onOpenArtifact,
@@ -275,8 +278,11 @@ function ConversationMessageRow({
     const elapsed = sentAt === undefined ? Infinity : Date.now() - sentAt;
     return elapsed < OWN_ENTRANCE_MS ? elapsed : undefined;
   });
-  const authorName =
+  const storedAuthorName =
     actorDisplayNames[message.author.id] ?? message.author.display_name;
+  const authorName = isAgent
+    ? agentDisplayName(storedAuthorName, t)
+    : storedAuthorName;
   const card = knownRoomMessageCard(message.card);
   // Only a card sent as the Personal Profile delivery (card_kind) links to
   // Wiki Profile; the body's wording never decides it.
@@ -306,8 +312,11 @@ function ConversationMessageRow({
         }
       : undefined;
   const bodyBlocks = useMemo(
-    () => messageBodyBlocks(message.segments),
-    [message.segments],
+    () =>
+      openingGreeting === undefined
+        ? messageBodyBlocks(message.segments)
+        : [{ kind: "text" as const, body: openingGreeting }],
+    [message.segments, openingGreeting],
   );
   const firstProfileBlock = profileDelivery && bodyBlocks[0];
   const profileParts =

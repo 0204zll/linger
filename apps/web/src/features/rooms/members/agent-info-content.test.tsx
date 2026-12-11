@@ -9,7 +9,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { starterAgentMessages } from "@/features/teamhub/starter-agent.messages";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
@@ -77,6 +80,7 @@ async function setup(
 }
 
 describe("Agent Info", () => {
+  afterEach(() => resetLanguageForTest());
   it("shows Details, Routines, and Connectors tabs", async () => {
     await setup();
     expect(await screen.findByRole("tab", { name: "Details" })).toBeVisible();
@@ -302,6 +306,51 @@ describe("Agent Info", () => {
     await waitFor(() =>
       expect(onSaveName).toHaveBeenCalledWith("Codex Composing"),
     );
+  });
+
+  it("prefills localized starter Agent name on inline edit and skips no-op saves", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const base = runtime.seed.tenantAgents.find(
+      (item) => item.actor.display_name === "Codex",
+    )!;
+    const starterName = starterAgentMessages.researchName.source;
+    base.actor.display_name = starterName;
+    const onSaveName = vi.fn().mockResolvedValue(undefined);
+    await setLanguage("zh-CN");
+    await setup({ runtime, agentName: starterName, onSaveName });
+
+    const editLabel = zhCN.agentInfo.editName.replace(
+      "{name}",
+      zhCN.starterAgent.researchName,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: editLabel }));
+    const input = screen.getByRole("textbox", {
+      name: zhCN.agentInfo.agentName,
+    });
+    expect(input).toHaveValue(zhCN.starterAgent.researchName);
+
+    // Leaving unchanged skips save.
+    fireEvent.blur(input);
+    expect(onSaveName).not.toHaveBeenCalled();
+
+    // Typing back the stored English default skips save.
+    fireEvent.click(screen.getByRole("button", { name: editLabel }));
+    const secondInput = screen.getByRole("textbox", {
+      name: zhCN.agentInfo.agentName,
+    });
+    fireEvent.change(secondInput, { target: { value: starterName } });
+    fireEvent.blur(secondInput);
+    expect(onSaveName).not.toHaveBeenCalled();
+
+    // Editing to a new name persists verbatim.
+    const nextName = `${zhCN.starterAgent.researchName} Pro`;
+    fireEvent.click(screen.getByRole("button", { name: editLabel }));
+    const thirdInput = screen.getByRole("textbox", {
+      name: zhCN.agentInfo.agentName,
+    });
+    fireEvent.change(thirdInput, { target: { value: nextName } });
+    fireEvent.blur(thirdInput);
+    await waitFor(() => expect(onSaveName).toHaveBeenCalledWith(nextName));
   });
 });
 

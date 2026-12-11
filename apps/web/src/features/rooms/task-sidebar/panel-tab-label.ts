@@ -1,3 +1,4 @@
+import { agentDisplayName } from "@/features/teamhub/starter-agent-text";
 import { type Translate, translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
@@ -36,9 +37,13 @@ export function panelTabText(
 ): { label: string; name: string } {
   if (tab.kind === "agentInfo" || tab.kind === "agentActivity") {
     const agent = tab.kind === "agentInfo";
-    const name =
-      tab.title.replace(agent ? savedAgentPrefix : savedActivityPrefix, "") ||
-      t(m.agentFallbackName);
+    const storedName = tab.title.replace(
+      agent ? savedAgentPrefix : savedActivityPrefix,
+      "",
+    );
+    const name = storedName
+      ? agentDisplayName(storedName, t)
+      : t(m.agentFallbackName);
     return { label: t(agent ? m.agentTab : m.activityTab, { name }), name };
   }
   const collection = isPanelCollectionTab(tab)
