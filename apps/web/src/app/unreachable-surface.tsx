@@ -172,6 +172,9 @@ export function UnreachableSurface({
       <main
         aria-label={t(routePagesMessages.loadingError)}
         className="unreachable-stage relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center overflow-hidden bg-app-canvas px-6 pt-6 pb-[10vh] md:border-l md:border-app-border"
+        data-route-error-surface={
+          visualState !== "recovered" ? "true" : undefined
+        }
         data-state={visualState}
         role={visualState === "recovered" ? "status" : "alert"}
       >

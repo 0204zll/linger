@@ -161,6 +161,7 @@ const state = vi.hoisted(() => {
     readonly isMinimized = () => this.minimized;
     readonly isMaximized = () => this.maximized;
     readonly isFullScreen = () => this.fullScreen;
+    readonly isVisible = () => this.visible;
     readonly isFocused = () => true;
     readonly setWindowButtonVisibility = vi.fn();
     readonly isDestroyed = () => this.destroyed;
@@ -655,6 +656,216 @@ describe("WindowManagerModule", () => {
     manager.show();
     expect(win.show).toHaveBeenCalledTimes(1);
     expect(content.loadURL).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("reloads a failed hidden preloaded window on openFromSetup and show instead of revealing an offline error page", async () => {
+    const local = "http://localhost:3000";
+    const { manager, host } = setup(
+      { serverUrl: local, computerId: "cmp_1" },
+      { background: true, localServerResumable: async () => false },
+    );
+    await host.start();
+
+    manager.preloadAuthenticated(local);
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    expect(content.loadURL).toHaveBeenCalledTimes(1);
+
+    content.loading = false;
+    content.emit(
+      "did-fail-load",
+      {},
+      -102,
+      "ERR_CONNECTION_REFUSED",
+      local,
+      true,
+    );
+    await flush();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(content.getURL()).toMatch(/^app:\/\/offline\//);
+
+    // Switching from Setup must keep the window hidden until the clean reload completes.
+    await manager.openFromSetup();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(content.loadURL).toHaveBeenLastCalledWith(local);
+
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(win.focus).toHaveBeenCalledTimes(1);
+
+    // A later hidden failure also recovers cleanly when reopened via show().
+    manager.hide();
+    expect(win.isVisible()).toBe(false);
+    content.emit(
+      "did-fail-load",
+      {},
+      -102,
+      "ERR_CONNECTION_REFUSED",
+      local,
+      true,
+    );
+    await flush();
+    expect(content.getURL()).toMatch(/^app:\/\/offline\//);
+
+    const loadsBeforeShow = content.loadURL.mock.calls.length;
+    manager.show();
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(content.loadURL).toHaveBeenCalledTimes(loadsBeforeShow + 1);
+    expect(content.loadURL).toHaveBeenLastCalledWith(local);
+
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.show).toHaveBeenCalledTimes(2);
+    await host.stop("quit");
+  });
+
+  it("reloads a hidden preloaded window showing a Web route error surface on openFromSetup before revealing it", async () => {
+    const local = "http://localhost:3000";
+    const { manager, host, logs } = setup(
+      { serverUrl: local, computerId: "cmp_1" },
+      { background: true },
+    );
+    await host.start();
+
+    manager.preloadAuthenticated(local);
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    content.url = `${local}/`;
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.show).not.toHaveBeenCalled();
+
+    // Simulate FullPageRouteErrorView rendered inside the hidden preloaded SPA.
+    content.executeJavaScript.mockResolvedValueOnce(true as never);
+
+    await manager.openFromSetup();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(content.loadURL).toHaveBeenCalledTimes(2);
+    expect(content.loadURL).toHaveBeenLastCalledWith(local);
+    expect(logs).toContainEqual({
+      level: "info",
+      event: "window.preloaded_error_surface_reloaded",
+      fields: { target: `${local}/` },
+    });
+
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(win.focus).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("reveals a healthy preloaded hidden window immediately on openFromSetup without reloading", async () => {
+    const local = "http://localhost:3000";
+    const { manager, host, logs } = setup(
+      { serverUrl: local, computerId: "cmp_1" },
+      { background: true },
+    );
+    await host.start();
+
+    manager.preloadAuthenticated(local);
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    content.url = `${local}/t/tenant-1/rooms/room-1/chat`;
+    content.loading = false;
+    content.emit("did-finish-load");
+
+    content.executeJavaScript.mockResolvedValueOnce(false as never);
+
+    await manager.openFromSetup();
+    expect(content.loadURL).toHaveBeenCalledTimes(1);
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(logs).toContainEqual({
+      level: "info",
+      event: "local_server.timing",
+      fields: { step: "open_linger_to_load", ms: 0 },
+    });
+    await host.stop("quit");
+  });
+
+  it("waits for an in-flight hidden preload on openFromSetup instead of flashing an unfinished window", async () => {
+    const local = "http://localhost:3000";
+    const { manager, host } = setup(
+      { serverUrl: local, computerId: "cmp_1" },
+      { background: true },
+    );
+    await host.start();
+
+    manager.preloadAuthenticated(local);
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    expect(content.isLoading()).toBe(true);
+
+    await manager.openFromSetup();
+    expect(content.loadURL).toHaveBeenCalledTimes(1);
+    expect(win.show).not.toHaveBeenCalled();
+
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.show).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("preserves a hidden start-failed recovery screen when reopened via show()", async () => {
+    const local = "http://localhost:3000";
+    const { manager, host } = setup({ serverUrl: local, computerId: "cmp_1" });
+    await host.start();
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    content.loading = false;
+    content.emit("did-finish-load");
+    expect(win.isVisible()).toBe(true);
+
+    manager.hide();
+    expect(win.isVisible()).toBe(false);
+
+    manager.showStartFailed("Database refused to start");
+    expect(content.getURL()).toBe(
+      "app://offline/?failed=Database+refused+to+start",
+    );
+    const loadsBeforeShow = content.loadURL.mock.calls.length;
+
+    manager.show();
+    expect(win.show).toHaveBeenCalledTimes(2);
+    expect(content.loadURL).toHaveBeenCalledTimes(loadsBeforeShow);
+    expect(content.getURL()).toBe(
+      "app://offline/?failed=Database+refused+to+start",
+    );
+    await host.stop("quit");
+  });
+
+  it("defers navigating a hidden window on local_ready during re-setup until preloadAuthenticated runs", async () => {
+    const previous = "http://localhost:3000";
+    const next = "http://localhost:3001";
+    const { manager, host, config } = setup({
+      serverUrl: previous,
+      computerId: "cmp_1",
+    });
+    await host.start();
+    const win = state.windows[0]!;
+    const content = contentView().webContents;
+    content.loading = false;
+    content.emit("did-finish-load");
+
+    // Simulate entering Setup from start-failed (/reset hides the window without destroying it).
+    manager.showStartFailed("old failure");
+    manager.hide();
+    expect(win.isVisible()).toBe(false);
+    const loadsBeforeLocalReady = content.loadURL.mock.calls.length;
+
+    manager.setServer(next, previous, { reason: "local_ready" });
+    await flush();
+    expect(config.get().serverUrl).toBe(next);
+    // Must not navigate prematurely before enroll() and awaitAgents() complete.
+    expect(content.loadURL).toHaveBeenCalledTimes(loadsBeforeLocalReady);
+
+    // Once awaitAgents finishes, preloadAuthenticated loads the ready server hidden.
+    manager.preloadAuthenticated(next);
+    expect(content.loadURL).toHaveBeenCalledTimes(loadsBeforeLocalReady + 1);
+    expect(content.loadURL).toHaveBeenLastCalledWith(next);
+    expect(win.isVisible()).toBe(false);
     await host.stop("quit");
   });
 

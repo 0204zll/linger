@@ -122,6 +122,10 @@ const MIN_VISIBLE_TITLEBAR_WIDTH = 300;
 const DEFAULT_WINDOW_WIDTH = 1280;
 const DEFAULT_WINDOW_HEIGHT = 820;
 const REVEAL_FALLBACK_MS = 1_500;
+const ERROR_SURFACE_PROBE_TIMEOUT_MS = 250;
+// Matches both current Web builds (`data-route-error-surface`) and older Web
+// builds rendering the unreachable surface before the attribute existed.
+const ROUTE_ERROR_SURFACE_PROBE = `Boolean(document.querySelector('[data-route-error-surface], main.unreachable-stage[data-state]:not([data-state="recovered"])'))`;
 const CANVAS = "#f6f6f6";
 const COMMANDS = new Set<ShellCommand>(["minimize", "maximize", "close"]);
 
@@ -431,6 +435,8 @@ export class WindowManagerModule implements Module {
       contents &&
       !contents.isDestroyed() &&
       !contents.isLoading() &&
+      !this.#loadFailed &&
+      this.#showingShellPage === "none" &&
       sameOrigin(contents.getURL(), target)
     ) {
       this.#openFromSetupAt = undefined;
@@ -443,9 +449,102 @@ export class WindowManagerModule implements Module {
     this.#openFromSetupAt = Date.now();
   }
 
+  // Transitions from the Setup completion screen into the main window. If a
+  // background preloaded window failed to load or landed on a Web route error
+  // surface while hidden, reloads it before revealing instead of exposing a
+  // dead error screen.
+  async openFromSetup(): Promise<void> {
+    if (!this.#ctx || this.#quitting) return;
+    const window = this.#window;
+    const contents = this.#content?.webContents;
+    const target = this.#serverUrl();
+    if (
+      !window ||
+      window.isDestroyed() ||
+      !contents ||
+      contents.isDestroyed()
+    ) {
+      this.markOpenFromSetup();
+      this.show();
+      return;
+    }
+    const hidden = this.#isWindowHidden(window);
+    const loadedTarget =
+      Boolean(target) &&
+      !this.#loadFailed &&
+      this.#showingShellPage === "none" &&
+      !contents.isLoading() &&
+      sameOrigin(contents.getURL(), target!);
+    const loadingTarget =
+      Boolean(target) &&
+      !this.#loadFailed &&
+      this.#showingShellPage === "none" &&
+      contents.isLoading() &&
+      ((this.#pendingTargetOrigin !== undefined &&
+        sameOrigin(this.#pendingTargetOrigin, target!)) ||
+        sameOrigin(contents.getURL(), target!));
+
+    if (loadingTarget) {
+      this.#openFromSetupAt = Date.now();
+      if (hidden) {
+        this.#pendingShow = true;
+        this.#scheduleRevealFallback();
+        if (process.env.LINGER_NO_FOCUS !== "1") {
+          contents.focus();
+        }
+        return;
+      }
+      this.show();
+      return;
+    }
+
+    if (target && !loadedTarget) {
+      this.#openFromSetupAt = Date.now();
+      this.#reloadForShow(hidden);
+      return;
+    }
+
+    if (loadedTarget && (await this.#isShowingRouteErrorSurface(contents))) {
+      if (
+        !this.#ctx ||
+        this.#quitting ||
+        this.#window !== window ||
+        window.isDestroyed()
+      ) {
+        return;
+      }
+      this.#ctx.log.info("window.preloaded_error_surface_reloaded", {
+        target: sanitizeTargetUrl(contents.getURL()),
+      });
+      this.#openFromSetupAt = Date.now();
+      this.#reloadForShow(this.#isWindowHidden(window));
+      return;
+    }
+
+    if (
+      !this.#ctx ||
+      this.#quitting ||
+      this.#window !== window ||
+      window.isDestroyed()
+    ) {
+      return;
+    }
+    this.markOpenFromSetup();
+    this.show();
+  }
+
   show(): void {
     if (!this.#ctx || this.#quitting) return;
     if (this.#window) {
+      if (
+        this.#isWindowHidden(this.#window) &&
+        this.#serverUrl() &&
+        (this.#showingShellPage === "offline" ||
+          (this.#showingShellPage === "none" && this.#loadFailed))
+      ) {
+        this.#reloadForShow(true);
+        return;
+      }
       this.#pendingShow = false;
       this.#clearRevealTimer();
       const wasMinimized = this.#window.isMinimized();
@@ -465,6 +564,46 @@ export class WindowManagerModule implements Module {
     this.#loadConfiguredServer("boot");
     if (process.env.LINGER_NO_FOCUS !== "1") {
       this.#content?.webContents.focus();
+    }
+  }
+
+  #isWindowHidden(window: BaseWindow): boolean {
+    return typeof window.isVisible === "function" ? !window.isVisible() : false;
+  }
+
+  #reloadForShow(hidden: boolean): void {
+    if (hidden) {
+      this.#pendingShow = true;
+      this.#scheduleRevealFallback();
+      this.#loadConfiguredServer("retry");
+      if (process.env.LINGER_NO_FOCUS !== "1") {
+        this.#content?.webContents.focus();
+      }
+      return;
+    }
+    this.#loadConfiguredServer("retry");
+    this.show();
+  }
+
+  async #isShowingRouteErrorSurface(contents: WebContents): Promise<boolean> {
+    if (contents.isDestroyed()) return false;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const probe = Promise.resolve(
+        contents.executeJavaScript(ROUTE_ERROR_SURFACE_PROBE),
+      )
+        .then((result) => result === true)
+        .catch(() => false);
+      const timeout = new Promise<boolean>((resolve) => {
+        timer = setTimeout(
+          () => resolve(false),
+          ERROR_SURFACE_PROBE_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      });
+      return await Promise.race([probe, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -857,7 +996,9 @@ export class WindowManagerModule implements Module {
     if (!this.#pendingShow || !this.#window || this.#window.isDestroyed())
       return;
     this.#pendingShow = false;
-    if (this.#window.isMinimized()) this.#window.restore();
+    const wasMinimized = this.#window.isMinimized();
+    if (wasMinimized) this.#window.restore();
+    this.#ensureWindowOnScreen({ allowWhileMinimized: wasMinimized });
     if (process.env.LINGER_NO_FOCUS === "1") {
       this.#window.showInactive();
     } else {
@@ -899,12 +1040,23 @@ export class WindowManagerModule implements Module {
     if (serverUrl !== previous) ctx.config.update({ serverUrl });
     if (moved) ctx.bus.emit("server.moved", movedFrom!, serverUrl);
     if (changed) ctx.bus.emit("server.changed", serverUrl);
-    setImmediate(() => {
-      this.#navigateToServer(serverUrl, {
-        ...(movedFrom !== undefined ? { movedFrom } : {}),
-        reason,
+    // During re-setup ("Set Up Again" / "Back to Setup"), the existing main
+    // window stays hidden until enroll() and awaitAgents() finish; defer
+    // hidden `local_ready` navigation so `preloadAuthenticated()` owns it.
+    const deferHiddenLocalReady =
+      reason === "local_ready" &&
+      this.#window !== undefined &&
+      !this.#window.isDestroyed() &&
+      this.#isWindowHidden(this.#window) &&
+      !this.#pendingShow;
+    if (!deferHiddenLocalReady) {
+      setImmediate(() => {
+        this.#navigateToServer(serverUrl, {
+          ...(movedFrom !== undefined ? { movedFrom } : {}),
+          reason,
+        });
       });
-    });
+    }
     return true;
   }
 

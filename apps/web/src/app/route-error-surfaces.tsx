@@ -118,6 +118,7 @@ function InlineLoadingShell() {
     <main
       aria-label={t(routePagesMessages.loadingError)}
       className="flex h-dvh min-h-0 flex-1 items-center justify-center bg-app-canvas"
+      data-route-error-surface="true"
     />
   );
 }
@@ -135,6 +136,7 @@ function startFallbackRecovery({
   let attemptIndex = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let activeController: AbortController | undefined;
+  let wasHidden = document.visibilityState === "hidden";
 
   const clearPending = () => {
     if (timer !== undefined) {
@@ -199,12 +201,19 @@ function startFallbackRecovery({
 
   const handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
+      wasHidden = true;
       clearPending();
       return;
     }
-    if (timer === undefined && activeController === undefined) {
-      scheduleNext();
+    if (!wasHidden) return;
+    wasHidden = false;
+    if (autoReloadBudgetExhausted(pathname)) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
     }
+    onRetryChunk();
+    clearPending();
+    void runProbe();
   };
 
   window.addEventListener("online", handleOnline);
@@ -248,6 +257,7 @@ function InlineFallbackErrorSurface({
     <main
       aria-label={t(routePagesMessages.loadingError)}
       className="flex h-dvh min-h-0 flex-1 items-center justify-center bg-app-canvas px-6 py-12 text-center text-app-ink"
+      data-route-error-surface="true"
       role="alert"
     >
       <ErrorMessage

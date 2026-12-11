@@ -10,7 +10,10 @@ import { useT } from "@/i18n/use-translation";
 import { routePagesMessages } from "./route-pages.messages";
 import { withVitePreloadRecoverySuppressed } from "./vite-preload-recovery";
 
-export const TRANSIENT_UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
+export const TRANSIENT_UNAVAILABLE_STATUSES = new Set([408, 502, 503, 504]);
+export const TRANSIENT_UNAVAILABLE_ERROR_CODES = new Set([
+  "AUTHENTICATION_TIMEOUT",
+]);
 export const RECOVERY_BACKOFF_MS = [5_000, 10_000, 15_000] as const;
 export const RECOVERY_PROBE_TIMEOUT_MS = 5_000;
 
@@ -86,7 +89,7 @@ export async function probeBackendReady(signal: AbortSignal): Promise<boolean> {
     if (fallback.body) {
       await fallback.body.cancel().catch(() => {});
     }
-    return fallback.status < 500;
+    return fallback.status < 500 && fallback.status !== 408;
   } finally {
     globalThis.clearTimeout(timerId);
   }
@@ -150,7 +153,10 @@ export function clearAutoReloadRecord(): void {
 export function isTransientUnavailableError(error: unknown): boolean {
   if (error instanceof TeamHubTransportError) return true;
   if (error instanceof TeamHubError) {
-    return TRANSIENT_UNAVAILABLE_STATUSES.has(error.status);
+    return (
+      TRANSIENT_UNAVAILABLE_STATUSES.has(error.status) ||
+      TRANSIENT_UNAVAILABLE_ERROR_CODES.has(error.code)
+    );
   }
   if (isRouteErrorResponse(error)) {
     return TRANSIENT_UNAVAILABLE_STATUSES.has(error.status);

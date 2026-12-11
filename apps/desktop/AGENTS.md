@@ -713,8 +713,11 @@ Gateway and runs Agents. The daemon exits with the app.
   `WindowManager.prewarmAssets(origin)`; once `installer_job` completes without
   sign-in required, `loadRuntime`, `handleLegacyBackup`, and `signInOwner` run
   in parallel (with a scoped `AbortController` so any failure cancels a pending
-  runtime lookup) before recording state, calling `enroll()`, preloading the
-  hidden window (`preloadAuthenticated`), and awaiting agents.
+  runtime lookup) before recording state, calling `enroll()`, awaiting agents
+  and pruning old sources, and only then preloading the hidden window
+  (`preloadAuthenticated`, while `setServer(..., { reason: "local_ready" })`
+  defers navigating an already-hidden window so re-setup follows the same
+  post-agent preload timing).
 - `src/main/updater.ts` and `src/main/update-download.ts`: `UpdaterModule` defers startup leftover cleanup
   (`.Linger-old-*` and stale `.Linger-update-*` in `downloadDirectory` as well
   as legacy entries beside the macOS app bundle or Windows `installDir`, plus
@@ -864,7 +867,17 @@ Gateway and runs Agents. The daemon exits with the app.
   `did-fail-load` after `show()`, with a short 1500 ms timeout fallback so a
   stalled load still reveals the window; `preloadAuthenticated` loads the
   enrolled server in the hidden window without showing it, and `prewarmAssets`
-  warms `/` and `/assets/*` in `session.defaultSession`'s HTTP cache. On
+  warms `/` and `/assets/*` in `session.defaultSession`'s HTTP cache. Setup
+  handoff (`finish` -> `WindowManager.openFromSetup()`) verifies a hidden
+  preloaded window is cleanly loaded on the server origin and not showing a Web
+  route error surface (bounded 250 ms DOM probe for `[data-route-error-surface]`
+  or legacy `main.unreachable-stage[data-state]`), reloading while hidden if it
+  failed or landed on an error surface and waiting on `#pendingShow` if a
+  preload is still in flight. Reopening a hidden window via `show()` likewise
+  reloads when it is stuck on a failed load
+  (`showingShellPage === "none" && loadFailed`) or `app://offline` for a
+  configured server, while leaving `starting` and `start-failed` shell recovery
+  pages intact. On
   launch the window loads `serverUrl` without a blocking HTTP probe; if
   `did-fail-load` fires for the current `serverUrl` and
   `localServer.isStarting(serverUrl)` sees an active resume (or a valid

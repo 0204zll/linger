@@ -89,6 +89,25 @@ describe("FullPageRouteErrorSurface auto-recovery and v2 states", () => {
   });
 
   it.each([
+    [
+      "TeamHubError 408 (AUTHENTICATION_TIMEOUT)",
+      () =>
+        new TeamHubError({
+          code: "AUTHENTICATION_TIMEOUT",
+          message: "timed out",
+          status: 408,
+        }),
+    ],
+    [
+      "TeamHubError AUTHENTICATION_TIMEOUT code",
+      () =>
+        new TeamHubError({
+          code: "AUTHENTICATION_TIMEOUT",
+          message: "timed out",
+          status: 500,
+        }),
+    ],
+    ["RouteErrorResponse 408", () => makeRouteErrorResponse(408)],
     ["TeamHubError 502", () => makeTeamHubError(502)],
     ["TeamHubError 503", () => makeTeamHubError(503)],
     ["TeamHubTransportError", () => new TeamHubTransportError()],
@@ -127,6 +146,9 @@ describe("FullPageRouteErrorSurface auto-recovery and v2 states", () => {
       expect(
         screen.getByRole("status", { name: "TeamHub loading error" }),
       ).toHaveAttribute("data-state", "recovered");
+      expect(
+        screen.getByRole("status", { name: "TeamHub loading error" }),
+      ).not.toHaveAttribute("data-route-error-surface");
       expect(screen.getByText("Back online")).toBeInTheDocument();
 
       await vi.advanceTimersByTimeAsync(650);
@@ -183,6 +205,34 @@ describe("FullPageRouteErrorSurface auto-recovery and v2 states", () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
+  it("does not treat a 408 response from /v0/me fallback as backend ready", async () => {
+    currentRouteError = new TeamHubError({
+      code: "AUTHENTICATION_TIMEOUT",
+      message: "timed out",
+      status: 408,
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 408 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await renderErrorSurface();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(navigateMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(navigateMock).toHaveBeenCalledWith(0);
+  });
+
   it("defers probing while the tab is hidden and resumes on visibilitychange", async () => {
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -208,6 +258,115 @@ describe("FullPageRouteErrorSurface auto-recovery and v2 states", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(650);
     expect(navigateMock).toHaveBeenCalledWith(0);
+  });
+
+  it("probes immediately when transitioning from hidden to visible before the countdown finishes", async () => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    currentRouteError = new TeamHubError({
+      code: "AUTHENTICATION_TIMEOUT",
+      message: "timed out",
+      status: 408,
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await renderErrorSurface();
+
+    const main = screen.getByRole("alert", { name: "TeamHub loading error" });
+    expect(main).toHaveAttribute("data-route-error-surface", "true");
+    expect(screen.getByText("Retrying in 5s")).toBeInTheDocument();
+
+    // Only 1s elapsed while hidden: countdown is still at 4s and no probe fired.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("status", { name: "TeamHub loading error" }),
+    ).toHaveAttribute("data-state", "recovered");
+    await vi.advanceTimersByTimeAsync(650);
+    expect(navigateMock).toHaveBeenCalledWith(0);
+  });
+
+  it("does not auto-probe on hidden-to-visible when paused, diagnostics are open, or error is non-transient", async () => {
+    // 1. Paused transient error stays paused across hidden -> visible.
+    currentRouteError = new TeamHubError({
+      code: "AUTHENTICATION_TIMEOUT",
+      message: "timed out",
+      status: 408,
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const pausedView = await renderErrorSurface();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    pausedView.unmount();
+
+    // 2. Open diagnostics modal suppresses visibility auto-probe.
+    const diagView = await renderErrorSurface();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    diagView.unmount();
+
+    // 3. Non-transient 500 error does not auto-probe on visibilitychange.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    currentRouteError = makeTeamHubError(500);
+    const nonTransientView = await renderErrorSurface();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    nonTransientView.unmount();
   });
 
   it("cancels pending timers and aborts in-flight probes on unmount", async () => {
@@ -626,5 +785,54 @@ describe("FullPageRouteErrorSurface chunk-load failure fallback", () => {
     expect(
       screen.getByRole("alert", { name: "TeamHub loading error" }),
     ).toHaveAttribute("data-state", "local");
+  });
+
+  it("probes immediately and retries loading the v2 chunk on hidden-to-visible in fallback mode", async () => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    const { TeamHubError: ResetTeamHubError } =
+      await import("@/features/teamhub/teamhub-client");
+    currentRouteError = new ResetTeamHubError({
+      code: "AUTHENTICATION_TIMEOUT",
+      message: "timed out",
+      status: 408,
+    });
+    const contentModule = await import("./route-error-content");
+    const loadSpy = vi
+      .spyOn(contentModule.fullPageErrorViewImporter, "load")
+      .mockRejectedValue(new Error("ChunkLoadError: hidden"));
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const { FullPageRouteErrorSurface: Surface } =
+      await import("./route-error-surfaces");
+    render(<Surface />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByRole("alert", { name: "TeamHub loading error" }),
+    ).toHaveAttribute("data-route-error-surface", "true");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(navigateMock).toHaveBeenCalledWith(0);
   });
 });

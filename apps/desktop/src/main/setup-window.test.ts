@@ -233,6 +233,7 @@ function setupHost(options: {
       : {}),
   });
   const showMainWindow = vi.fn();
+  const openMainFromSetup = vi.fn(async () => {});
   const host = new ModuleHost(
     [
       stubModule("Config"),
@@ -256,6 +257,7 @@ function setupHost(options: {
         ...stubModule("WindowManager"),
         ...({
           show: showMainWindow,
+          openFromSetup: openMainFromSetup,
           window: () =>
             options.mainWindowVisible
               ? {
@@ -283,6 +285,7 @@ function setupHost(options: {
     refreshLocationSpace,
     setup,
     showMainWindow,
+    openMainFromSetup,
   };
 }
 
@@ -428,6 +431,7 @@ describe("SetupWindowModule", () => {
           ...stubModule("WindowManager"),
           show: vi.fn(),
           markOpenFromSetup: vi.fn(),
+          openFromSetup: vi.fn(async () => {}),
         } as never,
         {
           ...stubModule("WorkspaceGrants"),
@@ -955,6 +959,31 @@ describe("SetupWindowModule", () => {
       expect(enrolled.showMainWindow).toHaveBeenCalledTimes(1);
     } finally {
       await enrolled.host.stop("quit");
+    }
+  });
+
+  it("closes the setup window and hands off via WindowManager.openFromSetup on finish", async () => {
+    const { host, openMainFromSetup, showMainWindow } = setupHost({
+      initialComputerId: "cmp_enrolled",
+      show: true,
+    });
+    await host.start();
+    try {
+      const window = state.windows[0]!;
+      const runHandler = state.ipcHandlers.get(SETUP_IPC.run)!;
+      await runHandler(
+        {
+          sender: window.webContents,
+          senderFrame: { url: "app://setup/" },
+        },
+        { op: "finish" },
+      );
+
+      expect(window.close).toHaveBeenCalledTimes(1);
+      expect(openMainFromSetup).toHaveBeenCalledTimes(1);
+      expect(showMainWindow).not.toHaveBeenCalled();
+    } finally {
+      await host.stop("quit");
     }
   });
 });
