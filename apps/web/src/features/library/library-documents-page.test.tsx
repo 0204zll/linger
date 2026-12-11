@@ -671,6 +671,14 @@ describe("Library Documents", () => {
       );
     }
     expect(within(examples).getAllByText("Example")).toHaveLength(2);
+    // .workspace-file-context is unlayered and sets display, so a flex
+    // utility on the same element would lose; the layout sits inside it.
+    const contexts = examples.querySelectorAll(".workspace-file-context");
+    expect(contexts).toHaveLength(2);
+    for (const context of contexts) {
+      expect(context).not.toHaveClass("flex");
+      expect(context.firstElementChild).toHaveClass("flex");
+    }
     // New above is the one way to create; the bar only points to it.
     expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
     expect(screen.queryByText("No documents created by you")).toBeNull();
