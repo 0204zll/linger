@@ -266,18 +266,7 @@ export function ModelSourceTabs({
       items={modes.map((mode) => {
         return {
           id: mode,
-          label: (
-            <>
-              {mode === active ? (
-                <span
-                  aria-label={t(m.inUse)}
-                  className="size-1.5 rounded-full bg-muted-foreground"
-                  role="img"
-                />
-              ) : null}
-              {t(modelSourceModeLabels[mode])}
-            </>
-          ),
+          label: t(modelSourceModeLabels[mode]),
           wrap:
             mode === "byok"
               ? (tab) => (
@@ -293,6 +282,7 @@ export function ModelSourceTabs({
         };
       })}
       label={t(m.modelSource)}
+      marked={{ id: active, label: t(m.inUse) }}
       onChange={onChange}
       value={value}
     />
