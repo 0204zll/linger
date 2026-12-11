@@ -660,7 +660,11 @@ export class ExecutorRegistry<
                   await context.requestActive("restore");
                 }
               } catch (error) {
-                if (this.#closePromise || error instanceof TerminalExecutionContextError) return;
+                if (
+                  this.#closePromise ||
+                  error instanceof TerminalExecutionContextError
+                )
+                  return;
                 if (
                   this.#shouldSuspendRestoreFailure(
                     record.ref,
@@ -1137,7 +1141,8 @@ export class ExecutorRegistry<
                     context.runtime,
                   )))
               ) {
-                if (!this.#closePromise) await context.requestActive("agent_update");
+                if (!this.#closePromise)
+                  await context.requestActive("agent_update");
               }
             } catch (error) {
               if (this.#closePromise) return;
@@ -2419,7 +2424,11 @@ export class ExecutorRegistry<
           if (previousFailure) throw previousFailure.error;
           await context.requestActive("store_sync", false);
         } catch (error) {
-          if (this.#closePromise || error instanceof TerminalExecutionContextError) return;
+          if (
+            this.#closePromise ||
+            error instanceof TerminalExecutionContextError
+          )
+            return;
           if (
             this.#shouldSuspendRestoreFailure(record.ref, ghost.runtime, error)
           ) {

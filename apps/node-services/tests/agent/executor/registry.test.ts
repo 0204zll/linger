@@ -1470,8 +1470,9 @@ describe("Execution Context AgentManager", () => {
   it("aborts configuration inventory when closing during restore", async () => {
     const ghostStore = createInMemoryGhostStore<TestRuntime>();
     const entered = new Deferred();
-    const list = vi.spyOn(ghostStore, "list").mockImplementation(
-      async (signal) => {
+    const list = vi
+      .spyOn(ghostStore, "list")
+      .mockImplementation(async (signal) => {
         if (!signal) throw new Error("Expected a restore abort signal");
         entered.resolve();
         await new Promise<void>((resolve) => {
@@ -1479,8 +1480,7 @@ describe("Execution Context AgentManager", () => {
         });
         signal.throwIfAborted();
         return [];
-      },
-    );
+      });
     const harness = createHarness({ ghostStore });
 
     const restoring = harness.manager.restore();
