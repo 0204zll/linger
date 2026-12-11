@@ -219,14 +219,13 @@ export function ComputersPage() {
                   tenantId={tenantId}
                 />
               }
-              browserConnection={(variant) => (
+              browserConnection={
                 <ComputerBrowserConnection
                   computerId={selectedComputer.computer_id}
                   online={selectedComputer.status === "online"}
                   tenantId={tenantId}
-                  variant={variant}
                 />
-              )}
+              }
               cliInstallAvailable={cliInstallAvailable}
               computer={selectedComputer}
               key={selectedComputer.computer_id}

@@ -1,6 +1,4 @@
 import {
-  Activity01Icon,
-  ArrowDown01Icon,
   ArrowRight01Icon,
   Delete02Icon,
   InformationCircleIcon,
@@ -8,15 +6,12 @@ import {
   Link01Icon,
   PlayIcon,
   PowerIcon,
-  RefreshIcon,
-  Search01Icon,
-  StopIcon,
 } from "@hugeicons/core-free-icons";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import {
   SettingsCard,
@@ -55,13 +50,9 @@ import {
   preferredComputerRuntime,
   type ComputerReadiness,
 } from "./computer-readiness";
-import { ComputerRow, RowMark, StatusDot } from "./computer-row";
+import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
-import { CopyValueButton } from "./computer-setup-instructions";
-import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
-import { useDesktopComputer } from "./desktop-computer";
-import { DesktopPreventSleep } from "./desktop-prevent-sleep";
 import { localRuntimeMessage } from "./local-runtime-message";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
@@ -85,10 +76,10 @@ export function ComputerDetail({
   /** Active runtime from the Computer's current model source when known. */
   activeRuntime?: TeamHubLocalRuntimeType;
   agents: TeamHubTenantAgent[];
-  /** Persistent per-app desktop grants rendered inside Access; the page owns its TeamHub reads. */
+  /** Persistent per-app desktop grants, shown under System once any exist; the page owns its TeamHub reads. */
   appGrants?: ReactNode;
-  /** The browser status as an Access row or summary; the page owns its TeamHub reads. */
-  browserConnection?: (variant: "row" | "summary") => ReactNode;
+  /** The browser row under System; the page owns its TeamHub reads. */
+  browserConnection?: ReactNode;
   /** Whether the active server ships the standalone CLI daemon (`linger-computer`). */
   cliInstallAvailable?: boolean;
   computer: LocalComputer;
@@ -132,19 +123,12 @@ export function ComputerDetail({
   );
   const [setup, setSetup] = useState<AppSetup | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
-  const desktopComputer = useDesktopComputer();
-  const isThisComputer =
-    desktopComputer?.status?.computerId === computer.computer_id;
   const online = displayStatus === "online";
+  const offline = displayStatus === "offline";
   const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) =>
     setSetup({ app, choosable });
 
   const activeReadyApp = readiness.kind === "ready" ? readiness.app : undefined;
-  const folderCount = computer.workspace_grants.length;
-  const showUpdatePill =
-    cliInstallAvailable &&
-    isUpgradeRecommended(computer) &&
-    !computer.upgrade_required;
 
   return (
     <div
@@ -183,91 +167,50 @@ export function ComputerDetail({
         </div>
       </SettingsSection>
 
-      {localModelsHref ? (
+      {/* Offline, only the models link stays: Chrome and app grants need the Computer. */}
+      {localModelsHref || !offline ? (
         <SettingsSection title={t(computersMessages.systemSection)}>
-          <SettingsCard className="overflow-hidden">
-            <Link
-              className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
-              to={localModelsHref}
-            >
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {t(computersMessages.manageLocalModels)}
+          <SettingsCard className="divide-inset overflow-hidden">
+            {localModelsHref ? (
+              <Link
+                className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+                to={localModelsHref}
+              >
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-sm font-medium text-foreground">
+                    {t(computersMessages.manageLocalModels)}
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {t(computersMessages.manageLocalModelsHint)}
+                  </span>
                 </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                  {t(computersMessages.manageLocalModelsHint)}
-                </span>
-              </span>
-              <Icon
-                className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
-                icon={ArrowRight01Icon}
-                size={15}
-              />
-            </Link>
-            {isThisComputer ? (
-              <DesktopPreventSleep
-                renderGroup={(content) => <div>{content}</div>}
-              />
+                <Icon
+                  className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+                  icon={ArrowRight01Icon}
+                  size={15}
+                />
+              </Link>
             ) : null}
+            {offline ? null : browserConnection}
+            {offline ? null : appGrants}
           </SettingsCard>
         </SettingsSection>
-      ) : isThisComputer ? (
-        <DesktopPreventSleep
-          renderGroup={(content) => (
-            <SettingsSection title={t(computersMessages.systemSection)}>
-              <SettingsCard className="overflow-hidden">{content}</SettingsCard>
-            </SettingsSection>
-          )}
-        />
       ) : null}
 
-      <SettingsCard>
-        {displayStatus === "offline" ? null : (
-          <DisclosureItem
-            meta={
-              <span className="text-xs text-muted-foreground">
-                {folderCount > 0 ? (
-                  <>
-                    {t(computersMessages.foldersCount, { count: folderCount })}
-                    {browserConnection?.("summary")}
-                  </>
-                ) : (
-                  t(computersMessages.accessDescription)
-                )}
-              </span>
-            }
-            position="first"
-            title={t(computersMessages.access)}
+      {onRemove ? (
+        <div className="flex justify-end">
+          <Button
+            className="border-transparent"
+            data-voice-risk="never"
+            onClick={onRemove}
+            size="compact"
+            tone="danger"
           >
-            <div className="divide-inset">
-              {browserConnection?.("row")}
-              {appGrants}
-              <WorkspaceRows computer={computer} />
-            </div>
-          </DisclosureItem>
-        )}
-
-        <DisclosureItem
-          meta={
-            showUpdatePill ? (
-              <SettingsStatusBadge tone="warning">
-                {t(computersMessages.update)}
-              </SettingsStatusBadge>
-            ) : null
-          }
-          position={displayStatus === "offline" ? "only" : "last"}
-          title={t(computersMessages.advanced)}
-        >
-          <AdvancedRows
-            cliInstallAvailable={cliInstallAvailable}
-            computer={computer}
-            onRemove={onRemove}
-            onUpdate={
-              cliInstallAvailable ? () => setUpdateOpen(true) : undefined
-            }
-          />
-        </DisclosureItem>
-      </SettingsCard>
+            <Icon icon={Delete02Icon} size={14} />
+            {t(computersMessages.removeComputer)}
+          </Button>
+        </div>
+      ) : null}
 
       {setup ? (
         <AppSetupDialog
@@ -312,64 +255,6 @@ export function ComputerDetail({
         </ModalDialog>
       ) : null}
     </div>
-  );
-}
-
-function DisclosureItem({
-  children,
-  defaultOpen = false,
-  meta,
-  position,
-  title,
-}: {
-  children: ReactNode;
-  defaultOpen?: boolean;
-  meta?: ReactNode;
-  position: "first" | "last" | "only";
-  title: string;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  const roundedClass =
-    position === "only"
-      ? open
-        ? "rounded-t-2xl"
-        : "rounded-2xl"
-      : position === "first"
-        ? "rounded-t-2xl"
-        : open
-          ? ""
-          : "rounded-b-2xl";
-  return (
-    <section aria-label={title}>
-      <button
-        aria-expanded={open}
-        aria-label={title}
-        className={cn(
-          "flex min-h-14 w-full items-center gap-3 px-4 text-left transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none",
-          roundedClass,
-        )}
-        onClick={() => setOpen((value) => !value)}
-        type="button"
-      >
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-          {title}
-        </span>
-        {meta ? <span className="shrink-0">{meta}</span> : null}
-        <Icon
-          className={cn(
-            "shrink-0 text-muted-foreground/55 transition-transform duration-200 motion-reduce:transition-none",
-            open && "rotate-180",
-          )}
-          icon={ArrowDown01Icon}
-          size={14}
-        />
-      </button>
-      {open ? (
-        <div className="before:mx-4 before:block before:h-px before:bg-border/60">
-          {children}
-        </div>
-      ) : null}
-    </section>
   );
 }
 
@@ -918,166 +803,6 @@ function RuntimeCheckCard({
     >
       {children}
     </HintCard>
-  );
-}
-
-function WorkspaceFolderIcon() {
-  return (
-    <svg
-      aria-hidden
-      className="size-5 shrink-0"
-      fill="none"
-      viewBox="0 0 20 20"
-    >
-      <path
-        d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.45c.44 0 .86.19 1.15.53l.85.99c.2.23.48.36.78.36H16A1.5 1.5 0 0 1 17.5 7.38V14.5A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9Z"
-        fill="currentColor"
-        fillOpacity={0.08}
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth={1.45}
-      />
-      <path
-        d="M2.5 8.25h15"
-        stroke="currentColor"
-        strokeOpacity={0.28}
-        strokeWidth={1.2}
-      />
-    </svg>
-  );
-}
-
-function WorkspaceRows({ computer }: { computer: LocalComputer }) {
-  const t = useT();
-  return computer.workspace_grants.map((grant) => (
-    <ComputerRow
-      hint={t(computersMessages.workspaceHint)}
-      key={grant.grant_id}
-      mark={
-        <RowMark>
-          <WorkspaceFolderIcon />
-        </RowMark>
-      }
-      subtitle={
-        grant.mode === "read-only"
-          ? t(computersMessages.agentsCanView)
-          : t(computersMessages.agentsCanEdit)
-      }
-      title={grant.label}
-    />
-  ));
-}
-
-function AdvancedRows({
-  cliInstallAvailable,
-  computer,
-  onRemove,
-  onUpdate,
-}: {
-  cliInstallAvailable: boolean;
-  computer: LocalComputer;
-  onRemove?: () => void;
-  onUpdate?: () => void;
-}) {
-  const t = useT();
-  const computerIdRef = useRef<HTMLElement>(null);
-  const command = computerCommand();
-  const tools: [IconSvgElement, Message<string>, string][] = [
-    [Activity01Icon, computersMessages.toolStatus, `${command} daemon status`],
-    [RefreshIcon, computersMessages.toolRestart, `${command} daemon restart`],
-    [Search01Icon, computersMessages.toolRecheck, `${command} runtime check`],
-    [Link01Icon, computersMessages.reconnect, `${command} login`],
-    [StopIcon, computersMessages.toolStop, `${command} daemon stop`],
-  ];
-  const row = "flex min-h-14 flex-wrap items-center gap-3 px-4 py-3";
-  const label = "w-28 shrink-0 text-sm font-medium text-foreground";
-  return (
-    <div className="divide-inset">
-      <div className={row}>
-        <span className={label}>{t(computersMessages.app)}</span>
-        <span className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-xs text-foreground">
-            {computer.daemon_version ?? t(computersMessages.notReported)}
-          </span>
-          {onUpdate &&
-          (computer.upgrade_required || isUpgradeRecommended(computer)) ? (
-            <button
-              className="inline-flex items-center gap-1 text-xs font-medium text-app-warning hover:underline"
-              onClick={onUpdate}
-              type="button"
-            >
-              <Icon icon={RefreshIcon} size={12} />
-              {computer.recommended_version
-                ? t(computersMessages.versionAvailable, {
-                    version: computer.recommended_version,
-                  })
-                : t(computersMessages.update)}
-            </button>
-          ) : null}
-        </span>
-      </div>
-      <div className={row}>
-        <span className={label}>{t(computersMessages.computerId)}</span>
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          <code
-            className="min-w-0 truncate font-mono text-xs text-muted-foreground"
-            ref={computerIdRef}
-          >
-            {computer.computer_id}
-          </code>
-          <CopyValueButton
-            selectionTargetRef={computerIdRef}
-            value={computer.computer_id}
-          />
-        </span>
-      </div>
-      {cliInstallAvailable ? (
-        <div className={cn(row, "items-start")}>
-          <span className={cn(label, "pt-1")}>
-            {t(computersMessages.troubleshoot)}
-          </span>
-          <span className="flex flex-wrap gap-1">
-            {tools.map(([icon, name, toolCommand]) => (
-              <HintCard
-                content={
-                  <>
-                    <span className="block text-sm font-medium text-foreground">
-                      {t(name)}
-                    </span>
-                    {t(computersMessages.runInTerminalOn, {
-                      computer: computer.display_name,
-                    })}
-                    <CommandLine command={toolCommand} />
-                  </>
-                }
-                key={name.id}
-              >
-                <Button size="compact" tone="ghost">
-                  <Icon icon={icon} size={13} />
-                  {t(name)}
-                </Button>
-              </HintCard>
-            ))}
-          </span>
-        </div>
-      ) : null}
-      {onRemove ? (
-        <div className={row}>
-          <span className={label} />
-          <Button
-            aria-label={t(commonMessages.remove)}
-            className="-ml-2.5 border-transparent"
-            data-voice-risk="never"
-            onClick={onRemove}
-            size="compact"
-            tone="danger"
-          >
-            <Icon icon={Delete02Icon} size={14} />
-            {t(computersMessages.removeComputer)}
-          </Button>
-        </div>
-      ) : null}
-    </div>
   );
 }
 

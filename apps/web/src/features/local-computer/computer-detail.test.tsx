@@ -126,62 +126,8 @@ it("keeps the last reported presentation stable throughout reconnect churn", () 
     vi.advanceTimersByTime(15_000);
   });
   expect(screen.getByRole("status")).toHaveTextContent("Offline");
-  // An offline Computer keeps the AI apps and version it last reported.
+  // An offline Computer keeps the AI apps it last reported.
   expect(screen.getByText("Last seen ready")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
-  expect(screen.getByText("0.1.0")).toBeVisible();
-  expect(screen.getByText("0.2.0 available")).toBeVisible();
-});
-
-it("shows the desktop Prevent sleep switch only for this computer", async () => {
-  Object.assign(window, {
-    lingerDesktop: {
-      computer: {
-        getStatus: vi.fn(async () => ({
-          bridge: "online",
-          runtime: "ready",
-          computerId: "this-mac",
-          activeOperations: 0,
-        })),
-        onStatus: vi.fn(() => () => {}),
-        enroll: vi.fn(),
-      },
-      settings: {
-        get: vi.fn(async () => ({ preventSleep: false })),
-        set: vi.fn(async (patch: { preventSleep: boolean }) => patch),
-        onChange: vi.fn(() => () => {}),
-      },
-    },
-  });
-  const baseComputer: TeamHubLocalComputerPage["items"][number] = {
-    computer_id: "this-mac",
-    display_name: "Studio Mac",
-    status: "online",
-    platform: "darwin",
-    upgrade_required: false,
-    active_operations: 0,
-    workspace_grants: [],
-    runtimes: [{ type: "codex", status: "ready", models: [] }],
-  };
-  const props = {
-    agents: [],
-    tenantId: "tenant-1",
-  };
-
-  const { rerender } = render(
-    <ComputerDetail {...props} computer={baseComputer} />,
-  );
-  expect(
-    await screen.findByRole("switch", { name: "Prevent sleep" }),
-  ).toBeVisible();
-
-  rerender(
-    <ComputerDetail
-      {...props}
-      computer={{ ...baseComputer, computer_id: "other-mac" }}
-    />,
-  );
-  expect(screen.queryByRole("switch", { name: "Prevent sleep" })).toBeNull();
 });
 
 it("shows agy update instead of the install script when updating an outdated Antigravity CLI", async () => {

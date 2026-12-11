@@ -52,8 +52,9 @@ describe("ComputersPage", () => {
       "href",
       "/t/tenant-northstar/settings/models?computer=computer-offline-lab",
     );
-    fireEvent.click(within(detail).getByRole("button", { name: "Advanced" }));
-    fireEvent.click(within(detail).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(detail).getByRole("button", { name: "Remove computer" }),
+    );
     expect(
       await screen.findByRole("dialog", { name: "Remove Local Computer" }),
     ).toBeVisible();
@@ -107,8 +108,9 @@ describe("ComputersPage", () => {
     expect(
       within(assigned).getByRole("button", { name: /Offline Local Reviewer/ }),
     ).toBeVisible();
-    fireEvent.click(within(assigned).getByRole("button", { name: "Advanced" }));
-    fireEvent.click(within(assigned).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(assigned).getByRole("button", { name: "Remove computer" }),
+    );
     const removeDialog = await screen.findByRole("dialog", {
       name: "Remove Local Computer",
     });
@@ -156,7 +158,7 @@ describe("ComputersPage", () => {
     expect(await screen.findByText("Computer connected")).toBeVisible();
   });
 
-  it("shows a ready Computer with its AI apps and folders but not its Agents", async () => {
+  it("shows a ready Computer with its AI apps but not its Agents", async () => {
     const runtime = await authenticatedFixture();
     await teamHubData(
       runtime.client.api.POST("/v0/tenants/{tenantId}/agents", {
@@ -189,11 +191,7 @@ describe("ComputersPage", () => {
     expect(
       within(detail).getByRole("region", { name: "Harness" }),
     ).toHaveTextContent("Codex");
-    fireEvent.click(within(detail).getByRole("button", { name: "Access" }));
-    expect(
-      within(detail).getByRole("region", { name: "Access" }),
-    ).toHaveTextContent("Linger Workspace");
-    expect(detail).toHaveTextContent("Agents can edit here");
+    expect(within(detail).queryByRole("button", { name: "Access" })).toBeNull();
     expect(within(detail).queryByText("Local Reviewer")).toBeNull();
   });
 
@@ -309,7 +307,7 @@ describe("ComputersPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("asks for a required update and keeps the troubleshooting commands in Advanced", async () => {
+  it("asks for a required update", async () => {
     const fixture = await authenticatedFixture();
     const inventory = replacementComputerInventory();
     inventory.items[0]!.upgrade_required = true;
@@ -345,21 +343,6 @@ describe("ComputersPage", () => {
     fireEvent.click(
       within(dialog).getAllByRole("button", { name: "Close" })[0]!,
     );
-
-    expect(
-      screen.queryByText("linger-computer-local-3000 daemon status"),
-    ).not.toBeInTheDocument();
-    fireEvent.click(within(detail).getByRole("button", { name: "Advanced" }));
-    for (const command of [
-      "daemon status",
-      "daemon restart",
-      "runtime check",
-      "login",
-      "daemon stop",
-    ])
-      expect(
-        screen.getByText(`linger-computer-local-3000 ${command}`),
-      ).toBeInTheDocument();
   });
 
   it("removes an unassigned offline Local Computer after confirmation", async () => {
@@ -389,8 +372,9 @@ describe("ComputersPage", () => {
       );
 
     await renderPage(runtime);
-    fireEvent.click(await screen.findByRole("button", { name: "Advanced" }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove computer" }),
+    );
     const dialog = await screen.findByRole("dialog", {
       name: "Remove Local Computer",
     });
@@ -433,8 +417,9 @@ describe("ComputersPage", () => {
       "/t/tenant-northstar/computers?computer=computer-jenny-mac",
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Advanced" }));
-    const remove = screen.getByRole("button", { name: "Remove" });
+    const remove = await screen.findByRole("button", {
+      name: "Remove computer",
+    });
     expect(remove).toBeEnabled();
     fireEvent.click(remove);
     const dialog = await screen.findByRole("dialog", {
@@ -514,22 +499,9 @@ describe("ComputersPage", () => {
         within(detail).queryByText("Start the app"),
       ).not.toBeInTheDocument();
 
-      fireEvent.click(within(detail).getByRole("button", { name: "Advanced" }));
-      expect(
-        within(detail).queryByText("Troubleshoot"),
-      ).not.toBeInTheDocument();
-      for (const tool of [
-        "Status",
-        "Restart",
-        "Re-check",
-        "Reconnect",
-        "Stop",
-      ]) {
-        expect(
-          within(detail).queryByRole("button", { name: tool }),
-        ).not.toBeInTheDocument();
-      }
-      fireEvent.click(within(detail).getByRole("button", { name: "Remove" }));
+      fireEvent.click(
+        within(detail).getByRole("button", { name: "Remove computer" }),
+      );
       const removeDialog = await screen.findByRole("dialog", {
         name: "Remove Local Computer",
       });
@@ -564,7 +536,6 @@ describe("ComputersPage", () => {
       expect(
         within(detail).queryByRole("button", { name: "Update" }),
       ).not.toBeInTheDocument();
-      fireEvent.click(within(detail).getByRole("button", { name: "Advanced" }));
       expect(
         within(detail).queryByRole("button", {
           name: /0\.2\.0 available|Update/,
