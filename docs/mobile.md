@@ -148,10 +148,16 @@ pairing administration, Agent Runtime, internal and Agent API routes are not
 on it. The routes that save the Composio key and a web search key are on
 it, so a paired phone can save either key at any time, as the desktop can.
 The app offers them only on a key decision card, where saving the key
-answers the card. The Gateway removes `Cookie`, `Authorization`,
-`Origin`, `Referer`, `Accept-Encoding` and forwarding headers, then attaches
-the phone's device Session. `WEB_PUBLIC_ORIGIN`, cookies and CORS are
-untouched because no request leaves the process.
+answers the card. The drawer's swipe actions match the desktop's row menu:
+pinning a chat (`PUT /v0/rooms/{roomId}/pin`), deleting a Room
+(`DELETE /v0/rooms/{roomId}`) and deleting an Agent
+(`DELETE /v0/tenants/{tenantId}/agents/{agentId}`) are on it, with TeamHub
+checking who may delete as it does for the desktop. A phone paired with an
+older TeamHub gets `NOT_AVAILABLE_ON_MOBILE` there. The Gateway removes
+`Cookie`, `Authorization`, `Origin`, `Referer`, `Accept-Encoding` and
+forwarding headers, then attaches the phone's device Session.
+`WEB_PUBLIC_ORIGIN`, cookies and CORS are untouched because no request leaves
+the process.
 
 A paired phone can disconnect a work account through
 `POST /v0/external-connections/:id/disconnects`. This stops access to the

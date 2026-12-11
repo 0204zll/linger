@@ -14,7 +14,7 @@ func TestAllowedVoiceMediaPolicyReadOnly(t *testing.T) {
 	}
 }
 
-func TestAllowedRoomCreationAndAgentUpdate(t *testing.T) {
+func TestAllowedRoomAndAgentManagement(t *testing.T) {
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -25,7 +25,9 @@ func TestAllowedRoomCreationAndAgentUpdate(t *testing.T) {
 		{"PATCH", "/v0/tenants/tenant_1/agents/agent_1", true},
 		{"PUT", "/v0/tenants/tenant_1/agents/agent_1/avatar", true},
 		{"DELETE", "/v0/rooms/room_1/members/actor_1", false},
-		{"DELETE", "/v0/tenants/tenant_1/agents/agent_1", false},
+		{"PUT", "/v0/rooms/room_1/pin", true},
+		{"DELETE", "/v0/rooms/room_1", true},
+		{"DELETE", "/v0/tenants/tenant_1/agents/agent_1", true},
 	} {
 		if got := allowed(tc.method, tc.path); got != tc.want {
 			t.Errorf("allowed(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)

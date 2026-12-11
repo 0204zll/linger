@@ -29,6 +29,10 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/rooms/:/messages/:"},
 	{"POST", "/v0/rooms/:/messages"},
 	{"PUT", "/v0/rooms/:/read-state"},
+	// Swiping a chat in the drawer pins it or deletes it, as the desktop's
+	// row menu does; TeamHub checks who may delete.
+	{"PUT", "/v0/rooms/:/pin"},
+	{"DELETE", "/v0/rooms/:"},
 	{"POST", "/v0/rooms/:/message-attachment-uploads"},
 	{"DELETE", "/v0/rooms/:/message-attachment-uploads/:"},
 	{"GET", "/v0/rooms/:/run-statuses"},
@@ -73,6 +77,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/tenants/:/local-computers"},
 	{"POST", "/v0/tenants/:/agents"},
 	{"PATCH", "/v0/tenants/:/agents/:"},
+	{"DELETE", "/v0/tenants/:/agents/:"},
 	{"PUT", "/v0/tenants/:/agents/:/avatar"},
 	{"POST", "/v0/tenants/:/direct-rooms"},
 	{"PATCH", "/v0/routines/:"},
