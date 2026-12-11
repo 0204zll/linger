@@ -219,7 +219,7 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
     items: pages,
     page: { has_more: false },
   });
-  const days = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((day) => `2026-09-0${day}`);
+  const days = [1, 2, 3, 4, 5, 6, 7].map((day) => `2026-09-0${day}`);
   runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", () => ({
     items: days.map((day) => ({
       id: day,
@@ -267,9 +267,9 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
   );
 
   const latest = await screen.findByRole("button", {
-    name: "Open Daily for 2026-09-09",
+    name: "Open Daily for 2026-09-07",
   });
-  expect(latest).toHaveTextContent("Summary 2026-09-09");
+  expect(latest).toHaveTextContent("Summary 2026-09-07");
   await waitFor(() =>
     expect(latest).toHaveTextContent("Next Ship the launch plan"),
   );
@@ -277,11 +277,11 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
     runtime.server.requestsTo("GET", "/v0/tenants/{tenantId}/memory/{entryId}"),
   ).toHaveLength(1);
   expect(
-    screen.getByRole("button", { name: "Open Daily for 2026-09-08" }),
+    screen.getByRole("button", { name: "Open Daily for 2026-09-06" }),
   ).not.toHaveTextContent("Next");
   expect(
     screen.getAllByRole("button", { name: /^Open Daily for/ }),
-  ).toHaveLength(7);
+  ).toHaveLength(5);
   const peekingDay = screen.getByText("Summary 2026-09-02").closest("[inert]");
   expect(peekingDay).toHaveAttribute("aria-hidden", "true");
   expect(screen.queryByText("Summary 2026-09-01")).toBeNull();
@@ -302,5 +302,5 @@ it("shows the first rows of each card and lets the next one peek in, out of reac
 
   fireEvent.click(latest);
   expect(await screen.findByText("Timeline")).toBeVisible();
-  expect(router.state.location.search).toBe("?day=2026-09-09");
+  expect(router.state.location.search).toBe("?day=2026-09-07");
 });

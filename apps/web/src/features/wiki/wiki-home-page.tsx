@@ -364,13 +364,12 @@ function WikiOverview({
 }
 
 /** Newest first; the rest are a "View all" away. */
-const DAILY_ROW_LIMIT = 7;
+const DAILY_ROW_LIMIT = 5;
 const ENTRY_ROW_LIMIT = 3;
 
 /**
  * The latest reports, each dated as Meetings dates a day: the newest in full
- * with what comes next, on a sheet in a frame as a Library Recent card, so
- * today is the page's focus; earlier days in two lines.
+ * with what comes next, earlier days in two lines.
  */
 function DailyCard({
   entries,
@@ -402,7 +401,7 @@ function DailyCard({
     Boolean(newest && !newest.content),
   );
   return (
-    <section className="wiki-card">
+    <section className="wiki-card wiki-daily">
       <WikiCardHeader title={t(m.dailyReport)} />
       {error ? (
         <p role="alert" className="wiki-card-note">
@@ -417,8 +416,16 @@ function DailyCard({
               latest ? (newestReport.data ?? entry) : entry,
               t,
             );
-            const content = (
-              <>
+            const row = (
+              <button
+                aria-describedby={`${summaryId}-${day}`}
+                aria-label={t(m.openDaily, { day })}
+                className="wiki-card-row"
+                data-latest={latest ? "" : undefined}
+                key={entry.id}
+                onClick={() => onOpen(day)}
+                type="button"
+              >
                 <span
                   className="meeting-date-tile"
                   data-today={latest ? "" : undefined}
@@ -435,25 +442,6 @@ function DailyCard({
                     </span>
                   ) : null}
                 </span>
-              </>
-            );
-            const row = (
-              <button
-                aria-describedby={`${summaryId}-${day}`}
-                aria-label={t(m.openDaily, { day })}
-                className={
-                  latest ? "wiki-card-row wiki-daily-latest" : "wiki-card-row"
-                }
-                data-latest={latest ? "" : undefined}
-                key={entry.id}
-                onClick={() => onOpen(day)}
-                type="button"
-              >
-                {latest ? (
-                  <span className="wiki-daily-sheet">{content}</span>
-                ) : (
-                  content
-                )}
               </button>
             );
             return index === DAILY_ROW_LIMIT ? (
