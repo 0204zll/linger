@@ -297,9 +297,6 @@ Linger Mobile connects directly to the Linger running on your computer (requires
 - **Library & files:** Browse Meetings, Documents, and Wiki pages, preview PDF/Office files, and share or download attachments.
 - **Works away from Wi-Fi:** Connects directly on local Wi-Fi and automatically falls back to the end-to-end encrypted Relay or Tailscale (**Settings › Phones**).
 
-> [!NOTE]
-> Push notifications on Android require Google Play Services. On devices without Google Play Services, new messages still sync whenever you open the app.
-
 ## Learn more
 
 The full documentation lives at **[docs.heylinger.com](https://docs.heylinger.com/)**.
