@@ -177,22 +177,17 @@ describe("localTimeRule", () => {
 });
 
 describe("cascadedInstructions", () => {
-  it("injects holistic recall routing, strict start_task boundaries, and local time for offered tools only", () => {
-    const now = new Date("2026-12-07T02:30:00Z");
-    const rules = cascadedInstructions(
-      "Base cascaded prompt.",
-      [
-        { name: "recall_memory" },
-        { name: "search_messages" },
-        { name: "check_reminders" },
-        { name: "search_meetings" },
-        { name: "search_mail" },
-        { name: "list_calendar" },
-        { name: "start_task" },
-        { name: "end_voice_mode" },
-      ],
-      now,
-    );
+  it("injects holistic recall routing and strict start_task boundaries without volatile local time", () => {
+    const rules = cascadedInstructions("Base cascaded prompt.", [
+      { name: "recall_memory" },
+      { name: "search_messages" },
+      { name: "check_reminders" },
+      { name: "search_meetings" },
+      { name: "search_mail" },
+      { name: "list_calendar" },
+      { name: "start_task" },
+      { name: "end_voice_mode" },
+    ]);
     expect(rules.startsWith("Base cascaded prompt.")).toBe(true);
     for (const want of [
       "## Conversation Flow & Tool Routing",
@@ -208,16 +203,16 @@ describe("cascadedInstructions", () => {
       "Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
       "end_voice_mode",
       "never narrate intermediate steps",
-      localTimeRule(now),
     ]) {
       expect(rules).toContain(want);
     }
+    expect(rules).not.toContain("Current local time:");
     expect(rules).not.toContain("computer_browser");
     expect(rules).not.toContain("page_action");
     expect(rules).not.toContain("send_slack");
 
-    const bare = cascadedInstructions("Base.", [], now);
-    expect(bare).toContain(localTimeRule(now));
+    const bare = cascadedInstructions("Base.", []);
+    expect(bare).not.toContain("Current local time:");
     expect(bare).not.toContain("recall_memory");
     expect(bare).not.toContain("start_task");
   });

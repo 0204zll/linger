@@ -102,14 +102,15 @@ ${phase === "opening" ? openingAcknowledgement : ""}
 }
 
 /**
- * Compact session-level Conversation Flow, Holistic Search routing, and local
- * time for Standard (Cascaded) Live text LLMs. Computed once at session open so
- * the system-prompt prefix stays immutable across turns for KV/prompt caching.
+ * Compact session-level Conversation Flow and Holistic Search routing for
+ * Standard (Cascaded) Live text LLMs. Computed without volatile timestamps so
+ * the system prompt plus node-services' appended tool catalog stay
+ * byte-identical across calls for KV/prompt caching; local time is delivered
+ * afterward in the conversation input.
  */
 export function cascadedInstructions(
   instructions: string,
   tools: readonly { name: string }[],
-  now = new Date(),
 ): string {
   const has = (name: string) => tools.some((tool) => tool.name === name);
   const directPersonalReads = [
@@ -203,7 +204,6 @@ export function cascadedInstructions(
     "",
     "## Conversation Flow & Tool Routing",
     ...flowLines,
-    `- ${localTimeRule(now)}`,
   ].join("\n");
 }
 

@@ -2480,7 +2480,9 @@ describe("CascadedLiveSession", () => {
     expect(llmCalls[0]!.instructions).toContain(
       "Never use start_task for personal memory recall",
     );
-    expect(llmCalls[0]!.instructions).toContain("Current local time:");
+    expect(llmCalls[0]!.instructions).not.toContain("Current local time:");
+    expect(llmCalls[0]!.input).toContain("## Local Time");
+    expect(llmCalls[0]!.input).toContain("Current local time:");
     expect(llmCalls[1]!.instructions).toBe(llmCalls[0]!.instructions);
 
     await session.close();

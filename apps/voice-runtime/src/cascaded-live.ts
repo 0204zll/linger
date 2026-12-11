@@ -35,7 +35,7 @@ import {
   type LiveSession,
   type LiveSetup,
 } from "./live-session.js";
-import { cascadedInstructions } from "./realtime.js";
+import { cascadedInstructions, localTimeRule } from "./realtime.js";
 import {
   LocalInferenceEotDetector,
   type EndOfTurnDetector,
@@ -272,17 +272,14 @@ export class CascadedLiveSession implements LiveSession {
     this.#hasTools = setup.tools.length > 0;
     this.#onTurnMetrics = options.onTurnMetrics;
 
-    const instructions = cascadedInstructions(
-      setup.instructions,
-      setup.tools,
-      new Date(),
-    );
+    const instructions = cascadedInstructions(setup.instructions, setup.tools);
     this.#llm = new CascadedLlmController({
       sessionId: this.#sessionId,
       connectionId: this.#connectionId,
       llmStream: options.llmStream,
       setup,
       instructions,
+      localTimeRule: () => localTimeRule(new Date()),
       warmUpLlm: options.warmUpLlm ?? false,
       llmWarmupJoinTimeoutMs: options.llmWarmupJoinTimeoutMs,
       contextCompaction: options.contextCompaction,

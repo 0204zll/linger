@@ -697,4 +697,419 @@ describe("CascadedLlmController async watermark compaction", () => {
     controller.pushHistory({ role: "user", text: "z".repeat(4_000) });
     expect(controller.isSeeded).toBe(false);
   });
+
+  it("avoids every-turn compaction thrashing when kept recent messages alone exceed token watermark", async () => {
+    const calls: CascadedLlmTurnInput[] = [];
+    let summaryCallCount = 0;
+
+    const controller = new CascadedLlmController({
+      sessionId: "vs_compact_no_thrash",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "old context ".repeat(300) },
+          { role: "assistant", text: "old answer ".repeat(300) },
+          { role: "user", text: "short bridge 1" },
+          { role: "assistant", text: "short bridge 2" },
+          { role: "user", text: "short bridge 3" },
+        ],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_500,
+        minConversationTokensBeforeCompaction: 800,
+        maxUnsummarizedMessages: 16,
+        minRecentMessagesToKeep: 4,
+        hardMaxHistoryTokens: 24_000,
+      },
+      llmStream: async function* (input) {
+        calls.push(input);
+        if (input.turnKey.includes(":summary:")) {
+          summaryCallCount += 1;
+          yield { type: "delta", text: "Compact summary of older turns." };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Short reply." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: `inst_${input.sessionKey}`,
+        };
+      },
+    });
+
+    async function completeTurn(text: string, turnId: string) {
+      controller.pushHistory({ role: "user", text });
+      const abort = new AbortController();
+      const prep = await controller.prepareTurnStream({
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${text}`] }),
+        turnId,
+        signal: abort.signal,
+        isStillCurrent: () => true,
+        onLlmStarted: () => undefined,
+      });
+      await controller.consumeTurnStream({
+        prepared: prep!,
+        turnId,
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${text}`] }),
+        allowTools: false,
+        afterTool: false,
+        signal: abort.signal,
+        isActive: () => true,
+        canStartCompaction: () => true,
+        onFirstToken: () => undefined,
+        onSpeechDelta: () => undefined,
+        onToolCalls: () => undefined,
+        onProviderError: () => undefined,
+        onLlmCompleted: () => undefined,
+        onFlushSpeech: () => undefined,
+        onFinally: () => undefined,
+      });
+      controller.pushHistory({ role: "assistant", text: "Short reply." });
+      await flushMicrotasks();
+    }
+
+    // Turn 1 compacts the genuinely large older prefix once (epoch 0 -> 1).
+    await completeTurn("Turn 1 question", "turn_1");
+    expect(summaryCallCount).toBe(1);
+    expect(controller.isSeeded).toBe(false);
+
+    // Turns 2-3 are inside post-success cooldown; Turn 3 adds a heavy message
+    // that stays inside the kept recent tail on Turn 4 (after cooldown expires),
+    // while the newly compactable non-summary prefix stays tiny.
+    await completeTurn("Turn 2 short follow-up", "turn_2");
+    await completeTurn("heavy recent detail ".repeat(400), "turn_3");
+    await completeTurn("Turn 4 short follow-up", "turn_4");
+    expect(summaryCallCount).toBe(1);
+    const liveCalls = calls.filter((c) => !c.turnKey.includes(":summary:"));
+    expect(liveCalls.slice(1).every((c) => c.sessionKey?.endsWith(":1"))).toBe(
+      true,
+    );
+  });
+
+  it("skips rotating a warm stateful session when token-watermark summary yields no net savings", async () => {
+    let summaryCallCount = 0;
+    const controller = new CascadedLlmController({
+      sessionId: "vs_compact_no_savings",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "a ".repeat(400) },
+          { role: "assistant", text: "b ".repeat(400) },
+          { role: "user", text: "recent 1" },
+          { role: "assistant", text: "recent tail ".repeat(300) },
+          { role: "user", text: "recent 3" },
+        ],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 500,
+        maxUnsummarizedMessages: 16,
+        minRecentMessagesToKeep: 4,
+        hardMaxHistoryTokens: 24_000,
+      },
+      llmStream: async function* (input) {
+        if (input.turnKey.includes(":summary:")) {
+          summaryCallCount += 1;
+          // Emit a verbose summary larger than the replaced prefix.
+          yield { type: "delta", text: "verbose summary ".repeat(400) };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Ok." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: `inst_${input.sessionKey}`,
+        };
+      },
+    });
+
+    controller.pushHistory({ role: "user", text: "hello" });
+    const abort = new AbortController();
+    const prep = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: hello"] }),
+      turnId: "t1",
+      signal: abort.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: prep!,
+      turnId: "t1",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: hello"] }),
+      allowTools: false,
+      afterTool: false,
+      signal: abort.signal,
+      isActive: () => true,
+      canStartCompaction: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    await flushMicrotasks();
+
+    expect(summaryCallCount).toBe(1);
+    // Warm stateful session must stay intact when summary did not shrink the prefix.
+    expect(controller.isSeeded).toBe(true);
+  });
+
+  it("delivers frozen local time in conversation input while keeping warmup and instructions static", async () => {
+    const calls: CascadedLlmTurnInput[] = [];
+    let tick = 0;
+    const controller = new CascadedLlmController({
+      sessionId: "vs_local_time",
+      connectionId: "conn_1",
+      instructions: "Static base instructions.",
+      localTimeRule: () => `Current local time: 2026-12-11 11:0${tick++}`,
+      warmUpLlm: true,
+      setup: {
+        instructions: "Static base instructions.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      llmStream: async function* (input) {
+        calls.push(input);
+        yield { type: "delta", text: "ok" };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_0",
+        };
+      },
+    });
+
+    controller.startWarmup(() => false);
+    await flushMicrotasks();
+
+    // Warmup sends static instructions and static readiness input (no timestamp).
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.instructions).toBe("Static base instructions.");
+    expect(calls[0]!.input).not.toContain("Current local time:");
+
+    // Turns within the same epoch receive frozen local time after ## Conversation
+    // so the conversation prefix stays cacheable across stateless turns too.
+    const formatted1 = controller.formatConversationInput().input;
+    const formatted2 = controller.formatConversationInput().input;
+    expect(formatted1.startsWith("## Conversation")).toBe(true);
+    expect(formatted1).toContain(
+      "## Local Time\n- Current local time: 2026-12-11 11:00",
+    );
+    expect(formatted2).toBe(formatted1);
+
+    // Resetting the session refreshes the epoch's local time cleanly.
+    controller.resetSession();
+    const formatted3 = controller.formatConversationInput().input;
+    expect(formatted3).toContain("Current local time: 2026-12-11 11:01");
+  });
+
+  it("enforces hard session ceiling to reclaim stateful raw tool bloat even when compaction skips", async () => {
+    let summaryCallCount = 0;
+    const controller = new CascadedLlmController({
+      sessionId: "vs_stateful_tool_ceiling",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 500,
+        maxUnsummarizedMessages: 16,
+        minRecentMessagesToKeep: 4,
+        hardMaxHistoryTokens: 2_000,
+        maxHistoryToolResultChars: 200,
+      },
+      llmStream: async function* (input) {
+        if (input.turnKey.includes(":summary:")) {
+          summaryCallCount += 1;
+          yield { type: "delta", text: "Summary." };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Done." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: `inst_${input.sessionKey}`,
+        };
+      },
+    });
+
+    // Turn 1 seeds the stateful session.
+    controller.pushHistory({ role: "user", text: "Read the long doc" });
+    const a1 = new AbortController();
+    const p1 = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: Read the long doc"] }),
+      turnId: "t1",
+      signal: a1.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: p1!,
+      turnId: "t1",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: Read the long doc"] }),
+      allowTools: true,
+      afterTool: false,
+      signal: a1.signal,
+      isActive: () => true,
+      canStartCompaction: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    expect(controller.isSeeded).toBe(true);
+
+    // Turn 2 sends a huge raw tool output on the stateful session (blowing past
+    // hardMaxHistoryTokens=2_000), while compactToolResultsInHistory() shrinks
+    // the stored history entry before compaction checks (causing compaction to
+    // skip because there is no older prefix to summarize).
+    const rawToolOutput = `[tool_result] read_document: ${"huge document body ".repeat(600)}`;
+    controller.pushToolResultHistory(rawToolOutput);
+    const a2 = new AbortController();
+    const p2 = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: [rawToolOutput] }),
+      turnId: "t2",
+      signal: a2.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: p2!,
+      turnId: "t2",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: [rawToolOutput] }),
+      allowTools: false,
+      afterTool: true,
+      signal: a2.signal,
+      isActive: () => true,
+      canStartCompaction: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+
+    expect(summaryCallCount).toBe(0);
+    // Hard session ceiling must still rotate the bloated stateful session.
+    expect(controller.isSeeded).toBe(false);
+  });
+
+  it("does not thrash resetSession when the kept recent tail alone exceeds hardMaxHistoryTokens", async () => {
+    const calls: CascadedLlmTurnInput[] = [];
+    const controller = new CascadedLlmController({
+      sessionId: "vs_tail_over_hard_ceiling",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "heavy tail 1 ".repeat(450) },
+          { role: "assistant", text: "heavy tail 2 ".repeat(450) },
+        ],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 800,
+        minConversationTokensBeforeCompaction: 500,
+        maxUnsummarizedMessages: 16,
+        minRecentMessagesToKeep: 6,
+        hardMaxHistoryTokens: 1_200,
+      },
+      llmStream: async function* (input) {
+        calls.push(input);
+        yield { type: "delta", text: "Short reply." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: `inst_${input.sessionKey}`,
+        };
+      },
+    });
+
+    async function runTurn(text: string, turnId: string) {
+      controller.pushHistory({ role: "user", text });
+      const abort = new AbortController();
+      const prep = await controller.prepareTurnStream({
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${text}`] }),
+        turnId,
+        signal: abort.signal,
+        isStillCurrent: () => true,
+        onLlmStarted: () => undefined,
+      });
+      await controller.consumeTurnStream({
+        prepared: prep!,
+        turnId,
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${text}`] }),
+        allowTools: false,
+        afterTool: false,
+        signal: abort.signal,
+        isActive: () => true,
+        canStartCompaction: () => true,
+        onFirstToken: () => undefined,
+        onSpeechDelta: () => undefined,
+        onToolCalls: () => undefined,
+        onProviderError: () => undefined,
+        onLlmCompleted: () => undefined,
+        onFlushSpeech: () => undefined,
+        onFinally: () => undefined,
+      });
+      controller.pushHistory({ role: "assistant", text: "Short reply." });
+    }
+
+    await runTurn("Follow-up 1", "t1");
+    expect(controller.isSeeded).toBe(true);
+    await runTurn("Follow-up 2", "t2");
+    expect(controller.isSeeded).toBe(true);
+    expect(calls.every((call) => call.sessionKey?.endsWith(":0"))).toBe(true);
+  });
 });

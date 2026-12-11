@@ -32,6 +32,7 @@ const MAX_HISTORY_MESSAGES = 40;
 const MAX_PENDING_NOTES = 32;
 const DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS = 15_000;
 const COMPACTION_FAILURE_COOLDOWN_TURNS = 3;
+const COMPACTION_SUCCESS_COOLDOWN_TURNS = 3;
 
 export type { CascadedContextCompactionConfig } from "./cascaded-context-summarizer.js";
 
@@ -135,6 +136,7 @@ export interface CascadedLlmControllerOptions {
   readonly llmStream: CascadedLlmStreamFn;
   readonly setup: LiveSetup;
   readonly instructions: string;
+  readonly localTimeRule?: () => string;
   readonly warmUpLlm: boolean;
   readonly llmWarmupJoinTimeoutMs?: number;
   readonly contextCompaction?: CascadedContextCompactionConfig;
@@ -185,6 +187,7 @@ export class CascadedLlmController {
   readonly #llmStream: CascadedLlmStreamFn;
   readonly #setup: LiveSetup;
   readonly #instructions: string;
+  readonly #resolveLocalTimeRule: (() => string) | undefined;
   readonly #warmUpLlm: boolean;
   readonly #llmWarmupJoinTimeoutMs: number;
   readonly #compactionConfig: ResolvedContextCompactionConfig;
@@ -198,6 +201,7 @@ export class CascadedLlmController {
   #seededDeltaSeq = 0;
   #pendingSeededDeltas: PendingSeededDelta[] = [];
 
+  #localTimeRule: string | undefined;
   #sessionEpoch = 0;
   #sessionSeeded = false;
   #sessionHistoryDelivered = false;
@@ -215,6 +219,8 @@ export class CascadedLlmController {
     this.#llmStream = options.llmStream;
     this.#setup = options.setup;
     this.#instructions = options.instructions;
+    this.#resolveLocalTimeRule = options.localTimeRule;
+    this.#localTimeRule = options.localTimeRule?.();
     this.#warmUpLlm = options.warmUpLlm;
     this.#llmWarmupJoinTimeoutMs =
       options.llmWarmupJoinTimeoutMs ?? DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS;
@@ -488,6 +494,7 @@ export class CascadedLlmController {
   resetSession(): void {
     this.abortWarmup();
     this.#sessionEpoch += 1;
+    this.#localTimeRule = this.#resolveLocalTimeRule?.();
     this.#sessionSeeded = false;
     this.#sessionHistoryDelivered = false;
     this.#sessionInstanceId = undefined;
@@ -501,12 +508,26 @@ export class CascadedLlmController {
     ) {
       return;
     }
-    trimHistoryToHardTokenCeiling(
+    const trimmed = trimHistoryToHardTokenCeiling(
       this.#history,
       this.#compactionConfig.hardMaxHistoryTokens,
       this.#compactionConfig.minRecentMessagesToKeep,
     );
-    if (this.#sessionSeeded) {
+    if (!this.#sessionSeeded) {
+      return;
+    }
+    const historyTokens = estimateHistoryTokens(this.#history);
+    const historyUnderCeiling =
+      this.#basePromptTokens + historyTokens <
+      this.#compactionConfig.hardMaxHistoryTokens;
+    const significantStatefulBloat =
+      this.#sessionConversationTokens >
+      historyTokens +
+        this.#compactionConfig.minConversationTokensBeforeCompaction;
+    // Reset only when trimming shrank history or stateful deltas drifted
+    // significantly past compacted history, avoiding per-turn resets when the
+    // kept tail itself exceeds the hard ceiling.
+    if (trimmed || historyUnderCeiling || significantStatefulBloat) {
       this.resetSession();
     }
   }
@@ -544,11 +565,13 @@ export class CascadedLlmController {
     );
     const splitIndex = selectCompactionSplitIndex(this.#history, keepExisting);
     if (splitIndex <= 0) {
+      this.#enforceHardSessionCeiling();
       return;
     }
     const boundaryMessage = this.#history[splitIndex - 1]!;
     const splitBoundaryId = this.#messageIds.get(boundaryMessage);
     if (splitBoundaryId === undefined) {
+      this.#enforceHardSessionCeiling();
       return;
     }
 
@@ -556,6 +579,29 @@ export class CascadedLlmController {
       role: msg.role,
       text: msg.text,
     }));
+    const newlyCompactable =
+      prefixSnapshot.length > 0 && isSummaryMessage(prefixSnapshot[0]!)
+        ? prefixSnapshot.slice(1)
+        : prefixSnapshot;
+    if (newlyCompactable.length === 0) {
+      this.#enforceHardSessionCeiling();
+      return;
+    }
+    const minCompactableTokens = Math.max(
+      250,
+      Math.floor(
+        this.#compactionConfig.minConversationTokensBeforeCompaction / 2,
+      ),
+    );
+    // Avoid futile compaction loops when the untouchable kept tail pushes
+    // total tokens over the watermark while very little older prefix exists.
+    if (
+      !overMessageWatermark &&
+      estimateHistoryTokens(newlyCompactable) < minCompactableTokens
+    ) {
+      this.#enforceHardSessionCeiling();
+      return;
+    }
     const summaryInput = buildCompactionSummaryInput(prefixSnapshot);
     const seq = ++this.#compactionSeq;
     const startedAtMs = performance.now();
@@ -630,6 +676,28 @@ export class CascadedLlmController {
           }
         }
         if (applyEndIndex === 0) {
+          this.#enforceHardSessionCeiling();
+          return;
+        }
+
+        const replacedTokens = estimateHistoryTokens(
+          this.#history.slice(0, applyEndIndex),
+        );
+        const summaryTokens = estimateTextTokens(formatted) + 4;
+        if (!overMessageWatermark && summaryTokens >= replacedTokens) {
+          this.#compactionCooldownUntilTurn =
+            this.#completedTurnCount + COMPACTION_SUCCESS_COOLDOWN_TURNS;
+          this.#enforceHardSessionCeiling();
+          safeLogInfo(
+            {
+              voiceSessionId: this.#sessionId,
+              compactionSeq: seq,
+              replacedTokens,
+              summaryTokens,
+              durationMs: Math.round(performance.now() - startedAtMs),
+            },
+            "Voice cascaded live async context compaction skipped without net token savings",
+          );
           return;
         }
 
@@ -640,6 +708,8 @@ export class CascadedLlmController {
         this.#messageIds.set(summaryEntry, splitBoundaryId);
         this.#history.splice(0, applyEndIndex, summaryEntry);
         this.resetSession();
+        this.#compactionCooldownUntilTurn =
+          this.#completedTurnCount + COMPACTION_SUCCESS_COOLDOWN_TURNS;
 
         const estimatedTokensAfter =
           this.#basePromptTokens + estimateHistoryTokens(this.#history);
@@ -931,6 +1001,9 @@ export class CascadedLlmController {
           llmErrored,
         });
         params.onFlushSpeech();
+        if (params.afterTool) {
+          this.compactToolResultsInHistory();
+        }
         if (!llmErrored && !emittedToolCalls) {
           this.#maybeStartAsyncCompaction(params.canStartCompaction);
         }
@@ -1037,8 +1110,14 @@ export class CascadedLlmController {
     }
     const maxConsumedNoteId = this.#pendingNotes.at(-1)?.id ?? 0;
     const maxConsumedSeededDeltaId = this.#pendingSeededDeltas.at(-1)?.id ?? 0;
-    // Place transient notes after the conversation history so stateless
-    // runtimes keep a stable conversation prefix for KV/prompt cache reuse.
+    // Place local time and transient notes after the conversation history so
+    // stateless runtimes keep a stable conversation prefix for KV/prompt cache
+    // reuse while keeping the system prompt + tool catalog immutable across calls.
+    if (this.#localTimeRule) {
+      lines.push("");
+      lines.push("## Local Time");
+      lines.push(`- ${this.#localTimeRule}`);
+    }
     if (this.#pendingNotes.length > 0) {
       lines.push("");
       lines.push("## Latest Context Notes");
