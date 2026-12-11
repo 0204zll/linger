@@ -5,10 +5,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isNodeError } from "@linger/service-kit";
+import { sha256Hex } from "@linger/service-kit/node";
 import { memoryDatabase } from "./database.js";
 import { localDate } from "./date.js";
 import { withDirectoryLock, assertDirectoryLock } from "./filesystem-lock.js";
-import { markMemoryChanged } from "./fs-utils.js";
+import { markMemoryChanged, writeTextFile } from "./fs-utils.js";
 import { normalizeValidMemoryMarkdown } from "./okf-validation.js";
 import { memoryFilePath } from "./paths.js";
 import { loadAnotherMeSubjects } from "./collector.js";
@@ -55,35 +56,46 @@ export async function projectUserMemory(
   store: Pick<UserMemoryStore, "latest">,
 ): Promise<void> {
   const target = memoryFilePath(memoryRoot, subjectKey, "me/memory.md");
-  await withDirectoryLock(
-    path.join(path.dirname(target), ".memory-projection"),
-    async () => {
-      // Read after acquiring the file lock so an older snapshot cannot overwrite a newer one.
-      const content = normalizeValidMemoryMarkdown(
-        "me/memory.md",
-        renderUserMemoryFile(await store.latest(owner)),
-      );
-      const current = await fs
-        .readFile(target, "utf8")
+  const projection = path.join(path.dirname(target), ".memory-projection");
+  const receipt = path.join(projection, "published");
+  await withDirectoryLock(projection, async () => {
+    // Read after acquiring the file lock so an older snapshot cannot overwrite a newer one.
+    const content = normalizeValidMemoryMarkdown(
+      "me/memory.md",
+      renderUserMemoryFile(await store.latest(owner)),
+    );
+    const digest = sha256Hex(content);
+    const current = await fs
+      .readFile(target, "utf8")
+      .catch((error: unknown) => {
+        if (isNodeError(error, "ENOENT")) return null;
+        throw error;
+      });
+    if (current === content) {
+      const published = await fs
+        .readFile(receipt, "utf8")
         .catch((error: unknown) => {
           if (isNodeError(error, "ENOENT")) return null;
           throw error;
         });
-      if (current === content) return;
+      if (published?.trim() === digest) return;
+    } else {
       const temporary = `${target}.${randomUUID()}.tmp`;
       try {
         assertDirectoryLock();
         await fs.writeFile(temporary, content, { mode: 0o600, flag: "wx" });
         assertDirectoryLock();
         await fs.rename(temporary, target);
-        await markMemoryChanged(memoryRoot, subjectKey);
       } finally {
         await fs.unlink(temporary).catch((error: unknown) => {
           if (!isNodeError(error, "ENOENT")) throw error;
         });
       }
-    },
-  );
+    }
+    await markMemoryChanged(memoryRoot, subjectKey);
+    // A matching receipt attests that the projection and its marker were published.
+    await writeTextFile(receipt, digest);
+  });
 }
 
 async function maintain(
@@ -171,10 +183,17 @@ export async function syncProfileMemory(
   previousProfile: typeof profileMarkdown = profileMarkdown,
 ): Promise<void> {
   if (!subject.userProfileRevisionId || !subject.userProfileMarkdown) return;
-  const latest = await store.latest(ownerOf(subject));
-  if (latest?.baseProfileRevisionId === subject.userProfileRevisionId) return;
+  const owner = ownerOf(subject);
+  const latest = await store.latest(owner);
+  if (latest?.baseProfileRevisionId === subject.userProfileRevisionId)
+    return projectUserMemory(
+      memoryRoot,
+      subject.memorySubjectKey,
+      owner,
+      store,
+    );
   const previous = latest?.baseProfileRevisionId
-    ? await previousProfile(ownerOf(subject), latest.baseProfileRevisionId)
+    ? await previousProfile(owner, latest.baseProfileRevisionId)
     : null;
   await maintain(
     memoryRoot,
