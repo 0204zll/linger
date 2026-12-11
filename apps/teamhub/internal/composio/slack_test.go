@@ -234,6 +234,16 @@ func TestSlackHistoryPaginationUsesFifteenAndHonorsCancellation(t *testing.T) {
 }
 
 func TestSlackReusesResolvedParticipantsAcrossConversations(t *testing.T) {
+	t.Run("resolved", func(t *testing.T) {
+		testSlackReusesParticipantsAcrossConversations(t, true)
+	})
+	t.Run("unavailable", func(t *testing.T) {
+		testSlackReusesParticipantsAcrossConversations(t, false)
+	})
+}
+
+func testSlackReusesParticipantsAcrossConversations(t *testing.T, profileAvailable bool) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request proxyRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -247,7 +257,11 @@ func TestSlackReusesResolvedParticipantsAcrossConversations(t *testing.T) {
 		case "/conversations.replies":
 			data = json.RawMessage(`{"ok":true,"messages":[{"ts":"1785916810.000100","thread_ts":"1785916800.000100","user":"U1","text":"reply"}]}`)
 		case "/users.info":
-			data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"Ada"}}}`)
+			if profileAvailable {
+				data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"Ada"}}}`)
+			} else {
+				data = json.RawMessage(`{"ok":false,"error":"user_not_found"}`)
+			}
 		default:
 			t.Errorf("unexpected endpoint %s", request.Endpoint)
 			return
@@ -270,9 +284,13 @@ func TestSlackReusesResolvedParticipantsAcrossConversations(t *testing.T) {
 	if err != nil || len(docs) != len(channels) || calls != 7 || methods["users.info"] != 1 {
 		t.Fatalf("documents=%d calls=%d methods=%v err=%v", len(docs), calls, methods, err)
 	}
+	participant := "- Participant: U1\n"
+	if profileAvailable {
+		participant = "- Participant: Ada (`U1`)\n"
+	}
 	for _, doc := range docs {
-		if strings.Count(string(doc.Markdown), "- Participant: Ada (`U1`)\n") != 2 {
-			t.Errorf("missing resolved parent or reply participant in %s", doc.Markdown)
+		if strings.Count(string(doc.Markdown), participant) != 2 {
+			t.Errorf("missing parent or reply participant in %s", doc.Markdown)
 		}
 	}
 }

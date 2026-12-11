@@ -194,6 +194,7 @@ func (c *Client) FetchSlackDocuments(ctx context.Context, connectedAccountID str
 	calls := 0
 	documents := make([]SlackDocument, 0)
 	users := map[string]string{}
+	lookedUp := map[string]bool{}
 	for _, conversation := range conversations {
 		if calls >= options.MaxProviderCalls {
 			return nil, calls, &CoverageLimitError{Operation: "provider call budget"}
@@ -223,8 +224,8 @@ func (c *Client) FetchSlackDocuments(ctx context.Context, connectedAccountID str
 		for _, message := range messages {
 			collectSlackUsers(message, users)
 		}
-		for userID, display := range users {
-			if display != userID || calls >= options.MaxProviderCalls {
+		for userID := range users {
+			if lookedUp[userID] || calls >= options.MaxProviderCalls {
 				continue
 			}
 			calls++
@@ -233,6 +234,7 @@ func (c *Client) FetchSlackDocuments(ctx context.Context, connectedAccountID str
 					return nil, calls, err
 				}
 			}
+			lookedUp[userID] = true
 			name, lookupErr := c.lookupSlackUser(ctx, connectedAccountID, userID)
 			if lookupErr == nil && name != "" {
 				users[userID] = name + " (`" + userID + "`)"
