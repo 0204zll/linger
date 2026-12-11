@@ -1,9 +1,13 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBuiltinAgentFeatures } from "../../../src/agent/agent-features/builtin.js";
 import { ExecutorRegistry } from "../../../src/agent/executor/registry.js";
 import { createInMemoryGhostStore } from "../test-support/in-memory-ghost-store.js";
 import {
+  createAgentManagerApplication,
   isRecoverableContextRestoreFailure,
   shouldSuspendContextRestoreFailure,
   resolveContextRestoreRetryDelayMs,
@@ -16,6 +20,7 @@ import {
   TeamHubMcpContextResolverError,
 } from "../../../src/agent/executor/teamhub-context-resolvers.js";
 import {
+  createContextViewSessions,
   ContextRuntimeCleanupError,
   type ContextRuntimeActivator,
 } from "../../../src/agent/executor/activation.js";
@@ -24,6 +29,10 @@ import type { AgentLogger } from "../../../src/agent/observability/agent-log.js"
 import type { LocalRuntimeSettings } from "../../../src/agent/runtime-settings.js";
 import type { AgentProvider } from "../../../src/agent/executor/provider.js";
 import { createInMemoryTeamHubRuntimeState } from "../test-support/teamhub-runtime-state-client.js";
+import { createAgentContextHost } from "../../../src/agent/executor/workspace.js";
+import { encodeExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
+import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
+import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 
 const ref = {
   kind: "meta",
@@ -70,9 +79,7 @@ const testFeatureLogger = (): AgentLogger => {
   return logger;
 };
 
-async function createFixture(failure: Error, failures: number) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.stubEnv("AGENT_LOG_LEVEL", "off");
+async function createRuntimeState(residency: "active" | "suspended") {
   const memory = createInMemoryTeamHubRuntimeState();
   memory.putConfig({
     agent_id: ref.agentId,
@@ -88,8 +95,15 @@ async function createFixture(failure: Error, failures: number) {
   });
   await memory.client.ensureContext({
     ref: wireRef,
-    target_residency: "active",
+    target_residency: residency,
   });
+  return memory;
+}
+
+async function createFixture(failure: Error, failures: number) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.stubEnv("AGENT_LOG_LEVEL", "off");
+  const memory = await createRuntimeState("active");
   memory.putWorkState(wireRef, {
     has_pending_work: true,
     has_queued_runs: true,
@@ -232,6 +246,79 @@ afterEach(async () => {
 });
 
 describe("Context activation with the TeamHub Store and executor", () => {
+  it.each(["after parking", "before parking"] as const)(
+    "rechecks a recently used Context when its Computer reconnects %s",
+    async (reconnect) => {
+      const { client } = await createRuntimeState("suspended");
+      const key = encodeExecutionContextRef(ref);
+      client.listRecentlyUsedContexts = async () => [key];
+      const gateway = createTestRunnerGateway();
+      const listeners = new Set<(computerId: string) => void>();
+      vi.spyOn(gateway, "subscribeLocalComputerReady").mockImplementation(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      );
+      let online = true;
+      let claimInterrupted = false;
+      const reclaim = vi.fn();
+      const ready = () => {
+        online = true;
+        for (const listener of [...listeners])
+          listener(runtime.placement.computerId);
+      };
+      vi.spyOn(gateway, "isLocalComputerExecutionReady").mockImplementation(
+        () => {
+          if (!online && reconnect === "before parking") queueMicrotask(ready);
+          return online;
+        },
+      );
+      const read = client.getContext.bind(client);
+      client.getContext = async (contextKey) => {
+        if (!claimInterrupted) {
+          claimInterrupted = true;
+          online = false;
+        } else if (online) {
+          reclaim(contextKey);
+          // The Context has since been removed. The new claim must honor that.
+          throw new TeamHubRuntimeStateError(404, "Context removed");
+        }
+        return read(contextKey);
+      };
+      const root = await mkdtemp(
+        path.join(tmpdir(), "linger-restart-reconnect-"),
+      );
+      const controller = new AbortController();
+      const resolveIdentity = vi.fn(async () => {
+        throw new Error("Unexpected activation");
+      });
+      const application = createAgentManagerApplication({
+        identityResolver: { resolveIdentity },
+        stateBackend: { kind: "teamhub", client },
+        contextHost: await createAgentContextHost({ rootPath: root }),
+        contextViewSessions: createContextViewSessions(),
+        runnerGateway: gateway,
+      });
+      try {
+        await application.restoreRecentlyUsedRuntimeContexts(controller.signal);
+        expect(claimInterrupted).toBe(true);
+        if (reconnect === "after parking") ready();
+        await nextTurn();
+        expect(reclaim).toHaveBeenCalledExactlyOnceWith(key);
+        ready();
+        await nextTurn();
+        expect(reclaim).toHaveBeenCalledTimes(1);
+        expect(resolveIdentity).not.toHaveBeenCalled();
+      } finally {
+        controller.abort();
+        await application.agentManager.close();
+        await application.closeRuntimeHosts();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(["context_identity_invalid"])(
     "retries HTTP 409 %s without suspending current Context authority",
     async (code) => {

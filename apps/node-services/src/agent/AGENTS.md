@@ -166,6 +166,10 @@ take precedence.
   Playground and native Provider state; Document Comment retains its trusted
   comments.md snapshot. First use of a new view deletes only known retired Tenant
   entries, preserving user files and the other owned resources.
+- Restart preparation parks recently used Contexts whose Computer goes
+  offline during a claim. The service watches for readiness during the
+  recently-used window and rechecks placement and the Context when the
+  Computer reconnects.
 - Agents execute only on the user's own Local Computer over the Runner
   Gateway; each Computer owns its native Runtime home. There is no
   platform-managed cloud Computer. Never restore in-pod Host execution, a

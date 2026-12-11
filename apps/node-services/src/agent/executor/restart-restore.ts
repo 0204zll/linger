@@ -11,10 +11,15 @@ export const RESTART_RESTORE_RETRY_DELAY_MS = 5_000;
 /** TeamHub's recently-used window: a Context parked longer is no longer recent. */
 export const RESTART_RESTORE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+export interface OfflineRestoreAdmission {
+  readonly status: "offline";
+  readonly computerId: string;
+}
+
 export type RestartRestoreAdmission =
   | { readonly status: "eligible" }
   | { readonly status: "ineligible" }
-  | { readonly status: "offline"; readonly computerId: string };
+  | OfflineRestoreAdmission;
 
 export interface RestartRestoreDeps {
   /** Read-only TeamHub list of recently used Context keys, most recent first. */
@@ -25,6 +30,7 @@ export interface RestartRestoreDeps {
   /** Never waits for a Computer: an offline one is parked until it is ready. */
   admit(ref: Readonly<ExecutionContextRef>): Promise<RestartRestoreAdmission>;
   isRecoverableFailure(error: unknown): boolean;
+  isLocalComputerReady(computerId: string): boolean;
   subscribeLocalComputerReady(
     listener: (computerId: string) => void,
   ): () => void;
@@ -37,7 +43,7 @@ export interface RestartRestoreDeps {
 
 type AttemptOutcome =
   | { readonly status: "restored" | "skipped" | "failed" | "ineligible" }
-  | { readonly status: "offline"; readonly computerId: string };
+  | OfflineRestoreAdmission;
 
 /**
  * Restores recently used Contexts after an Agent Service restart. Activation
@@ -127,7 +133,7 @@ export const restoreRecentlyUsedContexts = async (
         if (admission.status === "ineligible") return { status: "ineligible" };
         if (admission.status === "offline") return admission;
         const outcome = await deps.restore(ref);
-        if (outcome.status !== "failed") return { status: outcome.status };
+        if (outcome.status !== "failed") return outcome;
         error = outcome.error;
       } catch (thrown) {
         error = thrown;
@@ -170,6 +176,8 @@ export const restoreRecentlyUsedContexts = async (
     }
     waiting.set(encodeExecutionContextRef(ref), ref);
     ensureSubscription();
+    // A reconnect can precede parking while the store releases the idle claim.
+    if (deps.isLocalComputerReady(computerId)) onComputerReady(computerId);
   };
 
   // Shared by the first pass and deferred restores: an offline outcome is parked again.
@@ -234,6 +242,7 @@ export const restoreRecentlyUsedContexts = async (
 
 export type ContextPreparationOutcome =
   | { readonly status: "restored" | "skipped" }
+  | OfflineRestoreAdmission
   | { readonly status: "failed"; readonly error: unknown };
 
 /** Runs at most `limit` operations at once; waiters go by lowest priority. */

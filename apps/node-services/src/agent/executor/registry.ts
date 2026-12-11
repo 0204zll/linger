@@ -51,6 +51,7 @@ import { AgentLifecycleCoordinator } from "./lifecycle-coordinator.js";
 import {
   ConcurrencyLimiter,
   type ContextPreparationOutcome,
+  type OfflineRestoreAdmission,
 } from "./restart-restore.js";
 import {
   isTeamHubNotFound,
@@ -814,7 +815,9 @@ export class ExecutorRegistry<
   restoreContextAfterRestart(
     ref: Readonly<ExecutionContextRef>,
     claim: () => Promise<ExecutionContextRecord | null>,
-    admitsRuntime: (runtime: Readonly<TRuntimeSettings>) => boolean,
+    admitsRuntime: (
+      runtime: Readonly<TRuntimeSettings>,
+    ) => boolean | OfflineRestoreAdmission,
   ): Promise<ContextPreparationOutcome> {
     this.#assertOpen();
     const target = Object.freeze({ ...ref }) as Readonly<ExecutionContextRef>;
@@ -1495,7 +1498,9 @@ export class ExecutorRegistry<
     ref: Readonly<ExecutionContextRef>,
     queuedAt = Date.now(),
     source: PreparationSource = "room_preparation",
-    admitsRuntime?: (runtime: Readonly<TRuntimeSettings>) => boolean,
+    admitsRuntime?: (
+      runtime: Readonly<TRuntimeSettings>,
+    ) => boolean | OfflineRestoreAdmission,
   ): Promise<ContextPreparationOutcome> {
     const preparationStartedAt = Date.now();
     const queueWaitMs = preparationStartedAt - queuedAt;
@@ -1523,6 +1528,10 @@ export class ExecutorRegistry<
     // A presence hint was admitted before its bind; a skip releases the idle
     // Context the bind took.
     const ghost = await this.#ghostStore.get(ref.agentId);
+    const restartAdmission =
+      restart && ghost && record.terminalReason === undefined
+        ? admitsRuntime?.(ghost.runtime)
+        : undefined;
     if (
       record.terminalReason !== undefined ||
       (source === "room_preparation" &&
@@ -1531,7 +1540,7 @@ export class ExecutorRegistry<
       !(
         presence ||
         (restart
-          ? admitsRuntime?.(ghost.runtime)
+          ? restartAdmission === true
           : this.#shouldPrepareContext?.({
               ref: record.ref,
               runtime: ghost.runtime,
@@ -1540,7 +1549,9 @@ export class ExecutorRegistry<
     ) {
       if (record.targetResidency === "suspended")
         await this.#releaseIdleContext(record.ref);
-      return { status: "skipped" };
+      return typeof restartAdmission === "object"
+        ? restartAdmission
+        : { status: "skipped" };
     }
     const bootstrap = source === "room_preparation" ? "new" : "restored";
     const context = await this.#materializeContext(record, bootstrap);

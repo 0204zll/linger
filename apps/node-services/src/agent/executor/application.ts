@@ -798,6 +798,11 @@ export const createAgentManagerApplication = (
       if (!store || stateBackend.kind !== "teamhub") return Promise.resolve();
       const client = stateBackend.client;
       const gateway = options.runnerGateway;
+      const restartAdmission = (runtime: Readonly<LocalRuntimeSettings>) =>
+        isLocalRuntimeExecutionReady(runtime, gateway) || {
+          status: "offline" as const,
+          computerId: runtime.placement.computerId,
+        };
       return restoreRecentlyUsedContexts({
         listRecentlyUsed: (signal) => client.listRecentlyUsedContexts(signal),
         restore: (ref) =>
@@ -805,15 +810,16 @@ export const createAgentManagerApplication = (
             ref,
             () =>
               store.claimByKey(encodeExecutionContextRef(ref), true, "ensure"),
-            (runtime) => isLocalRuntimeExecutionReady(runtime, gateway),
+            restartAdmission,
           ),
         admit: async (ref) => {
           const runtime = (await ghostStore.get(ref.agentId))?.runtime;
           if (!runtime || !gateway) return { status: "ineligible" };
-          return isLocalRuntimeExecutionReady(runtime, gateway)
-            ? { status: "eligible" }
-            : { status: "offline", computerId: runtime.placement.computerId };
+          const admission = restartAdmission(runtime);
+          return admission === true ? { status: "eligible" } : admission;
         },
+        isLocalComputerReady: (computerId) =>
+          gateway?.isLocalComputerExecutionReady(computerId) === true,
         isRecoverableFailure: (error) =>
           isRecoverableContextRestoreFailure({ error }),
         subscribeLocalComputerReady: (listener) =>

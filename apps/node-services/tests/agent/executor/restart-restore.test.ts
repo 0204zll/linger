@@ -48,6 +48,7 @@ const harness = (
       }),
     ),
     isRecoverableFailure: vi.fn(() => false),
+    isLocalComputerReady: vi.fn(() => false),
     subscribeLocalComputerReady: vi.fn((listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -157,6 +158,28 @@ describe("restart Context restore orchestration", () => {
       count: 2,
       restoredCount: 2,
     });
+  });
+
+  it("parks a failed post-claim readiness check under the Computer it observed", async () => {
+    const restore = vi
+      .fn<RestartRestoreDeps["restore"]>()
+      .mockResolvedValueOnce({ status: "offline", computerId: "new-computer" })
+      .mockResolvedValue({ status: "restored" });
+    const { deps, fireReady, subscribers, logs } = harness({
+      keys: [keyOf("moved-during-claim")],
+      restore,
+    });
+    await restoreRecentlyUsedContexts(deps);
+    expect(subscribers()).toBe(1);
+    fireReady("old-computer");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(restore).toHaveBeenCalledTimes(1);
+    fireReady("new-computer");
+    await vi.waitFor(() => expect(restore).toHaveBeenCalledTimes(2));
+    expect(subscribers()).toBe(0);
+    expect(
+      eventsOf(logs, "manager.restart_restore_deferred_restored")[0]?.fields,
+    ).toMatchObject({ computerId: "new-computer", restoredCount: 1 });
   });
 
   it("drops parked Contexts once the recently-used window has passed", async () => {
