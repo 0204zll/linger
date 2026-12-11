@@ -128,7 +128,7 @@ export function ChannelCard({
 
   return (
     <section aria-label={title} className="rounded-2xl bg-card shadow-outline">
-      <div className="flex items-center gap-3 px-4 py-3.5">
+      <div className="flex min-h-14 items-center gap-3 px-4 py-3">
         {canExpand ? (
           <button
             aria-controls={bodyId}
@@ -186,12 +186,14 @@ export function ChannelCard({
       </div>
 
       {!showBody && notice ? (
-        <div className="border-t border-border/60 px-4 py-3">{notice}</div>
+        <div className="px-4 pb-3 before:mb-3 before:block before:h-px before:bg-border/60">
+          {notice}
+        </div>
       ) : null}
 
       <AutoHeight open={showBody}>
         <div
-          className="flex flex-col gap-4 border-t border-border/60 px-4 py-4"
+          className="flex flex-col gap-4 px-4 pb-4 before:block before:h-px before:bg-border/60"
           id={bodyId}
         >
           {showBody ? notice : null}

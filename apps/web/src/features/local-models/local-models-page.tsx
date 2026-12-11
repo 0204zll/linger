@@ -42,7 +42,9 @@ import {
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import {
   SettingsPage,
+  SettingsPageBody,
   SettingsPageHeader,
+  SettingsSection,
   settingsCardClassName,
   settingsSurfaceClassName,
 } from "@/features/settings/settings-ui";
@@ -387,7 +389,7 @@ function Notice({ children }: { children: ReactNode }) {
 
 function ModelsLoadingSkeleton({ label }: { label: string }) {
   return (
-    <div aria-busy="true" className="mt-5 space-y-5" role="status">
+    <div aria-busy="true" className="mt-6 space-y-8" role="status">
       <span className="sr-only">{label}</span>
       <div className={cn(settingsCardClassName, "overflow-hidden")}>
         {[0, 1, 2].map((index) => (
@@ -765,170 +767,175 @@ function ComputerModels({
         title={t(m.title)}
       />
 
-      {status || showTabsSkeleton ? (
-        <div
-          className="mt-5 flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
-          data-models-toolbar=""
-        >
-          <div className="flex min-h-8.5 items-center">
-            {status ? (
-              <ModelSourceTabs
-                active={status?.mode}
-                onChange={changeTab}
-                value={shownTab}
-              />
-            ) : (
-              <div
-                aria-hidden
-                className="flex"
-                data-model-source-tabs-loading=""
-              >
-                <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                  <Skeleton className="h-7 w-[88px] rounded-md" />
-                  <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : null}
-      {/* Everything under the tabs starts at one offset and keeps one rhythm,
-          so switching tabs never moves the first block. */}
-      <div className="mt-5 flex min-w-0 flex-col gap-5 *:mt-0">
-        {source.isError && !switcher.failure && !offline ? (
-          <div className="mt-4">
-            <FormFeedback tone="danger">
-              <span className="flex flex-wrap items-center gap-2">
-                <span>
-                  {modelSourceReadErrorCopy(
-                    source.error instanceof TeamHubError
-                      ? source.error.code
-                      : undefined,
-                    t,
-                  )}
-                </span>
-                <button
-                  className="font-medium underline underline-offset-2 disabled:opacity-50"
-                  disabled={source.isFetching}
-                  onClick={() => void source.refetch()}
-                  type="button"
-                >
-                  {t(source.isFetching ? m.retrying : commonMessages.retry)}
-                </button>
-              </span>
-            </FormFeedback>
-          </div>
-        ) : null}
-        {switcher.failure ? (
-          <div className="mt-4">
-            <FormFeedback tone="danger">{switcher.failure}</FormFeedback>
-          </div>
-        ) : null}
-        {refreshError ? (
-          <div className="mt-4">
-            <FormFeedback tone="danger">
-              {actionErrorCopy(refreshError, t)}
-            </FormFeedback>
-          </div>
-        ) : null}
-        {switching ? (
-          <p className="mt-4 text-sm text-muted-foreground" role="status">
-            {t(m.switchingComputer, { computer: computerName })}
-          </p>
-        ) : null}
-        {feedback}
-        {status && shownTab === "byok" ? (
-          <>
-            {offline && view ? (
-              <Notice>
-                <OfflineMessage
-                  lastSeenAt={view.computer.last_seen_at}
-                  messages={[m.offlineByok, m.offlineByokLastSeen]}
-                  name={view.computer.display_name}
-                  tenantId={tenantId}
-                />
-              </Notice>
-            ) : null}
-            <ByokPanel
-              computerId={computerId}
-              disabled={switching || offline}
-              draft={activeByokDraft}
-              key={byokDraftKey}
-              onDraftChange={(next) =>
-                setByokDraftState(
-                  next ? { draft: next, key: byokDraftKey } : null,
-                )
-              }
-              status={status}
-              switcher={switcher}
-              tenantId={tenantId}
-            />
-          </>
-        ) : view ? (
-          <>
-            <LocalModelsKitUpdateBanner
-              computerId={computerId}
-              offline={offline}
-              tenantId={tenantId}
-            />
-            <Library
-              blocker={blocker}
-              computer={computer}
-              dialog={dialog}
-              isLocalDesktop={isLocalDesktop}
-              offline={offline}
-              onLocalModelIntent={() => triggerPiPrewarm("local")}
-              onRefresh={recheckMemory}
-              onSwitchToByok={status ? () => changeTab("byok") : undefined}
-              onUseForAgents={(modelId) => {
-                triggerPiPrewarm("local");
-                switcher.request({ local_model_id: modelId, mode: "local" });
-              }}
-              rechecking={refresh.isPending}
-              setDialog={setDialog}
-              status={status}
-              switching={switching}
-              switchingModelId={
-                switcher.pending?.mode === "local"
-                  ? switcher.pending.local_model_id
-                  : undefined
-              }
-              tenantId={tenantId}
-              view={view}
-            />
-          </>
-        ) : query.isError ? (
-          <EmptyState
-            action={
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                {onOpenDefaultComputer ? (
-                  <Button
-                    onClick={onOpenDefaultComputer}
-                    size="compact"
-                    tone="primary"
+      <SettingsPageBody
+        tabs={
+          status || showTabsSkeleton ? (
+            <div
+              className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
+              data-models-toolbar=""
+            >
+              <div className="flex min-h-8.5 items-center">
+                {status ? (
+                  <ModelSourceTabs
+                    active={status?.mode}
+                    onChange={changeTab}
+                    value={shownTab}
+                  />
+                ) : (
+                  <div
+                    aria-hidden
+                    className="flex"
+                    data-model-source-tabs-loading=""
                   >
-                    {defaultComputerName
-                      ? t(m.openComputer, { name: defaultComputerName })
-                      : t(m.openMyComputers)}
-                  </Button>
-                ) : null}
-                <Button onClick={() => void query.refetch()} size="compact">
-                  {t(commonMessages.tryAgain)}
-                </Button>
+                    <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                      <Skeleton className="h-7 w-[88px] rounded-md" />
+                      <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
+                    </div>
+                  </div>
+                )}
               </div>
-            }
-            title={
-              displayName === undefined
-                ? t(m.loadFailedTitleThisComputer)
-                : t(m.loadFailedTitle, { name: displayName })
-            }
-          >
-            {actionErrorCopy(queryErrorCode, t)}
-          </EmptyState>
-        ) : (
-          <ModelsLoadingSkeleton label={t(m.loadingModels)} />
-        )}
-      </div>
+            </div>
+          ) : null
+        }
+      >
+        {/* Everything under the tabs starts at one offset and keeps one rhythm,
+          so switching tabs never moves the first block. */}
+        <div className="flex min-w-0 flex-col gap-8 *:mt-0">
+          {source.isError && !switcher.failure && !offline ? (
+            <div className="mt-4">
+              <FormFeedback tone="danger">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {modelSourceReadErrorCopy(
+                      source.error instanceof TeamHubError
+                        ? source.error.code
+                        : undefined,
+                      t,
+                    )}
+                  </span>
+                  <button
+                    className="font-medium underline underline-offset-2 disabled:opacity-50"
+                    disabled={source.isFetching}
+                    onClick={() => void source.refetch()}
+                    type="button"
+                  >
+                    {t(source.isFetching ? m.retrying : commonMessages.retry)}
+                  </button>
+                </span>
+              </FormFeedback>
+            </div>
+          ) : null}
+          {switcher.failure ? (
+            <div className="mt-4">
+              <FormFeedback tone="danger">{switcher.failure}</FormFeedback>
+            </div>
+          ) : null}
+          {refreshError ? (
+            <div className="mt-4">
+              <FormFeedback tone="danger">
+                {actionErrorCopy(refreshError, t)}
+              </FormFeedback>
+            </div>
+          ) : null}
+          {switching ? (
+            <p className="mt-4 text-sm text-muted-foreground" role="status">
+              {t(m.switchingComputer, { computer: computerName })}
+            </p>
+          ) : null}
+          {feedback}
+          {status && shownTab === "byok" ? (
+            <>
+              {offline && view ? (
+                <Notice>
+                  <OfflineMessage
+                    lastSeenAt={view.computer.last_seen_at}
+                    messages={[m.offlineByok, m.offlineByokLastSeen]}
+                    name={view.computer.display_name}
+                    tenantId={tenantId}
+                  />
+                </Notice>
+              ) : null}
+              <ByokPanel
+                computerId={computerId}
+                disabled={switching || offline}
+                draft={activeByokDraft}
+                key={byokDraftKey}
+                onDraftChange={(next) =>
+                  setByokDraftState(
+                    next ? { draft: next, key: byokDraftKey } : null,
+                  )
+                }
+                status={status}
+                switcher={switcher}
+                tenantId={tenantId}
+              />
+            </>
+          ) : view ? (
+            <>
+              <LocalModelsKitUpdateBanner
+                computerId={computerId}
+                offline={offline}
+                tenantId={tenantId}
+              />
+              <Library
+                blocker={blocker}
+                computer={computer}
+                dialog={dialog}
+                isLocalDesktop={isLocalDesktop}
+                offline={offline}
+                onLocalModelIntent={() => triggerPiPrewarm("local")}
+                onRefresh={recheckMemory}
+                onSwitchToByok={status ? () => changeTab("byok") : undefined}
+                onUseForAgents={(modelId) => {
+                  triggerPiPrewarm("local");
+                  switcher.request({ local_model_id: modelId, mode: "local" });
+                }}
+                rechecking={refresh.isPending}
+                setDialog={setDialog}
+                status={status}
+                switching={switching}
+                switchingModelId={
+                  switcher.pending?.mode === "local"
+                    ? switcher.pending.local_model_id
+                    : undefined
+                }
+                tenantId={tenantId}
+                view={view}
+              />
+            </>
+          ) : query.isError ? (
+            <EmptyState
+              action={
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                  {onOpenDefaultComputer ? (
+                    <Button
+                      onClick={onOpenDefaultComputer}
+                      size="compact"
+                      tone="primary"
+                    >
+                      {defaultComputerName
+                        ? t(m.openComputer, { name: defaultComputerName })
+                        : t(m.openMyComputers)}
+                    </Button>
+                  ) : null}
+                  <Button onClick={() => void query.refetch()} size="compact">
+                    {t(commonMessages.tryAgain)}
+                  </Button>
+                </div>
+              }
+              title={
+                displayName === undefined
+                  ? t(m.loadFailedTitleThisComputer)
+                  : t(m.loadFailedTitle, { name: displayName })
+              }
+            >
+              {actionErrorCopy(queryErrorCode, t)}
+            </EmptyState>
+          ) : (
+            <ModelsLoadingSkeleton label={t(m.loadingModels)} />
+          )}
+        </div>
+      </SettingsPageBody>
     </>
   );
 }
@@ -1963,25 +1970,17 @@ function Library({
               {t(m.noModelsBody, { name })}
             </EmptyState>
           ) : (
-            <section aria-label={t(m.title)} className="mt-6 grid gap-6">
+            <section aria-label={t(m.title)} className="flex flex-col gap-8">
               {sections.myModels.length > 0 ? (
-                <div className="grid gap-2">
-                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionMyModels)}
-                  </h2>
+                <SettingsSection title={t(m.sectionMyModels)}>
                   <div className={cn(settingsCardClassName, "overflow-hidden")}>
                     {sections.myModels.map((group) => renderModelGroup(group))}
                   </div>
-                </div>
+                </SettingsSection>
               ) : null}
-              {spotlightNode ||
-              marketGroups.length > 0 ||
-              blockedGroups.length > 0 ? (
-                <div className="grid gap-2">
-                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionModelMarket)}
-                  </h2>
-                  {spotlightNode}
+              {spotlightNode}
+              {marketGroups.length > 0 || blockedGroups.length > 0 ? (
+                <SettingsSection title={t(m.sectionModelMarket)}>
                   {marketGroups.length > 0 ? (
                     <div
                       className={cn(settingsCardClassName, "overflow-hidden")}
@@ -2023,7 +2022,7 @@ function Library({
                       </AutoHeight>
                     </div>
                   ) : null}
-                </div>
+                </SettingsSection>
               ) : null}
             </section>
           )}

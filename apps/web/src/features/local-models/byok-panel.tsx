@@ -351,7 +351,7 @@ export function ByokPanel({
   // One endpoint per Computer, so its settings are the page: no summary to
   // open, and Save appears once something changes.
   return (
-    <form aria-label={t(m.modeByok)} className="mt-5" onSubmit={save}>
+    <form aria-label={t(m.modeByok)} onSubmit={save}>
       <div className={settingsCardClassName}>
         <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
           <ByokCombobox
@@ -527,8 +527,10 @@ function ByokRow({
   htmlFor: string;
   label: string;
 }) {
+  // A SettingRow whose label is a <label>: fields are 36px, so the padding is
+  // trimmed to keep the row at the shared 56px.
   return (
-    <div className="flex min-h-14 flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex min-h-14 flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <label
           className="block text-sm font-medium text-foreground"

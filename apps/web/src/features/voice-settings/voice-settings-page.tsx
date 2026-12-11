@@ -297,28 +297,32 @@ export function VoiceSettingsPage() {
   );
 
   return (
-    <SettingsPage title={t(m.title)}>
-      {initialLoading ? (
-        <div
-          aria-hidden
-          className="inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5"
-        >
-          <Skeleton className="h-7 w-16 rounded-md" />
-          <Skeleton className="h-7 w-16 rounded-md opacity-50" />
-        </div>
-      ) : localSpeech ? (
-        <VoiceSourceSwitch
-          active={savedSource}
-          // Local is saved with its Computer, so wait until that is known.
-          disabled={
-            !settingsLoaded ||
-            settingsMutation.isPending ||
-            computersQuery.isPending
-          }
-          onChange={handleSelectSource}
-          value={visiblePanel}
-        />
-      ) : null}
+    <SettingsPage
+      tabs={
+        initialLoading ? (
+          <div
+            aria-hidden
+            className="inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5"
+          >
+            <Skeleton className="h-7 w-16 rounded-md" />
+            <Skeleton className="h-7 w-16 rounded-md opacity-50" />
+          </div>
+        ) : localSpeech ? (
+          <VoiceSourceSwitch
+            active={savedSource}
+            // Local is saved with its Computer, so wait until that is known.
+            disabled={
+              !settingsLoaded ||
+              settingsMutation.isPending ||
+              computersQuery.isPending
+            }
+            onChange={handleSelectSource}
+            value={visiblePanel}
+          />
+        ) : null
+      }
+      title={t(m.title)}
+    >
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
       ) : null}
@@ -326,7 +330,7 @@ export function VoiceSettingsPage() {
       {initialLoading ? (
         <div
           aria-busy="true"
-          className="flex flex-col gap-5"
+          className="flex flex-col gap-8"
           data-voice-settings-loading
           role="status"
         >
@@ -341,7 +345,7 @@ export function VoiceSettingsPage() {
         <>
           {visiblePanel === "cloud" ? (
             <div
-              className="flex flex-col gap-7"
+              className="flex flex-col gap-8"
               data-voice-source-panel="cloud"
             >
               {showingRequestedCloud && requestedProvider ? (
@@ -389,7 +393,7 @@ export function VoiceSettingsPage() {
             </div>
           ) : (
             <div
-              className="flex flex-col gap-7"
+              className="flex flex-col gap-8"
               data-voice-source-panel="local"
             >
               <SettingsSection title={t(m.listeningHeading)}>
@@ -710,103 +714,100 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
   );
 
   return (
-    <div className="px-4 py-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
-          {t(m.inputLabel)}
-        </p>
+    <SettingRow
+      footer={
+        <>
+          {micTest.blockedByActiveSession ? (
+            <p className="mt-2 text-xs text-muted-foreground" role="status">
+              {t(m.inputActiveSessionHint)}
+            </p>
+          ) : null}
 
-        <div className="flex flex-wrap items-center gap-2">
-          {permissionNeeded && devices.length === 0 ? (
-            <Button
-              data-voice-risk="confirm"
-              loading={grantingAccess}
-              onClick={() => void handleGrantAccess()}
-              size="compact"
-              tone="subtle"
-            >
-              {t(m.inputGrantAccess)}
-            </Button>
-          ) : (
-            <div className="min-w-0">
-              <Select
-                align="right"
-                aria-label={t(m.inputLabel)}
-                variant="pill"
-                onValueChange={(value) => void handleSelectDevice(value)}
-                value={selectValue}
-              >
-                <SelectItem value={SYSTEM_DEFAULT_DEVICE_VALUE}>
-                  {t(m.inputSystemDefault)}
-                </SelectItem>
-                {devices.map((device) => (
-                  <SelectItem key={device.deviceId} value={device.deviceId}>
-                    {device.label}
-                  </SelectItem>
-                ))}
-              </Select>
+          <AutoHeight open={micTest.testing}>
+            <div className="pt-3">
+              <div className="rounded-lg border border-border/80 bg-muted/35 px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{t(m.inputTestingHint)}</span>
+                  <span className="tabular-nums">{meterPercent}%</span>
+                </div>
+                <div
+                  aria-label={t(m.inputLevelLabel)}
+                  aria-valuemax={100}
+                  aria-valuemin={0}
+                  aria-valuenow={meterPercent}
+                  className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
+                  role="meter"
+                >
+                  <div
+                    className="h-full rounded-full bg-app-success transition-[width] duration-75"
+                    style={{ width: `${meterPercent}%` }}
+                  />
+                </div>
+              </div>
             </div>
-          )}
+          </AutoHeight>
 
-          <Button
-            disabled={micTest.blockedByActiveSession}
-            loading={micTest.starting}
-            onClick={() => {
-              if (micTest.testing) micTest.stopTest();
-              else void micTest.startTest();
-            }}
-            size="compact"
-            tone={micTest.testing ? "primary" : "subtle"}
+          {micTest.timedOut ? (
+            <p className="mt-2 text-xs text-muted-foreground" role="status">
+              {t(m.inputTestTimedOut)}
+            </p>
+          ) : null}
+
+          {deviceError || micTest.error ? (
+            <div className="mt-2.5">
+              <FormFeedback tone="danger">
+                {deviceError ?? micTest.error}
+              </FormFeedback>
+            </div>
+          ) : null}
+        </>
+      }
+      label={t(m.inputLabel)}
+    >
+      {permissionNeeded && devices.length === 0 ? (
+        <Button
+          data-voice-risk="confirm"
+          loading={grantingAccess}
+          onClick={() => void handleGrantAccess()}
+          size="compact"
+          tone="subtle"
+        >
+          {t(m.inputGrantAccess)}
+        </Button>
+      ) : (
+        <div className="min-w-0">
+          <Select
+            align="right"
+            aria-label={t(m.inputLabel)}
+            variant="pill"
+            onValueChange={(value) => void handleSelectDevice(value)}
+            value={selectValue}
           >
-            {micTest.starting ? null : <Icon icon={Mic01Icon} size={14} />}
-            {micTest.testing ? t(m.inputStopTest) : t(m.inputTest)}
-          </Button>
+            <SelectItem value={SYSTEM_DEFAULT_DEVICE_VALUE}>
+              {t(m.inputSystemDefault)}
+            </SelectItem>
+            {devices.map((device) => (
+              <SelectItem key={device.deviceId} value={device.deviceId}>
+                {device.label}
+              </SelectItem>
+            ))}
+          </Select>
         </div>
-      </div>
+      )}
 
-      {micTest.blockedByActiveSession ? (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {t(m.inputActiveSessionHint)}
-        </p>
-      ) : null}
-
-      <AutoHeight open={micTest.testing}>
-        <div className="pt-3">
-          <div className="rounded-lg border border-border/80 bg-muted/35 px-3.5 py-2.5">
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{t(m.inputTestingHint)}</span>
-              <span className="tabular-nums">{meterPercent}%</span>
-            </div>
-            <div
-              aria-label={t(m.inputLevelLabel)}
-              aria-valuemax={100}
-              aria-valuemin={0}
-              aria-valuenow={meterPercent}
-              className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
-              role="meter"
-            >
-              <div
-                className="h-full rounded-full bg-app-success transition-[width] duration-75"
-                style={{ width: `${meterPercent}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      </AutoHeight>
-
-      {micTest.timedOut ? (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {t(m.inputTestTimedOut)}
-        </p>
-      ) : null}
-
-      {deviceError || micTest.error ? (
-        <div className="mt-2.5">
-          <FormFeedback tone="danger">
-            {deviceError ?? micTest.error}
-          </FormFeedback>
-        </div>
-      ) : null}
-    </div>
+      <Button
+        disabled={micTest.blockedByActiveSession}
+        loading={micTest.starting}
+        onClick={() => {
+          if (micTest.testing) micTest.stopTest();
+          else void micTest.startTest();
+        }}
+        size="compact"
+        tone={micTest.testing ? "primary" : "subtle"}
+      >
+        {micTest.starting ? null : <Icon icon={Mic01Icon} size={14} />}
+        {micTest.testing ? t(m.inputStopTest) : t(m.inputTest)}
+      </Button>
+    </SettingRow>
   );
 }

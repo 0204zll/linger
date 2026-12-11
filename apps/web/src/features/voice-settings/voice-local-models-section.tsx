@@ -537,7 +537,7 @@ export function VoiceLocalModelsSection({
       <div className="space-y-3">
         <div
           aria-busy="true"
-          className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4 shadow-xs"
+          className="space-y-2.5 rounded-2xl bg-card p-4 shadow-outline"
           role="status"
         >
           <Skeleton className="h-5 w-44" />
@@ -704,7 +704,7 @@ export function VoiceLocalModelsSection({
 
       <div
         aria-label={t(m.speechModelHeading)}
-        className="divide-inset overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
+        className="divide-inset overflow-hidden rounded-2xl bg-card shadow-outline"
         role="radiogroup"
       >
         {models.map((model) => {
@@ -1025,7 +1025,7 @@ function UnavailableCard({
   const t = useT();
   return (
     <div
-      className="rounded-2xl border border-border/60 bg-card p-5 shadow-xs"
+      className="rounded-2xl bg-card p-5 shadow-outline"
       data-tenant-id={tenantId}
     >
       <h3 className="text-sm font-medium text-foreground">{title}</h3>

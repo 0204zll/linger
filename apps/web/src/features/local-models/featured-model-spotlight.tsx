@@ -2,9 +2,14 @@ import { Cancel01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { INKLING_2_MINI_ANNOUNCEMENT_URL } from "@linger/service-kit/featured-models";
 import type { ReactNode } from "react";
 
+import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { ThinkingMachinesMark } from "./local-model-brand-icon";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -46,41 +51,11 @@ export function FeaturedModelSpotlight({
   const hasEntry = Boolean(children);
 
   return (
-    <section
-      aria-label={t(m.featuredSpotlightRegion)}
-      className="overflow-hidden rounded-2xl bg-card shadow-sm"
-      data-featured-spotlight="inkling-2-mini"
-      data-in-catalog={hasEntry ? "true" : "false"}
-    >
-      <div
-        className={cn(
-          "flex flex-col gap-2 bg-muted/35 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4",
-          hasEntry && "border-b border-border/50",
-        )}
-      >
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          {!hasEntry ? <ThinkingMachinesMark className="mt-0.5" /> : null}
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="font-medium text-foreground/80">
-                {t(m.featured)}
-              </span>
-            </div>
-            {!hasEntry ? (
-              <h2 className="mt-1 text-sm font-medium text-foreground">
-                {INKLING_TITLE}
-              </h2>
-            ) : null}
-            {!hasEntry ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t(m.featuredNotInCatalog)}
-              </p>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+    <SettingsSection
+      actions={
+        <>
           <a
-            className="inline-flex items-center gap-1 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            className={buttonClassName({ size: "compact", tone: "subtle" })}
             href={INKLING_2_MINI_ANNOUNCEMENT_URL}
             rel="noopener noreferrer"
             target="_blank"
@@ -88,19 +63,32 @@ export function FeaturedModelSpotlight({
             <span>{t(m.featuredReadAnnouncement)}</span>
             <Icon className="shrink-0" icon={LinkSquare02Icon} size={13} />
           </a>
-          <button
+          <Button
             aria-label={t(m.featuredDismiss)}
-            className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
             data-voice-close
             onClick={onDismiss}
+            size="compactIcon"
             title={t(m.featuredDismiss)}
-            type="button"
+            tone="ghost"
           >
             <Icon icon={Cancel01Icon} size={14} />
-          </button>
-        </div>
-      </div>
-      {children ? <div>{children}</div> : null}
-    </section>
+          </Button>
+        </>
+      }
+      aria-label={t(m.featuredSpotlightRegion)}
+      data-featured-spotlight="inkling-2-mini"
+      data-in-catalog={hasEntry ? "true" : "false"}
+      title={t(m.featured)}
+    >
+      <SettingsCard className="overflow-hidden">
+        {children ?? (
+          <SettingRow
+            description={t(m.featuredNotInCatalog)}
+            label={INKLING_TITLE}
+            leading={<ThinkingMachinesMark />}
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
   );
 }

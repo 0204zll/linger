@@ -340,7 +340,7 @@ function ComputerSummary({
         </span>
 
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-[15px] font-medium text-foreground">
+          <h2 className="truncate text-sm font-medium text-foreground">
             {computer.display_name}
           </h2>
           <p className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
@@ -709,7 +709,7 @@ function HarnessTile({
         <div className="min-w-0">
           <span
             className={cn(
-              "block truncate text-[13px] font-medium leading-tight",
+              "block truncate text-sm font-medium leading-tight",
               !supported || (installed && !online)
                 ? "text-muted-foreground"
                 : installed
