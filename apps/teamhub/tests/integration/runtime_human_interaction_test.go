@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 )
@@ -13,22 +14,9 @@ import (
 func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice := newAgentRunEnv(t, "http://127.0.0.1:1")
-	insertRuntimeRoomMembership(t, env.pool, "runtime-question-room")
 	service := agentruntimestate.New(env.pool)
-	ensured, err := service.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: testRuntimeAgentID, RoomID: "runtime-question-room"}, TargetResidency: "active"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	startRuntimeEpoch(t, service, "question-instance")
-	fence := "question-instance"
-	key := ensured.Context.ContextKey
-	submitted, err := service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: key, Epoch: fence, Inputs: []agentruntimestate.RuntimeInput{runtimeInput("question-input", "trusted_turn", "", "Question")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runClaim, err := service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{ClaimID: "claim-question", ContextKey: key, Epoch: fence}); err != nil || runClaim.Run == nil {
-		t.Fatalf("claim Run=%+v error=%v", runClaim, err)
-	}
+	const fence = "question-instance"
+	key, runID := claimQuestionRun(t, env, service, "runtime-question-room", fence)
 	questions := map[string]any{"type": "questions", "questions": []any{map[string]any{"id": "q", "prompt": "Choose", "input": "radio", "options": []any{map[string]any{"id": "o1", "label": "Yes"}}}}}
 	// The Runtime asks questions only; a confirm card always comes from a
 	// permission review or a Connector confirmation.
@@ -40,7 +28,7 @@ func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 		"radio without options":  {"request_id": "radio-without-options", "kind": "native_question", "prompt": "Choose", "form": map[string]any{"type": "questions", "questions": []any{map[string]any{"id": "q", "prompt": "Pick", "input": "radio"}}}},
 		"assignee outside Room":  {"request_id": "outside-assignee", "kind": "native_question", "prompt": "Choose", "assignee_actor_id": "actor-outside-room", "form": questions},
 	} {
-		input := map[string]any{"context_key": key, "execution_run_ref": submitted.RunID, "operation_id": "question-operation", "request": request}
+		input := map[string]any{"context_key": key, "execution_run_ref": runID, "operation_id": "question-operation", "request": request}
 		status, body := agentRuntimeStateRequest(t, env.server.Config.Handler, http.MethodPost, "/v0/agent-runtime/human-interactions", teamHubInternalToken, input)
 		if status != http.StatusBadRequest {
 			t.Fatalf("%s accepted: status=%d body=%s", name, status, body)
@@ -51,7 +39,7 @@ func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 	}
 	create := func(id, kind string) (string, string) {
 		t.Helper()
-		input := map[string]any{"context_key": key, "execution_run_ref": submitted.RunID, "operation_id": "question-operation", "request": map[string]any{"request_id": id, "kind": kind, "prompt": "Disposable database question", "form": questions}}
+		input := map[string]any{"context_key": key, "execution_run_ref": runID, "operation_id": "question-operation", "request": map[string]any{"request_id": id, "kind": kind, "prompt": "Disposable database question", "form": questions}}
 		status, body := agentRuntimeStateRequest(t, env.server.Config.Handler, http.MethodPost, "/v0/agent-runtime/human-interactions", teamHubInternalToken, input)
 		if status != http.StatusCreated {
 			t.Fatalf("create %s: status=%d body=%s", kind, status, body)
@@ -86,7 +74,7 @@ func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 	var answer string
 	if err := env.pool.QueryRow(t.Context(), `SELECT payload::text FROM agent_runtime_inputs
 		WHERE context_key=$1 AND source_message_id=$2 AND status='steering' AND local_run_id=$3
-		AND selection_result->>'selected'='runtime_response'`, key, hiddenID, submitted.RunID).Scan(&answer); err != nil {
+		AND selection_result->>'selected'='runtime_response'`, key, hiddenID, runID).Scan(&answer); err != nil {
 		t.Fatalf("native answer steer: %v", err)
 	}
 	if !strings.Contains(answer, `"native-question"`) || !strings.Contains(answer, `"now"`) {
@@ -104,7 +92,7 @@ func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 	}
 	// A Run requeued for a restart loses the native turn that asked.
 	requeuedPending, requeuedMessageID := create("pending-requeued", "native_question")
-	if err := service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{ContextKey: key, Epoch: fence, RunID: submitted.RunID}); err != nil {
+	if err := service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{ContextKey: key, Epoch: fence, RunID: runID}); err != nil {
 		t.Fatal(err)
 	}
 	expired(requeuedPending, requeuedMessageID)
@@ -112,13 +100,85 @@ func TestRuntimeHumanInteractionCardReplyAndExpiry(t *testing.T) {
 		t.Fatalf("claim requeued Run=%+v error=%v", runClaim, err)
 	}
 	nativePending, nativePendingMessageID := create("pending-native", "native_question")
-	if _, err := service.FinishLocalRun(t.Context(), agentruntimestate.FinishLocalRunInput{ContextKey: key, Epoch: fence, RunID: submitted.RunID, Terminal: json.RawMessage(`{"type":"succeeded"}`)}); err != nil {
+	if _, err := service.FinishLocalRun(t.Context(), agentruntimestate.FinishLocalRunInput{ContextKey: key, Epoch: fence, RunID: runID, Terminal: json.RawMessage(`{"type":"succeeded"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	expired(nativePending, nativePendingMessageID)
 	status, _, body = env.request(alice, http.MethodPost, "/v0/decisions/"+nativePending, map[string]any{"expected_version": 2, "decision": "submit", "answers": map[string]any{"q": "late"}}, "native-late")
 	if status != http.StatusConflict {
 		t.Fatalf("late native=%d %s", status, body)
+	}
+}
+
+func claimQuestionRun(t *testing.T, env *testEnv, service *agentruntimestate.Service, roomID, fence string) (string, string) {
+	t.Helper()
+	insertRuntimeRoomMembership(t, env.pool, roomID)
+	ensured, err := service.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: testRuntimeAgentID, RoomID: roomID}, TargetResidency: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startRuntimeEpoch(t, service, fence)
+	key := ensured.Context.ContextKey
+	submitted, err := service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: key, Epoch: fence, Inputs: []agentruntimestate.RuntimeInput{runtimeInput("question-input", "trusted_turn", "", "Question")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runClaim, err := service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{ClaimID: "claim-question", ContextKey: key, Epoch: fence}); err != nil || runClaim.Run == nil {
+		t.Fatalf("claim Run=%+v error=%v", runClaim, err)
+	}
+	return key, submitted.RunID
+}
+
+func TestRuntimeHumanInteractionRejectsQuestionRacingFinish(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, _ := newAgentRunEnv(t, "http://127.0.0.1:1")
+	service := agentruntimestate.New(env.pool)
+	const fence = "question-instance"
+	key, runID := claimQuestionRun(t, env, service, "runtime-question-room", fence)
+	ctx := t.Context()
+
+	// Hold the Run row so finish owns the Context lock while creating the
+	// question still sees a running Run. Release only after both are waiting.
+	barrier, err := env.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer barrier.Rollback(ctx)
+	if _, err := barrier.Exec(ctx, `SELECT run_id FROM agent_local_runs WHERE run_id=$1 FOR UPDATE`, runID); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() {
+		_, err := service.FinishLocalRun(ctx, agentruntimestate.FinishLocalRunInput{
+			ContextKey: key, Epoch: fence, RunID: runID, Terminal: json.RawMessage(`{"type":"succeeded"}`),
+		})
+		finished <- err
+	}()
+	waitForBlockedQuery(t, env, "TerminateAgentLocalRuns")
+	result := make(chan asyncHTTPResult, 1)
+	input := map[string]any{
+		"context_key": key, "execution_run_ref": runID, "operation_id": "question-operation",
+		"request": map[string]any{
+			"request_id": "racing-finish", "kind": "native_question", "prompt": "Choose",
+			"form": json.RawMessage(`{"type":"questions","questions":[{"id":"q","prompt":"Choose","input":"radio","options":[{"id":"o1","label":"Yes"}]}]}`),
+		},
+	}
+	headers := http.Header{"Authorization": {"Bearer " + teamHubInternalToken}}
+	if err := startAsyncJSONRequestWithHeaders(result, "question", env.server.Client(), http.MethodPost,
+		env.server.URL+"/v0/agent-runtime/human-interactions", "", input, headers); err != nil {
+		t.Fatal(err)
+	}
+	waitForBlockedQuery(t, env, "FOR UPDATE OF context")
+	if err := barrier.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiveWithin(t, finished, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got := receiveWithin(t, result, 10*time.Second)
+	pending := countRows(t, env, `SELECT count(*) FROM decisions WHERE request->'runtime'->>'execution_run_ref'=$1 AND status='pending'`, runID)
+	if got.err != nil || got.status != http.StatusConflict || pending != 0 {
+		t.Fatalf("question after finish: status=%d pending=%d err=%v body=%s", got.status, pending, got.err, got.body)
 	}
 }
 

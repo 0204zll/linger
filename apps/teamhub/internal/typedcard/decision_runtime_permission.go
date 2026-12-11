@@ -272,24 +272,22 @@ func lockRuntimeSource(ctx context.Context, tx pgx.Tx, roomID, agentID string, d
 	var key string
 	err := tx.QueryRow(ctx, `SELECT context.context_key FROM agent_execution_contexts context
  JOIN agent_registrations registration ON registration.actor_id=context.agent_actor_id AND registration.tenant_id=context.tenant_id
- JOIN agent_local_runs run ON run.context_key=context.context_key AND run.run_id=$2
- WHERE context.context_key=$1 AND (context.room_id=$3 OR $5='permission') AND registration.agent_management_id=$4
+ WHERE context.context_key=$1 AND (context.room_id=$2 OR $4='permission') AND registration.agent_management_id=$3
  AND context.terminal_reason IS NULL
- AND run.status='running' AND NOT run.cancellation_requested
- FOR UPDATE OF context`, binding.ContextKey, binding.RunID, roomID, agentID, binding.Kind).Scan(&key)
+ FOR UPDATE OF context`, binding.ContextKey, roomID, agentID, binding.Kind).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// A terminal commit may have held this lock. Read the Run in a new
+	// statement so its status includes that commit.
+	return requireRuntimeRun(ctx, tx, binding)
 }
 
-// requireRuntimeRun refuses an answer to a native question whose Run has
-// ended: the answer could no longer reach it.
-func requireRuntimeRun(ctx context.Context, tx pgx.Tx, data []byte) error {
-	var binding runtimeBinding
-	if json.Unmarshal(data, &binding) != nil {
-		return ErrInvalid
-	}
+// requireRuntimeRun checks whether the source Run can still interact.
+func requireRuntimeRun(ctx context.Context, tx pgx.Tx, binding runtimeBinding) error {
 	var live bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_local_runs run JOIN agent_execution_contexts context USING(context_key)
  WHERE run.run_id=$1 AND run.context_key=$2 AND run.status='running' AND NOT run.cancellation_requested

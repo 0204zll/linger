@@ -591,7 +591,11 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 	// A native question's answer must still reach its Run; a permission card
 	// outlives the Run that asked.
 	if authority.Kind == DecisionKindQuestion && len(runtime.Runtime) > 0 {
-		if err := requireRuntimeRun(ctx, tx, runtime.Runtime); err != nil {
+		var binding runtimeBinding
+		if json.Unmarshal(runtime.Runtime, &binding) != nil {
+			return decisionOutcome{}, ErrInvalid
+		}
+		if err := requireRuntimeRun(ctx, tx, binding); err != nil {
 			return decisionOutcome{}, err
 		}
 	}
