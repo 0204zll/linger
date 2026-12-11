@@ -6,7 +6,7 @@ import { AgentAvatarEditor } from "./agent-avatar-picker";
 
 function Harness({
   initialImage = "",
-  initialKey = "figure:chameleon:AC5E4F",
+  initialKey = "figure:band_01:DA785A",
   uploads = true,
 }: {
   initialImage?: string;
@@ -38,14 +38,14 @@ describe("AgentAvatarEditor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose avatar" }));
     const gallery = await screen.findByRole("radiogroup", { name: "Avatars" });
-    expect(within(gallery).getAllByRole("radio")).toHaveLength(24);
+    expect(within(gallery).getAllByRole("radio")).toHaveLength(81);
     expect(
       within(gallery).getByRole("radio", { name: "Avatar 3" }),
     ).toHaveAttribute("aria-checked", "true");
 
     // A character comes with the background it was drawn on.
     fireEvent.click(within(gallery).getByRole("radio", { name: "Avatar 6" }));
-    expect(avatarKey()).toBe("figure:polar_bear:BA4734");
+    expect(avatarKey()).toBe("figure:band_02:C5AFDC");
     expect(
       screen.queryByRole("radiogroup", { name: "Avatars" }),
     ).not.toBeInTheDocument();
@@ -57,8 +57,8 @@ describe("AgentAvatarEditor", () => {
       screen.getByRole("slider", { name: "Avatar background color hue" }),
       { key: "ArrowRight", shiftKey: true },
     );
-    expect(avatarKey()).toMatch(/^figure:chameleon:[0-9A-F]{6}$/);
-    expect(avatarKey()).not.toBe("figure:chameleon:AC5E4F");
+    expect(avatarKey()).toMatch(/^figure:band_01:[0-9A-F]{6}$/);
+    expect(avatarKey()).not.toBe("figure:band_01:DA785A");
   });
 
   it("ends the gallery with an upload tile only where images can be stored", async () => {

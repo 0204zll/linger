@@ -64,10 +64,10 @@ describe("ActorAvatar", () => {
     expect(tints.size).toBeGreaterThan(1);
   });
 
-  it("draws an Agent as its animal character on a rounded square", () => {
+  it("draws an Agent as its music character on a rounded square", () => {
     render(
       <ActorAvatar
-        avatarKey="figure:fox:4167B0"
+        avatarKey="figure:beat_03:4167B0"
         kind="agent"
         name="Codex"
         size="nav"
@@ -80,7 +80,7 @@ describe("ActorAvatar", () => {
     const tile = avatar.querySelector<HTMLElement>(".agent-avatar-tile")!;
     expect(tile.style.backgroundColor).toBe("rgb(65, 103, 176)");
     expect(tile.querySelector("img")?.getAttribute("src")).toContain(
-      "fox.webp",
+      "beat_03.svg",
     );
     expect(avatar).not.toHaveTextContent("CO");
   });

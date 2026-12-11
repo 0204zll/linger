@@ -1,39 +1,46 @@
 /**
  * An Agent's avatar key, stored with the Agent in TeamHub:
- * - `figure:<name>:RRGGBB` shows the named animal character on that background;
+ * - `figure:<name>:RRGGBB` shows the named character on that background;
  * - `image:RRGGBB` shows the uploaded image on that background.
  * Any other key resolves to a character derived from the Agent, on that
  * character's own background.
  */
 export type AgentAvatarKey = string;
 
-export type AgentAvatarMotion =
-  | "bob"
-  | "breathe"
-  | "float"
-  | "glide"
-  | "hop"
-  | "prowl"
-  | "pulse"
-  | "step"
-  | "sway";
+export type AgentAvatarMotion = "bob" | "pulse" | "sway";
 
 /**
- * The curated characters in gallery order, each with the background it was
- * drawn on and its motion family. Those pairings are the defaults; a palette
- * can recolor any of them. The name is the asset file stem and is what TeamHub
- * stores in the key. Kept as one string because this module is on the initial
- * JavaScript graph.
+ * The curated characters come in three families of 27: music notes, beats, and
+ * band instruments. A character's name is its family and number (`note_01`),
+ * the asset file stem, and what TeamHub stores in the key. The gallery
+ * interleaves the families; each character's default background is the one it
+ * was drawn on, and a palette can recolor any of them. Kept as one string
+ * because this module is on the initial JavaScript graph.
  */
-const AGENT_FIGURES = `
-  panther:3B6969:prowl pelican:3D618B:bob chameleon:AC5E4F:sway dandelion:5A7D7B:sway hermit_crab:BA8C3E:step polar_bear:BA4734:breathe
-  giraffe:4E6488:bob fox:356B70:prowl stingray:35558A:glide kiwi:415E4A:bob lavender:576C88:sway moose:3C5C44:prowl
-  axolotl:4B6188:float crane:744C3B:sway narwhal:317277:glide cotton_boll:69898C:sway octopus:7C4B56:float pitcher_plant:8B4543:sway
-  zebra:D2A356:bob whale:216A7A:glide broccoli:A6483D:sway meerkat:4D747B:bob starfish:3A629A:pulse frog:4A644E:hop
-`
-  .trim()
+const FIGURE_FAMILIES: readonly (readonly [string, AgentAvatarMotion])[] = [
+  ["note", "bob"],
+  ["beat", "pulse"],
+  ["band", "sway"],
+];
+const FIGURE_BACKGROUNDS = `
+  DA785A DA785A DA785A C5AFDC C5AFDC C5AFDC 2B476F 2B476F 5673B0 698470
+  698470 698470 FAEAD7 FAEAD7 FAEAD7 97A593 6C86AF 6C86AF 5673B0 5673B0
+  5673B0 393A45 393A45 393A45 F8BA4F F8BA4F F8BA4F 6C86AF 6C86AF FAEAD7
+  DA775A DA785A DA785A C5AFDC C5AFDC C5AFDC FAD183 F8BA4F F8BA4F 393A44
+  5673B0 2B476F C4AEDB C5AFDC C5AFDC 6B8572 97A593 97A593 6E89B1 6C86AF
+  6C86AF DC785B DA785A DA785A C4AEDB C5AFDC C5AFDC 2C4870 2B476F 5673B0
+  6A8571 698470 698470 FBEBD7 FAEAD7 FAEAD7 96A492 97A593 DA785A 5573B1
+  5673B0 6C86AF C6AFDD 2B476F 698470 373943 DA785A DA785A F7BA50 698470
+  5673B0
+`;
+
+const AGENT_FIGURES = FIGURE_BACKGROUNDS.trim()
   .split(/\s+/)
-  .map((entry) => entry.split(":") as [string, string, AgentAvatarMotion]);
+  .map((color, index): readonly [string, string, AgentAvatarMotion] => {
+    const [family, motion] = FIGURE_FAMILIES[index % FIGURE_FAMILIES.length]!;
+    const number = String(Math.floor(index / FIGURE_FAMILIES.length) + 1);
+    return [`${family}_${number.padStart(2, "0")}`, color, motion] as const;
+  });
 
 export type AgentFigure = string;
 
@@ -65,7 +72,7 @@ function isAgentFigure(value: string): value is AgentFigure {
 }
 
 function isAgentAvatarKey(value: string): value is AgentAvatarKey {
-  const figure = /^figure:([a-z_]+):[0-9a-fA-F]{6}$/.exec(value);
+  const figure = /^figure:([a-z0-9_]+):[0-9a-fA-F]{6}$/.exec(value);
   if (figure) return isAgentFigure(figure[1]!);
   return /^image:[0-9a-fA-F]{6}$/.test(value);
 }

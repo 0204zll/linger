@@ -35,7 +35,7 @@ export function AgentAvatarPortrait({
 }) {
   const appearance = agentAvatarAppearance(avatarKey);
   const uploaded = appearance.kind === "image" && image;
-  const src = uploaded ? image : `/agent-avatars/${appearance.figure}.webp`;
+  const src = uploaded ? image : `/agent-avatars/${appearance.figure}.svg`;
   // Fade each portrait in as it paints so swapping the placeholder figure for
   // the uploaded image reads as one soft step, not a pop. Comparing the loaded
   // source to the current one re-arms the fade whenever the source changes.

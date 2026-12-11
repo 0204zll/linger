@@ -16,7 +16,7 @@ it("stays still at rest and enables CSS motion when active, held, or cheering", 
   const fetchSpy = vi.fn();
   vi.stubGlobal("fetch", fetchSpy);
 
-  const key = figureKey("fox");
+  const key = figureKey("beat_03");
   const { container, rerender } = render(
     <AgentAvatarPortrait avatarKey={key} />,
   );
@@ -24,20 +24,20 @@ it("stays still at rest and enables CSS motion when active, held, or cheering", 
   const tile = container.querySelector<HTMLElement>(".agent-avatar-tile")!;
   expect(tile).toHaveAttribute("data-kind", "figure");
   expect(tile).not.toHaveAttribute("data-motion");
-  expect(tile.style.backgroundColor).toBe("rgb(53, 107, 112)");
+  expect(tile.style.backgroundColor).toBe("rgb(43, 71, 111)");
   expect(tile.querySelector("img")).toHaveAttribute(
     "src",
-    "/agent-avatars/fox.webp",
+    "/agent-avatars/beat_03.svg",
   );
 
   rerender(<AgentAvatarPortrait animate avatarKey={key} />);
-  expect(tile).toHaveAttribute("data-motion", "prowl");
+  expect(tile).toHaveAttribute("data-motion", "pulse");
 
   rerender(<AgentAvatarPortrait avatarKey={key} hold />);
-  expect(tile).toHaveAttribute("data-motion", "prowl");
+  expect(tile).toHaveAttribute("data-motion", "pulse");
 
   rerender(<AgentAvatarPortrait avatarKey={key} cheer={1} />);
-  expect(tile).toHaveAttribute("data-motion", "prowl");
+  expect(tile).toHaveAttribute("data-motion", "pulse");
   act(() => {
     vi.advanceTimersByTime(1400);
   });

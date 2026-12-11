@@ -12,7 +12,7 @@ const NUDGES = [
   { key: "evening", time: m.nudgeEveningTime, text: m.nudgeEvening },
 ] as const;
 
-const LINGER_AVATAR = "figure:fox:356B70";
+const LINGER_AVATAR = "figure:beat_27:698470";
 // The first nudge waits for the headline and the timeline to settle.
 const FIRST_NUDGE_MS = 3_000;
 const NUDGE_EVERY_MS = 4_000;

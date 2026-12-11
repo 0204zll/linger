@@ -172,7 +172,7 @@ describe("Agent profile editing", () => {
       expect.objectContaining({
         params: { tenantId: actor.tenant_id, agentId: actor.id },
         body: {
-          avatar_key: expect.stringMatching(/^figure:[a-z_]+:[0-9A-F]{6}$/),
+          avatar_key: expect.stringMatching(/^figure:[a-z0-9_]+:[0-9A-F]{6}$/),
         },
       }),
     );

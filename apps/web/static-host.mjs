@@ -23,37 +23,26 @@ const reservedPathPrefixes = [
 const supportedContentEncodings = ["br", "gzip", "identity"];
 const readyProbeTimeoutMs = 2_000;
 
-// Compatibility redirects for open Web tabs that still request legacy
-// /agent-avatars/<figure>.svg paths during the rollout to 24 WebP avatars.
-// Keeps the 24 curated names plus the 135 retired mappings from TeamHub
-// migration 00916 so cached clients never hit 404s.
-const legacyAgentAvatarSvgTargets = new Map([
-  ...[
-    "panther",
-    "pelican",
-    "chameleon",
-    "dandelion",
-    "hermit_crab",
-    "polar_bear",
-    "giraffe",
-    "fox",
-    "stingray",
-    "kiwi",
-    "lavender",
-    "moose",
-    "axolotl",
-    "crane",
-    "narwhal",
-    "cotton_boll",
-    "octopus",
-    "pitcher_plant",
-    "zebra",
-    "whale",
-    "broccoli",
-    "meerkat",
-    "starfish",
-    "frog",
-  ].map((figure) => [figure, figure]),
+// Compatibility redirects for open Web tabs that still request retired
+// /agent-avatars/<figure>.svg or .webp paths. The 24 animal names map to the
+// music characters TeamHub migration 00922 moved them to, and the 135 names
+// retired by migration 00916 reach those through their animal, so cached
+// clients never hit 404s.
+const curatedAnimalTargets = new Map(
+  `
+    panther:band_04 pelican:note_03 chameleon:note_11 dandelion:note_16
+    hermit_crab:note_27 polar_bear:note_18 giraffe:band_14 fox:beat_27
+    stingray:note_20 kiwi:beat_04 lavender:beat_06 moose:beat_21 axolotl:beat_03
+    crane:note_14 narwhal:band_25 cotton_boll:note_21 octopus:note_08
+    pitcher_plant:beat_01 zebra:note_13 whale:band_06 broccoli:note_01
+    meerkat:band_21 starfish:band_03 frog:note_04
+  `
+    .trim()
+    .split(/\s+/)
+    .map((entry) => entry.split(":")),
+);
+const legacyAgentAvatarTargets = new Map([
+  ...curatedAnimalTargets,
   ...`
     cat:panther rabbit:cotton_boll penguin:pelican otter:meerkat elephant:polar_bear
     owl:kiwi hedgehog:kiwi deer:moose raccoon:fox bear:polar_bear
@@ -85,14 +74,17 @@ const legacyAgentAvatarSvgTargets = new Map([
   `
     .trim()
     .split(/\s+/)
-    .map((entry) => entry.split(":")),
+    .map((entry) => {
+      const [figure, animal] = entry.split(":");
+      return [figure, curatedAnimalTargets.get(animal)];
+    }),
 ]);
 
-function resolveLegacyAgentAvatarSvg(pathname) {
-  const match = /^\/agent-avatars\/([a-z_]+)\.svg$/.exec(pathname);
+function resolveLegacyAgentAvatar(pathname) {
+  const match = /^\/agent-avatars\/([a-z_]+)\.(?:svg|webp)$/.exec(pathname);
   if (!match) return null;
-  const target = legacyAgentAvatarSvgTargets.get(match[1]);
-  return target ? `/agent-avatars/${target}.webp` : null;
+  const target = legacyAgentAvatarTargets.get(match[1]);
+  return target ? `/agent-avatars/${target}.svg` : null;
 }
 
 function canonicalPath(target) {
@@ -311,7 +303,7 @@ export function createStaticHost({
       return;
     }
 
-    const legacyAvatarTarget = resolveLegacyAgentAvatarSvg(pathname);
+    const legacyAvatarTarget = resolveLegacyAgentAvatar(pathname);
     if (legacyAvatarTarget) {
       response.statusCode = 302;
       response.setHeader("cache-control", "no-cache");

@@ -291,13 +291,14 @@ describe("Web static host routing", () => {
   });
 
   it.each([
-    ["GET", "/agent-avatars/fox.svg", "/agent-avatars/fox.webp"],
-    ["HEAD", "/agent-avatars/fox.svg", "/agent-avatars/fox.webp"],
-    ["GET", "/agent-avatars/quail.svg", "/agent-avatars/kiwi.webp"],
-    ["GET", "/agent-avatars/manta_ray.svg", "/agent-avatars/stingray.webp"],
-    ["GET", "/agent-avatars/panther.svg", "/agent-avatars/panther.webp"],
+    ["GET", "/agent-avatars/fox.svg", "/agent-avatars/beat_27.svg"],
+    ["HEAD", "/agent-avatars/fox.svg", "/agent-avatars/beat_27.svg"],
+    ["GET", "/agent-avatars/fox.webp", "/agent-avatars/beat_27.svg"],
+    ["GET", "/agent-avatars/quail.svg", "/agent-avatars/beat_04.svg"],
+    ["GET", "/agent-avatars/manta_ray.svg", "/agent-avatars/note_20.svg"],
+    ["GET", "/agent-avatars/panther.webp", "/agent-avatars/band_04.svg"],
   ])(
-    "redirects legacy %s %s requests to %s during WebP rollout",
+    "redirects legacy %s %s requests to %s to the music avatars",
     async (method, requestPath, expectedLocation) => {
       const response = await fetch(`${baseUrl}${requestPath}`, {
         headers: { connection: "close" },

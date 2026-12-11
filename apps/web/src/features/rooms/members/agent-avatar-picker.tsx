@@ -22,7 +22,7 @@ const AVATAR_IMAGE_EDGE = 256;
 const AVATAR_IMAGE_MAX_LENGTH = 131_072;
 
 /**
- * The Agent avatar editor: the avatar opens a gallery of the animal characters,
+ * The Agent avatar editor: the avatar opens a gallery of the music characters,
  * each on its own background (choosing one takes both), ending in an upload
  * tile where the caller can store images. The palette below recolors the
  * background behind whichever character or image is shown. Nothing persists
@@ -119,12 +119,12 @@ export function AgentAvatarEditor({
         <ModalDialog
           closeOnBackdrop
           onClose={() => setGalleryOpen(false)}
-          size="sm"
+          size="md"
           title={t(agentInfoMessages.chooseAvatar)}
         >
           <div
             aria-label={t(agentInfoMessages.avatars)}
-            className="grid grid-cols-6 gap-2 px-5 py-4"
+            className="grid grid-cols-9 gap-2 px-5 py-4"
             role="radiogroup"
           >
             {AGENT_FIGURE_NAMES.map((figure, index) => {
