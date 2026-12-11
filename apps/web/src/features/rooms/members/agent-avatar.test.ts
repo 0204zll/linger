@@ -95,8 +95,10 @@ describe("Agent avatar appearance", () => {
       const plain = AGENT_AVATAR_KEYS[hash % AGENT_AVATAR_KEYS.length]!;
       const derived = avatarKeyFromSeed(seed);
       const figure = agentAvatarAppearance(derived).figure;
-      expect(["crane", "fox"]).not.toContain(figure);
-      if (["crane", "fox"].includes(agentAvatarAppearance(plain).figure)) {
+      expect(["beat_27", "note_14"]).not.toContain(figure);
+      if (
+        ["beat_27", "note_14"].includes(agentAvatarAppearance(plain).figure)
+      ) {
         stepped += 1;
       } else {
         // Every other seed keeps the avatar it derived before.

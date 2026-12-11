@@ -113,7 +113,10 @@ export function agentAvatarAppearance(key: AgentAvatarKey): {
 // The starter Agents keep these characters (TeamHub's
 // agentregistry/starter/*.json), so a derived avatar never repeats them in a
 // fresh workspace.
-const STARTER_FIGURES: ReadonlySet<AgentFigure> = new Set(["crane", "fox"]);
+const STARTER_FIGURES: ReadonlySet<AgentFigure> = new Set([
+  "beat_27",
+  "note_14",
+]);
 
 export function avatarKeyFromSeed(seed: string): AgentAvatarKey {
   let hash = 0;
