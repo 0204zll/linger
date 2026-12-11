@@ -8,7 +8,8 @@ export type VoiceSource = "cloud" | "local";
 
 /**
  * Shared Local / Cloud segmented tabs matching Settings › Models'
- * ModelSourceTabs; a neutral dot marks the source in use.
+ * ModelSourceTabs. The tabs only change the view; the dot marks the source
+ * in use.
  */
 export function VoiceSourceSwitch({
   active,

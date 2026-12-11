@@ -1,9 +1,8 @@
-import { Mic01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
-import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
@@ -53,7 +52,6 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
-import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
 import {
   describeVoiceProviderSaveError,
@@ -169,17 +167,15 @@ export function VoiceSettingsPage() {
   const savedSource = resolveVoiceSource(localSpeech, settings, policy);
   const settingsLoaded = settingsQuery.data !== undefined;
   const initialLoading = policy === undefined || settingsQuery.isPending;
-  const [dismissedDeepLinkProvider, setDismissedDeepLinkProvider] = useState<
-    string | null
-  >(null);
-  const showingRequestedCloud = Boolean(
-    requestedProvider &&
-    savedSource === "local" &&
-    dismissedDeepLinkProvider !== requestedProvider,
-  );
-  const visiblePanel: VoiceSource = showingRequestedCloud
-    ? "cloud"
-    : savedSource;
+  // The tabs only change which source's setup is shown; the source in use
+  // changes through an explicit action (a local model, or Switch to Cloud).
+  // A key deep link opens on Cloud even while Local is in use.
+  const [viewedSource, setViewedSource] = useState<VoiceSource | null>(null);
+  const visiblePanel: VoiceSource =
+    viewedSource ?? (requestedProvider && localSpeech ? "cloud" : savedSource);
+  const cloudKeyConfigured =
+    (policy?.xai_key?.source ?? "none") !== "none" ||
+    (policy?.soniox_key?.source ?? "none") !== "none";
 
   useAutoDownloadSource({
     computerId: computerId ?? "",
@@ -261,19 +257,9 @@ export function VoiceSettingsPage() {
     },
   });
 
-  function handleSelectSource(next: VoiceSource) {
-    if (requestedProvider) {
-      setDismissedDeepLinkProvider(requestedProvider);
-    }
-    if (next === savedSource) return;
-    settingsMutation.mutate({
-      forwardConfigure: next === "local",
-      forwardTtsConfigure: next === "local",
-      patch:
-        next === "local" && computerId
-          ? { local_computer_id: computerId, speech_provider: "local" }
-          : { speech_provider: next },
-    });
+  function switchToCloud() {
+    if (savedSource === "cloud") return;
+    settingsMutation.mutate({ patch: { speech_provider: "cloud" } });
   }
 
   const languageAndInputCard = (
@@ -310,13 +296,8 @@ export function VoiceSettingsPage() {
         ) : localSpeech ? (
           <VoiceSourceSwitch
             active={savedSource}
-            // Local is saved with its Computer, so wait until that is known.
-            disabled={
-              !settingsLoaded ||
-              settingsMutation.isPending ||
-              computersQuery.isPending
-            }
-            onChange={handleSelectSource}
+            disabled={!settingsLoaded}
+            onChange={setViewedSource}
             value={visiblePanel}
           />
         ) : null
@@ -348,27 +329,6 @@ export function VoiceSettingsPage() {
               className="flex flex-col gap-8"
               data-voice-source-panel="cloud"
             >
-              {showingRequestedCloud && requestedProvider ? (
-                <FormFeedback tone="info">
-                  <span className="flex flex-wrap items-center justify-between gap-3">
-                    <span>
-                      {t(m.cloudKeyWhileLocalNotice, {
-                        provider:
-                          VOICE_PROVIDER_DETAILS[requestedProvider].name,
-                      })}
-                    </span>
-                    <Button
-                      disabled={settingsMutation.isPending}
-                      onClick={() => handleSelectSource("cloud")}
-                      size="compact"
-                      tone="subtle"
-                    >
-                      {t(m.actionSwitchToCloud)}
-                    </Button>
-                  </span>
-                </FormFeedback>
-              ) : null}
-
               <VoiceProviderKeySection
                 initiallyOpen={deepLinkOpenProvider === "xai"}
                 key={`xai:${requestedProvider ?? ""}`}
@@ -390,6 +350,20 @@ export function VoiceSettingsPage() {
               />
 
               {languageAndInputCard}
+
+              {savedSource === "local" ? (
+                <div className="flex justify-end">
+                  <Button
+                    disabled={!cloudKeyConfigured}
+                    loading={settingsMutation.isPending}
+                    onClick={switchToCloud}
+                    size="compact"
+                    tone="primary"
+                  >
+                    {t(m.actionSwitchToCloud)}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div
@@ -401,7 +375,8 @@ export function VoiceSettingsPage() {
                   computerId={computerId}
                   computerName={resolvedComputer?.display_name}
                   computerOffline={resolvedComputer?.status === "offline"}
-                  onSwitchToCloud={() => handleSelectSource("cloud")}
+                  localInUse={savedSource === "local"}
+                  onSwitchToCloud={switchToCloud}
                   tenantId={tenantId}
                 />
                 {languageAndInputCard}
@@ -655,8 +630,6 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
       navigator.mediaDevices.removeEventListener("devicechange", onChange);
   }, [refreshDeviceList]);
 
-  const micTest = useMicrophoneTest(selectedDeviceId || undefined);
-
   async function handleGrantAccess() {
     setDeviceError(null);
     setGrantingAccess(true);
@@ -709,58 +682,14 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
       ? selectedDeviceId
       : SYSTEM_DEFAULT_DEVICE_VALUE;
 
-  const meterPercent = Math.round(
-    Math.min(1, Math.max(0, micTest.level)) * 100,
-  );
-
   return (
     <SettingRow
       footer={
-        <>
-          {micTest.blockedByActiveSession ? (
-            <p className="mt-2 text-xs text-muted-foreground" role="status">
-              {t(m.inputActiveSessionHint)}
-            </p>
-          ) : null}
-
-          <AutoHeight open={micTest.testing}>
-            <div className="pt-3">
-              <div className="rounded-lg border border-border/80 bg-muted/35 px-3.5 py-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{t(m.inputTestingHint)}</span>
-                  <span className="tabular-nums">{meterPercent}%</span>
-                </div>
-                <div
-                  aria-label={t(m.inputLevelLabel)}
-                  aria-valuemax={100}
-                  aria-valuemin={0}
-                  aria-valuenow={meterPercent}
-                  className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
-                  role="meter"
-                >
-                  <div
-                    className="h-full rounded-full bg-app-success transition-[width] duration-75"
-                    style={{ width: `${meterPercent}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-          </AutoHeight>
-
-          {micTest.timedOut ? (
-            <p className="mt-2 text-xs text-muted-foreground" role="status">
-              {t(m.inputTestTimedOut)}
-            </p>
-          ) : null}
-
-          {deviceError || micTest.error ? (
-            <div className="mt-2.5">
-              <FormFeedback tone="danger">
-                {deviceError ?? micTest.error}
-              </FormFeedback>
-            </div>
-          ) : null}
-        </>
+        deviceError ? (
+          <div className="mt-2.5">
+            <FormFeedback tone="danger">{deviceError}</FormFeedback>
+          </div>
+        ) : null
       }
       label={t(m.inputLabel)}
     >
@@ -794,20 +723,6 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
           </Select>
         </div>
       )}
-
-      <Button
-        disabled={micTest.blockedByActiveSession}
-        loading={micTest.starting}
-        onClick={() => {
-          if (micTest.testing) micTest.stopTest();
-          else void micTest.startTest();
-        }}
-        size="compact"
-        tone={micTest.testing ? "primary" : "subtle"}
-      >
-        {micTest.starting ? null : <Icon icon={Mic01Icon} size={14} />}
-        {micTest.testing ? t(m.inputStopTest) : t(m.inputTest)}
-      </Button>
     </SettingRow>
   );
 }

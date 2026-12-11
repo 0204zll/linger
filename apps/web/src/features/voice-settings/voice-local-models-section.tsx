@@ -14,7 +14,6 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/ui/status-pill";
 import { localModelsMessages } from "@/features/local-models/local-models.messages";
-import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { SaveDiagnosticsButton } from "@/features/settings/save-diagnostics-button";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -70,6 +69,8 @@ export interface VoiceLocalModelsSectionProps {
   computerId?: string;
   computerName?: string;
   computerOffline?: boolean;
+  /** Local is the voice source in use; only then is a model marked in use. */
+  localInUse: boolean;
   onSwitchToCloud?: () => void;
   tenantId: string;
 }
@@ -108,13 +109,13 @@ export function VoiceLocalModelsSection({
   computerId,
   computerName,
   computerOffline = false,
+  localInUse,
   onSwitchToCloud,
   tenantId,
 }: VoiceLocalModelsSectionProps) {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const policy = useVoiceMediaPolicy(tenantId, true);
 
   const [actionErrorByComputer, setActionErrorByComputer] = useState<
     Record<string, string>
@@ -481,16 +482,10 @@ export function VoiceLocalModelsSection({
     (settings.use_gpu || runtime.requested_device === "gpu"),
   );
 
-  // Local models are only considered active in Linger when the user selected
-  // local speech (or auto has actually resolved to local), never while cloud
-  // Soniox is still the active provider.
-  const localProviderActive =
-    settings.speech_provider === "local" ||
-    (settings.speech_provider === "auto" &&
-      (Boolean(settings.local_model_id) ||
-        policy?.active_speech_provider === "local"));
+  // The source tab's dot and the model's in-use mark follow the same source,
+  // so a model chosen while Cloud is in use reads as a switch to Local.
   const selectedForLocal =
-    localProviderActive &&
+    localInUse &&
     (!settings.local_computer_id || settings.local_computer_id === computerId);
 
   // The runtime reports error when the selected model's engine could not

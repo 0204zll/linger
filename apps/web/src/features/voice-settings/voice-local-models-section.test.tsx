@@ -172,6 +172,7 @@ function setup(
         <MemoryRouter>
           <VoiceLocalModelsSection
             computerId={computerId}
+            localInUse
             tenantId={tenantId}
           />
         </MemoryRouter>
@@ -186,6 +187,7 @@ function setup(
           <MemoryRouter>
             <VoiceLocalModelsSection
               computerId={nextComputerId}
+              localInUse
               tenantId={tenantId}
             />
           </MemoryRouter>

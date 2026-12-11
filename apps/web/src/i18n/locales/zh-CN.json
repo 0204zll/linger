@@ -568,8 +568,6 @@
     "apiKeys": "API 密钥",
     "providerKey": "{provider} 密钥",
     "providerKeySaved": "{provider} 密钥已保存",
-    "keySetByServer": "由服务器设置",
-    "keyActive": "已启用",
     "replaceKey": "更换密钥",
     "addKey": "添加密钥",
     "composioDetail": "连接 Gmail、GitHub、Slack、Notion 等应用。",
@@ -4314,12 +4312,6 @@
     "inputLabel": "输入设备",
     "inputSystemDefault": "系统默认",
     "inputGrantAccess": "允许访问麦克风",
-    "inputTest": "测试",
-    "inputStopTest": "停止测试",
-    "inputActiveSessionHint": "当前正在进行录音或语音模式，麦克风已被占用。",
-    "inputLevelLabel": "麦克风输入音量",
-    "inputTestingHint": "请说话以测试麦克风输入音量（仅检测音量，不进行转写）。",
-    "inputTestTimedOut": "麦克风测试已在 60 秒后自动停止。",
     "quickSetupLocalSubtitle": "免费且私密——无需 API 密钥，在你的本地电脑上直接运行语音识别。",
     "quickSetupUseModel": "使用模型",
     "quickSetupEnabling": "正在启用…",
@@ -4390,8 +4382,7 @@
     "keyStatusServer": "由服务器配置",
     "keyStatusMissing": "未设置",
     "xaiDetailFromEnvironment": "与 Agent 进行实时语音对话。由服务器上的 XAI_API_KEY 设置。",
-    "sonioxDetailFromEnvironment": "用于会议、随手记和对话的语音转文字。由服务器上的 SONIOX_API_KEY 设置。",
-    "cloudKeyWhileLocalNotice": "当前语音模式为本地。切换到云端即可使用 {provider}。"
+    "sonioxDetailFromEnvironment": "用于会议、随手记和对话的语音转文字。由服务器上的 SONIOX_API_KEY 设置。"
   },
   "voiceSpeechSwitch": {
     "switchToLocalModel": "切换到本地语音模型",

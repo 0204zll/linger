@@ -16,8 +16,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "Real-time voice chat with agents. Set with XAI_API_KEY on the server.",
   sonioxDetailFromEnvironment:
     "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
-  cloudKeyWhileLocalNotice:
-    "Voice mode is currently set to Local. Switch to Cloud to use {provider}.",
   speechModelHeading: "Speech-to-text",
   tabLocal: "On this computer",
   voiceSettingsLink: "Voice settings",
@@ -150,14 +148,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   inputLabel: "Input",
   inputSystemDefault: "System default",
   inputGrantAccess: "Grant microphone access",
-  inputTest: "Test",
-  inputStopTest: "Stop test",
-  inputActiveSessionHint:
-    "Microphone is currently in use by an active recording or Voice Mode session.",
-  inputLevelLabel: "Microphone input level",
-  inputTestingHint:
-    "Speak to check your microphone input level (input level check only, not transcription).",
-  inputTestTimedOut: "Microphone test stopped automatically after 60 seconds.",
 
   quickSetupLocalSubtitle:
     "Free & private — runs speech recognition locally on your Computer with no API key.",
