@@ -5,9 +5,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { useParams } from "react-router";
 
-import { Add01Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { modelSourceQueryOptions } from "@/features/local-models/model-source-queries";
@@ -16,20 +16,16 @@ import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { SettingsPage } from "@/features/settings/settings-ui";
 import { teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { ComputerBrowserConnection } from "./browser-connection/computer-browser-connection";
 import { ComputerAppGrants } from "./computer-app-grants";
 import { ComputerDetail } from "./computer-detail";
-import { ComputerDirectory } from "./computer-directory";
-import {
-  ConnectComputerDialog,
-  NoComputers,
-  UnavailableComputer,
-} from "./computer-empty-states";
+import { ConnectComputerDialog, NoComputers } from "./computer-empty-states";
 import { computerSetupMessages } from "./computer-setup.messages";
 import { computersMessages } from "./computers.messages";
-import { useCliInstallAvailable } from "./desktop-computer";
+import { useCliInstallAvailable, useDesktopComputer } from "./desktop-computer";
 import { subscribeLocalComputerEnrollment } from "./local-computer-enrollment-events";
 import {
   localComputersQueryKey,
@@ -37,13 +33,14 @@ import {
 } from "./local-computer-queries";
 import { RemoveComputerDialog } from "./remove-computer-dialog";
 
+type LocalComputer = TeamHubLocalComputerPage["items"][number];
+
 export function ComputersPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
 
-  const [searchParams, setSearchParams] = useSearchParams();
   const cliInstallAvailable = useCliInstallAvailable();
   const [setupOpen, setSetupOpen] = useState(false);
   const [expectedComputerId, setExpectedComputerId] = useState<string | null>(
@@ -59,14 +56,11 @@ export function ComputersPage() {
   const { data: agents } = useSuspenseQuery(
     tenantAgentsQueryOptions(client, tenantId),
   );
-  const requestedComputerId = searchParams.get("computer");
-  const selectedComputer = requestedComputerId
-    ? inventory.items.find(
-        (computer) => computer.computer_id === requestedComputerId,
-      )
-    : inventory.items.length === 1
-      ? inventory.items[0]
-      : undefined;
+  const desktop = useDesktopComputer();
+  const selectedComputer = currentComputer(
+    inventory.items,
+    desktop?.status?.computerId,
+  );
   const removeComputer = inventory.items.find(
     (computer) => computer.computer_id === removeComputerId,
   );
@@ -100,18 +94,8 @@ export function ComputersPage() {
           { params: { path: { tenantId, computerId } } },
         ),
       ),
-    onSuccess: async (_, computerId) => {
+    onSuccess: async () => {
       setRemoveComputerId(null);
-      if (requestedComputerId === computerId) {
-        setSearchParams(
-          (current) => {
-            const next = new URLSearchParams(current);
-            next.delete("computer");
-            return next;
-          },
-          { replace: true },
-        );
-      }
       await queryClient.invalidateQueries({
         queryKey: localComputersQueryKey(tenantId),
       });
@@ -149,29 +133,6 @@ export function ComputersPage() {
     setKnownComputerIds(() => new Set());
   }
 
-  function showDirectory() {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      next.delete("computer");
-      return next;
-    });
-  }
-
-  function selectComputer(computerId: string) {
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.set("computer", computerId);
-        return next;
-      },
-      { flushSync: true },
-    );
-  }
-
-  const showBackButton = Boolean(
-    requestedComputerId && inventory.items.length > 1,
-  );
-
   return (
     <>
       <SettingsPage
@@ -189,19 +150,6 @@ export function ComputersPage() {
           ) : null
         }
         aria-hidden={setupOpen ? true : undefined}
-        back={
-          showBackButton ? (
-            <button
-              aria-label={t(computersMessages.allComputers)}
-              className="-ml-2 inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-              onClick={showDirectory}
-              type="button"
-            >
-              <Icon icon={ArrowLeft01Icon} size={14} />
-              {t(computersMessages.allComputers)}
-            </button>
-          ) : null
-        }
         title={t(computersMessages.pageTitle)}
       >
         <div className="min-w-0">
@@ -237,18 +185,7 @@ export function ComputersPage() {
               }}
               tenantId={tenantId}
             />
-          ) : requestedComputerId ? (
-            <UnavailableComputer
-              onBack={showDirectory}
-              onConnect={cliInstallAvailable ? openSetup : undefined}
-            />
-          ) : (
-            <ComputerDirectory
-              agents={agents.items}
-              computers={inventory.items}
-              onSelect={selectComputer}
-            />
-          )}
+          ) : null}
         </div>
       </SettingsPage>
 
@@ -281,5 +218,26 @@ export function ComputersPage() {
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * The page always shows one Computer: the one this desktop runs on, else
+ * the online one seen most recently, else the one seen most recently. Other
+ * Computers stay enrolled; signing in on a new Computer makes it current.
+ */
+function currentComputer(
+  computers: readonly LocalComputer[],
+  desktopComputerId: string | undefined,
+): LocalComputer | undefined {
+  const desktop = desktopComputerId
+    ? computers.find((computer) => computer.computer_id === desktopComputerId)
+    : undefined;
+  if (desktop) return desktop;
+  const byLastSeen = [...computers].sort((a, b) =>
+    (b.last_seen_at ?? "").localeCompare(a.last_seen_at ?? ""),
+  );
+  return (
+    byLastSeen.find((computer) => computer.status === "online") ?? byLastSeen[0]
   );
 }

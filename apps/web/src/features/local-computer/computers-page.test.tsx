@@ -37,10 +37,10 @@ import { publishLocalComputerEnrollment } from "./local-computer-enrollment-even
 describe("ComputersPage", () => {
   it("links a Computer to its Local models page without reading its models", async () => {
     const runtime = await authenticatedFixture();
-    const queryClient = await renderPage(
-      runtime,
-      "/t/tenant-northstar/computers?computer=computer-offline-lab",
+    runtime.seed.localComputers = runtime.seed.localComputers.filter(
+      (computer) => computer.computer_id === "computer-offline-lab",
     );
+    const queryClient = await renderPage(runtime);
 
     const detail = await screen.findByRole("region", {
       name: "Offline Lab Mac details",
@@ -77,57 +77,44 @@ describe("ComputersPage", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("lists several Computers by readiness and opens each one's detail", async () => {
+  it("shows only the current Computer, with no list, count, or link to another", async () => {
     const runtime = await authenticatedFixture();
-    await renderPage(runtime);
-
-    const directory = await screen.findByRole("list", {
-      name: "Local computers directory",
-    });
-    expect(within(directory).getAllByRole("listitem")).toHaveLength(4);
-
-    const open = async (name: string) => {
-      fireEvent.click(
-        within(
-          await screen.findByRole("list", {
-            name: "Local computers directory",
-          }),
-        ).getByRole("button", { name: new RegExp(name) }),
-      );
-      return screen.findByRole("region", { name: `${name} details` });
-    };
-    const back = () =>
-      fireEvent.click(screen.getByRole("button", { name: "All computers" }));
-
-    expect(await open("Jenny's Mac")).not.toHaveTextContent("Ready");
-    back();
-    expect(await open("Offline Lab Mac")).toHaveTextContent("Offline");
-    back();
-
-    const assigned = await open("Assigned Offline Mac");
-    expect(
-      within(assigned).getByRole("button", { name: /Offline Local Reviewer/ }),
-    ).toBeVisible();
-    fireEvent.click(
-      within(assigned).getByRole("button", { name: "Remove computer" }),
+    await renderPage(
+      runtime,
+      "/t/tenant-northstar/computers?computer=computer-legacy-mac",
     );
-    const removeDialog = await screen.findByRole("dialog", {
-      name: "Remove Local Computer",
-    });
-    // The only online Computer with Codex ready is preselected as the target.
-    expect(
-      within(removeDialog).getByRole("combobox", {
-        name: "Target for Offline Local Reviewer",
-      }),
-    ).toHaveTextContent("Jenny's Mac · Codex");
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    back();
 
-    const legacy = await open("Legacy Mac");
-    expect(legacy).toHaveTextContent("Update required");
+    // In a browser the current Computer is the online one; a link to
+    // another Computer does not change that.
     expect(
-      within(legacy).getAllByRole("button", { name: "Update" })[0],
+      await screen.findByRole("region", { name: "Jenny's Mac details" }),
     ).toBeVisible();
+    expect(
+      screen.queryByRole("list", { name: "Local computers directory" }),
+    ).toBeNull();
+    expect(screen.queryByText(/^\d+ computers?$/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "All computers" })).toBeNull();
+    expect(screen.queryByText("Legacy Mac")).toBeNull();
+  });
+
+  it("shows the Computer this desktop runs on even while it is offline", async () => {
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      computer: {
+        getStatus: vi.fn(async () => ({ computerId: "computer-offline-lab" })),
+        onStatus: vi.fn(() => () => undefined),
+      },
+    };
+    try {
+      const runtime = await authenticatedFixture();
+      await renderPage(runtime);
+
+      expect(
+        await screen.findByRole("region", { name: "Offline Lab Mac details" }),
+      ).toBeVisible();
+      expect(screen.queryByText("Jenny's Mac")).toBeNull();
+    } finally {
+      delete (window as { lingerDesktop?: unknown }).lingerDesktop;
+    }
   });
 
   it("waits for the exact server when another user's Computer connects first", async () => {
@@ -179,10 +166,7 @@ describe("ComputersPage", () => {
       }),
     );
 
-    await renderPage(
-      runtime,
-      "/t/tenant-northstar/computers?computer=computer-jenny-mac",
-    );
+    await renderPage(runtime);
 
     const detail = await screen.findByRole("region", {
       name: "Jenny's Mac details",
@@ -227,28 +211,6 @@ describe("ComputersPage", () => {
         'curl -fsSL "http://localhost:3000/install/linger-computer.sh" | bash',
       ),
     ).toBeVisible();
-  });
-
-  it("keeps a stale Computer URL explicit and leads back to the available Computer", async () => {
-    const fixture = await authenticatedFixture();
-    const runtime: TeamHubRuntime = {
-      ...fixture,
-      client: {
-        ...fixture.client,
-        listTenantLocalComputers: vi
-          .fn()
-          .mockResolvedValue(replacementComputerInventory()),
-      },
-    };
-
-    await renderPage(runtime, "/t/tenant-northstar/computers?computer=missing");
-
-    expect(await screen.findByText("Computer unavailable")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Back to computers" }));
-
-    expect(
-      await screen.findByRole("region", { name: "New Build Mac details" }),
-    ).toHaveTextContent("New Build Mac");
   });
 
   it("completes setup when polling finds a newly connected Computer from another browser", async () => {
@@ -412,10 +374,7 @@ describe("ComputersPage", () => {
         removeTenantLocalComputer,
       );
 
-    await renderPage(
-      fixture,
-      "/t/tenant-northstar/computers?computer=computer-jenny-mac",
-    );
+    await renderPage(fixture);
 
     const remove = await screen.findByRole("button", {
       name: "Remove computer",
@@ -572,22 +531,6 @@ describe("ComputersPage", () => {
       ).toBeVisible();
       expect(
         screen.queryByRole("button", { name: "Connect a computer" }),
-      ).not.toBeInTheDocument();
-    });
-
-    it("hides CLI setup commands on an unavailable Computer view for the desktop local server", async () => {
-      (window as { lingerDesktop?: unknown }).lingerDesktop = {
-        localAccount: { available: vi.fn(async () => true) },
-      };
-      const unavailableFixture = await authenticatedFixture();
-      await renderPage(
-        unavailableFixture,
-        "/t/tenant-northstar/computers?computer=computer-gone",
-      );
-
-      expect(await screen.findByText("Computer unavailable")).toBeVisible();
-      expect(
-        screen.queryByRole("button", { name: "Setup commands" }),
       ).not.toBeInTheDocument();
     });
 

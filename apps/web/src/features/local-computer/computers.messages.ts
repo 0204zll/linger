@@ -1,36 +1,22 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Settings › Computers: the list, one Computer's detail, and its dialogs. */
+/** Settings › Computers: the current Computer's detail and its dialogs. */
 export const computersMessages = defineMessages("computers", {
   // The page and the list of Computers.
   pageTitle: "Computers",
-  allComputers: "All computers",
   connect: "Connect",
-  directoryLabel: "Local computers directory",
-  computersSummary: {
-    one: "{count} computer",
-    other: "{count} computers",
-  },
-  onlineCount: "{count} online",
   thisComputer: "This computer",
   reconnecting: "Reconnecting…",
   online: "Online",
   offline: "Offline",
-  offlineSince: "Offline · {time}",
   updateRequired: "Update required",
   signInToApp: "Sign in to {app}",
   updateApp: "Update {app}",
   couldNotCheckApp: "Couldn't check {app}",
   setUpApp: "Set up {app}",
   ready: "Ready",
-  readyRunning: "Ready · {count} running",
 
-  // Empty and unavailable states.
-  unavailableTitle: "Computer unavailable",
-  unavailableBody:
-    "This Computer is offline or no longer available to your account.",
-  backToComputers: "Back to computers",
-  setupCommands: "Setup commands",
+  // The empty state and the connect dialog.
   connectDialogTitle: "Connect a computer",
   noComputersTitle: "Run Agents on your computer",
   noComputersBody: "About 2 minutes to set up.",
