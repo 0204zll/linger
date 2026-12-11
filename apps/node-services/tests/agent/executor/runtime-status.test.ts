@@ -132,6 +132,217 @@ describe("TeamHub Runtime status publisher", () => {
     });
   });
 
+  it.each([
+    { details: undefined },
+    { details: [{ code: "presentation_activity_lifecycle" }] },
+  ])(
+    "isolates a conflicting singleton in order with its original command ID ($details)",
+    async ({ details }) => {
+      const fixture = createClientFixture();
+      const { logger, log } = createTestLogger();
+      const session = await createRuntimeStatusPublisher({
+        client: fixture.client,
+        logger,
+      }).open({
+        ...validOpenInput(),
+        initialStatus: { type: "status.changed", status: "queued" },
+      });
+      const accept = fixture.offerPresentationEvents.getMockImplementation()!;
+      fixture.offerPresentationEvents.mockImplementation(async (batch) => {
+        if (
+          batch.events.some(({ event }) => event.type === "activity.updated")
+        ) {
+          throw new TeamHubRuntimeStateError(
+            409,
+            "Conflict",
+            "AGENT_RUNTIME_CONFLICT",
+            false,
+            false,
+            details,
+          );
+        }
+        return accept(batch);
+      });
+      const reconcile = vi.fn(async () => false);
+      await session.publish(
+        [
+          {
+            type: "activity.started",
+            activityId: "tool",
+            kind: "tool",
+            title: "Read",
+          },
+          { type: "activity.updated", activityId: "other", detail: "Progress" },
+          {
+            type: "activity.finished",
+            activityId: "tool",
+            outcome: "succeeded",
+          },
+          { type: "status.changed", status: "working" },
+        ],
+        reconcile,
+      );
+      expect(reconcile).toHaveBeenCalledTimes(details === undefined ? 3 : 0);
+      const calls = fixture.offerPresentationEvents.mock.calls.map(
+        ([batch]) => batch.events,
+      );
+      const original = calls[0]!;
+      expect(new Set(original.map((item) => item.command_id)).size).toBe(4);
+      expect(calls).toEqual([
+        original,
+        original.slice(0, 2),
+        [original[0]],
+        [original[1]],
+        original.slice(2),
+      ]);
+      expect(fixture.batches.flatMap((batch) => batch.events)).toEqual([
+        original[0],
+        ...original.slice(2),
+      ]);
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        "warn",
+        "runtime_status.conflicting_event_dropped",
+        {
+          run_id: "run_1",
+          command_id: original[1]!.command_id,
+          event_type: "activity.updated",
+          activity_id: "other",
+        },
+      );
+    },
+  );
+
+  it("rechecks revocation when a bisected offer receives a legacy conflict", async () => {
+    const fixture = createClientFixture();
+    const session = await createRuntimeStatusPublisher({
+      client: fixture.client,
+    }).open({
+      ...validOpenInput(),
+      initialStatus: { type: "status.changed", status: "queued" },
+    });
+    const legacyConflict = () =>
+      new TeamHubRuntimeStateError(409, "Conflict", "AGENT_RUNTIME_CONFLICT");
+    const batchConflict = legacyConflict();
+    const sliceConflict = legacyConflict();
+    fixture.offerPresentationEvents
+      .mockRejectedValueOnce(batchConflict)
+      .mockRejectedValueOnce(sliceConflict);
+    const reconcile = vi
+      .fn<(_error: unknown) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    await expect(
+      session.publish(
+        [
+          { type: "plan.updated", steps: [] },
+          { type: "status.changed", status: "working" },
+        ],
+        reconcile,
+      ),
+    ).rejects.toBe(sliceConflict);
+    expect(reconcile.mock.calls).toEqual([[batchConflict], [sliceConflict]]);
+    expect(
+      fixture.offerPresentationEvents.mock.calls.map(
+        ([batch]) => batch.events.length,
+      ),
+    ).toEqual([2, 1]);
+  });
+
+  it.each(["revoked", "no reconciliation"] as const)(
+    "rethrows a legacy conflict before bisection (%s)",
+    async (mode) => {
+      const fixture = createClientFixture();
+      const session = await createRuntimeStatusPublisher({
+        client: fixture.client,
+      }).open({
+        ...validOpenInput(),
+        initialStatus: { type: "status.changed", status: "queued" },
+      });
+      const error = new TeamHubRuntimeStateError(
+        409,
+        "Conflict",
+        "AGENT_RUNTIME_CONFLICT",
+      );
+      fixture.offerPresentationEvents.mockRejectedValue(error);
+      const reconcile = vi.fn(async () => true);
+      await expect(
+        session.publish(
+          [
+            { type: "plan.updated", steps: [] },
+            { type: "status.changed", status: "working" },
+          ],
+          mode === "revoked" ? reconcile : undefined,
+        ),
+      ).rejects.toBe(error);
+      expect(fixture.offerPresentationEvents).toHaveBeenCalledTimes(1);
+      expect(reconcile).toHaveBeenCalledTimes(mode === "revoked" ? 1 : 0);
+    },
+  );
+
+  it.each([
+    [409, "AGENT_RUNTIME_CONFLICT", [{ code: "presentation_log_stopped" }]],
+    [409, "AGENT_RUNTIME_CONFLICT", []],
+    [
+      409,
+      "AGENT_RUNTIME_CONFLICT",
+      [
+        { code: "presentation_activity_lifecycle" },
+        { code: "presentation_log_stopped" },
+      ],
+    ],
+    [409, "AGENT_RUNTIME_CONFLICT", [{ code: "unknown_conflict" }]],
+    [409, "CONTEXT_FENCED", undefined],
+    [409, "IDEMPOTENCY_KEY_REUSED", undefined],
+    [403, "INBOX_NOT_AUTHORIZED", undefined],
+    [404, "NOT_FOUND", undefined],
+    [400, "INVALID_REQUEST", undefined],
+    [503, "AGENT_RUNTIME_DEPENDENCY_FAILED", undefined],
+  ] as const)(
+    "propagates %i %s during isolation without offering later events",
+    async (status, code, details) => {
+      const fixture = createClientFixture();
+      const session = await createRuntimeStatusPublisher({
+        client: fixture.client,
+      }).open({
+        ...validOpenInput(),
+        initialStatus: { type: "status.changed", status: "queued" },
+      });
+      const failure = new TeamHubRuntimeStateError(
+        status,
+        "Offer failed",
+        code,
+        false,
+        false,
+        details,
+      );
+      fixture.offerPresentationEvents
+        .mockRejectedValueOnce(
+          new TeamHubRuntimeStateError(
+            409,
+            "Conflict",
+            "AGENT_RUNTIME_CONFLICT",
+            false,
+            false,
+            [{ code: "presentation_activity_lifecycle" }],
+          ),
+        )
+        .mockRejectedValueOnce(failure);
+      await expect(
+        session.publish([
+          { type: "plan.updated", steps: [] },
+          { type: "status.changed", status: "working" },
+          { type: "status.changed", status: "thinking" },
+          { type: "status.changed", status: "working" },
+        ]),
+      ).rejects.toBe(failure);
+      expect(
+        fixture.offerPresentationEvents.mock.calls.map(
+          ([batch]) => batch.events.length,
+        ),
+      ).toEqual([4, 2]);
+    },
+  );
+
   it("maps the complete public activity lifecycle", async () => {
     const fixture = createClientFixture();
     const publisher = createRuntimeStatusPublisher({ client: fixture.client });
@@ -377,6 +588,12 @@ describe("TeamHub Runtime status publisher", () => {
     ]);
 
     expect(fixture.offerPresentationEvents).toHaveBeenCalledTimes(4);
+    const requests = fixture.offerPresentationEvents.mock.calls.map(
+      ([batch]) => batch.events,
+    );
+    expect(requests[2]!.map((item) => item.command_id)).toEqual(
+      requests[1]!.map((item) => item.command_id),
+    );
     expect(fixture.offers.map(({ event }) => event)).toEqual([
       { type: "status.changed", status: "queued", title: "Waiting for model" },
       { type: "status.changed", status: "working" },

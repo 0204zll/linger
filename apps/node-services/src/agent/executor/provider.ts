@@ -164,9 +164,7 @@ export interface ExecutionSpec {
     signal: AbortSignal,
   ) => Promise<RuntimeStopHookDecision>;
   /** Receives pre-start status updates emitted before run.started (e.g. local model loading). */
-  onPreStartStatus?: (
-    event: Extract<RunEvent, { readonly type: "status.changed" }>,
-  ) => void;
+  onPreStartStatus?: (event: PreStartStatus) => void;
   /** Called while waiting behind active/queued work before provider readiness. */
   onQueueWait?: (queueAhead: number) => void;
   signal?: AbortSignal;
@@ -213,6 +211,15 @@ export interface ModelRespondedEvent {
 }
 
 export type RunActivityStatus = "working" | "thinking" | "waiting_background";
+interface QueuedRuntimeStage {
+  type: "status.changed";
+  status: "queued";
+  stage: "retrying_model" | "compacting_context";
+}
+
+export type PreStartStatus =
+  | Extract<RunEvent, { type: "status.changed" }>
+  | QueuedRuntimeStage;
 export type RunActivityStage = "loading_local_model";
 export type RunActivityKind =
   | "command"
@@ -622,9 +629,14 @@ export class RuntimeExecutionError extends Error {
 
 export const STREAMING_AGENT_RUN_EVENT_BUFFER_LIMIT = 64;
 export const STREAMING_AGENT_RUN_EVENT_BUFFER_BYTES = 4 * 1024 * 1024;
-export const STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES = 1_000_000;
-export const STREAMING_AGENT_RUN_MAX_RESPONSE_MESSAGES = 1_024;
+export const STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS = 1_000_000;
+/** Compatibility alias for callers sizing ASCII responses. */
+export const STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES =
+  STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS;
+
 export const STREAMING_AGENT_RUN_FAILURE_MESSAGE = "Agent run failed";
+
+const RESPONSE_MEMORY_BYTES = 4 * 1024 * 1024;
 
 export class StreamingAgentRun implements AgentRun {
   readonly events: AsyncIterable<RunEvent>;
@@ -664,9 +676,8 @@ export class StreamingAgentRun implements AgentRun {
   }
 
   async #consume(source: AsyncIterable<RunEvent>): Promise<RunResult> {
-    const messages = new Map<string, string>();
-    let finalMessageId: string | null = null;
-    let responseStorageBytes = 0;
+    const messages = new ResponseMessages();
+    let finalResponse = "";
     let failurePublished = false;
     try {
       for await (const event of source) {
@@ -681,36 +692,16 @@ export class StreamingAgentRun implements AgentRun {
         }
         await this.#eventStream.publish(event);
         if (event.type === "message.delta") {
-          const isNewMessage = !messages.has(event.messageId);
-          if (
-            isNewMessage &&
-            messages.size >= STREAMING_AGENT_RUN_MAX_RESPONSE_MESSAGES
-          ) {
-            throw new StreamingAgentRunLimitError(
-              "Agent run response message limit exceeded",
-            );
+          try {
+            finalResponse = messages.append(event.messageId, event.delta);
+          } catch (error) {
+            // Source cleanup can wait for the provider to observe cancellation.
+            this.#abortController.abort(error);
+            throw error;
           }
-          responseStorageBytes += encodedByteLength(event.delta);
-          if (isNewMessage) {
-            responseStorageBytes += encodedByteLength(event.messageId);
-          }
-          if (responseStorageBytes > STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES) {
-            throw new StreamingAgentRunLimitError(
-              "Agent run response byte limit exceeded",
-            );
-          }
-          messages.set(
-            event.messageId,
-            `${messages.get(event.messageId) ?? ""}${event.delta}`,
-          );
-          finalMessageId = event.messageId;
         }
       }
-      return {
-        finalResponse: finalMessageId
-          ? (messages.get(finalMessageId) ?? "")
-          : "",
-      };
+      return { finalResponse };
     } catch (error) {
       const sourceFailure = error instanceof Error ? error : new Error();
       const failure =
@@ -734,6 +725,48 @@ export class StreamingAgentRun implements AgentRun {
     } finally {
       this.#eventStream.close();
     }
+  }
+}
+
+interface ResponseMessage {
+  text: string;
+  points: number;
+  endsHigh: boolean;
+}
+
+class ResponseMessages {
+  readonly #messages = new Map<string, ResponseMessage>();
+  #retainedBytes = 0;
+
+  append(id: string, delta: string): string {
+    const prior = this.#messages.get(id);
+    const message = prior ?? { text: "", points: 0, endsHigh: false };
+    for (let i = 0; i < delta.length; i++) {
+      const unit = delta.charCodeAt(i);
+      if (!(message.endsHigh && unit >= 0xdc00 && unit <= 0xdfff)) {
+        if (++message.points > STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS) {
+          throw new StreamingAgentRunLimitError(
+            "Agent run response code point limit exceeded",
+          );
+        }
+      }
+      message.endsHigh = unit >= 0xd800 && unit <= 0xdbff;
+    }
+    message.text += delta;
+    // Refresh insertion order so the latest message survives eviction.
+    this.#messages.delete(id);
+    this.#messages.set(id, message);
+    // Charge both IDs and text at two bytes per UTF-16 code unit.
+    this.#retainedBytes += 2 * (delta.length + (prior ? 0 : id.length));
+    while (
+      this.#retainedBytes > RESPONSE_MEMORY_BYTES &&
+      this.#messages.size > 1
+    ) {
+      const [oldId, oldest] = this.#messages.entries().next().value!;
+      this.#retainedBytes -= 2 * (oldId.length + oldest.text.length);
+      this.#messages.delete(oldId);
+    }
+    return message.text;
   }
 }
 
@@ -868,7 +901,7 @@ class BoundedRunEventStream implements AsyncIterable<RunEvent> {
   }
 }
 
-/** The Run's reply exceeded what a Room message may hold. */
+/** A Run exceeded a streaming response or event buffer limit. */
 export class StreamingAgentRunLimitError extends Error {
   constructor(message: string) {
     super(message);

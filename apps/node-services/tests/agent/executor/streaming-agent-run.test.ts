@@ -4,8 +4,8 @@ import type { RunEvent } from "../../../src/agent/executor/provider.js";
 import {
   STREAMING_AGENT_RUN_EVENT_BUFFER_LIMIT,
   STREAMING_AGENT_RUN_EVENT_BUFFER_BYTES,
-  STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES,
-  STREAMING_AGENT_RUN_MAX_RESPONSE_MESSAGES,
+  STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS,
+  StreamingAgentRunLimitError,
   StreamingAgentRun,
 } from "../../../src/agent/executor/provider.js";
 
@@ -260,61 +260,83 @@ describe("StreamingAgentRun", () => {
     expect(JSON.stringify(events)).not.toContain("PRIVATE_PROVIDER_TOKEN");
   });
 
-  it("fails closed when the final response exceeds its byte limit", async () => {
+  it("rejects an oversized message before requesting the next delta", async () => {
     const abortController = new AbortController();
-    const source: AsyncIterable<RunEvent> = {
-      async *[Symbol.asyncIterator]() {
-        yield {
-          type: "message.delta",
-          messageId: "message-1",
-          delta: "x".repeat(STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES + 1),
-        };
-      },
-    };
-    const run = new StreamingAgentRun(source, abortController);
-
-    await expect(run.wait()).rejects.toThrow("response byte limit");
-    expect(abortController.signal.aborted).toBe(true);
+    let abortedAtCleanup = false;
+    async function* source(): AsyncGenerator<RunEvent> {
+      try {
+        const prefix = "x".repeat(
+          STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS - 1,
+        );
+        yield delta("A", prefix + "\ud83d");
+        yield delta("B", "commentary");
+        yield delta("A", "\ude42x");
+        throw new Error("source advanced past the limit");
+      } finally {
+        abortedAtCleanup = abortController.signal.aborted;
+      }
+    }
+    const run = new StreamingAgentRun(source(), abortController);
+    await expect(run.wait()).rejects.toBeInstanceOf(
+      StreamingAgentRunLimitError,
+    );
+    expect(abortedAtCleanup).toBe(true);
   });
 
-  it("fails closed when empty deltas create too many response messages", async () => {
-    const abortController = new AbortController();
-    const source: AsyncIterable<RunEvent> = {
-      async *[Symbol.asyncIterator]() {
-        for (
-          let index = 0;
-          index <= STREAMING_AGENT_RUN_MAX_RESPONSE_MESSAGES;
-          index += 1
-        ) {
-          yield {
-            type: "message.delta",
-            messageId: `message-${String(index)}`,
-            delta: "",
-          };
+  it.each([
+    ["oldest", 31, "obsolete done"],
+    ["oldest", 32, "done"],
+    ["new", 80, "done"],
+    ["resumed", 80, "prefix: done"],
+  ] as const)(
+    "returns the exact %s reply after %i commentary messages",
+    async (id, count, expected) => {
+      async function* source(): AsyncGenerator<RunEvent> {
+        yield delta("resumed", "prefix: ");
+        yield delta("oldest", "obsolete ");
+        // 32 chunks use 4 MiB of UTF-16 text, before counting the IDs.
+        const chunk = "x".repeat(64 * 1024);
+        for (let i = 0; i < count; i++) {
+          yield delta(String(i), chunk);
+          yield delta("resumed", "");
         }
-      },
-    };
-    const run = new StreamingAgentRun(source, abortController);
+        yield delta(id, "done");
+      }
+      const run = new StreamingAgentRun(source(), new AbortController());
+      await expect(run.wait()).resolves.toEqual({ finalResponse: expected });
+    },
+  );
 
-    await expect(run.wait()).rejects.toThrow("response message limit");
-    expect(abortController.signal.aborted).toBe(true);
+  it("uses the latest message even when its final delta is empty", async () => {
+    for (const [id, expected] of [
+      ["A", "first"],
+      ["new", ""],
+    ] as const) {
+      const run = new StreamingAgentRun(
+        messageEvents([
+          delta("A", "first"),
+          delta("B", "second"),
+          delta(id, ""),
+        ]),
+        new AbortController(),
+      );
+      await expect(run.wait()).resolves.toEqual({ finalResponse: expected });
+    }
   });
 
-  it("counts retained message identifiers against the response byte limit", async () => {
-    const abortController = new AbortController();
-    const source: AsyncIterable<RunEvent> = {
-      async *[Symbol.asyncIterator]() {
-        yield {
-          type: "message.delta",
-          messageId: "x".repeat(STREAMING_AGENT_RUN_MAX_RESPONSE_BYTES + 1),
-          delta: "",
-        };
-      },
-    };
-    const run = new StreamingAgentRun(source, abortController);
-
-    await expect(run.wait()).rejects.toThrow("response byte limit");
-    expect(abortController.signal.aborted).toBe(true);
+  it("counts surrogate pairs across interleaved deltas at the schema limit", async () => {
+    const prefix = "\u4f60".repeat(
+      STREAMING_AGENT_RUN_MAX_RESPONSE_CODE_POINTS - 1,
+    );
+    const run = new StreamingAgentRun(
+      messageEvents([
+        delta("A", prefix + "\ud83d"),
+        delta("B", "else"),
+        delta("A", "\ude42"),
+      ]),
+      new AbortController(),
+    );
+    await expect(run.wait()).resolves.toEqual({ finalResponse: prefix + "🙂" });
   });
 
   it("aborts the provider when one event exceeds its buffer byte limit", async () => {
@@ -341,6 +363,14 @@ describe("StreamingAgentRun", () => {
     await expect(consumeEvents).resolves.toBeUndefined();
   });
 });
+
+function delta(messageId: string, text: string): RunEvent {
+  return { type: "message.delta", messageId, delta: text };
+}
+
+async function* messageEvents(events: RunEvent[]): AsyncGenerator<RunEvent> {
+  yield* events;
+}
 
 async function* emptyEvents(): AsyncGenerator<RunEvent> {
   yield* [];

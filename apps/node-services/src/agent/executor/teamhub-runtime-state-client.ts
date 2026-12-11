@@ -44,6 +44,7 @@ export class TeamHubRuntimeStateError extends Error {
     readonly code?: string,
     readonly retryable = status === null || status >= 500,
     readonly priorAttemptOutcomeUnknown = false,
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -304,6 +305,7 @@ export const createTeamHubRuntimeStateClient = (
         detail.code,
         detail.retryable,
         responsesAfterUnknownAttempt.has(response),
+        detail.details,
       );
     }
     if (response.status === 204) return undefined as T;
@@ -505,13 +507,19 @@ export const runtimeClaimId = (): string =>
 
 const readErrorDetail = async (
   response: Response,
-): Promise<{ code?: string; retryable: boolean; text: string }> => {
+): Promise<{
+  code?: string;
+  details?: unknown;
+  retryable: boolean;
+  text: string;
+}> => {
   try {
     const value = (await response.json()) as unknown;
     if (isRecord(value) && isRecord(value.error)) {
       return {
         code:
           typeof value.error.code === "string" ? value.error.code : undefined,
+        details: value.error.details,
         retryable:
           typeof value.error.retryable === "boolean"
             ? value.error.retryable

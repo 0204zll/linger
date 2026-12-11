@@ -402,8 +402,18 @@ describe("RunnerGateway", () => {
             runner_pid: 100,
           }),
         );
+        for (const [index, stage] of (
+          ["retrying_model", "compacting_context"] as const
+        ).entries()) {
+          await connection.receive(
+            event(start, index + 2, {
+              type: "operation.event",
+              event: { type: "status.changed", status: "queued", stage },
+            }),
+          );
+        }
         await connection.receive(
-          event(start, 2, {
+          event(start, 4, {
             type: "operation.event",
             event: {
               type: "run.started",
@@ -413,7 +423,7 @@ describe("RunnerGateway", () => {
           }),
         );
         await connection.receive(
-          event(start, 3, {
+          event(start, 5, {
             type: "operation.event",
             event: { type: "status.changed", status: "working" },
           }),
@@ -423,7 +433,7 @@ describe("RunnerGateway", () => {
           false,
         );
         await connection.receive(
-          event(start, 4, { type: "operation.event", event: work }),
+          event(start, 6, { type: "operation.event", event: work }),
         );
         await vi.waitFor(() =>
           expect(

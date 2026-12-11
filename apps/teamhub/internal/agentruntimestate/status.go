@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"sort"
@@ -14,6 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
+
+// ErrPresentationActivityLifecycle means an offered activity cannot follow its stored lifecycle.
+var ErrPresentationActivityLifecycle = fmt.Errorf("presentation activity lifecycle: %w", ErrConflict)
+
+// ErrPresentationLogStopped means a new event was offered after the Run stopped.
+var ErrPresentationLogStopped = fmt.Errorf("presentation status log stopped: %w", ErrConflict)
 
 var (
 	roomInboxPattern     = regexp.MustCompile(`^room:([A-Za-z0-9][A-Za-z0-9_-]{0,63})$`)
@@ -215,7 +222,7 @@ func (s *Service) OfferRuntimePresentationEvents(ctx context.Context, input Offe
 			return OfferPresentationEventResult{}, err
 		}
 		if log.stopped() {
-			return OfferPresentationEventResult{}, ErrConflict
+			return OfferPresentationEventResult{}, ErrPresentationLogStopped
 		}
 		if err := validatePresentationActivityLifecycle(ctx, queries, input.LocalRunID, event); err != nil {
 			return OfferPresentationEventResult{}, err
@@ -589,19 +596,19 @@ func validatePresentationActivityLifecycle(
 	latest, err := queries.GetLatestAgentRuntimeActivityEvent(ctx, store.GetLatestAgentRuntimeActivityEventParams{
 		LocalRunID: localRunID, ActivityID: event.ActivityID,
 	})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
 	if event.EventType == "activity.started" {
 		if isNoRows(err) {
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		return ErrConflict
+		return ErrPresentationActivityLifecycle
 	}
 	if isNoRows(err) || latest.EventType == "activity.finished" {
-		return ErrConflict
+		return ErrPresentationActivityLifecycle
 	}
-	return err
+	return nil
 }
 
 func normalizedEvent(eventType string, value any) (normalizedPresentationEvent, error) {

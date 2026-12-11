@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 const agentRuntimeStateRequestMaxBytes = 8 << 20
@@ -691,6 +692,7 @@ func (a *App) writeAgentRuntimeStateError(c *gin.Context, operation string, err 
 	status := http.StatusInternalServerError
 	code := "INTERNAL_ERROR"
 	message := "Agent Runtime State request could not be completed"
+	var details []httpapi.ErrorDetail
 	switch {
 	case errors.Is(err, agentruntimestate.ErrInvalid):
 		status, code, message = http.StatusBadRequest, "INVALID_REQUEST", "Agent Runtime State request is invalid"
@@ -708,6 +710,18 @@ func (a *App) writeAgentRuntimeStateError(c *gin.Context, operation string, err 
 		status, code, message = http.StatusConflict, "DAEMON_IDENTITY_IN_USE", "Daemon Identity is already bound to another Local Computer"
 	case errors.Is(err, agentruntimestate.ErrConflict):
 		status, code, message = http.StatusConflict, "AGENT_RUNTIME_CONFLICT", "Agent Runtime State conflicts with the request"
+		switch {
+		case errors.Is(err, agentruntimestate.ErrPresentationLogStopped):
+			details = []httpapi.ErrorDetail{{
+				Field: "local_run_id", Code: new("presentation_log_stopped"),
+				Reason: "The Run's status log has stopped",
+			}}
+		case errors.Is(err, agentruntimestate.ErrPresentationActivityLifecycle):
+			details = []httpapi.ErrorDetail{{
+				Field: "events", Code: new("presentation_activity_lifecycle"),
+				Reason: "An event conflicts with its activity lifecycle",
+			}}
+		}
 	case errors.Is(err, agentruntimestate.ErrDependency):
 		status, code, message = http.StatusServiceUnavailable, "AGENT_RUNTIME_DEPENDENCY_FAILED", "Agent Runtime State dependency is unavailable"
 	default:
@@ -715,7 +729,7 @@ func (a *App) writeAgentRuntimeStateError(c *gin.Context, operation string, err 
 			a.logger.Error(operation, "request_id", c.GetString("request_id"), "error", err)
 		}
 	}
-	a.writeError(c, status, code, message)
+	a.writeErrorWithDetails(c, status, code, message, details)
 	return true
 }
 

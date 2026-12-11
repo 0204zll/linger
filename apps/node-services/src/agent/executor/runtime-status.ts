@@ -33,9 +33,14 @@ export type RuntimeStatusUpdate = Readonly<
     }
 >;
 
-/** Publishes a Run's status updates; each call sends one ordered batch. */
+type ReconcileRevocation = (error: unknown) => Promise<boolean>;
+
+/** Publishes a Run's status updates in ordered batches. */
 export interface RuntimeStatusSession {
-  publish(updates: readonly RuntimeStatusUpdate[]): RuntimeStateAwaitable<void>;
+  publish(
+    updates: readonly RuntimeStatusUpdate[],
+    reconcileRevocation?: ReconcileRevocation,
+  ): RuntimeStateAwaitable<void>;
   markReady?(): RuntimeStateAwaitable<void>;
 }
 
@@ -104,9 +109,9 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
     }
     if (!result?.opened) return NOOP_SESSION;
 
-    const session = new TeamHubRuntimeStatusSession({
-      publish: (updates) => this.#publish(input.executionId, updates),
-    });
+    const session = new TeamHubRuntimeStatusSession((updates, reconcile) =>
+      this.#publish(input.executionId, updates, reconcile),
+    );
     const { initialStatus } = input;
     const isBareQueued =
       initialStatus?.status === "queued" &&
@@ -130,64 +135,16 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
   async #publish(
     executionId: string,
     updates: readonly RuntimeStatusUpdate[],
+    reconcileRevocation?: ReconcileRevocation,
   ): Promise<void> {
     if (this.#closed) return;
-    const { events, hasQueueAhead } = this.#buildOfferedEvents(
-      executionId,
-      updates,
-      true,
-    );
-    if (events.length === 0) return;
-    try {
-      await this.#options.client.offerPresentationEvents({
-        local_run_id: executionId,
-        events,
-      });
-    } catch (error) {
-      if (!hasQueueAhead || !isHttpBadRequest(error)) {
-        throw error;
-      }
-      this.#log("warn", "runtime_status.legacy_teamhub_fallback", {
-        executionId,
-        operation: "offerPresentationEvents",
-      });
-      const legacy = this.#buildOfferedEvents(executionId, updates, false);
-      if (legacy.events.length === 0) return;
-      await this.#options.client.offerPresentationEvents({
-        local_run_id: executionId,
-        events: legacy.events,
-      });
-    }
-  }
-
-  #buildOfferedEvents(
-    executionId: string,
-    updates: readonly RuntimeStatusUpdate[],
-    includeQueueAhead: boolean,
-  ): {
-    readonly events: OfferedEvent[];
-    readonly hasQueueAhead: boolean;
-  } {
+    const batchId = randomUUID().replaceAll("-", "");
     const events: OfferedEvent[] = [];
-    let hasQueueAhead = false;
-    for (const update of updates) {
-      const normalized = normalizeUpdateForCapabilities(
-        update,
-        includeQueueAhead,
-      );
-      if (!normalized) continue;
+    for (const [index, update] of updates.entries()) {
       try {
-        const event = toContractEvent(normalized);
-        if (
-          event.type === "status.changed" &&
-          "queue_ahead" in event &&
-          event.queue_ahead !== undefined
-        ) {
-          hasQueueAhead = true;
-        }
         events.push({
-          command_id: `offer-presentation-event-${randomUUID().replaceAll("-", "")}`,
-          event,
+          command_id: `offer-presentation-event-${batchId}-${index}`,
+          event: toContractEvent(update),
         });
       } catch (error) {
         // One malformed update must not drop the rest of its batch.
@@ -198,7 +155,66 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
         });
       }
     }
-    return { events, hasQueueAhead };
+    await this.#offer(executionId, events, reconcileRevocation);
+  }
+
+  async #offer(
+    executionId: string,
+    events: OfferedEvent[],
+    isRunRevoked?: ReconcileRevocation,
+  ): Promise<void> {
+    if (events.length === 0) return;
+    try {
+      await this.#options.client.offerPresentationEvents({
+        local_run_id: executionId,
+        events,
+      });
+    } catch (error) {
+      const conflict = presentationConflict(error);
+      if (
+        conflict === "legacy" &&
+        (!isRunRevoked || (await isRunRevoked(error)))
+      )
+        throw error;
+      if (conflict) {
+        if (events.length === 1) {
+          const { command_id, event } = events[0]!;
+          this.#log("warn", "runtime_status.conflicting_event_dropped", {
+            run_id: executionId,
+            command_id,
+            event_type: event.type,
+            ...("activity_id" in event
+              ? { activity_id: event.activity_id }
+              : {}),
+          });
+          return;
+        }
+        // Each offer commits atomically. Preserve command identities and order
+        // so a successful start is visible when its update or finish is retried.
+        const mid = Math.floor(events.length / 2);
+        await this.#offer(executionId, events.slice(0, mid), isRunRevoked);
+        await this.#offer(executionId, events.slice(mid), isRunRevoked);
+        return;
+      }
+      if (
+        !isHttpBadRequest(error) ||
+        !events.some(({ event }) => "queue_ahead" in event)
+      ) {
+        throw error;
+      }
+      this.#log("warn", "runtime_status.legacy_teamhub_fallback", {
+        executionId,
+        operation: "offerPresentationEvents",
+      });
+      const legacy = events.flatMap((offered) => {
+        if (!("queue_ahead" in offered.event)) return [offered];
+        const { queue_ahead: _, ...event } = offered.event;
+        return event.stage === undefined && event.title === undefined
+          ? []
+          : [{ ...offered, event }];
+      });
+      await this.#offer(executionId, legacy, isRunRevoked);
+    }
   }
 
   #log(
@@ -227,44 +243,44 @@ type OfferedEvent = Parameters<
 const isHttpBadRequest = (error: unknown): boolean =>
   isRecord(error) && error.status === 400;
 
-const normalizeUpdateForCapabilities = (
-  update: RuntimeStatusUpdate,
-  includeQueueAhead: boolean,
-): RuntimeStatusUpdate | null => {
+function presentationConflict(
+  error: unknown,
+): "lifecycle" | "legacy" | undefined {
   if (
-    includeQueueAhead ||
-    update.type !== "status.changed" ||
-    update.status !== "queued" ||
-    !("queueAhead" in update) ||
-    update.queueAhead === undefined
-  ) {
-    return update;
-  }
-  if (update.stage === undefined && update.title === undefined) {
-    return null;
-  }
-  const { queueAhead: _, ...legacyUpdate } = update;
-  return legacyUpdate;
-};
+    !isRecord(error) ||
+    error.status !== 409 ||
+    error.code !== "AGENT_RUNTIME_CONFLICT"
+  )
+    return;
+  const { details } = error;
+  if (details === undefined) return "legacy";
+  if (
+    Array.isArray(details) &&
+    details.length > 0 &&
+    details.every(
+      (detail: unknown) =>
+        isRecord(detail) && detail.code === "presentation_activity_lifecycle",
+    )
+  )
+    return "lifecycle";
+}
 
 class TeamHubRuntimeStatusSession implements RuntimeStatusSession {
-  readonly #publishUpdates: (
-    updates: readonly RuntimeStatusUpdate[],
-  ) => Promise<void>;
+  readonly #publishUpdates: RuntimeStatusSession["publish"];
   #tail: Promise<void> = Promise.resolve();
 
-  constructor(options: {
-    readonly publish: (
-      updates: readonly RuntimeStatusUpdate[],
-    ) => Promise<void>;
-  }) {
-    this.#publishUpdates = options.publish;
+  constructor(publish: RuntimeStatusSession["publish"]) {
+    this.#publishUpdates = publish;
   }
 
-  publish(updates: readonly RuntimeStatusUpdate[]): Promise<void> {
+  publish(
+    updates: readonly RuntimeStatusUpdate[],
+    reconcileRevocation?: ReconcileRevocation,
+  ): Promise<void> {
     const batch = [...updates];
     const operation = this.#tail.then(async () => {
-      if (batch.length > 0) await this.#publishUpdates(batch);
+      if (batch.length > 0)
+        await this.#publishUpdates(batch, reconcileRevocation);
     });
     this.#tail = operation.catch(() => undefined);
     return operation;

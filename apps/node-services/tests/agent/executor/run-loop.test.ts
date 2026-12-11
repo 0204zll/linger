@@ -39,10 +39,11 @@ import {
 import { RunnerOperationError } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { LocalRuntimeAuthenticationRequiredError } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { RunnerOperationInputError } from "../../../src/agent/runner-gateway/runner-operation.js";
-import type {
-  RuntimeStatusPublisher,
-  RuntimeStatusSession,
-  RuntimeStatusUpdate,
+import {
+  createRuntimeStatusPublisher,
+  type RuntimeStatusPublisher,
+  type RuntimeStatusSession,
+  type RuntimeStatusUpdate,
 } from "../../../src/agent/executor/runtime-status.js";
 import {
   defineFeature,
@@ -1089,6 +1090,193 @@ describe("RunLoop", () => {
     );
     harness.state.close();
   });
+
+  it.each([
+    ["retrying_model", "succeeded"],
+    ["compacting_context", "succeeded"],
+    ["compacting_context", "failed"],
+    ["compacting_context", "canceled"],
+  ] as const)(
+    "hands off %s with its %s outcome while status publication is blocked",
+    async (stage, outcome) => {
+      const opening = deferred<RuntimeStatusSession>();
+      const published: RuntimeStatusUpdate[] = [];
+      const publisher = {
+        open: vi.fn(() => opening.promise),
+        close: async () => {},
+      };
+      const harness = createHarness(undefined, undefined, publisher);
+      const title =
+        stage === "retrying_model" ? "model_retry" : "context_compaction";
+      const run = new FakeRun([
+        { type: "run.started" },
+        {
+          type: "activity.started",
+          kind: "recovery",
+          title,
+          activityId: "activity-detail",
+        },
+        {
+          type: "activity.finished",
+          outcome,
+          activityId: "activity-detail",
+        },
+        { type: "message.delta", messageId: "m", delta: "progress" },
+      ]);
+      const gate = deferred<AgentRun>();
+      harness.provider.startGate = gate;
+      enqueue(harness.state, message("test recovery"));
+      harness.execution.start();
+      await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+      for (let i = 0; i < 2; i++)
+        harness.provider.starts[0]!.spec.onPreStartStatus?.({
+          type: "status.changed",
+          status: "queued",
+          stage,
+        });
+      gate.resolve(run);
+      await vi.waitFor(() =>
+        expect(
+          harness.log.mock.calls.some(
+            (call) => call[1] === "local_run.first_output",
+          ),
+        ).toBe(true),
+      );
+      opening.resolve({
+        publish: (updates) => {
+          published.push(...updates);
+        },
+      });
+      run.complete("progress");
+      await harness.execution.drain({ cancelActive: false });
+      const started = published[0];
+      expect(started).toMatchObject({
+        type: "activity.started",
+        kind: "recovery",
+        title,
+      });
+      if (started?.type !== "activity.started")
+        throw new Error("Missing startup activity");
+      expect(started.activityId).toMatch(/^startup-/);
+      const ready = { type: "status.changed", status: "working" };
+      const finished = {
+        type: "activity.finished",
+        activityId: started.activityId,
+        outcome,
+      };
+      if (stage === "compacting_context") {
+        expect(published.slice(1)).toEqual([ready, finished]);
+      } else {
+        expect(published.slice(1)).toEqual([
+          finished,
+          ready,
+          {
+            type: "activity.started",
+            kind: "recovery",
+            title,
+            activityId: "activity-detail",
+          },
+          { ...finished, activityId: "activity-detail" },
+        ]);
+      }
+      expect(publisher.open).toHaveBeenCalledTimes(1);
+      harness.state.close();
+    },
+  );
+
+  it.each(["canceled", "failed"] as const)(
+    "closes a startup retry as %s before the Run settles",
+    async (outcome) => {
+      const session = new RecordingRuntimeStatusSession();
+      const harness = createHarness(undefined, undefined, {
+        open: async () => session,
+        close: async () => {},
+      });
+      const gate = deferred<AgentRun>();
+      harness.provider.startGate = gate;
+      const runId = enqueue(harness.state, message("startup failure"));
+      harness.execution.start();
+      await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+      harness.provider.starts[0]!.spec.onPreStartStatus?.({
+        type: "status.changed",
+        status: "queued",
+        stage: "retrying_model",
+      });
+      if (outcome === "canceled")
+        await harness.execution.requestCancellation(runId);
+      gate.reject(new Error("startup ended"));
+      await vi.waitFor(() =>
+        expect(harness.state.getLocalRun(runId)?.status).toBe(outcome),
+      );
+      expect(session.updates).toEqual([
+        {
+          type: "activity.started",
+          kind: "recovery",
+          title: "model_retry",
+          activityId: expect.stringMatching(/^startup-/),
+        },
+        {
+          type: "activity.finished",
+          outcome,
+          activityId: (session.updates[0] as { activityId: string }).activityId,
+        },
+      ]);
+      await harness.execution.drain({ cancelActive: false });
+      harness.state.close();
+    },
+  );
+
+  it.each([
+    ["compacting_context", undefined],
+    ["retrying_model", [{ code: "presentation_log_stopped" }]],
+  ] as const)(
+    "aborts provider startup when a %s offer finds the Run revoked",
+    async (stage, details) => {
+      const conflict = new TeamHubRuntimeStateError(
+        409,
+        "Conflict",
+        "AGENT_RUNTIME_CONFLICT",
+        false,
+        false,
+        details,
+      );
+      const client = createTeamHubRuntimeStateClientFake({
+        openStatus: async () => ({ opened: true, room_id: "room-1" }),
+        offerPresentationEvents: async ({ events }) => {
+          if (events.some(({ event }) => event.type === "activity.started"))
+            throw conflict;
+          return { accepted: true, event_ordinal: "1" };
+        },
+      });
+      const harness = createHarness(
+        undefined,
+        undefined,
+        createRuntimeStatusPublisher({
+          client,
+          logger: createAgentLogger({ component: "status-test" }),
+        }),
+      );
+      const reconcile = vi.fn(async () => ({ type: "canceled" as const }));
+      Object.assign(harness.state, { reconcileRevokedLocalRun: reconcile });
+      harness.provider.placeGate = deferred<void>();
+      const runId = enqueue(harness.state, message("startup recovery"));
+      harness.execution.start();
+      try {
+        await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+        const { spec } = harness.provider.starts[0]!;
+        spec.onPreStartStatus?.({
+          type: "status.changed",
+          status: "queued",
+          stage,
+        });
+        await vi.waitFor(() => expect(spec.signal?.aborted).toBe(true));
+        expect(reconcile).toHaveBeenCalledExactlyOnceWith(runId, conflict);
+      } finally {
+        await harness.execution.drain({ cancelActive: true });
+        harness.state.close();
+      }
+    },
+  );
 
   it("opens runtime status once on pre-start loading_local_model and transitions to working on run start", async () => {
     const openGate = deferred<RuntimeStatusSession>();
@@ -2617,36 +2805,86 @@ describe("RunLoop", () => {
     harness.state.close();
   });
 
-  it("stops status publication and cancels the provider when TeamHub has revoked the Context", async () => {
-    const offer = vi.fn(async () => {
-      throw new Error("offer conflict");
-    });
-    const publisher = new RecordingRuntimeStatusPublisher();
-    vi.spyOn(publisher, "open").mockResolvedValue({ publish: offer });
-    const harness = createHarness(undefined, undefined, publisher);
-    Object.assign(harness.state, {
-      reconcileRevokedLocalRun: vi.fn(async () => ({
-        type: "canceled" as const,
-      })),
-    });
-    const finish = vi.spyOn(harness.state, "finishLocalRun");
-    const run = new FakeRun([
-      { type: "status.changed", status: "thinking" },
-      { type: "status.changed", status: "working" },
-    ]);
-    harness.provider.runs.push(run);
-    enqueue(harness.state, message("initial"));
-    harness.execution.start();
-    await vi.waitFor(() => expect(offer).toHaveBeenCalled());
-    // Resolve even on the defective implementation so the assertion cannot hang.
-    run.complete("done");
-    await vi.waitFor(() => expect(harness.execution.activeRunId()).toBeNull());
-    await harness.execution.drain({ cancelActive: false });
-    expect(offer).toHaveBeenCalledTimes(1);
-    expect(run.cancelCalls).toBe(1);
-    expect(finish).not.toHaveBeenCalled();
-    harness.state.close();
-  });
+  it.each([
+    { details: undefined, revokedOnOffer: 1 },
+    { details: undefined, revokedOnOffer: 2 },
+    { details: undefined, revokedOnOffer: undefined },
+    { details: [{ code: "presentation_log_stopped" }], revokedOnOffer: 1 },
+  ])(
+    "reconciles a native Run after a status conflict (revokedOnOffer=$revokedOnOffer, details=$details)",
+    async ({ details, revokedOnOffer }) => {
+      const conflict = new TeamHubRuntimeStateError(
+        409,
+        "Conflict",
+        "AGENT_RUNTIME_CONFLICT",
+        false,
+        false,
+        details,
+      );
+      const rejected = vi.fn();
+      const log = vi.fn();
+      const client = createTeamHubRuntimeStateClientFake({
+        openStatus: async () => ({ opened: true, room_id: "room-1" }),
+        offerPresentationEvents: async ({ events }) => {
+          if (
+            events.some(
+              ({ event }) =>
+                event.type === "status.changed" && event.status === "thinking",
+            )
+          ) {
+            rejected();
+            throw conflict;
+          }
+          return { accepted: true, event_ordinal: "1" };
+        },
+      });
+      const harness = createHarness(
+        undefined,
+        undefined,
+        createRuntimeStatusPublisher({
+          client,
+          logger: { ...createAgentLogger({ component: "status-test" }), log },
+        }),
+      );
+      const reconcile = vi.fn(async () =>
+        revokedOnOffer === rejected.mock.calls.length
+          ? { type: "canceled" as const }
+          : null,
+      );
+      Object.assign(harness.state, { reconcileRevokedLocalRun: reconcile });
+      const finish = vi.spyOn(harness.state, "finishLocalRun");
+      const run = new FakeRun([
+        { type: "status.changed", status: "thinking" },
+        { type: "status.changed", status: "working" },
+      ]);
+      harness.provider.runs.push(run);
+      const runId = enqueue(harness.state, message("initial"));
+      harness.execution.start();
+      try {
+        if (revokedOnOffer !== undefined) {
+          await vi.waitFor(() => expect(run.cancelCalls).toBe(1));
+          expect(rejected).toHaveBeenCalledTimes(revokedOnOffer);
+          expect(log).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() =>
+            expect(log).toHaveBeenCalledExactlyOnceWith(
+              "warn",
+              "runtime_status.conflicting_event_dropped",
+              expect.objectContaining({ run_id: runId }),
+            ),
+          );
+          expect(run.cancelCalls).toBe(0);
+        }
+        expect(reconcile).toHaveBeenCalledTimes(revokedOnOffer ?? 2);
+        expect(reconcile).toHaveBeenCalledWith(runId, conflict);
+        expect(finish).not.toHaveBeenCalled();
+      } finally {
+        run.complete("done");
+        await harness.execution.drain({ cancelActive: false });
+        harness.state.close();
+      }
+    },
+  );
 
   it("keeps draining Run events while a status batch is still in flight", async () => {
     const offers: RuntimeStatusUpdate[] = [];
@@ -4584,6 +4822,134 @@ describe("RunLoop injected feature ports", () => {
     ]);
     expect(harness.state.getLocalRun(runId)?.status).toBe("succeeded");
     harness.state.close();
+  });
+
+  it("reserves finishes and sheds complete unpublished lifecycles while a batch is in flight", async () => {
+    const start = (activityId: string): RunEvent => ({
+      type: "activity.started",
+      activityId,
+      kind: "tool",
+      title: "Read",
+    });
+    const progress = (activityId: string, detail: string): RunEvent => ({
+      type: "activity.updated",
+      activityId,
+      detail,
+    });
+    const finish = (activityId: string): RunEvent => ({
+      type: "activity.finished",
+      activityId,
+      outcome: "succeeded",
+    });
+    const ids = Array.from({ length: 650 }, (_, i) => `tool-${i}`);
+    const events: RunEvent[] = [
+      start("in-flight"),
+      progress("absent", "Orphan"),
+      finish("absent"),
+      start("closed"),
+      progress("closed", "Done"),
+      finish("closed"),
+      start("pending"),
+      progress("pending", "Earlier"),
+      { type: "status.changed", status: "thinking" },
+      progress("pending", "Latest"),
+      { type: "status.changed", status: "working" },
+      ...ids.map(start),
+      ...ids.map((id) => progress(id, "Reading")),
+      ...ids.map(finish),
+      finish("pending"),
+      finish("in-flight"),
+      { type: "tool.called", callId: "call", toolName: "Read", input: "" },
+    ];
+    const gate = deferred<void>();
+    const publish = vi.fn(
+      async (_batch: readonly RuntimeStatusUpdate[]) => gate.promise,
+    );
+    const onRunEvent = vi.fn(
+      (event: RunEvent): readonly RuntimeStatusUpdate[] => {
+        switch (event.type) {
+          case "activity.started":
+          case "activity.updated":
+          case "activity.finished":
+          case "status.changed":
+            return [event];
+          default:
+            return [];
+        }
+      },
+    );
+    const harness = createHarness(
+      undefined,
+      undefined,
+      {
+        open: async () => ({ publish }),
+        close: async () => undefined,
+      },
+      undefined,
+      undefined,
+      undefined,
+      { onRunEvent },
+    );
+    const run = new FakeRun(events);
+    harness.provider.runs.push(run);
+    const runId = enqueue(harness.state, message("Read"));
+    try {
+      harness.execution.start();
+      await vi.waitFor(() =>
+        expect(onRunEvent).toHaveBeenCalledTimes(events.length),
+      );
+      expect(publish.mock.calls.map(([batch]) => batch)).toEqual([
+        [start("in-flight")],
+      ]);
+      expect(harness.log).toHaveBeenCalledWith(
+        "info",
+        "local_run.first_output",
+        expect.objectContaining({ runId, eventType: "tool.called" }),
+      );
+      gate.resolve();
+      run.complete("done");
+      await harness.execution.drain({ cancelActive: false });
+
+      const batches = publish.mock.calls.map(([batch]) => batch);
+      expect(Math.max(...batches.map((batch) => batch.length))).toBe(50);
+      const sent = batches.flat();
+      expect(sent.length - batches[0]!.length).toBeLessThanOrEqual(1024);
+      expect(sent).toContainEqual(progress("pending", "Latest"));
+      expect(sent).not.toContainEqual(progress("pending", "Earlier"));
+      expect(sent).not.toContainEqual({
+        type: "status.changed",
+        status: "thinking",
+      });
+      expect(sent).toContainEqual({
+        type: "status.changed",
+        status: "working",
+      });
+      expect(sent).not.toContainEqual(start("closed"));
+      expect(sent).not.toContainEqual(start(ids.at(-1)!));
+      expect(sent).toContainEqual(finish("in-flight"));
+      const open = new Set<string>();
+      for (const event of sent) {
+        if (!("activityId" in event)) continue;
+        if (event.type === "activity.started") open.add(event.activityId);
+        else {
+          expect(open.has(event.activityId)).toBe(true);
+          if (event.type === "activity.finished") open.delete(event.activityId);
+        }
+      }
+      expect(open.size).toBe(0);
+      expect(harness.log).toHaveBeenCalledWith(
+        "warn",
+        "runtime_status.updates_shed",
+        {
+          runId,
+          shed: events.length - 1 - sent.length,
+        },
+      );
+    } finally {
+      gate.resolve();
+      await harness.execution.drain({ cancelActive: true });
+      harness.state.close();
+    }
   });
 
   it("invokes the Run-event projection when no status publisher is configured", async () => {

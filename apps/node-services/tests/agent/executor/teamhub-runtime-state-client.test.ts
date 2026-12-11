@@ -4,6 +4,62 @@ import { createTeamHubRuntimeStateClient } from "../../../src/agent/executor/tea
 import { requestUrlText } from "@linger/service-kit";
 
 describe("TeamHubRuntimeStateClient retries", () => {
+  it.each([
+    { details: undefined },
+    {
+      details: [
+        {
+          field: "events",
+          code: "presentation_activity_lifecycle",
+          reason: "Invalid transition",
+        },
+      ],
+    },
+    {
+      details: [
+        {
+          field: "local_run_id",
+          code: "presentation_log_stopped",
+          reason: "Run stopped",
+        },
+      ],
+    },
+  ])(
+    "carries presentation conflict details through the HTTP adapter ($details)",
+    async ({ details }) => {
+      const fetchRequest = vi.fn<typeof fetch>(async () =>
+        jsonResponse(
+          {
+            error: {
+              code: "AGENT_RUNTIME_CONFLICT",
+              message: "Conflict",
+              details,
+            },
+          },
+          409,
+        ),
+      );
+      const client = runtimeStateClient(fetchRequest);
+      await expect(
+        client.offerPresentationEvents({
+          local_run_id: "run-1",
+          events: [
+            {
+              command_id: "command-1",
+              event: { type: "status.changed", status: "working" },
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: "AGENT_RUNTIME_CONFLICT",
+        details,
+        retryable: false,
+      });
+      expect(fetchRequest).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reads deletion identity through the distinct service endpoint without caching", async () => {
     const fetchRequest = vi.fn<typeof fetch>(async () =>
       jsonResponse({ agent_id: "agent-a" }),

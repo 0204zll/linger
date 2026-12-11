@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { AgentLogger } from "../observability/agent-log.js";
 import { localComputerRunFailure } from "../runner-gateway/local-computer-management.js";
 import {
   formatRuntimeFailureDetail,
   type PreviousRuntimeSession,
+  type PreStartStatus,
   type RunEvent,
   RuntimeExecutionError,
   type AgentInput,
@@ -235,6 +237,7 @@ const RUNTIME_ADMISSION_RETRY_MS = 5_000;
 const MAX_PENDING_RUNTIME_STATUS_UPDATES = 1_024;
 // TeamHub accepts at most 100 events per batch.
 const MAX_RUNTIME_STATUS_BATCH = 50;
+
 const LOCAL_RUN_LOOP_RETRY_BASE_MS = 1_000;
 const LOCAL_RUN_LOOP_RETRY_MAX_MS = 10_000;
 
@@ -275,6 +278,11 @@ interface ActiveRunIntent {
   readonly resolveActivation: (execution: ActiveExecution | null) => void;
 }
 
+interface StartupActivity {
+  readonly id: string;
+  readonly title: "model_retry" | "context_compaction";
+}
+
 /** One claimed Local Run while the Run loop executes it. */
 interface LocalRunExecution {
   readonly runId: string;
@@ -305,6 +313,7 @@ interface LocalRunExecution {
   runtimeStatusOpening: Promise<RuntimeStatusSession | null> | null;
   preStartStatusPublish: Promise<void> | null;
   preStartStatusActive: boolean;
+  startupActivity?: StartupActivity;
   runtimeStatusEvents: Promise<void> | null;
   removeAbortListener: (() => void) | undefined;
   upstreamCanceled: boolean;
@@ -1292,6 +1301,7 @@ export class RunLoop {
         )
           continue;
         if (!(error instanceof ProviderRunYieldedError)) throw error;
+        execution.run = null;
         execution.hasYielded = true;
         resumeStartRetries = 0;
         const active = this.#activeExecution;
@@ -1359,56 +1369,26 @@ export class RunLoop {
       input,
       replyDelivery,
     );
+    controller.signal.throwIfAborted();
+    const startupCompactionId =
+      execution.startupActivity?.title === "context_compaction"
+        ? execution.startupActivity.id
+        : undefined;
+    if (startupCompactionId) delete execution.startupActivity;
+    else this.#finishStartupActivity(execution, "succeeded");
     this.#firstSessionRun = false;
     this.#previousSession = undefined;
 
-    execution.runtimeStatus ??= await openStatusPromise;
-    execution.runtimeStatusOpening = null;
-    if (execution.preStartStatusPublish) {
-      await execution.preStartStatusPublish;
-      execution.preStartStatusPublish = null;
-    }
-    const hadPreStartStatus =
-      execution.preStartStatusActive || this.#preStartStatusRunIds.has(runId);
-    this.#preStartStatusRunIds.delete(runId);
-    execution.preStartStatusActive = false;
-    if (execution.runtimeStatus === null) {
-      execution.runtimeStatus = await this.#openRuntimeStatus(
-        runId,
-        execution.provenance,
-        execution.runContext.executionEpoch,
-      );
-    } else if (execution.runtimeStatus?.markReady) {
-      void Promise.resolve(execution.runtimeStatus.markReady()).catch(
-        (error: unknown) => {
-          this.#logger.log("warn", "runtime_status.ready_failed", {
-            runId,
-            error,
-          });
-        },
-      );
-    } else if (hadPreStartStatus && execution.runtimeStatus) {
-      try {
-        await execution.runtimeStatus.publish([
-          { type: "status.changed", status: "working" },
-        ]);
-      } catch (error) {
-        this.#logger.log("warn", "runtime_status.event_offer_failed", {
-          runId,
-          eventTypes: ["status.changed"],
-          error,
-        });
-      }
-    }
-    controller.signal.throwIfAborted();
+    const readyStatus = this.#readyRuntimeStatus(execution, openStatusPromise);
 
     execution.runtimeStatusEvents = this.#consumeRuntimeStatusEvents(
       runId,
       run.events,
-      execution.runtimeStatus,
+      readyStatus,
       (error) => this.#reconcileRevocation(execution, error),
       new RunTimeline(this.#logger, runId, attemptCount),
       replyDelivery,
+      startupCompactionId,
       () => {
         execution.hadPriorProgress = true;
       },
@@ -1431,6 +1411,53 @@ export class RunLoop {
       replyDelivery,
       providerCompletedAt,
     );
+  }
+
+  async #readyRuntimeStatus(
+    execution: LocalRunExecution,
+    openStatusPromise: Promise<RuntimeStatusSession | null>,
+  ): Promise<RuntimeStatusSession | null> {
+    const { runId } = execution;
+    execution.runtimeStatus ??= await openStatusPromise;
+    execution.runtimeStatusOpening = null;
+    if (execution.preStartStatusPublish) {
+      await execution.preStartStatusPublish;
+      execution.preStartStatusPublish = null;
+    }
+    const hadPreStartStatus =
+      execution.preStartStatusActive ||
+      this.#preStartStatusRunIds.has(execution.runId);
+    this.#preStartStatusRunIds.delete(execution.runId);
+    execution.preStartStatusActive = false;
+    if (execution.runtimeStatus === null) {
+      execution.runtimeStatus = await this.#openRuntimeStatus(
+        runId,
+        execution.provenance,
+        execution.runContext.executionEpoch,
+      );
+    } else if (execution.runtimeStatus?.markReady) {
+      try {
+        await execution.runtimeStatus.markReady();
+      } catch (error) {
+        this.#logger.log("warn", "runtime_status.ready_failed", {
+          runId,
+          error,
+        });
+      }
+    } else if (hadPreStartStatus && execution.runtimeStatus) {
+      try {
+        await execution.runtimeStatus.publish([
+          { type: "status.changed", status: "working" },
+        ]);
+      } catch (error) {
+        this.#logger.log("warn", "runtime_status.event_offer_failed", {
+          runId,
+          eventTypes: ["status.changed"],
+          error,
+        });
+      }
+    }
+    return execution.runtimeStatus;
   }
 
   /**
@@ -1525,9 +1552,8 @@ export class RunLoop {
           runKind: execution.kind,
           priority: execution.intent.priority,
           preemptSignal: execution.intent.preemption.signal,
-          onPreStartStatus: (event) => {
-            void this.#publishPreStartStatus(execution, event);
-          },
+          onPreStartStatus: (event) =>
+            this.#publishPreStartStatus(execution, event),
           ...(onQueueWait ? { onQueueWait } : {}),
           ...(this.#onRunBeforeStop
             ? {
@@ -1816,12 +1842,26 @@ export class RunLoop {
       intent.resolveProviderReady(null);
     }
     intent.resolveActivation(null);
+    const terminal = failedRunTerminal(
+      error,
+      controller.signal,
+      this.#runtimeType,
+    );
     // A durable cancellation cannot confirm native resource cleanup.
     const providerCleanupFailed = error instanceof ProviderRunCleanupError;
-    if (
+    const revoked =
       !providerCleanupFailed &&
-      (await this.#reconcileRevocation(execution, error))
-    ) {
+      (await this.#reconcileRevocation(execution, error));
+    this.#finishStartupActivity(
+      execution,
+      revoked ||
+        controller.signal.aborted ||
+        error instanceof LocalRunPreemptedError
+        ? "canceled"
+        : terminal.type,
+    );
+    if (execution.preStartStatusPublish) await execution.preStartStatusPublish;
+    if (!providerCleanupFailed && execution.upstreamCanceled) {
       await this.#settleRuntimeStatusEvents(execution);
       this.#finishRevokedExecution(execution);
       return;
@@ -1956,11 +1996,6 @@ export class RunLoop {
         execution.runContext.executionEpoch,
       );
     }
-    const terminal = failedRunTerminal(
-      error,
-      controller.signal,
-      this.#runtimeType,
-    );
     try {
       await this.#settleRuntimeStatusEvents(execution);
       this.#logger.log("info", "local_run.finish_started", {
@@ -2029,43 +2064,79 @@ export class RunLoop {
 
   #publishPreStartStatus(
     execution: LocalRunExecution,
-    event: Extract<RunEvent, { readonly type: "status.changed" }>,
-  ): Promise<void> {
-    if (execution.run !== null) return Promise.resolve();
+    event: PreStartStatus,
+  ): void {
+    if (execution.run !== null) return;
     execution.preStartStatusActive = true;
+    const stage = event.stage;
+    if (stage === "retrying_model" || stage === "compacting_context") {
+      const title =
+        stage === "retrying_model" ? "model_retry" : "context_compaction";
+      if (execution.startupActivity?.title === title) return;
+      this.#finishStartupActivity(execution, "succeeded");
+      const id = `startup-${randomUUID()}`;
+      execution.startupActivity = { id, title };
+      this.#queuePreStartUpdate(execution, {
+        type: "activity.started",
+        kind: "recovery",
+        activityId: id,
+        title,
+      });
+      return;
+    }
+    this.#finishStartupActivity(execution, "succeeded");
+    this.#queuePreStartUpdate(execution, {
+      type: "status.changed",
+      status: event.status,
+      ...(stage === "loading_local_model" ? { stage } : {}),
+      ...("title" in event && event.title !== undefined
+        ? { title: event.title }
+        : {}),
+    });
+  }
+
+  #finishStartupActivity(
+    execution: LocalRunExecution,
+    outcome: "succeeded" | "failed" | "canceled",
+  ): void {
+    const phase = execution.startupActivity;
+    if (!phase) return;
+    delete execution.startupActivity;
+    this.#queuePreStartUpdate(execution, {
+      type: "activity.finished",
+      activityId: phase.id,
+      outcome,
+    });
+  }
+
+  #queuePreStartUpdate(
+    execution: LocalRunExecution,
+    update: RuntimeStatusUpdate,
+  ): void {
+    const session = execution.runtimeStatus ?? execution.runtimeStatusOpening;
     const prior = execution.preStartStatusPublish ?? Promise.resolve();
-    const publishTask = prior.then(async () => {
-      try {
-        if (execution.runtimeStatus) {
-          await execution.runtimeStatus.publish([event]);
-          return;
+    execution.preStartStatusPublish = prior
+      .then(async () => {
+        const statusSession = await session;
+        if (execution.upstreamCanceled) return;
+        try {
+          await statusSession?.publish(
+            [update],
+            this.#state.reconcileRevokedLocalRun
+              ? (error) => this.#reconcileRevocation(execution, error)
+              : undefined,
+          );
+        } catch (error) {
+          if (!(await this.#reconcileRevocation(execution, error))) throw error;
         }
-        if (execution.runtimeStatusOpening) {
-          const session = await execution.runtimeStatusOpening;
-          if (session) {
-            execution.runtimeStatus ??= session;
-            await session.publish([event]);
-          }
-          return;
-        }
-        const opening = this.#openRuntimeStatus(
-          execution.runId,
-          execution.provenance,
-          execution.runContext.executionEpoch,
-          { initialStatus: event },
-        );
-        execution.runtimeStatusOpening = opening;
-        execution.runtimeStatus = await opening;
-      } catch (error) {
+      })
+      .catch((error: unknown) => {
         this.#logger.log("warn", "runtime_status.event_offer_failed", {
           runId: execution.runId,
-          eventTypes: [event.type],
+          eventTypes: [update.type],
           error,
         });
-      }
-    });
-    execution.preStartStatusPublish = publishTask;
-    return publishTask;
+      });
   }
 
   #openRuntimeStatus(
@@ -2114,22 +2185,26 @@ export class RunLoop {
   // mapper and finally the provider transport, whose overflow aborts the Turn.
   // The event loop therefore only enqueues, and a separate drain publishes
   // batches serially, so status latency stops at this boundary. The method
-  // settles after the drain, so a resolved status drain still means TeamHub
-  // saw the whole Run. The injected Run-event projection is a mandatory port,
+  // settles after the drain has offered the admitted batches. The injected
+  // Run-event projection is a mandatory port,
   // not advisory: the single provider stream is always consumed and projected
   // once per event even when the status session is absent or failed to open.
   // Only publication is conditional on a session.
   async #consumeRuntimeStatusEvents(
     runId: string,
     events: AsyncIterable<RunEvent>,
-    session: RuntimeStatusSession | null,
+    readyStatus: Promise<RuntimeStatusSession | null>,
     reconcileRevocation: (error: unknown) => Promise<boolean>,
     timeline: RunTimeline,
     replyDelivery: ReplyDelivery,
+    startupCompactionId: string | undefined,
     onFirstOutput?: () => void,
   ): Promise<void> {
-    const statusSession = session;
-    const pending: RuntimeStatusUpdate[] = [];
+    let canPublish = !!this.#runtimeStatusPublisher;
+    let pending: RuntimeStatusUpdate[] = [];
+    const openActivities = new Set<string>();
+    if (startupCompactionId) openActivities.add(startupCompactionId);
+    let nativeCompactionId: string | undefined;
     let wake: (() => void) | null = null;
     let closed = false;
     let revoked = false;
@@ -2141,50 +2216,86 @@ export class RunLoop {
       resume?.();
     };
     const enqueue = (update: RuntimeStatusUpdate): void => {
-      if (!statusSession) return;
-      if (pending.length >= MAX_PENDING_RUNTIME_STATUS_UPDATES) {
-        // Shedding beats blocking here, and the oldest pure state update is the
-        // one a later status.changed already supersedes. Structural updates stay
-        // queued so the activity history a Room renders remains readable.
-        const superseded = pending.findIndex(
-          (queued) => queued.type === "status.changed",
-        );
-        pending.splice(superseded === -1 ? 0 : superseded, 1);
-        shed += 1;
+      if (!canPublish) return;
+      if ("activityId" in update) {
+        const requiresOpenActivity = update.type !== "activity.started";
+        if (openActivities.has(update.activityId) !== requiresOpenActivity) {
+          shed += 1;
+          return;
+        }
+        if (update.type === "activity.finished")
+          openActivities.delete(update.activityId);
       }
+      // Each admitted start reserves its finish even after the drain takes the start.
+      const reserved =
+        openActivities.size + (update.type === "activity.started" ? 1 : 0);
       pending.push(update);
+      if (pending.length + reserved > MAX_PENDING_RUNTIME_STATUS_UPDATES) {
+        const before = pending.length;
+        pending = coalescePendingStatusUpdates(pending);
+        if (pending.length + reserved > MAX_PENDING_RUNTIME_STATUS_UPDATES) {
+          pending = shedClosedActivity(pending);
+        }
+        shed += before - pending.length;
+        if (pending.length + reserved > MAX_PENDING_RUNTIME_STATUS_UPDATES) {
+          // The newest event always survives coalescing. A finish uses its reservation.
+          pending.pop();
+          shed += 1;
+          return;
+        }
+      }
+      if (update.type === "activity.started")
+        openActivities.add(update.activityId);
       notify();
     };
-    const drain = statusSession
-      ? (async (): Promise<void> => {
-          for (;;) {
-            // Everything queued while the previous batch was in flight goes
-            // out together, so a burst of updates costs one TeamHub write.
-            const batch = pending.splice(0, MAX_RUNTIME_STATUS_BATCH);
-            if (batch.length === 0) {
-              if (closed) return;
-              await new Promise<void>((resolve) => {
-                wake = resolve;
-              });
-              continue;
-            }
-            if (revoked) continue;
-            try {
-              await statusSession.publish(batch);
-            } catch (error) {
-              if (await reconcileRevocation(error)) {
-                revoked = true;
-                continue;
-              }
-              this.#logger.log("warn", "runtime_status.event_offer_failed", {
-                runId,
-                eventTypes: batch.map((update) => update.type),
-                error,
-              });
-            }
+    const drain = (async (): Promise<void> => {
+      const statusSession = await readyStatus;
+      if (!statusSession) {
+        canPublish = false;
+        pending = [];
+        return;
+      }
+      for (;;) {
+        // Everything queued while the previous batch was in flight goes
+        // out together, so a burst of updates costs one TeamHub write.
+        const batch = pending.splice(0, MAX_RUNTIME_STATUS_BATCH);
+        if (batch.length === 0) {
+          if (closed) return;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          continue;
+        }
+        if (revoked) continue;
+        try {
+          await statusSession.publish(
+            batch,
+            this.#state.reconcileRevokedLocalRun
+              ? reconcileRevocation
+              : undefined,
+          );
+        } catch (error) {
+          if (await reconcileRevocation(error)) {
+            revoked = true;
+            continue;
           }
-        })()
-      : null;
+          this.#logger.log("warn", "runtime_status.event_offer_failed", {
+            runId,
+            eventTypes: batch.map((update) => update.type),
+            error,
+          });
+        }
+      }
+    })();
+    const cancelUnfinishedCompaction = () => {
+      if (!startupCompactionId) return;
+      enqueue({
+        type: "activity.finished",
+        activityId: startupCompactionId,
+        outcome: "canceled",
+      });
+      startupCompactionId = undefined;
+    };
     try {
       for await (const event of events) {
         if (revoked) break;
@@ -2208,7 +2319,34 @@ export class RunLoop {
         }
         timeline.observe(event);
         replyDelivery.observe(event);
-        for (const update of this.#onRunEvent(event)) enqueue(update);
+        // The first native compaction continues the recovery already visible during startup.
+        if (
+          startupCompactionId &&
+          !nativeCompactionId &&
+          event.type !== "run.started"
+        ) {
+          if (
+            event.type === "activity.started" &&
+            event.kind === "recovery" &&
+            event.title === "context_compaction"
+          ) {
+            nativeCompactionId = event.activityId;
+          } else {
+            cancelUnfinishedCompaction();
+          }
+        }
+        for (const update of this.#onRunEvent(event)) {
+          if (
+            startupCompactionId &&
+            "activityId" in update &&
+            update.activityId === nativeCompactionId
+          ) {
+            if (update.type !== "activity.started")
+              enqueue({ ...update, activityId: startupCompactionId });
+            if (update.type === "activity.finished")
+              startupCompactionId = undefined;
+          } else enqueue(update);
+        }
       }
     } catch (error) {
       this.#logger.log("warn", "runtime_status.event_stream_failed", {
@@ -2216,6 +2354,7 @@ export class RunLoop {
         error,
       });
     } finally {
+      cancelUnfinishedCompaction();
       closed = true;
       notify();
       await drain;
@@ -2575,6 +2714,45 @@ export class RunLoop {
     }
     return intent;
   }
+}
+
+function coalescePendingStatusUpdates(pending: RuntimeStatusUpdate[]) {
+  const retained: RuntimeStatusUpdate[] = [];
+  const updated = new Set<string>();
+  let hasNewerStatus = false;
+  for (let index = pending.length - 1; index >= 0; index--) {
+    const update = pending[index]!;
+    if (update.type === "status.changed") {
+      if (hasNewerStatus) continue;
+      hasNewerStatus = true;
+    } else if (update.type === "activity.updated") {
+      if (updated.has(update.activityId)) continue;
+      updated.add(update.activityId);
+    } else if ("activityId" in update) {
+      // Progress can only supersede progress within the same lifecycle.
+      updated.delete(update.activityId);
+    }
+    retained.push(update);
+  }
+  return retained.reverse();
+}
+
+function shedClosedActivity(pending: RuntimeStatusUpdate[]) {
+  const starts = new Map<string, number>();
+  for (const [end, update] of pending.entries()) {
+    if (update.type === "activity.started") starts.set(update.activityId, end);
+    if (update.type !== "activity.finished") continue;
+    const start = starts.get(update.activityId);
+    if (start !== undefined) {
+      return pending.filter(
+        (item, index) =>
+          index < start ||
+          index > end ||
+          !("activityId" in item && item.activityId === update.activityId),
+      );
+    }
+  }
+  return pending;
 }
 
 const failedRunTerminal = (

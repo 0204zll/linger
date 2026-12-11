@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +16,40 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
+
+func TestAgentRuntimePresentationConflictDetails(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		field string
+		code  string
+	}{
+		{agentruntimestate.ErrPresentationActivityLifecycle, "events", "presentation_activity_lifecycle"},
+		{agentruntimestate.ErrPresentationLogStopped, "local_run_id", "presentation_log_stopped"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			c.Set("request_id", "request-test")
+			a := &App{}
+			a.writeAgentRuntimeStateError(c, "offer Runtime presentation events", fmt.Errorf("offer: %w", tc.err))
+			var body httpapi.ErrorResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			details := body.Error.Details
+			if response.Code != http.StatusConflict || body.Error.Code != "AGENT_RUNTIME_CONFLICT" || details == nil || len(*details) != 1 {
+				t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
+			}
+			detail := (*details)[0]
+			if detail.Code == nil || *detail.Code != tc.code || detail.Field != tc.field {
+				t.Fatalf("unexpected detail: %+v", detail)
+			}
+		})
+	}
+}
 
 func TestAgentRuntimeInboxAuthorizationDoesNotFenceContext(t *testing.T) {
 	for _, tc := range []struct {

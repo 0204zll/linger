@@ -530,10 +530,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
         for (;;) {
           first = await this.#firstRunEvent(operation, iterator, signal);
           if (!first.done && first.value.type === "status.changed") {
-            const mapped = toRunEvent(first.value);
-            if (mapped?.type === "status.changed") {
-              spec.onPreStartStatus?.(mapped);
-            }
+            spec.onPreStartStatus?.(first.value);
             continue;
           }
           break;
@@ -1292,6 +1289,8 @@ const toRunEvent = (event: WireRunEvent): RunEvent | null => {
       throw new Error("Local Runtime emitted run.started twice");
     case "status.changed":
       if (event.status === "queued") {
+        if (event.stage !== undefined && event.stage !== "loading_local_model")
+          return null;
         return {
           type: event.type,
           status: event.status,

@@ -89,6 +89,11 @@ take precedence.
   TeamHub claims the chat first. Do not add a second
   scheduler, execution store, or Runtime executor beside it, and do not
   restore TeamHub Run admission.
+- The executor assembles the latest response in memory with a limit of one million
+  Unicode code points per retained message. Above 4 MiB of UTF-16 IDs and text it evicts the
+  least recently active messages. A delta for an evicted ID starts fresh.
+  Each presentation offer that receives a detail-free runtime conflict rechecks
+  Run revocation before isolating a conflicting event.
 - A Room Agent speaks only through TeamHub message writes, which the Computer
   classifies as `message` activities (`reply-delivery.ts`). Before a Room Run
   ends, the `room-reply-guard` feature (`onRunBeforeStop`) checks TeamHub's
@@ -442,7 +447,13 @@ take precedence.
   plain `"queued"` if activation aborts, goes offline, or recycles before
   claiming, while dropping stale `next_queued_run` previews on overlapping wakes),
   and `RunLoop` reuses that status session and serializes pre-start status
-  before transitioning to `working`.
+  before transitioning to `working`. With `prestart_runtime_stages`, a queued
+  model retry or context compaction opens a recovery activity on that session.
+  At native handoff the Run closes a startup retry and carries an open
+  compaction into its native activity so the same row receives its outcome.
+  A startup that ends before handoff settles the activity with the Run.
+  Startup activity conflicts recheck revocation while the provider waits. The
+  status publisher orders this handoff while the provider stream continues.
   `ActivatedContextRuntime.prepareNextRun()` re-checks `instructionTier` across
   `meta`, `alter_ego`, and `document` Contexts and recycles the Runtime if the
   active tier shifts.

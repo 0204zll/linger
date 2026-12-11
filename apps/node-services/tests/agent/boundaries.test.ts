@@ -186,6 +186,7 @@ describe("architecture boundaries", () => {
     for (const file of [
       "src/agent/executor/application.ts",
       "src/agent/executor/context-executor.ts",
+      "src/agent/executor/provider.ts",
     ]) {
       const source = await readFile(file, "utf8");
       expect(source, file).not.toContain('from "node:sqlite"');
