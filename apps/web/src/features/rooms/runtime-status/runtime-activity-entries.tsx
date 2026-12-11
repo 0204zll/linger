@@ -49,6 +49,7 @@ export function ActivityPureCard({
   diffStats,
   headerText,
   headerTitle = headerText,
+  messageDelivery = false,
   monoHeader = false,
   wrapHeader = false,
 }: {
@@ -58,6 +59,7 @@ export function ActivityPureCard({
   diffStats?: { added: number; removed: number };
   headerText?: string;
   headerTitle?: string;
+  messageDelivery?: boolean;
   monoHeader?: boolean;
   wrapHeader?: boolean;
 }) {
@@ -92,7 +94,10 @@ export function ActivityPureCard({
   return (
     <section
       aria-label={ariaLabel}
-      className="activity-doc-card mt-[10px] mb-[6px] overflow-hidden rounded-[10px] border border-app-activity-hairline bg-card"
+      className={cn(
+        "activity-doc-card mt-[10px] mb-[6px] overflow-hidden rounded-[10px] border border-app-activity-hairline bg-card",
+        messageDelivery ? "text-app-ink" : "text-app-activity-muted",
+      )}
     >
       {headerText ? (
         <div
@@ -112,11 +117,8 @@ export function ActivityPureCard({
                 "min-w-0 font-normal",
                 wrapHeader ? "whitespace-pre-wrap break-words" : "truncate",
                 monoHeader
-                  ? cn(
-                      "font-mono text-[12px] leading-[1.55]",
-                      wrapHeader ? "text-app-ink" : "text-app-activity-muted",
-                    )
-                  : "text-[13px] text-app-activity-muted",
+                  ? "font-mono text-[12px] leading-[1.55]"
+                  : "text-[13px]",
               )}
               title={headerTitle}
             >
@@ -238,11 +240,12 @@ export function RuntimeActivityEntries({
       }
       headerText={heading?.headerText ?? (tool ? toolNameLabel(tool) : title)}
       headerTitle={heading?.headerTitle}
+      messageDelivery={kind === "message"}
       monoHeader={heading?.monoHeader}
       wrapHeader={heading?.wrapHeader}
     >
       {bodyBlocks.length || progressNotes.length ? (
-        <div className="workspace-scrollbar max-h-[248px] overflow-y-auto text-[12px] leading-[1.7] text-app-body">
+        <div className="workspace-scrollbar max-h-[248px] overflow-y-auto text-[12px] leading-[1.7]">
           {bodyBlocks.map((block, index) => (
             <div
               className={cn(

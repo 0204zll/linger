@@ -345,6 +345,40 @@
   font-weight: 400;
 }
 
+/* Activity prose can fold after two 20px lines, including rich Markdown. */
+.message-markdown[data-variant="activity-thought"],
+.message-markdown[data-variant="activity-thought"]
+  :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, code, pre, th, td) {
+  color: var(--app-activity-muted);
+  font-size: 12px;
+  line-height: 20px;
+  letter-spacing: normal;
+}
+
+.message-markdown[data-variant="activity-output"] {
+  color: var(--app-ink);
+  font-size: 15px;
+  line-height: 1.66;
+  letter-spacing: -0.005em;
+}
+
+.message-markdown[data-variant="activity-output"] :is(p, li) {
+  line-height: inherit;
+}
+
+.message-markdown[data-variant="activity-output"] :is(blockquote, th) {
+  color: var(--app-ink);
+}
+
+.message-markdown[data-variant] li::marker,
+.message-markdown[data-variant] a {
+  color: inherit;
+}
+
+.message-markdown[data-variant] a {
+  text-decoration: underline;
+}
+
 /* Agent mention: avatar and name in the Agent's own colour, no chip box. */
 .agent-mention {
   display: inline-flex;

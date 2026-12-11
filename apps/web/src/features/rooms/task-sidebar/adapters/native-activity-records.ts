@@ -1,6 +1,8 @@
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 
+import { parseTeamHubMessageDelivery } from "../../runtime-status/teamhub-command";
+import { nativeToolKind } from "../../runtime-status/runtime-tool-presentation";
 import { runPanelMessages as m } from "./run-panel.messages";
 
 // Reads native Runtime history records of every Runtime's shape: Codex
@@ -12,18 +14,40 @@ type HistoryCategory = TeamHubMessageActivityRecord["category"];
 /** The shell command a native tool call ran, for any Runtime's shape. */
 export function nativeCommand(record: TeamHubMessageActivityRecord) {
   const payload = nativePayload(record);
+  const invocation = asObject(payload?.invocation);
   const block = nativeContentBlock(record, payload);
   const input =
     asObject(block?.input) ??
     asObject(block?.arguments) ??
     asObject(payload?.args) ??
+    parseObject(invocation?.arguments) ??
     parseObject(payload?.arguments) ??
     asObject(payload?.action) ??
     payload;
   const command = input?.CommandLine ?? input?.cmd ?? input?.command;
-  if (typeof command === "string") return command;
-  if (Array.isArray(command)) return command.filter(isString).join(" ");
-  return undefined;
+  if (typeof command !== "string" && !Array.isArray(command)) return undefined;
+  if (Array.isArray(command) && !command.every(isString)) return undefined;
+  const text = typeof command === "string" ? command : command.join(" ");
+  if (!text.trim()) return undefined;
+  const name =
+    stringValue(invocation?.tool) ??
+    record.tool_name ??
+    stringValue(block?.name) ??
+    stringValue(payload?.name) ??
+    record.native_type.split(".").at(-1) ??
+    "";
+  const shell =
+    name === "exec" ||
+    nativeToolKind(name, stringValue(invocation?.server)) === "command";
+  const delivery =
+    record.category === "tool_call" && shell
+      ? parseTeamHubMessageDelivery(command)
+      : undefined;
+  return {
+    text,
+    messageDelivery: delivery !== undefined,
+    messageText: delivery?.messageText,
+  };
 }
 
 export function nativeOutput(record: TeamHubMessageActivityRecord) {

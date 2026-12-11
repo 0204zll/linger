@@ -729,7 +729,6 @@ describe("TaskSidebar", () => {
       expect(
         await within(activity).findByText("Review the remaining client risks"),
       ).toBeVisible();
-      fireEvent.click(await within(activity).findByText("Prepared a reply"));
       expect(
         await within(activity).findByText(publishedReply.raw_message),
       ).toBeVisible();

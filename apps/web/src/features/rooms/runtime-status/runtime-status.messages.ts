@@ -101,7 +101,6 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   showAllActivity: "Show all activity ({count} more)",
   preparedReply: "Prepared a reply",
   sentCard: "Sent a card",
-  openReplyMessage: "Open reply in chat",
   blockInput: "Input",
   blockOutput: "Output",
   blockPath: "Path",

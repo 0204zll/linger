@@ -2,6 +2,56 @@ import { describe, expect, it } from "vitest";
 import { parseTaskCommand } from "./task-command";
 
 describe("parseTaskCommand", () => {
+  it.each([
+    "# Start task\nteamhub task create --name Audit",
+    "cd /workspace # Set up\r\n\r\n;# Start task\r\n;;teamhub task create --name Audit\nother --name Later",
+    "cat <<'EOF'\nteamhub task create --name Example\nEOF\nteamhub task create --name Audit",
+  ])("reads the task from a multiline script: %s", (command) => {
+    expect(parseTaskCommand(command)).toEqual({
+      name: "Audit",
+      operation: "create",
+    });
+  });
+
+  it("skips empty segments and commented commands", () => {
+    expect(
+      parseTaskCommand("\n;;# teamhub task create --name Audit\r\n;"),
+    ).toBeUndefined();
+  });
+
+  it.each(["'", '"'])("preserves a multiline message inside %s", (quote) => {
+    const message = "First line\r\n# Second line\n; --name";
+    expect(
+      parseTaskCommand(
+        `teamhub task send --message ${quote}${message}${quote}`,
+      ),
+    ).toEqual({
+      operation: "send",
+      message,
+    });
+  });
+
+  it("reads stdin only from the task's own heredoc", () => {
+    const setup = "cat <<'EOF'\nSetup\nEOF\n";
+    const send = "teamhub task send --message-file -";
+    expect(parseTaskCommand(setup + send)).toEqual({ operation: "send" });
+    expect(parseTaskCommand(`${send} <<END\n$subject\nEND`)).toEqual({
+      operation: "send",
+    });
+    expect(parseTaskCommand(`${setup}${send} <<'END'\n# Update\nEND`)).toEqual({
+      operation: "send",
+      message: "# Update",
+    });
+  });
+
+  it("keeps a flag without a value from consuming the following command", () => {
+    expect(
+      parseTaskCommand("teamhub task create --name\nother --name Later"),
+    ).toEqual({
+      operation: "create",
+    });
+  });
+
   it("reads the message of task send from --message", () => {
     expect(
       parseTaskCommand(

@@ -84,30 +84,33 @@ export function ActivityMorphLine({
   className,
   icon,
   liveLabel,
+  messageDelivery = false,
   shimmer = true,
   text,
 }: {
   className?: string;
   icon: IconSvgElement;
   liveLabel?: string;
+  messageDelivery?: boolean;
   shimmer?: boolean;
   text: string;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center gap-[7px] py-0.5 text-[13.5px] leading-[21px] font-normal text-app-activity-muted",
+        "inline-flex min-w-0 max-w-full items-center gap-[7px] py-0.5 text-[13.5px] leading-[21px] font-normal",
+        messageDelivery ? "text-app-ink" : "text-app-activity-muted",
         className,
       )}
     >
       <span
         aria-label={liveLabel}
-        className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
+        className="inline-flex size-[15px] shrink-0 items-center justify-center"
         role={liveLabel ? "img" : undefined}
       >
         <Icon icon={icon} size={14} />
       </span>
-      <ActivityMorphText shimmer={shimmer} text={text} />
+      <ActivityMorphText shimmer={shimmer && !messageDelivery} text={text} />
     </span>
   );
 }

@@ -25,10 +25,11 @@ import {
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { formatMessageParts } from "@/i18n/messages";
-import { RichMessage, useTranslation } from "@/i18n/use-translation";
+import { useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { MessageMarkdown } from "../../chat/message-markdown";
+import { ActivityMessageOutput } from "../../runtime-status/activity-message-output";
+import { ActivityThoughtBlock } from "../../runtime-status/activity-thought-block";
 import { runtimeStatusMessages } from "../../runtime-status/runtime-status.messages";
 import {
   activityMessageText,
@@ -82,6 +83,7 @@ interface TrajectoryCall {
   kind: string;
   output?: string;
   paths?: string[];
+  messageText?: string;
   pending: boolean;
   verb: CallVerb;
 }
@@ -96,9 +98,7 @@ export function hasVisibleTrajectoryItems(
 }
 
 /**
- * A Runtime's native turn, one row per step: full stage narrative prose, each
- * quiet command or tool call with silky accordion pure-white card disclosure,
- * and the assistant reply. Reads Codex, Claude Code, Pi, and Antigravity records.
+ * Projects Codex, Claude Code, Pi, and Antigravity turns into narrative and tool rows.
  */
 export function RuntimeTrajectoryView({
   live,
@@ -119,29 +119,21 @@ export function RuntimeTrajectoryView({
       className="flex flex-col gap-2 text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
     >
       {items.map((item) =>
-        item.kind === "reasoning" ? (
-          <li
-            className="activity-stage-enter mb-1 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink"
+        item.kind === "reasoning" ||
+        item.kind === "note" ||
+        item.kind === "reply" ? (
+          <ActivityThoughtBlock
+            authorKind={item.kind === "reasoning" ? undefined : "agent"}
             key={item.key}
-          >
-            {item.text}
-          </li>
-        ) : item.kind === "note" ? (
-          <li
-            className="py-1 text-[14px] leading-[1.6] text-app-activity-muted"
-            data-phase="commentary"
-            key={item.key}
-          >
-            <MessageMarkdown authorKind="agent" body={item.text} />
-          </li>
-        ) : item.kind === "reply" ? (
-          <li className="py-1.5 text-app-ink" key={item.key}>
-            <MessageMarkdown authorKind="agent" body={item.text} />
-          </li>
+            phase={item.kind === "note" ? "commentary" : undefined}
+            text={item.text}
+          />
         ) : item.kind === "omitted" ? (
           <li className="py-1 text-xs text-app-muted" key={item.key}>
             {t(m.recordOmittedTooLarge)}
           </li>
+        ) : item.call.messageText && !item.call.failed && !item.call.pending ? (
+          <ActivityMessageOutput key={item.key} text={item.call.messageText} />
         ) : (
           <TrajectoryCallRow call={item.call} key={item.key} />
         ),
@@ -163,7 +155,8 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
     call.diff?.trim(),
   );
   const isFile = call.kind === "read" || call.kind === "file_change";
-  const isCommand = call.kind === "command";
+  const messageDelivery = call.kind === "message";
+  const isCommand = call.kind === "command" || messageDelivery;
   const headerText = isFile
     ? (call.paths ?? [call.detail]).map(displayActivityPath).join(", ")
     : call.detail;
@@ -173,24 +166,13 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
     .join("");
   const label = (
     <span
-      className={cn("min-w-0 truncate", call.pending && "activity-shimmer")}
+      className={cn(
+        "min-w-0 truncate",
+        call.pending && !messageDelivery && "activity-shimmer",
+      )}
       title={titleText}
     >
-      <RichMessage
-        message={call.verb}
-        tags={{
-          detail: (text) => (
-            <span
-              className={
-                call.pending ? undefined : "text-app-activity-muted-hover"
-              }
-            >
-              {text}
-            </span>
-          ),
-        }}
-        values={values}
-      />
+      {titleText}
     </span>
   );
   const failedBadge = call.failed ? (
@@ -201,10 +183,13 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
     return (
       <li className="min-w-0">
         <div
-          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
+          className={cn(
+            "-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px]",
+            messageDelivery ? "text-app-ink" : "text-app-activity-muted",
+          )}
           title={isFile || isCommand ? call.detail : undefined}
         >
-          <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted">
+          <span className="inline-flex size-[15px] shrink-0 items-center justify-center">
             <Icon icon={glyph} size={14} />
           </span>
           {label}
@@ -232,11 +217,16 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        className={cn(
+          "group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] transition-[background-color,color] duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus",
+          messageDelivery
+            ? "text-app-ink"
+            : "text-app-activity-muted hover:text-app-activity-muted-hover",
+        )}
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
-        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center">
           <Icon icon={glyph} size={14} />
         </span>
         {label}
@@ -258,16 +248,17 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
           diffStats={diffStats}
           headerText={headerText}
           headerTitle={call.detail}
+          messageDelivery={messageDelivery}
           monoHeader={isFile || isCommand}
           wrapHeader={isCommand}
         >
           {call.fields?.length ? (
-            <div className="workspace-scrollbar max-h-[248px] overflow-y-auto border-b border-app-activity-hairline-inner px-4 py-[14px] text-[12px] leading-[1.7] text-app-body last:border-b-0">
+            <div className="workspace-scrollbar max-h-[248px] overflow-y-auto border-b border-app-activity-hairline-inner px-4 py-[14px] text-[12px] leading-[1.7] last:border-b-0">
               <ActivityFieldRows fields={call.fields} />
             </div>
           ) : null}
           {call.input ? (
-            <div className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body last:border-b-0">
+            <div className="workspace-scrollbar max-h-72 overflow-auto border-b border-app-activity-hairline-inner px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words last:border-b-0">
               {call.input.replace(/\n+$/, "")}
             </div>
           ) : null}
@@ -294,7 +285,7 @@ function TrajectoryCallRow({ call }: { call: TrajectoryCall }) {
             /\.(?:md|mdx|markdown)$/i.test(call.detail) ? (
               <MarkdownSourceBody content={output} />
             ) : (
-              <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words text-app-body">
+              <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words">
                 {output.replace(/\n+$/, "")}
               </pre>
             )
@@ -310,7 +301,7 @@ const markdownHeading = /^ {0,3}#{1,6}(?:[ \t]|$)/m;
 function MarkdownSourceBody({ content }: { content: string }) {
   const lines = content.split(/\r?\n/);
   return (
-    <pre className="workspace-scrollbar max-h-[248px] overflow-y-auto px-4 py-4 font-mono text-[12.5px] leading-[1.85] whitespace-pre-wrap break-words text-app-body">
+    <pre className="workspace-scrollbar max-h-[248px] overflow-y-auto px-4 py-4 font-mono text-[12.5px] leading-[1.85] whitespace-pre-wrap break-words">
       {lines.map((line, index) => {
         const marker = /^([ \t]*\d+\.)(?=[ \t])/.exec(line)?.[1] ?? "";
         const text = line.slice(marker.length);
@@ -439,18 +430,15 @@ function trajectoryCall(
   const command = nativeCommand(record);
   if (
     command &&
-    [
-      "exec_command",
-      "shell",
-      "shell_command",
-      "local_shell",
-      "local_shell_call",
-      "bash",
-      "powershell",
-      "run_command",
-    ].includes(tool)
+    (command.messageDelivery || nativeToolKind(name) === "command")
   )
-    return { ...base, detail: command, kind: "command", verb: m.ran };
+    return {
+      ...base,
+      detail: command.text,
+      messageText: command.messageText,
+      kind: command.messageDelivery ? "message" : "command",
+      verb: m.ran,
+    };
   const path = stringValue(
     args?.TargetFile ??
       args?.AbsolutePath ??

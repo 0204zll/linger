@@ -1,7 +1,9 @@
+import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { Icon } from "@/components/ui/icon";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessageActivityRecord } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
@@ -34,7 +36,24 @@ describe("RuntimeHistoryView", () => {
     const userMessage = screen.getByText("Please inspect the Room");
     expect(userMessage).toBeVisible();
     expect(userMessage.closest("details")).toBeNull();
-    expect(screen.getByText("Inspecting Room context")).toBeVisible();
+    for (const text of [
+      userMessage,
+      screen.getByText("Inspecting Room context"),
+    ]) {
+      const row = text.closest("li")!;
+      expect(row).toHaveClass(
+        "text-xs",
+        "leading-5",
+        "text-app-activity-muted",
+      );
+      expect(row).not.toHaveClass("text-app-ink");
+      expect(row.querySelector("svg")).toHaveAttribute("width", "14");
+      expect(within(row).getByRole("region")).toContainElement(text);
+    }
+    expect(userMessage.closest(".message-markdown")).toHaveAttribute(
+      "data-variant",
+      "activity-thought",
+    );
     expect(screen.queryByText("Recorded data")).not.toBeInTheDocument();
     expect(container.querySelector('[aria-label="Activity log"]')).toHaveClass(
       "bg-card",
@@ -144,6 +163,149 @@ describe("RuntimeHistoryView", () => {
     expect(screen.queryByRole("region")).toBeNull();
   });
 
+  it("highlights only delivery calls in single and grouped native history rows", () => {
+    const commands = [
+      ["exec", "teamhub message card --title Done"],
+      ["Bash", "teamhub message read --json"],
+      ["exec_command", "echo 'teamhub message send'"],
+      ["Read", "teamhub message card"],
+    ] as const;
+    const records = commands.map(([tool_name, command], ordinal) =>
+      claudeRecord(ordinal, "tool_call", {
+        native_type: "response_item.function_call",
+        tool_name,
+        tool_call_id: String(ordinal),
+        native_record: { payload: { arguments: JSON.stringify({ command }) } },
+      }),
+    );
+    const { rerender } = render(
+      <RuntimeHistoryView records={records.slice(0, 1)} />,
+    );
+    const delivery = screen.getByTitle("exec");
+    expect(delivery).toHaveClass("text-app-ink");
+    const messageIcon = within(delivery).getByRole("img", { name: "Message" });
+    const bubble = render(<Icon icon={BubbleChatIcon} size={14} />);
+    expect(messageIcon.querySelector("svg")).toEqual(
+      bubble.container.firstElementChild,
+    );
+    rerender(<RuntimeHistoryView records={records} />);
+    const group = screen.getByRole("button", { name: "Exec · 4 steps" });
+    expect(group).toHaveClass("text-app-activity-muted");
+    fireEvent.click(group);
+    for (const [index, [name]] of commands.entries()) {
+      expect(screen.getByTitle(name).closest("li")).toHaveClass(
+        index === 0 ? "text-app-ink" : "text-app-activity-muted",
+      );
+    }
+    expect(
+      within(screen.getByTitle("exec").closest("li")!).getByRole("img", {
+        name: "Message",
+      }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByTitle("Bash").closest("li")!).getByRole("img", {
+        name: "Command",
+      }),
+    ).toBeVisible();
+  });
+
+  it("places a delivered Markdown message between adjacent tool groups in call order", () => {
+    const calls = [
+      "ls",
+      "pwd",
+      "teamhub message send --content 'Report **ready**'",
+      "date",
+      "whoami",
+    ];
+    const records = calls.map((cmd, ordinal) =>
+      claudeRecord(ordinal, "tool_call", {
+        native_type: "response_item.function_call",
+        tool_name: "Bash",
+        tool_call_id: String(ordinal),
+        native_record: { payload: { arguments: { cmd } } },
+      }),
+    );
+    records.push(
+      claudeRecord(5, "tool_result", {
+        native_type: "response_item.function_call_output",
+        tool_call_id: "2",
+        native_record: { payload: { output: "Delivered" } },
+      }),
+    );
+    render(<RuntimeHistoryView records={records} />);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    for (const row of [rows[0]!, rows[2]!]) {
+      expect(within(row).getByRole("button")).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    }
+    const body = within(rows[1]!).getByText("ready");
+    expect(body.tagName).toBe("STRONG");
+    expect(body).toBeVisible();
+    expect(
+      body.closest('[data-variant="activity-output"]')?.parentElement,
+    ).toBe(rows[1]);
+    expect(rows[1]).toHaveClass("text-app-ink", "text-[15px]");
+    expect(within(rows[1]!).queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    ["teamhub message send --content Attempted", true],
+    ["teamhub message send --file ./report.md", false],
+  ])("keeps the message tool row for %s", (command, failed) => {
+    const records = [
+      claudeRecord(0, "tool_call", {
+        native_type: "response_item.function_call",
+        tool_name: "Bash",
+        tool_call_id: "send",
+        native_record: { payload: { arguments: { command } } },
+      }),
+      claudeRecord(1, "tool_result", {
+        native_type: "response_item.function_call_output",
+        tool_call_id: "send",
+        native_record: {
+          payload: {
+            is_error: failed,
+            output: failed ? "Permission denied" : "Delivered",
+          },
+        },
+      }),
+    ];
+    render(<RuntimeHistoryView records={records} />);
+    const row = screen.getByTitle("Bash");
+    expect(row).toHaveClass("text-app-ink");
+    expect(within(row).getByRole("img", { name: "Message" })).toBeVisible();
+    expect(screen.queryByText("Attempted")).toBeNull();
+    if (failed) expect(within(row).getByText("Failed")).toBeVisible();
+    fireEvent.click(row);
+    const details = row.closest("details")!;
+    expect(details.open).toBe(true);
+    expect(details.querySelector("pre")).toHaveTextContent(command);
+    expect(details.querySelector("pre")).toHaveTextContent(
+      failed ? "Permission denied" : "Delivered",
+    );
+  });
+
+  it.each([
+    ["exec_command", { cmd: "" }, "Exec command"],
+    ["Bash", { command: [] }, "Bash"],
+  ] as const)(
+    "keeps the native tool label for an empty %s command",
+    (tool_name, args, label) => {
+      const record = claudeRecord(0, "tool_call", {
+        native_type: "response_item.function_call",
+        tool_name,
+        native_record: { payload: { arguments: JSON.stringify(args) } },
+      });
+      render(<RuntimeHistoryView records={[record]} />);
+      const row = screen.getByTitle(tool_name);
+      expect(row).toHaveClass("text-app-activity-muted");
+      expect(row).toHaveTextContent(label);
+    },
+  );
+
   it("names native MCP completions by the raw invocation's tool", () => {
     render(
       <RuntimeHistoryView
@@ -168,27 +330,37 @@ describe("RuntimeHistoryView", () => {
     expect(screen.queryByText(/README/)).not.toBeInTheDocument();
   });
 
-  it("renders Activity response messages as Markdown", () => {
-    render(
-      <RuntimeHistoryView
-        records={[
-          claudeRecord(0, "message", {
-            native_type: "response_item.message",
-            role: "assistant",
-            native_record: {
-              payload: {
-                content: "Check complete: **fixed**.",
-                role: "assistant",
+  it.each(["commentary", "final_answer"])(
+    "renders %s as muted Activity Markdown",
+    (phase) => {
+      render(
+        <RuntimeHistoryView
+          records={[
+            claudeRecord(0, "message", {
+              native_type: "response_item.message",
+              role: "assistant",
+              phase,
+              native_record: {
+                payload: {
+                  content: "Check complete: **fixed**.",
+                  role: "assistant",
+                },
+                type: "response_item",
               },
-              type: "response_item",
-            },
-          }),
-        ]}
-      />,
-    );
+            }),
+          ]}
+        />,
+      );
 
-    expect(screen.getByText("fixed").tagName).toBe("STRONG");
-  });
+      const formatted = screen.getByText("fixed");
+      expect(formatted.tagName).toBe("STRONG");
+      expect(formatted.closest("li")).toHaveClass("text-app-activity-muted");
+      expect(formatted.closest(".message-markdown")).toHaveAttribute(
+        "data-variant",
+        "activity-thought",
+      );
+    },
+  );
 
   it("opens the Task a create step's receipt names", async () => {
     const created = "workitem_0123456789abcdef0123456789abcdef";

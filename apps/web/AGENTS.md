@@ -67,6 +67,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   unmount. A pinned Run can use a detached snapshot to resolve its identity
   and checks its lifecycle through the exact Run lookup. A visible pin without
   a conversation stream reconciles its Run on scoped Room hints and resync.
+  Across the Sidebar and native history and trajectory views, thinking, commentary,
+  and transcript messages share a 14px sparkle and muted 12px prose. Content
+  taller than two 20px lines folds behind Show more. TeamHub message delivery
+  steps use ink. Published message bodies appear directly on the timeline as
+  15px ink Markdown. Native text deliveries use the same presentation when
+  the command succeeds and supplies a literal body.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Reply and card links open the Message in its Room
   chat, including when the Run published it to a different Room or Thread.

@@ -82,6 +82,7 @@ const agentElements = [
 ];
 
 interface MessageMarkdownProps {
+  variant?: "activity-thought" | "activity-output";
   readOnlyReferences?: boolean;
   authorKind: "agent" | "human";
   body: string;
@@ -144,6 +145,7 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
   segments,
   documentReferences = EMPTY_DOCUMENT_REFERENCES,
   mentions = EMPTY_MENTIONS,
+  variant,
 }: Omit<
   MessageMarkdownProps,
   "documentTitles" | "onOpenActor" | "onOpenDocument" | "readOnlyReferences"
@@ -170,7 +172,10 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
   const links = { authorKind, mentionsByUrl, documentsByUrl };
 
   return (
-    <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">
+    <div
+      className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]"
+      data-variant={variant}
+    >
       <MarkdownLinksContext.Provider value={links}>
         <ReactMarkdown
           allowedElements={

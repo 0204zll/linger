@@ -10,6 +10,11 @@
       "linger-production": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./inline-markdown": {
+      "types": "./src/inline-markdown.ts",
+      "linger-production": "./dist/inline-markdown.js",
+      "default": "./src/inline-markdown.ts"
+    },
     "./media-type": {
       "types": "./src/media-type.ts",
       "linger-production": "./dist/media-type.js",

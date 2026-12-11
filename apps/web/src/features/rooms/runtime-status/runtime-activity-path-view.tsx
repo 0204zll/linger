@@ -23,7 +23,8 @@ import type {
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { MessageMarkdown } from "../chat/message-markdown";
+import { ActivityMessageOutput } from "./activity-message-output";
+import { ActivityThoughtBlock } from "./activity-thought-block";
 import {
   activityStepTooltip,
   hasActivityDetails,
@@ -416,9 +417,11 @@ function RuntimeActivityDisplayRow({
   }
   if (block.kind === "thinking") {
     return (
-      <li className="activity-stage-enter mb-3 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink last:mb-0">
-        {block.title}
-      </li>
+      <ActivityThoughtBlock
+        active={block.active}
+        className="mb-3 last:mb-0"
+        text={block.title}
+      />
     );
   }
   if (block.kind === "action_cluster") {
@@ -490,6 +493,7 @@ function ActionClusterRow({
           type="button"
         >
           <ActivityMorphLine
+            messageDelivery={frontierEntry.step.kind === "message"}
             icon={frontierEntry.presentation.glyph}
             liveLabel={activeSteps.length ? t(m.inProgress) : undefined}
             shimmer={activeSteps.length > 0}
@@ -609,16 +613,20 @@ function SettledStepRow({
     <ActivityStatusBadge label={runtimeActivityOutcomeLabel(t, step.outcome)} />
   ) : null;
 
+  const messageDelivery = step.kind === "message";
   if (!expandable) {
     return (
       <li className={cn("min-w-0", className)}>
         <div
-          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted"
+          className={cn(
+            "-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal",
+            messageDelivery ? "text-app-ink" : "text-app-activity-muted",
+          )}
           title={activityStepTooltip(step.entries, step.kind) ?? labeledName}
         >
           <span
             aria-label={presentation.label}
-            className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
+            className="inline-flex size-[15px] shrink-0 items-center justify-center"
             role="img"
           >
             <Icon icon={presentation.glyph} size={14} />
@@ -640,14 +648,19 @@ function SettledStepRow({
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        className={cn(
+          "group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal transition-[background-color,color] duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus",
+          messageDelivery
+            ? "text-app-ink"
+            : "text-app-activity-muted hover:text-app-activity-muted-hover",
+        )}
         onClick={() => setOpen((current) => !current)}
         title={labeledName}
         type="button"
       >
         <span
           aria-label={presentation.label}
-          className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover"
+          className="inline-flex size-[15px] shrink-0 items-center justify-center"
           role="img"
         >
           <Icon icon={presentation.glyph} size={14} />
@@ -694,11 +707,7 @@ function ReplyRow({
   roomId?: string;
 }) {
   const t = useT();
-  const panelId = useId();
-  const [open, setOpen] = useState(false);
   const { text, messageId, outputKind } = item;
-  const label = t(outputKind === "card" ? m.sentCard : m.preparedReply);
-  const filenames = !text && message ? replyFilenames(message) : "";
   const selectMessage =
     onSelectMessage && messageId
       ? () =>
@@ -707,78 +716,43 @@ function ReplyRow({
             item.messageRoomId ?? message?.room_id ?? roomId,
           )
       : undefined;
+  if (text) {
+    return <ActivityMessageOutput className="mb-5 last:mb-0" text={text} />;
+  }
+
+  const label = t(outputKind === "card" ? m.sentCard : m.preparedReply);
+  const filenames = message ? replyFilenames(message) : "";
   const rowClass =
-    "-ml-0.5 inline-flex max-w-full items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-activity-muted";
+    "-ml-0.5 inline-flex max-w-full items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] font-normal text-app-ink";
   const interactiveClass =
-    "group cursor-pointer transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus";
+    "cursor-pointer transition-colors duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus";
   const summary = (
     <>
-      <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+      <span className="inline-flex size-[15px] shrink-0 items-center justify-center">
         <Icon icon={BubbleChatIcon} size={14} />
       </span>
       <span className="min-w-0 truncate">{label}</span>
       {filenames ? (
-        <span className="min-w-0 truncate text-app-subtle" title={filenames}>
+        <span className="min-w-0 truncate" title={filenames}>
           {filenames}
         </span>
       ) : null}
     </>
   );
 
-  if (!text) {
-    return (
-      <li className="mb-5 last:mb-0">
-        {selectMessage ? (
-          <button
-            className={cn(rowClass, interactiveClass)}
-            onClick={selectMessage}
-            type="button"
-          >
-            {summary}
-          </button>
-        ) : (
-          <span className={rowClass}>{summary}</span>
-        )}
-      </li>
-    );
-  }
-
   return (
     <li className="mb-5 last:mb-0">
-      <button
-        aria-controls={panelId}
-        aria-expanded={open}
-        className={cn(rowClass, interactiveClass)}
-        onClick={() => setOpen((current) => !current)}
-        type="button"
-      >
-        {summary}
-        <span
-          aria-hidden="true"
-          className={cn(
-            "inline-flex size-[14px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
-            open && "rotate-180",
-          )}
+      {selectMessage ? (
+        <button
+          className={cn(rowClass, interactiveClass)}
+          onClick={selectMessage}
+          type="button"
         >
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </span>
-      </button>
-      <ActivityAccordion id={panelId} open={open}>
-        <ActivityPureCard>
-          <div className="px-4 py-3 text-[13.5px] leading-[1.6] text-app-body">
-            <MessageMarkdown authorKind="agent" body={text} />
-            {selectMessage ? (
-              <button
-                className="mt-2 rounded-sm text-xs text-app-muted underline underline-offset-2 hover:text-app-ink focus-visible:outline-2 focus-visible:outline-app-focus"
-                onClick={selectMessage}
-                type="button"
-              >
-                {t(m.openReplyMessage)}
-              </button>
-            ) : null}
-          </div>
-        </ActivityPureCard>
-      </ActivityAccordion>
+          {summary}
+        </button>
+      ) : (
+        <span className={rowClass}>{summary}</span>
+      )}
     </li>
   );
 }
@@ -799,25 +773,15 @@ function PlanRow({
             </p>
           ) : null}
           <ol aria-label={t(m.runPlan)} className="flex flex-col gap-2">
-            {item.steps.map((step) => {
-              const completed = step.status === "completed";
-              return (
-                <li
-                  className="flex min-w-0 items-start gap-2 text-[13px] leading-[1.5]"
-                  key={`${step.status}:${step.content}`}
-                >
-                  <PlanMark status={step.status} />
-                  <span
-                    className={cn(
-                      "min-w-0 break-words",
-                      completed ? "text-app-activity-muted" : "text-app-ink",
-                    )}
-                  >
-                    {step.content}
-                  </span>
-                </li>
-              );
-            })}
+            {item.steps.map((step) => (
+              <li
+                className="flex min-w-0 items-start gap-2 text-[13px] leading-[1.5]"
+                key={`${step.status}:${step.content}`}
+              >
+                <PlanMark status={step.status} />
+                <span className="min-w-0 break-words">{step.content}</span>
+              </li>
+            ))}
           </ol>
         </div>
       </ActivityPureCard>
@@ -888,7 +852,7 @@ function OutcomeRow({
               item.tone === "failed"
                 ? "text-app-danger"
                 : item.tone === "attention"
-                  ? "flex items-center gap-2 text-app-ink"
+                  ? "flex items-center gap-2 text-app-activity-muted"
                   : "text-app-activity-muted",
             )}
           >

@@ -2,7 +2,8 @@ import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { useId, useMemo, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import { MessageMarkdown } from "@/features/rooms/chat/message-markdown";
+import { ActivityMessageOutput } from "@/features/rooms/runtime-status/activity-message-output";
+import { ActivityThoughtBlock } from "@/features/rooms/runtime-status/activity-thought-block";
 import { ActivityAccordion } from "@/features/rooms/runtime-status/runtime-activity-morph";
 import { runtimeStatusMessages } from "@/features/rooms/runtime-status/runtime-status.messages";
 import {
@@ -58,6 +59,12 @@ export function RuntimeHistoryView({
       {items.map((item) =>
         item.kind === "tool_calls" ? (
           <RuntimeToolCallsActivity calls={item.calls} key={item.key} />
+        ) : item.kind === "message_output" ? (
+          <ActivityMessageOutput
+            className="mb-5 last:mb-0"
+            key={item.key}
+            text={item.text}
+          />
         ) : item.kind === "task" ? (
           <TaskActivityBlock
             command={item.command}
@@ -77,8 +84,12 @@ export function RuntimeHistoryView({
   );
 }
 
+interface HistoryCall extends IndexedActivityRecord {
+  deliveryCommand?: string;
+}
+
 type ActivityTimelineItem =
-  | { calls: IndexedActivityRecord[]; key: string; kind: "tool_calls" }
+  | { calls: HistoryCall[]; key: string; kind: "tool_calls" }
   | {
       command: TaskCommand;
       failed: boolean;
@@ -86,6 +97,7 @@ type ActivityTimelineItem =
       kind: "task";
       taskId?: string;
     }
+  | { key: string; kind: "message_output"; text: string }
   | { key: string; kind: "omitted" }
   | {
       kind: "record";
@@ -120,12 +132,6 @@ function activityTimelineItems(
           stringValue(invocation?.tool) ?? t(m.toolCall),
         ),
       };
-    } else if (record.category === "tool_call") {
-      if (
-        record.tool_name === "exec" &&
-        !parseTaskCommand(nativeCommand(record) ?? "")
-      )
-        continue;
     } else if (record.category === "reasoning") {
       const summary = reasoningText(t, record);
       if (!summary?.trim()) continue;
@@ -138,13 +144,33 @@ function activityTimelineItems(
         (isUserMessage(record) && activityMessageText(t, record).length > 240)
       )
         continue;
-    } else if (record.category !== "tool_result") {
+    } else if (
+      record.category !== "tool_result" &&
+      record.category !== "tool_call"
+    ) {
+      continue;
+    }
+    const command =
+      record.category === "tool_call" ? nativeCommand(record) : undefined;
+    if (command?.messageText && !nativeToolResultFailed(result ?? record)) {
+      items.push({
+        key: `delivery-${position}`,
+        kind: "message_output",
+        text: command.messageText,
+      });
       continue;
     }
     const taskCommand =
-      record.category === "tool_call"
-        ? parseTaskCommand(nativeCommand(record) ?? "")
+      command && !command.messageDelivery
+        ? parseTaskCommand(command.text)
         : undefined;
+    if (
+      record.category === "tool_call" &&
+      record.tool_name === "exec" &&
+      !taskCommand &&
+      !command?.messageDelivery
+    )
+      continue;
     if (taskCommand) {
       const taskId =
         taskCommand.taskId ??
@@ -170,13 +196,19 @@ function activityTimelineItems(
       });
       continue;
     }
+    const call = {
+      record,
+      result,
+      position,
+      deliveryCommand: command?.messageDelivery ? command.text : undefined,
+    };
     const previous = items.at(-1);
     if (previous?.kind === "tool_calls") {
-      previous.calls.push({ result, record, position });
+      previous.calls.push(call);
       continue;
     }
     items.push({
-      calls: [{ result, record, position }],
+      calls: [call],
       key: `tool-calls-${position}`,
       kind: "tool_calls",
     });
@@ -184,64 +216,14 @@ function activityTimelineItems(
   return items;
 }
 
-function RuntimeToolCallsActivity({
-  calls,
-}: {
-  calls: IndexedActivityRecord[];
-}) {
+function RuntimeToolCallsActivity({ calls }: { calls: HistoryCall[] }) {
   const t = useT();
   const panelId = useId();
   const [open, setOpen] = useState(false);
 
-  const presentedCalls = calls.map(({ result, record, position }) => {
-    const name = record.tool_name ?? result?.tool_name ?? t(m.toolCall);
-    const invocation = asObject(nativePayload(record)?.invocation);
-    // Native history carries tool names, not activity kinds: infer the icon
-    // kind from the tool name while keeping the formatted tool name as summary.
-    const shownName = stringValue(invocation?.tool) ?? name;
-    const inferredKind = nativeToolKind(
-      shownName,
-      stringValue(invocation?.server),
-    );
-    const presentation = toolPresentation(
-      t,
-      inferredKind,
-      shownName,
-      undefined,
-      { active: false },
-    );
-    return {
-      position,
-      failed: nativeToolResultFailed(result ?? record),
-      name: shownName,
-      ...presentation,
-      summary: toolNameLabel(shownName),
-    };
-  });
+  const presentedCalls = calls.map((call) => presentHistoryCall(t, call));
   if (presentedCalls.length === 1) {
-    const only = presentedCalls[0]!;
-    return (
-      <li className="mb-5 last:mb-0">
-        <div
-          className="-ml-0.5 inline-flex max-w-full cursor-default items-center gap-[7px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
-          title={only.name}
-        >
-          <span
-            aria-label={only.label}
-            className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
-            role="img"
-          >
-            <Icon icon={only.glyph} size={14} />
-          </span>
-          <span className="truncate">{only.summary}</span>
-          {only.failed && (
-            <span className="text-xs text-app-danger">
-              {t(runtimeStatusMessages.outcomeFailed)}
-            </span>
-          )}
-        </div>
-      </li>
-    );
+    return <HistoryToolRow call={presentedCalls[0]!} single />;
   }
 
   const { glyph: groupGlyph, label: groupLabel } = toolGroupPresentation(
@@ -253,12 +235,17 @@ function RuntimeToolCallsActivity({
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        className="group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+        className={cn(
+          "group -ml-0.5 inline-flex max-w-full cursor-pointer items-center gap-[7px] rounded-[6px] py-[3px] pr-1.5 pl-0.5 text-left text-[13.5px] leading-[21px] transition-[background-color,color] duration-150 hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus",
+          presentedCalls.every((call) => call.deliveryCommand)
+            ? "text-app-ink"
+            : "text-app-activity-muted hover:text-app-activity-muted-hover",
+        )}
         onClick={() => setOpen((current) => !current)}
         title={groupLabel}
         type="button"
       >
-        <span className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted transition-colors duration-150 group-hover:text-app-activity-muted-hover">
+        <span className="inline-flex size-[15px] shrink-0 items-center justify-center">
           <Icon icon={groupGlyph} size={14} />
         </span>
         <span className="min-w-0 truncate">{groupLabel}</span>
@@ -274,30 +261,102 @@ function RuntimeToolCallsActivity({
       </button>
       <ActivityAccordion id={panelId} open={open}>
         <ul className="flex flex-col gap-2 pt-1.5">
-          {presentedCalls.map(({ position, name, glyph, label, failed }) => (
-            <li
-              className="-ml-0.5 flex items-center gap-[7px] py-[3px] pl-0.5 text-[13.5px] leading-[21px] text-app-activity-muted"
-              key={position}
-            >
-              <span
-                aria-label={label}
-                className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
-                role="img"
-              >
-                <Icon icon={glyph} size={14} />
-              </span>
-              <span className="truncate" title={name}>
-                {name}
-              </span>
-              {failed && (
-                <span className="text-xs text-app-danger">
-                  {t(runtimeStatusMessages.outcomeFailed)}
-                </span>
-              )}
-            </li>
+          {presentedCalls.map((call) => (
+            <HistoryToolRow call={call} key={call.position} />
           ))}
         </ul>
       </ActivityAccordion>
+    </li>
+  );
+}
+
+function presentHistoryCall(
+  t: Translate,
+  { result, record, position, deliveryCommand }: HistoryCall,
+) {
+  const name = record.tool_name ?? result?.tool_name ?? t(m.toolCall);
+  const invocation = asObject(nativePayload(record)?.invocation);
+  const shownName = stringValue(invocation?.tool) ?? name;
+  const inferredKind = deliveryCommand
+    ? "message"
+    : nativeToolKind(shownName, stringValue(invocation?.server));
+  return {
+    ...toolPresentation(t, inferredKind, shownName, undefined, {
+      active: false,
+    }),
+    position,
+    failed: nativeToolResultFailed(result ?? record),
+    name: shownName,
+    summary: toolNameLabel(shownName),
+    deliveryCommand,
+    output: deliveryCommand && result ? nativeOutput(result) : undefined,
+  };
+}
+
+function HistoryToolRow({
+  call,
+  single,
+}: {
+  call: ReturnType<typeof presentHistoryCall>;
+  single?: boolean;
+}) {
+  const t = useT();
+  const { glyph, label, name, summary, failed, deliveryCommand, output } = call;
+  const rowClass =
+    "-ml-0.5 inline-flex max-w-full items-center gap-[7px] py-[3px] pr-1.5 pl-0.5 text-[13.5px] leading-[21px]";
+  const content = (
+    <>
+      <span
+        aria-label={label}
+        className="inline-flex size-[15px] shrink-0 items-center justify-center"
+        role="img"
+      >
+        <Icon icon={glyph} size={14} />
+      </span>
+      <span className="truncate">{single ? summary : name}</span>
+      {failed && (
+        <span className="text-xs text-app-danger">
+          {t(runtimeStatusMessages.outcomeFailed)}
+        </span>
+      )}
+    </>
+  );
+  return (
+    <li
+      className={cn(
+        single && "mb-5 last:mb-0",
+        deliveryCommand ? "text-app-ink" : "text-app-activity-muted",
+      )}
+    >
+      {deliveryCommand ? (
+        <details className="group/delivery">
+          <summary
+            className={cn(
+              rowClass,
+              "cursor-pointer list-none rounded-[6px] text-app-ink hover:bg-app-activity-hover focus-visible:outline-2 focus-visible:outline-app-focus [&::-webkit-details-marker]:hidden",
+            )}
+            title={name}
+          >
+            {content}
+            <Icon
+              className="group-open/delivery:rotate-180"
+              icon={ArrowDown01Icon}
+              size={13}
+            />
+          </summary>
+          <pre className="workspace-scrollbar max-h-72 overflow-auto px-4 py-3 font-mono text-xs whitespace-pre-wrap break-words">
+            {deliveryCommand}
+            {output && `\n\n${output}`}
+          </pre>
+        </details>
+      ) : (
+        <div
+          className={cn(rowClass, "cursor-default text-app-activity-muted")}
+          title={name}
+        >
+          {content}
+        </div>
+      )}
     </li>
   );
 }
@@ -313,18 +372,16 @@ function RuntimeActivityRecord({
       /^\*\*([\s\S]+)\*\*$/,
       "$1",
     );
-    return (
-      <li className="activity-stage-enter mb-3 text-[15px] leading-[1.66] font-normal tracking-[-0.005em] whitespace-pre-wrap break-words text-app-ink last:mb-0">
-        {title}
-      </li>
-    );
+    return title ? (
+      <ActivityThoughtBlock className="mb-3 last:mb-0" text={title} />
+    ) : null;
   }
   return (
-    <li className="mb-5 text-app-ink last:mb-0">
-      <MessageMarkdown
-        authorKind={isAssistantMessage(record) ? "agent" : "human"}
-        body={activityMessageText(t, record)}
-      />
-    </li>
+    <ActivityThoughtBlock
+      authorKind={isAssistantMessage(record) ? "agent" : "human"}
+      className="mb-5 last:mb-0"
+      phase={record.phase}
+      text={activityMessageText(t, record)}
+    />
   );
 }

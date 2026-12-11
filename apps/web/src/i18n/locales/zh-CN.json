@@ -1831,7 +1831,6 @@
     "showAllActivity": "显示全部活动（还有 {count} 条）",
     "preparedReply": "已准备回复",
     "sentCard": "已发送卡片",
-    "openReplyMessage": "在对话中打开回复",
     "blockInput": "输入",
     "blockOutput": "输出",
     "blockPath": "路径",

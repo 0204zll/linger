@@ -284,9 +284,9 @@ describe("activity panels in the language on screen", () => {
             "bg-app-activity-hover",
             "text-app-activity-muted",
           );
-          expect(within(row).getByRole("img")).toHaveClass(
-            "text-app-activity-muted",
-          );
+          expect(
+            within(row).getByRole("img").closest(".text-app-activity-muted"),
+          ).toBe(row);
           if (outcome === "failed") {
             expect(
               within(card).queryByText(zh ? "\u9519\u8bef" : "Error"),
