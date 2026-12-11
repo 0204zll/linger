@@ -37,8 +37,10 @@
   render as one unheaded list without guessing categories from text. The
   Profile reading view uses a two-size typography scale (`18px` section
   headings and `14px` body, timeline, and infobox).
-  Upper bounds (`≤` / `<=`) are stripped and identical start/end years are
-  collapsed (`2018–2018` → `2018`) on display (`≤2020` / `<=2020` / `–≤2020` →
-  `–2020`, `2019–≤2024` → `2019–2024`) while keeping the stored period and
-  editor Markdown intact so date certainty is retained. Sorting uses the stored
-  period, treating standalone upper bounds as end years.
+  Legacy upper-bound markers (`≤`, `≦`, `<=`) are stripped on timeline periods
+  and date/year upper bounds in prose across both backend read/write and
+  frontend render (preserving non-date inequalities in prose), and identical
+  start/end years collapse (`2018–2018` → `2018`, `≤2020` / `<=2020` / `–≤2020`
+  → `–2020`, `2019–≤2024` → `2019–2024`). Empty periods leave the date column
+  blank (and collapse the date column when every timeline entry is undated),
+  sorting last in original order.

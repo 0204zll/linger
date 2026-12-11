@@ -227,6 +227,10 @@
   padding: 9px 0;
 }
 
+.wiki-profile-timeline-groups-undated .wiki-profile-timeline-entry {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .wiki-profile-timeline-group:not(:has(> .wiki-profile-timeline-heading))
   .wiki-profile-timeline-entry:first-child {
   padding-top: 0;
@@ -263,6 +267,10 @@
 @media (max-width: 40rem) {
   .wiki-profile-timeline-entry {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wiki-profile-timeline-period:empty {
+    display: none;
   }
 }
 

@@ -21,19 +21,30 @@ interface TimelineSortKey {
 }
 
 const UPPER_BOUND_MARKER = /[≤≦]|<=/;
-const RANGE_UPPER_BOUND = /(\S)\s*[–—-]\s*(?:[≤≦]|<=)\s*/g;
+const RANGE_UPPER_BOUND = /(\d{4}(?:[./-]\d{1,2})?)\s*[–—-]\s*(?:[≤≦]|<=)\s*/g;
 const LEADING_UPPER_BOUND = /^(?:[–—-]\s*)?(?:[≤≦]|<=)\s*/;
 const PERIOD_RANGE_START =
   /^\d{4}(?:[./-]\d{1,2})?\s*[–—-]\s*(?:\d{4}|[A-Za-z])/;
 const SAME_YEAR_RANGE = /^(\d{4})\s*[–—-]\s*\1$/;
 const ONGOING_PERIOD = /\bpresent\b/i;
+const PROSE_RANGE_UPPER_BOUND =
+  /\b((?:19|20)\d{2}(?:[./-]\d{1,2})?)\s*[–—-]\s*(?:[≤≦]|<=)\s*((?:19|20)\d{2})\b/g;
+const PROSE_YEAR_UPPER_BOUND = /(?:[≤≦]|<=)\s*((?:19|20)\d{2})\b/g;
 
-// Strips upper-bound qualifiers (≤ / <=) and collapses identical start/end
-// years (2018–2018 → 2018) for reading display while keeping the stored period
-// and editor Markdown untouched so date certainty is retained.
+// Removes legacy date/year upper-bound markers (2019–≤2023, ≤2020, <=2020)
+// from non-period Profile prose while preserving legitimate non-date
+// quantities such as "≤ 3 bullets" or "SLA - <= 50ms".
+export function sanitizeProfileText(text: string): string {
+  if (!UPPER_BOUND_MARKER.test(text)) return text;
+  return text
+    .replace(PROSE_RANGE_UPPER_BOUND, "$1–$2")
+    .replace(PROSE_YEAR_UPPER_BOUND, "$1");
+}
+
+// Strips legacy upper-bound qualifiers (≤ / <=) and collapses identical
+// start/end years (2018–2018 → 2018). Empty periods stay blank.
 export function formatTimelinePeriod(period: string): string {
-  const trimmed = period.trim();
-  let formatted = trimmed;
+  let formatted = period.trim();
   if (UPPER_BOUND_MARKER.test(formatted)) {
     formatted = formatted.replace(RANGE_UPPER_BOUND, "$1–");
     if (LEADING_UPPER_BOUND.test(formatted)) {
@@ -47,7 +58,7 @@ export function formatTimelinePeriod(period: string): string {
   }
   const sameYear = SAME_YEAR_RANGE.exec(formatted);
   if (sameYear) return sameYear[1]!;
-  return formatted === trimmed ? period : formatted;
+  return formatted;
 }
 
 // Orders entries newest first, whatever order the model wrote: ongoing roles

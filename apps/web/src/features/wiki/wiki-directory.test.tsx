@@ -327,9 +327,11 @@ describe("Wiki directory", () => {
       "/t/tenant-northstar/library/wiki/profile",
       profileDocument({
         background: {
-          overview: "Avery leads research.",
+          overview:
+            "Avery leads research (\u22642020 internships, 2019\u2013\u22642023, SLA - <= 50ms, \u2264 3 bullets).",
           points: [],
           timeline: [
+            entry("", "Blank Period Lab"),
             entry("Undated", "Undated Org"),
             entry("2020", "Example Co"),
             entry("\u22642020", "Example Lab"),
@@ -365,8 +367,57 @@ describe("Wiki directory", () => {
       "\u20132020Second Lab",
       "\u20132020Third Lab",
       "\u20132018Example University",
+      "Blank Period Lab",
       "UndatedUndated Org",
     ]);
+    expect(content).toHaveTextContent(
+      "Avery leads research (2020 internships, 2019\u20132023,",
+    );
+    expect(content).toHaveTextContent("\u2264 3 bullets).");
+    expect(content.textContent).not.toMatch(
+      /(?:[\u2264\u2266]|<=)\s*(?:19|20)\d{2}/,
+    );
+  });
+  it("collapses the date column when every timeline entry is undated", async () => {
+    await setup(
+      "/t/tenant-northstar/library/wiki/profile",
+      profileDocument({
+        background: {
+          overview: "Avery leads research.",
+          points: [],
+          timeline: [
+            {
+              kind: "employment",
+              period: "",
+              organization: "Example Lab",
+              place: "",
+              role: "Intern",
+              description: "",
+              details: [],
+            },
+            {
+              kind: "education",
+              period: "",
+              organization: "Example University",
+              place: "",
+              role: "BS",
+              description: "",
+              details: [],
+            },
+          ],
+        },
+      }),
+    );
+    const content = await screen.findByRole("article", {
+      name: "Profile content",
+    });
+    const groups = content.querySelector(".wiki-profile-timeline-groups");
+    expect(groups).toHaveClass("wiki-profile-timeline-groups-undated");
+    expect(
+      content.querySelectorAll(".wiki-profile-timeline-period"),
+    ).toHaveLength(0);
+    expect(content).toHaveTextContent("Example Lab");
+    expect(content).toHaveTextContent("Example University");
   });
   it("separates Employment and Education sections newest first when entries carry kind", async () => {
     const entry = (
@@ -458,7 +509,20 @@ describe("Wiki directory", () => {
     ).toBeNull();
   });
   it("normalizes all upper-bound period variants for timeline display", async () => {
-    const { formatTimelinePeriod } = await import("./wiki-profile-timeline");
+    const { formatTimelinePeriod, sanitizeProfileText } =
+      await import("./wiki-profile-timeline");
+    for (const [raw, cleaned] of [
+      [
+        "Held internships \u22642020 and worked 2019\u2013\u22642023 (SLA - <= 50ms).",
+        "Held internships 2020 and worked 2019\u20132023 (SLA - <= 50ms).",
+      ],
+      [
+        "Prefers replies in \u2264 3 bullets and keeps PRs <= 1000 lines (<= 10000 chars).",
+        "Prefers replies in \u2264 3 bullets and keeps PRs <= 1000 lines (<= 10000 chars).",
+      ],
+    ] as const) {
+      expect(sanitizeProfileText(raw)).toBe(cleaned);
+    }
     for (const [stored, displayed] of [
       ["\u22642020", "\u20132020"],
       [" \u2264 2020 ", "\u20132020"],

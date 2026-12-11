@@ -32,6 +32,7 @@ import {
 import { WikiProfileEditor } from "./wiki-profile-editor";
 import {
   formatTimelinePeriod,
+  sanitizeProfileText,
   timelineGroups,
   type TimelineGroup,
 } from "./wiki-profile-timeline";
@@ -45,7 +46,7 @@ type ProfilePart =
 // Profile fields are plain text; escape Markdown syntax so field content can
 // never change the article structure.
 function plainMarkdown(text: string): string {
-  return text
+  return sanitizeProfileText(text)
     .replace(/\s*\n\s*/g, " ")
     .trim()
     .replace(/([\\`*_{}[\]<>#|!~])/g, "\\$1")
@@ -131,31 +132,52 @@ function profileArticleParts(
 }
 
 function ProfileTimeline({ groups }: { groups: TimelineGroup[] }) {
+  const hasAnyPeriod = groups.some((group) =>
+    group.entries.some(({ entry }) =>
+      Boolean(formatTimelinePeriod(entry.period)),
+    ),
+  );
   return (
-    <div className="wiki-profile-timeline-groups">
+    <div
+      className={
+        hasAnyPeriod
+          ? "wiki-profile-timeline-groups"
+          : "wiki-profile-timeline-groups wiki-profile-timeline-groups-undated"
+      }
+    >
       {groups.map((group) => (
         <section className="wiki-profile-timeline-group" key={group.key}>
           {group.heading ? (
             <h3 className="wiki-profile-timeline-heading">{group.heading}</h3>
           ) : null}
           <ol aria-label={group.label} className="wiki-profile-timeline">
-            {group.entries.map(({ key, entry }) => (
-              <li className="wiki-profile-timeline-entry" key={key}>
-                <span className="wiki-profile-timeline-period">
-                  {formatTimelinePeriod(entry.period)}
-                </span>
-                <div className="min-w-0">
-                  <p className="wiki-profile-timeline-organization">
-                    {entry.place
-                      ? `${entry.organization} · ${entry.place}`
-                      : entry.organization}
-                  </p>
-                  {entry.role ? (
-                    <p className="wiki-profile-timeline-role">{entry.role}</p>
+            {group.entries.map(({ key, entry }) => {
+              const period = formatTimelinePeriod(entry.period);
+              return (
+                <li className="wiki-profile-timeline-entry" key={key}>
+                  {hasAnyPeriod ? (
+                    <span
+                      aria-hidden={period ? undefined : true}
+                      className="wiki-profile-timeline-period"
+                    >
+                      {period}
+                    </span>
                   ) : null}
-                </div>
-              </li>
-            ))}
+                  <div className="min-w-0">
+                    <p className="wiki-profile-timeline-organization">
+                      {entry.place
+                        ? `${sanitizeProfileText(entry.organization)} · ${sanitizeProfileText(entry.place)}`
+                        : sanitizeProfileText(entry.organization)}
+                    </p>
+                    {entry.role ? (
+                      <p className="wiki-profile-timeline-role">
+                        {sanitizeProfileText(entry.role)}
+                      </p>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
         </section>
       ))}
