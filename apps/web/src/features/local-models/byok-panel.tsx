@@ -384,6 +384,39 @@ export function ByokPanel({
           ) : null}
         </ByokRow>
 
+        <ByokRow htmlFor={`${ids}-key`} label={t(m.apiKey)}>
+          <div className="relative">
+            <input
+              autoComplete="new-password"
+              className="ui-field-control ui-field-quiet w-full pr-9 text-sm"
+              disabled={disabled}
+              id={`${ids}-key`}
+              onChange={(event) => {
+                dispatchDraft({ type: "setApiKey", value: event.target.value });
+                resetAll();
+              }}
+              placeholder={canReuseSavedKey ? t(m.keySavedHint) : undefined}
+              type={apiKeyVisible ? "text" : "password"}
+              value={apiKey}
+            />
+            {apiKey ? (
+              <button
+                aria-label={t(
+                  apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey,
+                )}
+                aria-pressed={apiKeyVisible}
+                className="absolute inset-y-0 right-1 my-auto grid size-7 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                disabled={disabled}
+                onClick={() => setApiKeyVisible((visible) => !visible)}
+                title={t(apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey)}
+                type="button"
+              >
+                <Icon icon={apiKeyVisible ? ViewOffIcon : ViewIcon} size={14} />
+              </button>
+            ) : null}
+          </div>
+        </ByokRow>
+
         <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
           <ByokCombobox
             aria-describedby={models.isError ? modelHintId : undefined}
@@ -432,39 +465,6 @@ export function ByokPanel({
               {failureCopy(models.error, t)}
             </p>
           ) : null}
-        </ByokRow>
-
-        <ByokRow htmlFor={`${ids}-key`} label={t(m.apiKey)}>
-          <div className="relative">
-            <input
-              autoComplete="new-password"
-              className="ui-field-control ui-field-quiet w-full pr-9 text-sm"
-              disabled={disabled}
-              id={`${ids}-key`}
-              onChange={(event) => {
-                dispatchDraft({ type: "setApiKey", value: event.target.value });
-                resetAll();
-              }}
-              placeholder={canReuseSavedKey ? t(m.keySavedHint) : undefined}
-              type={apiKeyVisible ? "text" : "password"}
-              value={apiKey}
-            />
-            {apiKey ? (
-              <button
-                aria-label={t(
-                  apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey,
-                )}
-                aria-pressed={apiKeyVisible}
-                className="absolute inset-y-0 right-1 my-auto grid size-7 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-                disabled={disabled}
-                onClick={() => setApiKeyVisible((visible) => !visible)}
-                title={t(apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey)}
-                type="button"
-              >
-                <Icon icon={apiKeyVisible ? ViewOffIcon : ViewIcon} size={14} />
-              </button>
-            ) : null}
-          </div>
         </ByokRow>
       </div>
 
