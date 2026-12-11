@@ -2020,6 +2020,7 @@
       .m-chip:focus-visible,
       .loc-btn:focus-visible,
       .runtime-act .change:focus-visible,
+      .runtime-paste .change:focus-visible,
       .msheet .close:focus-visible {
         outline: 2px solid var(--ring);
         outline-offset: 2px;
@@ -2164,22 +2165,18 @@
         font-weight: 500;
       }
       .src-recheck {
+        width: 28px;
         height: 28px;
-        padding: 0 10px;
-        gap: 6px;
+        padding: 0;
         border: 0;
         border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex: none;
-        font: inherit;
-        font-size: 12px;
-        font-weight: 500;
         color: var(--muted);
         background: transparent;
         box-shadow: none;
-        white-space: nowrap;
         cursor: pointer;
         transition:
           transform 150ms ease,
@@ -3522,7 +3519,8 @@
         gap: 10px;
         flex: none;
       }
-      body[data-look="wizard"] .runtime-act .change {
+      body[data-look="wizard"] .runtime-act .change,
+      body[data-look="wizard"] .runtime-paste .change {
         height: 28px;
         padding: 0 12px;
         border: 0;
@@ -3537,11 +3535,13 @@
           background-color 150ms ease,
           color 150ms ease;
       }
-      body[data-look="wizard"] .runtime-act .change:hover:not(:disabled) {
+      body[data-look="wizard"] .runtime-act .change:hover:not(:disabled),
+      body[data-look="wizard"] .runtime-paste .change:hover:not(:disabled) {
         background: rgba(26, 26, 22, 0.09);
         color: var(--ink);
       }
-      body[data-look="wizard"] .runtime-act .change:active:not(:disabled) {
+      body[data-look="wizard"] .runtime-act .change:active:not(:disabled),
+      body[data-look="wizard"] .runtime-paste .change:active:not(:disabled) {
         transform: scale(var(--press-scale));
       }
       .runtime-progress {
@@ -3608,6 +3608,7 @@
       }
       .runtime-paste {
         display: flex;
+        align-items: center;
         gap: 8px;
         flex-basis: 100%;
       }
@@ -4004,6 +4005,8 @@
                     class="src-recheck"
                     id="local-recheck"
                     type="button"
+                    data-t-aria-label="checkAgain"
+                    data-t-title="checkAgain"
                     hidden
                   >
                     <svg
@@ -4019,8 +4022,8 @@
                         stroke-width="1.4"
                         stroke-linecap="round"
                         stroke-linejoin="round"
-                      /></svg
-                    ><span data-t="checkAgain"></span>
+                      />
+                    </svg>
                   </button>
                 </div>
               </div>
