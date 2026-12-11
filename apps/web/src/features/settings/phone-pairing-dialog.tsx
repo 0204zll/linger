@@ -24,7 +24,7 @@ import { QrCodeGraphic } from "./qr-code-graphic";
 
 // The phone gives no sign to this page when it pairs; only the list shows it.
 const pairedPollMs = 2_000;
-const qrSizePx = 240;
+const qrSizePx = 320;
 
 /**
  * Shows a one-time pairing code as a QR code. When a phone that was not in
@@ -86,7 +86,7 @@ export function PhonePairingDialog({
       size="sm"
       title={t(m.pairPhone)}
     >
-      <div className="flex flex-col items-center gap-4 px-5 py-5 text-sm">
+      <div className="flex flex-col items-center gap-3 px-5 pt-1 pb-5 text-sm">
         {code.isPending ? (
           <p
             aria-label={t(m.creatingCode)}
@@ -129,20 +129,10 @@ export function PhonePairingDialog({
                 value={code.data.pairing_uri}
               />
             )}
-            <div className="flex flex-col items-center gap-1 text-center">
-              <p className="text-foreground">
-                {t(m.computer, { name: code.data.computer_name })}
-              </p>
-              {expired ? null : (
-                <p className="text-muted-foreground tabular-nums">
-                  {t(m.expiresIn, {
-                    time: minutesAndSeconds(remainingSeconds),
-                  })}
-                </p>
-              )}
-            </div>
+            <p className="text-center text-foreground">
+              {t(m.computer, { name: code.data.computer_name })}
+            </p>
             <p className="text-center text-muted-foreground">{t(m.scanHint)}</p>
-            {expired ? null : <CopyPairingLink value={code.data.pairing_uri} />}
             {code.data.relay_url ? null : (
               <div className="w-full">
                 <FormFeedback tone="info">{t(m.noRelay)}</FormFeedback>
@@ -215,58 +205,6 @@ function PhoneApproval({ phone }: { phone: PairedPhone }) {
   );
 }
 
-/**
- * Copies the pairing link for a phone that cannot scan, such as the iOS
- * Simulator, which opens it as a linger:// link.
- */
-function CopyPairingLink({ value }: { value: string }) {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  return (
-    <div className="flex w-full flex-col items-center gap-2">
-      <Button
-        onClick={() => {
-          const write = navigator.clipboard?.writeText;
-          if (!write) {
-            setCopyFailed(true);
-            return;
-          }
-          void write.call(navigator.clipboard, value).then(
-            () => {
-              setCopied(true);
-              setCopyFailed(false);
-            },
-            () => {
-              setCopied(false);
-              setCopyFailed(true);
-            },
-          );
-        }}
-        size="compact"
-        tone="subtle"
-      >
-        {copied ? t(m.linkCopied) : t(m.copyLink)}
-      </Button>
-      {copyFailed ? (
-        <div className="flex w-full flex-col gap-1 text-center">
-          <p className="text-xs text-muted-foreground">
-            {t(m.copyLinkFallback)}
-          </p>
-          <input
-            aria-label={t(m.copyLink)}
-            className="w-full rounded-md border border-input bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
-            onFocus={(event) => event.currentTarget.select()}
-            readOnly
-            type="text"
-            value={value}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** The current time, ticking each second while a code is shown. */
 function useNow(expiresAt: string | undefined) {
   const [now, setNow] = useState(() => Date.now());
@@ -276,12 +214,6 @@ function useNow(expiresAt: string | undefined) {
     return () => window.clearInterval(timer);
   }, [expiresAt]);
   return now;
-}
-
-function minutesAndSeconds(totalSeconds: number) {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 function isMobileUnavailable(error: Error) {

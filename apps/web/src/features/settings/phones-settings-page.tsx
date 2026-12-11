@@ -152,22 +152,14 @@ function PhoneRow({
 }) {
   const translation = useTranslation();
   const { t } = translation;
-  const platformLabel = t(phone.platform === "ios" ? m.iphone : m.android);
-  const showPlatform =
-    phone.name.trim().toLowerCase() !== platformLabel.trim().toLowerCase();
   return (
     <li className="flex min-h-14 items-center gap-3 px-4 py-3">
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
         <Icon icon={SmartPhone01Icon} size={16} />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <span className="truncate">{phone.name}</span>
-          {showPlatform ? (
-            <span className="shrink-0 text-xs font-normal text-muted-foreground">
-              {platformLabel}
-            </span>
-          ) : null}
+        <p className="truncate text-sm font-medium text-foreground">
+          {phone.name}
         </p>
         {phone.status === "pending" ? (
           <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -186,8 +178,6 @@ function PhoneRow({
               : t(m.lastSeen, {
                   time: relativeTime(phone.last_seen_at, translation),
                 })}
-            <span aria-hidden>·</span>
-            <span>{t(phone.push_enabled ? m.pushOn : m.pushOff)}</span>
           </p>
         )}
       </div>

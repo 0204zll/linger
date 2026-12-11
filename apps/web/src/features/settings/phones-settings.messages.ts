@@ -8,8 +8,6 @@ export const phonesMessages = defineMessages("phones", {
   android: "Android",
   connectedNow: "Connected now",
   lastSeen: "Last seen {time}",
-  pushOn: "Push on",
-  pushOff: "Push off",
   phoneActions: "Actions for {name}",
   removeTitle: "Remove {name}?",
   removeDescription: "It disconnects at once and must be paired again.",
@@ -19,17 +17,12 @@ export const phonesMessages = defineMessages("phones", {
   scanHint:
     "Open Linger on your phone and scan this code. The code works once and for 10 minutes.",
   computer: "Pairs with {name}",
-  expiresIn: "Expires in {time}",
   expired: "This code has expired.",
   newCode: "New code",
   noRelay:
     "No relay is set up, so your phone can reach this computer only on the same Wi‑Fi.",
   unreachable: "This computer cannot accept phones right now.",
   mobileUnavailable: "Phones need a private secret seed on this server.",
-  copyLink: "Copy pairing link",
-  linkCopied: "Link copied",
-  copyLinkFallback:
-    "Clipboard access was blocked. Copy the pairing link below manually:",
   confirmTitle: "Is this your phone?",
   confirmHint:
     "Approve only if your phone shows the same code. Until then it can do nothing.",

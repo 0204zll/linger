@@ -127,18 +127,15 @@ afterEach(() => {
 });
 
 describe("Settings › Phones", () => {
-  it("lists paired phones with their connection and push state", async () => {
+  it("lists paired phones with their connection state", async () => {
     renderPage(() => [pixel, iphone]);
     const list = await screen.findByRole("list", { name: "Paired phones" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("Ana's Pixel");
-    expect(rows[0]).toHaveTextContent("Android");
     expect(rows[0]).toHaveTextContent("Connected now");
-    expect(rows[0]).toHaveTextContent("Push off");
     expect(rows[1]).toHaveTextContent("iPhone");
     expect(rows[1]).toHaveTextContent("Last seen 3 hours ago");
-    expect(rows[1]).toHaveTextContent("Push on");
   });
 
   it("says when no phone is paired", async () => {
@@ -156,7 +153,6 @@ describe("Settings › Phones", () => {
     expect(qr.tagName.toLowerCase()).toBe("svg");
     expect(qr.querySelector("path")?.getAttribute("d")).toMatch(/^M\d/u);
     expect(dialog).toHaveTextContent("Pairs with Studio Mac");
-    expect(dialog).toHaveTextContent(/Expires in \d\d:\d\d/u);
     expect(dialog).toHaveTextContent("The code works once and for 10 minutes.");
     expect(dialog).toHaveTextContent("only on the same Wi‑Fi");
   });
@@ -473,44 +469,6 @@ describe("Settings › Phones", () => {
     expect(
       await screen.findByRole("switch", { name: "Use Relay" }),
     ).toBeVisible();
-  });
-
-  it("falls back to a manual copy input when clipboard writeText is denied", async () => {
-    const previousClipboard = Object.getOwnPropertyDescriptor(
-      navigator,
-      "clipboard",
-    );
-    const writeText = vi.fn(() => Promise.reject(new Error("denied")));
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      writable: true,
-      value: { writeText },
-    });
-    try {
-      const runtime = renderPage(() => []);
-      runtime.server.on("POST", "/v0/me/phone-pairings", () => pairingCode());
-      const dialog = await openPairing();
-      const copyBtn = await within(dialog).findByRole("button", {
-        name: "Copy pairing link",
-      });
-      fireEvent.click(copyBtn);
-      const fallback = await within(dialog).findByRole("textbox", {
-        name: "Copy pairing link",
-      });
-      expect(fallback).toHaveValue("linger://pair?d=eyJ2IjoxfQ");
-    } finally {
-      if (previousClipboard) {
-        Object.defineProperty(navigator, "clipboard", previousClipboard);
-      } else {
-        delete (navigator as { clipboard?: unknown }).clipboard;
-      }
-    }
-  });
-
-  it("omits the platform label when the phone name already matches it", async () => {
-    renderPage(() => [{ ...iphone, name: "iPhone" }]);
-    const list = await screen.findByRole("list", { name: "Paired phones" });
-    expect(within(list).getAllByText("iPhone")).toHaveLength(1);
   });
 
   it("groups Same Wi-Fi and Away from Wi-Fi (Relay + Tailscale) without exposing raw IPs or nodes", async () => {
