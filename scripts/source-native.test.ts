@@ -1,16 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   writeFileSync,
-  chmodSync,
   readFileSync,
   rmSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   NATIVE_COMPUTER_PROJECTS,
   NATIVE_DEPENDENCY_STORE,
@@ -24,7 +26,7 @@ import {
 } from "./source-native.mjs";
 
 describe("native source commands", () => {
-  const repo = "/private/source checkout";
+  const repo = path.resolve("private", "source checkout");
   const tools = {
     node: "/private/node",
     pnpm: "/private/pnpm",
@@ -35,7 +37,7 @@ describe("native source commands", () => {
     expect(plan).toMatchObject({
       command: tools.go,
       args: ["run", "./cmd/migrate"],
-      cwd: `${repo}/apps/teamhub`,
+      cwd: path.join(repo, "apps/teamhub"),
       env: { GOMAXPROCS: "2", GOFLAGS: "-p=2 -buildvcs=false" },
     });
   });
@@ -69,7 +71,7 @@ describe("native source commands", () => {
     expect(planNativeCommand("migrate", repo, withBinaries)).toMatchObject({
       command: prebuilt.migrate.file,
       args: [],
-      cwd: `${repo}/apps/teamhub`,
+      cwd: path.join(repo, "apps/teamhub"),
       verify: prebuilt.migrate.sha256,
     });
     expect(
@@ -91,7 +93,7 @@ describe("native source commands", () => {
     expect(teamhub).not.toHaveProperty("run");
   });
   it("runs the desktop's built services instead of the development servers", () => {
-    const offline = `${repo}/${OFFLINE_DIRECTORY}`;
+    const offline = path.join(repo, OFFLINE_DIRECTORY);
     const withServices = { ...tools, offline };
     expect(
       planNativeCommand("node-services", repo, withServices),
@@ -99,7 +101,7 @@ describe("native source commands", () => {
       command: tools.node,
       args: [
         "--conditions=linger-production",
-        `${offline}/node-services/dist/supervisor.js`,
+        path.join(offline, "node-services/dist/supervisor.js"),
         "--compiled",
       ],
       // Relative settings such as AGENT_HOME stay outside the runtime.
@@ -107,8 +109,8 @@ describe("native source commands", () => {
     });
     expect(planNativeCommand("web", repo, withServices)).toMatchObject({
       command: tools.node,
-      args: [`${offline}/web/static-host.mjs`],
-      cwd: `${offline}/web`,
+      args: [path.join(offline, "web/static-host.mjs")],
+      cwd: path.join(offline, "web"),
     });
     for (const operation of ["node-services", "web"])
       expect(planNativeCommand(operation, repo, withServices).command).not.toBe(
@@ -171,7 +173,7 @@ describe("native source commands", () => {
     expect(planNativeCommand("teamhub", repo, tools)).toMatchObject({
       command: tools.go,
       args: ["build", "-o", teamhubBinary(repo), "./cmd/teamhub"],
-      cwd: `${repo}/apps/teamhub`,
+      cwd: path.join(repo, "apps/teamhub"),
       env: { GIN_MODE: "release" },
       run: teamhubBinary(repo),
     });
@@ -201,7 +203,7 @@ describe("native source commands", () => {
         COMPUTER_RELEASE_DIR: "/private/release",
       }).args,
     ).toEqual([
-      `${repo}/scripts/prepare-local-computer-release.mjs`,
+      path.join(repo, "scripts/prepare-local-computer-release.mjs"),
       "--targets",
       `${process.platform}-${process.arch}`,
       "--output",
@@ -303,37 +305,130 @@ describe("native source commands", () => {
     ));
 });
 
-it("merges the instance environment, preserves cwd and passes owner stdin to the existing CLI", () => {
-  const temporary = mkdtempSync(path.join(os.tmpdir(), "source-native-test-"));
+function populateNativeCheckout(root: string) {
+  mkdirSync(path.join(root, "scripts"));
+  for (const name of [
+    "source-native.mjs",
+    "with-local-env.mjs",
+    "replace-process.mjs",
+    "env-inventory.json",
+  ]) {
+    copyFileSync(
+      path.join(import.meta.dirname, name),
+      path.join(root, "scripts", name),
+    );
+  }
+  writeFileSync(path.join(root, ".env.example"), "");
+}
+
+function withNativeFixture(check: (root: string) => void) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "source native "));
   try {
-    const resultFile = path.join(temporary, "result.json");
-    const fakeGo = path.join(temporary, "go");
-    const envFile = path.join(temporary, "instance.env");
-    writeFileSync(envFile, "OWNER_EMAIL=from-instance@example.test\n");
-    writeFileSync(
-      fakeGo,
-      `#!${process.execPath}
-import {readFileSync,writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),input:readFileSync(0,'utf8'),jobs:process.env.GOMAXPROCS}));
+    populateNativeCheckout(root);
+    mkdirSync(path.join(root, "apps/teamhub"), { recursive: true });
+    mkdirSync(path.join(root, "bin"));
+    writeFileSync(path.join(root, "instance.env"), "");
+    if (process.platform === "win32") {
+      // Give each real .exe launcher the argv shape of the script it stands in for.
+      writeFileSync(
+        path.join(root, "load-tool.mjs"),
+        `
+import path from 'node:path';
+const name = path.basename(process.execPath, '.exe');
+if (name === 'go' || name === 'teamhub') {
+  const args = process.argv.slice(1);
+  if (args[0]) args[0] = path.basename(args[0]);
+  const script = path.join(import.meta.dirname, name + '.mjs');
+  process.argv = [process.execPath, script, ...args];
+  await import('./' + name + '.mjs');
+  process.exit(0);
+}
 `,
+      );
+    }
+    check(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+let windowsToolImage: string | undefined;
+afterAll(() => {
+  if (windowsToolImage)
+    rmSync(windowsToolImage, { recursive: true, force: true });
+});
+
+function installFixtureTool(
+  root: string,
+  name: "go" | "teamhub",
+  script: string,
+  directory = path.join(root, "bin"),
+) {
+  if (process.platform !== "win32") {
+    const file = path.join(directory, name);
+    writeFileSync(file, `#!${process.execPath}\n${script}\n`, { mode: 0o755 });
+    return file;
+  }
+  // Keep one immutable native launcher image and give every case its own names and scripts.
+  if (!windowsToolImage) {
+    windowsToolImage = mkdtempSync(
+      path.join(os.tmpdir(), "source-native-image-"),
     );
-    chmodSync(fakeGo, 0o755);
-    const environment = { ...process.env };
-    delete environment.OWNER_EMAIL;
-    const result = spawnSync(
-      process.execPath,
-      [path.resolve("scripts/source-native.mjs"), "owner"],
-      {
-        env: {
-          ...environment,
-          LOCAL_ENV_FILE: envFile,
-          PATH: `${temporary}:${process.env.PATH}`,
-        },
-        input: "private-password",
-        encoding: "utf8",
+    copyFileSync(process.execPath, path.join(windowsToolImage, "node.exe"));
+  }
+  const file = path.join(directory, name + ".exe");
+  linkSync(path.join(windowsToolImage, "node.exe"), file);
+  writeFileSync(path.join(root, name + ".mjs"), script);
+  return file;
+}
+
+function launchNativeFixture(
+  root: string,
+  operation: "owner" | "teamhub",
+  input?: string,
+) {
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !/^(path|owner_email|node_options)$/i.test(name),
+    ),
+  );
+  return spawnSync(
+    process.execPath,
+    [path.join(root, "scripts/source-native.mjs"), operation],
+    {
+      cwd: root,
+      env: {
+        ...environment,
+        LOCAL_ENV_FILE: "instance.env",
+        PATH: path.join(root, "bin"),
+        ...(process.platform === "win32"
+          ? {
+              NODE_OPTIONS: `--import=${pathToFileURL(path.join(root, "load-tool.mjs")).href}`,
+            }
+          : {}),
       },
+      input,
+      encoding: "utf8",
+    },
+  );
+}
+
+it("merges the instance environment, preserves cwd and passes owner stdin to the existing CLI", () => {
+  withNativeFixture((root) => {
+    const record = path.join(root, "result.json");
+    writeFileSync(
+      path.join(root, "instance.env"),
+      "OWNER_EMAIL=from-instance@example.test\n",
     );
+    installFixtureTool(
+      root,
+      "go",
+      `import {readFileSync,writeFileSync} from 'node:fs';
+writeFileSync(${JSON.stringify(record)}, JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),input:readFileSync(0,'utf8'),jobs:process.env.GOMAXPROCS}));`,
+    );
+    const result = launchNativeFixture(root, "owner", "private-password");
     if (result.status !== 0) throw new Error(result.stderr);
-    expect(JSON.parse(readFileSync(resultFile, "utf8"))).toEqual({
+    expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
       args: [
         "run",
         "./cmd/account",
@@ -342,7 +437,7 @@ import {readFileSync,writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringi
         "from-instance@example.test",
         "--password-stdin",
       ],
-      cwd: path.resolve("apps/teamhub"),
+      cwd: path.join(root, "apps/teamhub"),
       input: "private-password",
       jobs: "2",
     });
@@ -350,9 +445,7 @@ import {readFileSync,writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringi
     expect(result.stderr).not.toContain(
       "sets names no service reads: OWNER_EMAIL",
     );
-  } finally {
-    rmSync(temporary, { recursive: true, force: true });
-  }
+  });
 });
 
 it("names the TeamHub binary so Windows can run it", () => {
@@ -365,132 +458,115 @@ it("names the TeamHub binary so Windows can run it", () => {
 });
 
 describe("native TeamHub", () => {
-  function run(goScript: string) {
-    const temporary = mkdtempSync(
-      path.join(os.tmpdir(), "source-native-test-"),
-    );
-    const fakeGo = path.join(temporary, "go");
-    writeFileSync(fakeGo, `#!${process.execPath}\n${goScript}\n`);
-    chmodSync(fakeGo, 0o755);
-    const envFile = path.join(temporary, "instance.env");
-    writeFileSync(envFile, "");
-    try {
-      return {
-        temporary,
-        result: spawnSync(
-          process.execPath,
-          [path.resolve("scripts/source-native.mjs"), "teamhub"],
-          {
-            env: {
-              ...process.env,
-              LOCAL_ENV_FILE: envFile,
-              PATH: `${temporary}:${process.env.PATH}`,
-            },
-            encoding: "utf8",
-          },
-        ),
-      };
-    } finally {
-      rmSync(teamhubBinary(path.resolve(".")), { force: true });
-      rmSync(path.resolve(PREBUILT_DIRECTORY), {
-        recursive: true,
-        force: true,
-      });
-    }
+  function recordTeamHub(record: string) {
+    return `import {writeFileSync} from 'node:fs';
+writeFileSync(${JSON.stringify(record)}, JSON.stringify({cwd:process.cwd(),mode:process.env.GIN_MODE}));`;
   }
 
-  // A prebuilt `teamhub` in this checkout that records how it ran.
-  function prebuild(record: string, tamper = false) {
-    const directory = path.resolve(PREBUILT_DIRECTORY);
+  function prebuild(root: string, record: string, tamper = false) {
+    const directory = path.join(root, PREBUILT_DIRECTORY);
     mkdirSync(directory, { recursive: true });
-    const body = `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(record)}, JSON.stringify({cwd: process.cwd(), mode: process.env.GIN_MODE}));\n`;
-    writeFileSync(path.join(directory, "teamhub"), body, { mode: 0o755 });
+    const executable = installFixtureTool(
+      root,
+      "teamhub",
+      recordTeamHub(record),
+      directory,
+    );
     const sha256 = createHash("sha256")
-      .update(tamper ? `${body}#` : body)
+      .update(tamper ? "tampered" : readFileSync(executable))
       .digest("hex");
     writeFileSync(
       path.join(directory, "manifest.json"),
       JSON.stringify({
         target: `${process.platform}-${process.arch}`,
-        binaries: { teamhub: { file: "teamhub", sha256 } },
+        binaries: { teamhub: { file: path.basename(executable), sha256 } },
       }),
     );
+    return executable;
   }
 
   it("runs the prebuilt TeamHub without Go", () => {
-    const record = path.join(
-      mkdtempSync(path.join(os.tmpdir(), "source-native-ran-")),
-      "ran.json",
-    );
-    prebuild(record);
-    const { temporary, result } = run(
-      `console.error("go must not run"); process.exit(3);`,
-    );
-    try {
+    withNativeFixture((root) => {
+      const record = path.join(root, "ran.json");
+      prebuild(root, record);
+      installFixtureTool(
+        root,
+        "go",
+        `console.error("go must not run"); process.exit(3);`,
+      );
+      const result = launchNativeFixture(root, "teamhub");
       if (result.status !== 0) throw new Error(result.stderr);
       expect(result.stdout).not.toContain("building...");
       expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
-        cwd: path.resolve("apps/teamhub"),
+        cwd: path.join(root, "apps/teamhub"),
         mode: "release",
       });
-    } finally {
-      rmSync(temporary, { recursive: true, force: true });
-      rmSync(path.dirname(record), { recursive: true, force: true });
-    }
+    });
   });
 
   it("refuses a prebuilt TeamHub that no longer matches its manifest", () => {
-    prebuild(path.join(os.tmpdir(), "never-written.json"), true);
-    const { temporary, result } = run(`process.exit(3);`);
-    try {
+    withNativeFixture((root) => {
+      const executable = prebuild(
+        root,
+        path.join(root, "never-written.json"),
+        true,
+      );
+      installFixtureTool(root, "go", "process.exit(3);");
+      const result = launchNativeFixture(root, "teamhub");
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("teamhub does not match its manifest");
-    } finally {
-      rmSync(temporary, { recursive: true, force: true });
-    }
+      expect(result.stderr).toContain(
+        `${path.basename(executable)} does not match its manifest`,
+      );
+    });
   });
 
   it("builds once and runs the binary in place of a watcher", () => {
-    const { temporary, result } = run(
-      `import {writeFileSync,chmodSync} from 'node:fs'; import path from 'node:path';
-const out = process.argv[process.argv.indexOf('-o') + 1];
-const record = path.join(path.dirname(process.argv[1]), 'ran.json');
-writeFileSync(out, '#!' + process.execPath + "\\nimport {writeFileSync} from 'node:fs'; writeFileSync(" + JSON.stringify(record) + ", JSON.stringify({cwd: process.cwd(), mode: process.env.GIN_MODE}));\\n");
-chmodSync(out, 0o755);
-writeFileSync(path.join(path.dirname(process.argv[1]), 'built.json'), JSON.stringify(process.argv.slice(2)));`,
-    );
-    try {
+    withNativeFixture((root) => {
+      const ran = path.join(root, "ran.json");
+      const built = path.join(root, "built.json");
+      const executable = installFixtureTool(
+        root,
+        "teamhub",
+        recordTeamHub(ran),
+      );
+      installFixtureTool(
+        root,
+        "go",
+        `import {linkSync,writeFileSync} from 'node:fs';
+const args = process.argv.slice(2);
+linkSync(${JSON.stringify(executable)}, args[args.indexOf('-o') + 1]);
+writeFileSync(${JSON.stringify(built)}, JSON.stringify(args));`,
+      );
+      const result = launchNativeFixture(root, "teamhub");
       if (result.status !== 0) throw new Error(result.stderr);
       expect(result.stdout).toContain("building...");
-      expect(
-        JSON.parse(readFileSync(path.join(temporary, "built.json"), "utf8")),
-      ).toEqual([
+      expect(JSON.parse(readFileSync(built, "utf8"))).toEqual([
         "build",
         "-o",
-        teamhubBinary(path.resolve(".")),
+        teamhubBinary(root),
         "./cmd/teamhub",
       ]);
-      expect(
-        JSON.parse(readFileSync(path.join(temporary, "ran.json"), "utf8")),
-      ).toEqual({ cwd: path.resolve("apps/teamhub"), mode: "release" });
-    } finally {
-      rmSync(temporary, { recursive: true, force: true });
-    }
+      expect(JSON.parse(readFileSync(ran, "utf8"))).toEqual({
+        cwd: path.join(root, "apps/teamhub"),
+        mode: "release",
+      });
+    });
   });
 
   it("logs a failed build the way the installer reads it", () => {
-    const { temporary, result } = run(
-      `console.error("internal/artifact/storage.go:276:17: undefined: unix.Statfs_t"); process.exit(2);`,
-    );
-    try {
+    withNativeFixture((root) => {
+      installFixtureTool(
+        root,
+        "go",
+        `console.error("internal/artifact/storage.go:276:17: undefined: unix.Statfs_t"); process.exit(2);`,
+      );
+      const result = launchNativeFixture(root, "teamhub");
       expect(result.status).toBe(1);
       expect(result.stdout).toContain("building...");
       expect(result.stderr).toContain(
         "internal/artifact/storage.go:276:17: undefined: unix.Statfs_t\nfailed to build, error: exit status 2",
       );
-    } finally {
-      rmSync(temporary, { recursive: true, force: true });
-    }
+    });
   });
 });
 
@@ -500,18 +576,7 @@ describe("native source launcher", () => {
   it("merges the checkout's environment itself and starts the service directly", () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "source-native-launch-"));
     try {
-      mkdirSync(path.join(root, "scripts"));
-      for (const file of [
-        "source-native.mjs",
-        "with-local-env.mjs",
-        "replace-process.mjs",
-        "env-inventory.json",
-      ])
-        writeFileSync(
-          path.join(root, "scripts", file),
-          readFileSync(path.join(import.meta.dirname, file)),
-        );
-      writeFileSync(path.join(root, ".env.example"), "");
+      populateNativeCheckout(root);
       writeFileSync(
         path.join(root, "scripts/local-defaults.env"),
         "PORT=1\nHOST=0.0.0.0\n",
