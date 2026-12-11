@@ -2010,7 +2010,7 @@ function StatusLineTextRoll({
           <Icon icon={currentLiveIcon} size={14} />
         </span>
       ) : null}
-      <span className="grid min-w-0 flex-1 grid-cols-1 overflow-hidden">
+      <span className="grid min-w-0 flex-1 grid-cols-1 self-stretch overflow-hidden">
         {previous && previousKey !== currentKey ? (
           <span
             aria-hidden="true"

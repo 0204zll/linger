@@ -3800,7 +3800,9 @@ describe("Room Message timeline cards", () => {
         "run-status-1": [runtimeStatusRecord("1", "queued")],
       }),
     );
-    expect(container.querySelector(".town-dots")).not.toBeNull();
+    const clipGrid = container.querySelector(".town-dots")?.closest(".grid");
+    expect(clipGrid).toHaveClass("self-stretch", "overflow-hidden");
+    expect(clipGrid?.parentElement).toHaveClass("h-[21px]");
     expect(screen.queryByText(/Queued/)).toBeNull();
     expect(
       screen.getByRole("button", { name: "Stop Codex's task" }),
