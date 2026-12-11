@@ -97,6 +97,42 @@ describe("ComputersPage", () => {
     expect(screen.queryByText("Legacy Mac")).toBeNull();
   });
 
+  it("keeps showing the same Computer when another online Computer is seen more recently", async () => {
+    const runtime = await authenticatedFixture();
+    const queryClient = await renderPage(runtime);
+    expect(
+      await screen.findByRole("region", { name: "Jenny's Mac details" }),
+    ).toBeVisible();
+
+    const inventory = structuredClone(
+      queryClient.getQueryData<TeamHubLocalComputerPage>(
+        localComputersQueryKey("tenant-northstar"),
+      )!,
+    );
+    const shown = inventory.items.find(
+      (computer) => computer.display_name === "Jenny's Mac",
+    )!;
+    // Fractional seconds sort before "Z" as text but are later in time.
+    shown.last_seen_at = "2026-07-31T10:00:00Z";
+    inventory.items.push({
+      ...shown,
+      computer_id: "computer-second-online",
+      display_name: "Second Mac",
+      last_seen_at: "2026-07-31T10:00:00.5Z",
+    });
+    act(() => {
+      queryClient.setQueryData(
+        localComputersQueryKey("tenant-northstar"),
+        inventory,
+      );
+    });
+
+    expect(
+      screen.getByRole("region", { name: "Jenny's Mac details" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Second Mac")).toBeNull();
+  });
+
   it("shows the Computer this desktop runs on even while it is offline", async () => {
     (window as { lingerDesktop?: unknown }).lingerDesktop = {
       computer: {

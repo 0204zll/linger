@@ -1005,7 +1005,6 @@
   "computers": {
     "pageTitle": "电脑",
     "connect": "连接",
-    "thisComputer": "当前电脑",
     "reconnecting": "正在重新连接…",
     "online": "在线",
     "offline": "离线",

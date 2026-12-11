@@ -842,7 +842,7 @@ function UpgradeCommand({ platform }: { platform?: ComputerPlatform }) {
   );
 }
 
-export function platformLabel(platform?: ComputerPlatform) {
+function platformLabel(platform?: ComputerPlatform) {
   return platform
     ? { darwin: "macOS", linux: "Linux", win32: "Windows" }[platform]
     : null;

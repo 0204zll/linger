@@ -5,7 +5,6 @@ export const computersMessages = defineMessages("computers", {
   // The page and the list of Computers.
   pageTitle: "Computers",
   connect: "Connect",
-  thisComputer: "This computer",
   reconnecting: "Reconnecting…",
   online: "Online",
   offline: "Offline",

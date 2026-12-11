@@ -19,7 +19,6 @@ import { cn } from "@/lib/cn";
  */
 export function SettingsPage({
   actions,
-  back,
   children,
   className,
   tabs,
@@ -27,7 +26,6 @@ export function SettingsPage({
   ...props
 }: Omit<ComponentProps<"main">, "title"> & {
   actions?: ReactNode;
-  back?: ReactNode;
   tabs?: ReactNode;
   title?: string;
 }) {
@@ -44,7 +42,7 @@ export function SettingsPage({
         children
       ) : (
         <>
-          <SettingsPageHeader actions={actions} back={back} title={title} />
+          <SettingsPageHeader actions={actions} title={title} />
           <SettingsPageBody tabs={tabs}>{children}</SettingsPageBody>
         </>
       )}
@@ -68,19 +66,16 @@ export function SettingsPageBody({
   );
 }
 
-/** The page title with optional actions on its right and a back link above. */
+/** The page title with optional actions on its right. */
 export function SettingsPageHeader({
   actions,
-  back,
   title,
 }: {
   actions?: ReactNode;
-  back?: ReactNode;
   title: string;
 }) {
   return (
-    <header className="space-y-1.5">
-      {back}
+    <header>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="min-w-0 text-2xl text-foreground">{title}</h1>
         {actions ? (

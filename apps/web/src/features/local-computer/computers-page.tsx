@@ -57,10 +57,20 @@ export function ComputersPage() {
     tenantAgentsQueryOptions(client, tenantId),
   );
   const desktop = useDesktopComputer();
-  const selectedComputer = currentComputer(
-    inventory.items,
-    desktop?.status?.computerId,
-  );
+  // On the desktop, wait to learn which Computer it runs on before picking one.
+  const desktopPending = Boolean(desktop && !desktop.settled);
+  const [shownComputerId, setShownComputerId] = useState<string | null>(null);
+  const selectedComputer = desktopPending
+    ? undefined
+    : currentComputer(inventory.items, {
+        desktopComputerId: desktop?.status?.computerId,
+        enrolledComputerId: expectedComputerId,
+        shownComputerId,
+      });
+  const selectedComputerId = selectedComputer?.computer_id ?? null;
+  if (selectedComputerId && selectedComputerId !== shownComputerId) {
+    setShownComputerId(selectedComputerId);
+  }
   const removeComputer = inventory.items.find(
     (computer) => computer.computer_id === removeComputerId,
   );
@@ -222,22 +232,39 @@ export function ComputersPage() {
 }
 
 /**
- * The page always shows one Computer: the one this desktop runs on, else
- * the online one seen most recently, else the one seen most recently. Other
- * Computers stay enrolled; signing in on a new Computer makes it current.
+ * The page always shows one Computer: the one this desktop runs on, else one
+ * just connected from this page, else the one already shown while it stays
+ * online (or nothing else is), else the online one seen most recently, else
+ * the one seen most recently. Heartbeats from other Computers never move it.
+ * Other Computers stay enrolled; signing in on a new Computer makes it current.
  */
 function currentComputer(
   computers: readonly LocalComputer[],
-  desktopComputerId: string | undefined,
+  {
+    desktopComputerId,
+    enrolledComputerId,
+    shownComputerId,
+  }: {
+    desktopComputerId: string | undefined;
+    enrolledComputerId: string | null;
+    shownComputerId: string | null;
+  },
 ): LocalComputer | undefined {
-  const desktop = desktopComputerId
-    ? computers.find((computer) => computer.computer_id === desktopComputerId)
-    : undefined;
+  const byId = (id: string | null | undefined) =>
+    id ? computers.find((computer) => computer.computer_id === id) : undefined;
+  const desktop = byId(desktopComputerId) ?? byId(enrolledComputerId);
   if (desktop) return desktop;
-  const byLastSeen = [...computers].sort((a, b) =>
-    (b.last_seen_at ?? "").localeCompare(a.last_seen_at ?? ""),
-  );
+  const anyOnline = computers.some((computer) => computer.status === "online");
+  const shown = byId(shownComputerId);
+  if (shown && (shown.status === "online" || !anyOnline)) return shown;
+  const byLastSeen = [...computers].sort((a, b) => lastSeen(b) - lastSeen(a));
   return (
     byLastSeen.find((computer) => computer.status === "online") ?? byLastSeen[0]
   );
+}
+
+// RFC 3339 times with and without fractional seconds do not sort as strings.
+function lastSeen(computer: LocalComputer): number {
+  const time = computer.last_seen_at ? Date.parse(computer.last_seen_at) : NaN;
+  return Number.isNaN(time) ? 0 : time;
 }
