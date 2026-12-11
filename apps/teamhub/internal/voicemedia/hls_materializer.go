@@ -2,6 +2,7 @@ package voicemedia
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,7 +41,20 @@ const salvagedPlaylistSuffix = "#salvaged"
 
 var segmentIndexPattern = regexp.MustCompile(`(?:^|[-_/])(\d+)\.(?:aac|ts)$`)
 
-var inputQueueRejected = regexp.MustCompile(`(?m)^Option thread_queue_size \([^\r\n]*\) cannot be applied to input url `)
+type audioCopyRunner struct {
+	mu          sync.Mutex
+	queueByPath map[string]bool
+	run         func(context.Context, string, io.Reader, ...string) ([]byte, error)
+}
+
+var ffmpegAudioCopy = audioCopyRunner{
+	queueByPath: make(map[string]bool),
+	run: func(ctx context.Context, ffmpeg string, stdin io.Reader, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, ffmpeg, args...)
+		cmd.Stdin = stdin
+		return cmd.CombinedOutput()
+	},
+}
 
 type stagingStore interface {
 	Open(context.Context, string) (io.ReadCloser, error)
@@ -112,14 +126,44 @@ func (m *HLSMaterializer) resolveFFmpeg() (string, error) {
 }
 
 func runAudioStreamCopy(ctx context.Context, ffmpeg string, args ...string) ([]byte, error) {
-	common := []string{"-hide_banner", "-loglevel", "error", "-y"}
-	queued := slices.Concat(common, []string{"-thread_queue_size", voiceMediaPacketQueueSize}, args)
-	output, err := exec.CommandContext(ctx, ffmpeg, queued...).CombinedOutput()
-	// FFmpeg 9 rejects input queues during argument parsing, before opening media.
-	if err != nil && ctx.Err() == nil && inputQueueRejected.Match(output) {
-		return exec.CommandContext(ctx, ffmpeg, append(common, args...)...).CombinedOutput()
+	return ffmpegAudioCopy.copy(ctx, ffmpeg, args...)
+}
+
+func (r *audioCopyRunner) copy(ctx context.Context, ffmpeg string, args ...string) ([]byte, error) {
+	queued, err := r.inputQueueSupported(ctx, ffmpeg)
+	if err != nil {
+		return nil, err
 	}
-	return output, err
+	common := []string{"-hide_banner", "-loglevel", "error", "-y"}
+	if queued {
+		common = append(common, "-thread_queue_size", voiceMediaPacketQueueSize)
+	}
+	return r.run(ctx, ffmpeg, nil, slices.Concat(common, args)...)
+}
+
+func (r *audioCopyRunner) inputQueueSupported(ctx context.Context, ffmpeg string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if supported, ok := r.queueByPath[ffmpeg]; ok {
+		return supported, nil
+	}
+	// A single raw PCM sample detects support without relying on FFmpeg's log text.
+	_, err := r.run(ctx, ffmpeg, bytes.NewReader([]byte{0, 0}),
+		"-hide_banner", "-loglevel", "error", "-thread_queue_size", voiceMediaPacketQueueSize,
+		"-f", "s16le", "-ar", "8000", "-ac", "1", "-i", "pipe:0", "-c:a", "copy", "-f", "s16le", "pipe:1",
+	)
+	if contextErr := ctx.Err(); contextErr != nil {
+		return false, contextErr
+	}
+	var exited *exec.ExitError
+	if err != nil && !errors.As(err, &exited) {
+		return false, err
+	}
+	r.queueByPath[ffmpeg] = err == nil
+	return err == nil, nil
 }
 
 func (m *HLSMaterializer) resolveFFprobe() (string, error) {

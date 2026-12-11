@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,75 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
+
+func TestAudioStreamCopyProbesInputQueueOncePerBinary(t *testing.T) {
+	mediaErr := errors.New("missing media")
+	probes := map[string]int{}
+	media := map[string]int{}
+	runner := audioCopyRunner{
+		queueByPath: make(map[string]bool),
+		run: func(_ context.Context, path string, input io.Reader, args ...string) ([]byte, error) {
+			usesQueue := slices.Contains(args, "-thread_queue_size")
+			if input != nil {
+				probes[path]++
+				if !usesQueue || !slices.Contains(args, "pipe:0") || !slices.Contains(args, "pipe:1") {
+					t.Fatalf("invalid probe command: %v", args)
+				}
+				if path == "new" {
+					return []byte("arbitrary diagnostic"), &exec.ExitError{}
+				}
+				return nil, nil
+			}
+			media[path]++
+			if usesQueue != (path == "old") {
+				t.Fatalf("wrong stream copy options for %s: %v", path, args)
+			}
+			return []byte("missing input"), mediaErr
+		},
+	}
+	for _, path := range []string{"new", "old", "new", "old"} {
+		output, err := runner.copy(t.Context(), path, "-i", "missing.wav")
+		if !errors.Is(err, mediaErr) || string(output) != "missing input" {
+			t.Fatalf("output=%q err=%v", output, err)
+		}
+	}
+	for _, path := range []string{"new", "old"} {
+		if probes[path] != 1 || media[path] != 2 {
+			t.Errorf("%s: probes=%d copies=%d", path, probes[path], media[path])
+		}
+	}
+}
+
+func TestAudioStreamCopyDoesNotCacheCancelledOrUnstartedProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	runner := audioCopyRunner{
+		queueByPath: make(map[string]bool),
+		run: func(_ context.Context, _ string, input io.Reader, _ ...string) ([]byte, error) {
+			calls++
+			if input == nil {
+				t.Fatal("media command ran after a failed probe")
+			}
+			if calls == 1 {
+				cancel()
+				return nil, &exec.ExitError{}
+			}
+			return nil, exec.ErrNotFound
+		},
+	}
+	if _, err := runner.copy(ctx, "ffmpeg"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe error=%v", err)
+	}
+	for range 2 {
+		if _, err := runner.copy(t.Context(), "ffmpeg"); !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("unstarted probe error=%v", err)
+		}
+	}
+	if calls != 3 {
+		t.Errorf("probe calls=%d, want 3", calls)
+	}
+}
 
 func TestMediaExclusionPreservesAACPacketsAndCompactsTheirTimeline(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
