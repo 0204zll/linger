@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -45,7 +45,8 @@ it("resolves the real Stage C fixture through the Agent consumer", async () => {
   const origin = `http://127.0.0.1:${port}`;
   // The fixture writes its ready file from the listen callback; watch for it
   // instead of polling /health against a wall-clock budget.
-  const readyWatcher = watch(directory);
+  // Windows may supply TEMP as an 8.3 alias while watch events use long paths.
+  const readyWatcher = watch(await realpath(directory));
   const child = spawn(
     process.execPath,
     [
