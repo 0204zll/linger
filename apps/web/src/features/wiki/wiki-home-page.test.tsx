@@ -207,3 +207,80 @@ it("does not request the personal wiki graph before a Wiki generation is publish
   );
   expect(getGraph).not.toHaveBeenCalled();
 });
+
+it("shows the first rows of each card and lets the next one peek in, out of reach", async () => {
+  const runtime = createTestTeamHubRuntime();
+  const pages = ["Atlas", "Beacon", "Comet", "Delta"].map((name, index) => {
+    const page = wikiDocument(`project-${index}`, `${name}.md`, "wiki_page");
+    page.from[0]!.page_key = `projects/${name.toLowerCase()}.md`;
+    return page;
+  });
+  serveWikiDocuments(runtime).mockResolvedValue({
+    items: pages,
+    page: { has_more: false },
+  });
+  const days = [1, 2, 3, 4, 5, 6, 7].map((day) => `2026-09-0${day}`);
+  runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", () => ({
+    items: days.map((day) => ({
+      id: day,
+      kind: "daily",
+      path: `timeline/daily/${day}.md`,
+      date: day,
+      title: `Daily ${day}`,
+      summary: `Summary ${day}`,
+      updated_at: `${day}T00:00:00Z`,
+      content: "## Tomorrow Focus\n\n- Ship the launch plan\n",
+    })),
+  }));
+  const router = createMemoryRouter(
+    [
+      { path: "/t/:tenantId/library/wiki", element: <WikiHomePage /> },
+      { path: "/t/:tenantId/library/wiki/graph", element: <div>Timeline</div> },
+    ],
+    { initialEntries: ["/t/tenant-northstar/library/wiki?tab=wiki"] },
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <RouterProvider router={router} />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  const latest = await screen.findByRole("button", {
+    name: "Open Daily for 2026-09-07",
+  });
+  expect(latest).toHaveTextContent("Summary 2026-09-07");
+  expect(latest).toHaveTextContent("Next Ship the launch plan");
+  expect(
+    screen.getByRole("button", { name: "Open Daily for 2026-09-06" }),
+  ).not.toHaveTextContent("Next");
+  expect(
+    screen.getAllByRole("button", { name: /^Open Daily for/ }),
+  ).toHaveLength(5);
+  const peekingDay = screen.getByText("Summary 2026-09-02").closest("[inert]");
+  expect(peekingDay).toHaveAttribute("aria-hidden", "true");
+  expect(screen.queryByText("Summary 2026-09-01")).toBeNull();
+
+  expect(
+    screen.getAllByRole("link", { name: /Atlas|Beacon|Comet|Delta/ }),
+  ).toHaveLength(3);
+  const peekingPage = screen.getByText("Delta").closest("[inert]");
+  expect(peekingPage).toHaveAttribute("aria-hidden", "true");
+  expect(
+    screen
+      .getAllByRole("link", { name: /View all/ })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual([
+    "/t/tenant-northstar/library/wiki/graph",
+    "/t/tenant-northstar/library/wiki/projects",
+  ]);
+
+  fireEvent.click(latest);
+  expect(await screen.findByText("Timeline")).toBeVisible();
+  expect(router.state.location.search).toBe("?day=2026-09-07");
+});
