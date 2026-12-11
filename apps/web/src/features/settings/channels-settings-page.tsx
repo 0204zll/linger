@@ -554,7 +554,7 @@ function WeChatChannelCard({
       collapsible={Boolean(binding)}
       enabled={enabled}
       expanded={open}
-      icon={<ChannelBrandIcon channel="wechat" size={36} />}
+      icon={<ChannelBrandIcon channel="wechat" size={32} />}
       notice={notice}
       onToggle={() => {
         if (!binding) {

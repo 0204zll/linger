@@ -103,8 +103,8 @@ export function ComputerAppGrants({
             }
             key={grant.id}
             mark={
-              <RowMark tone="card">
-                <Icon icon={LaptopIcon} size={15} />
+              <RowMark>
+                <Icon icon={LaptopIcon} size={20} />
               </RowMark>
             }
             subtitle={subtitle}

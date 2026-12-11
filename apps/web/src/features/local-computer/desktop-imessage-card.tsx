@@ -543,7 +543,7 @@ export function DesktopIMessageDetail({
       <ChannelCard
         enabled={status.enabled}
         expanded={open}
-        icon={<ChannelBrandIcon channel="imessage" size={36} />}
+        icon={<ChannelBrandIcon channel="imessage" size={32} />}
         notice={notice}
         onToggle={toggle}
         onToggleExpanded={() => setOpen((current) => !current)}

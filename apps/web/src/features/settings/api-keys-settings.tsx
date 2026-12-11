@@ -5,9 +5,10 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { StatusPill } from "@/components/ui/status-pill";
-import { AppLogoTile } from "@/features/apps/app-logo";
+import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
+import { RowMark } from "@/features/local-computer/computer-row";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -110,7 +111,9 @@ export function ProviderKeySettingRow({
       className="flex min-h-14 flex-col gap-3.5 px-4 py-3 sm:flex-row sm:items-center"
       data-voice-provider-key={dataProvider}
     >
-      <AppLogoTile name={name} url={logoUrl} />
+      <RowMark>
+        <AppLogo name={name} url={logoUrl} />
+      </RowMark>
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
           {name}

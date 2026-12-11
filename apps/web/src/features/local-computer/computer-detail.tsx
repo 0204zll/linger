@@ -925,7 +925,7 @@ function WorkspaceFolderIcon() {
   return (
     <svg
       aria-hidden
-      className="size-4 shrink-0"
+      className="size-5 shrink-0"
       fill="none"
       viewBox="0 0 20 20"
     >

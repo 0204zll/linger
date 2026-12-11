@@ -103,27 +103,10 @@ export function ComputerRow({
   );
 }
 
-const rowMarkTones = {
-  card: "bg-card text-foreground shadow-outline",
-  neutral: "bg-muted/55 text-foreground/65",
-} as const;
-
-export type RowMarkTone = keyof typeof rowMarkTones;
-
-export function RowMark({
-  children,
-  tone = "neutral",
-}: {
-  children: ReactNode;
-  tone?: RowMarkTone;
-}) {
+/** A row's leading icon in a fixed slot, unframed: the card is the only frame. */
+export function RowMark({ children }: { children: ReactNode }) {
   return (
-    <span
-      className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-lg",
-        rowMarkTones[tone],
-      )}
-    >
+    <span className="flex size-8 shrink-0 items-center justify-center text-foreground/70">
       {children}
     </span>
   );

@@ -742,7 +742,7 @@ function ComputerModels({
                   loading={refresh.isPending}
                   onClick={recheckMemory}
                   size="compact"
-                  tone="ghost"
+                  tone="subtle"
                 >
                   {refresh.isPending ? null : (
                     <Icon icon={RefreshIcon} size={14} />

@@ -507,12 +507,12 @@ export function LocalModelsKitUpdateBanner({
           <div
             aria-hidden
             className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-xl border",
+              "flex size-8 shrink-0 items-center justify-center",
               isFailure
-                ? "border-[var(--app-status-danger-border)] bg-card text-destructive"
+                ? "text-destructive"
                 : isWarning
-                  ? "border-[var(--app-status-warning-border)] bg-card text-app-warning"
-                  : "border-border/70 bg-card text-foreground shadow-outline",
+                  ? "text-app-warning"
+                  : "text-foreground/70",
             )}
           >
             {isTransferring ? (
@@ -526,7 +526,7 @@ export function LocalModelsKitUpdateBanner({
                       ? Alert02Icon
                       : ArrowUp02Icon
                 }
-                size={15}
+                size={20}
               />
             )}
           </div>

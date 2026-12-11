@@ -92,8 +92,8 @@ export function ComputerBrowserConnection({
           }
           dimmed={!online}
           mark={
-            <RowMark tone="card">
-              <ChromeBrandIcon active={online} size={16} />
+            <RowMark>
+              <ChromeBrandIcon active={online} size={20} />
             </RowMark>
           }
           subtitle={explanation}

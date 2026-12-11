@@ -181,6 +181,7 @@ export function ComputersPage() {
               aria-label={t(computerSetupMessages.label)}
               onClick={openSetup}
               size="compact"
+              tone="subtle"
             >
               <Icon icon={Add01Icon} size={14} />
               {t(computersMessages.connect)}
