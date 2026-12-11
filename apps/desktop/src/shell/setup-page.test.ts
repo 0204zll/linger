@@ -2581,7 +2581,7 @@ describe("setup page in Chinese", () => {
     await openPage(welcome(held), "welcome", "zh-CN");
     expect($("source-local-about").textContent).toBe(zh.onHold);
     expect($("plan-why").textContent).toBe(zh.reasonHeld);
-    expect($("local-recheck").textContent).toBe(zh.checkAgain);
+    expect($("local-recheck").textContent?.trim()).toBe(zh.checkAgain);
     expect($("local-card-item").contains($("plan-why"))).toBe(true);
     expect($("local-card-item").contains($("local-recheck"))).toBe(true);
   });

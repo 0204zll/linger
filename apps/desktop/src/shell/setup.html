@@ -2164,10 +2164,11 @@
         font-weight: 500;
       }
       .src-recheck {
-        height: 30px;
-        padding: 0 12px;
-        border: 1px solid var(--line);
-        border-radius: var(--r-md);
+        height: 28px;
+        padding: 0 10px;
+        gap: 6px;
+        border: 0;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -2175,19 +2176,27 @@
         font: inherit;
         font-size: 12px;
         font-weight: 500;
-        color: var(--ink);
-        background: #fff;
+        color: var(--muted);
+        background: transparent;
+        box-shadow: none;
         white-space: nowrap;
         cursor: pointer;
         transition:
           transform 150ms ease,
           background-color 150ms ease,
-          border-color 150ms ease,
           color 150ms ease;
       }
+      .src-recheck svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        display: block;
+      }
+      .src-recheck[data-busy="true"] svg {
+        animation: spin 0.9s linear infinite;
+      }
       .src-recheck:hover:not(:disabled) {
-        border-color: rgba(26, 26, 22, 0.15);
-        background: var(--field);
+        background: var(--accent-hover);
         color: var(--ink);
       }
       .src-recheck:active:not(:disabled) {
@@ -2940,7 +2949,12 @@
         transition: box-shadow 0.2s;
       }
       .fld + .fld {
-        border-top: 1px solid var(--line);
+        background-image: linear-gradient(
+          color-mix(in oklab, var(--line) 60%, transparent) 0 0
+        );
+        background-position: top center;
+        background-repeat: no-repeat;
+        background-size: calc(100% - 32px) 1px;
       }
       .fld .lb {
         width: 84px;
@@ -3187,8 +3201,14 @@
         align-items: center;
         gap: 7px;
         padding: 9px 20px;
-        border-top: 1px solid var(--line);
-        background: rgba(22, 128, 72, 0.045);
+        border-top: 0;
+        background-color: transparent;
+        background-image: linear-gradient(
+          color-mix(in oklab, var(--line) 60%, transparent) 0 0
+        );
+        background-position: top center;
+        background-repeat: no-repeat;
+        background-size: calc(100% - 32px) 1px;
         font-size: 12px;
         line-height: 16px;
         color: var(--muted);
@@ -3201,11 +3221,11 @@
         width: 14px;
         height: 14px;
         flex: none;
-        color: #167a44;
+        color: var(--muted);
       }
       .byok-check-ok strong {
-        font-weight: 550;
-        color: #167a44;
+        font-weight: 500;
+        color: var(--ink);
         flex: none;
       }
       .byok-check-ok span {
@@ -3330,7 +3350,12 @@
         padding: 0 20px;
       }
       .rt + .rt {
-        border-top: 1px solid var(--line);
+        background-image: linear-gradient(
+          color-mix(in oklab, var(--line) 60%, transparent) 0 0
+        );
+        background-position: top center;
+        background-repeat: no-repeat;
+        background-size: calc(100% - 32px) 1px;
       }
       .tile {
         width: 44px;
@@ -3498,23 +3523,23 @@
         flex: none;
       }
       body[data-look="wizard"] .runtime-act .change {
-        height: 32px;
+        height: 28px;
         padding: 0 12px;
-        border: 1px solid var(--line);
-        border-radius: var(--r-md);
+        border: 0;
+        border-radius: 999px;
         font-size: 12px;
         font-weight: 500;
-        background: #fff;
-        color: var(--ink);
+        background: var(--accent-hover);
+        color: #404039;
         box-shadow: none;
         transition:
           transform 150ms ease,
-          border-color 150ms ease,
-          background-color 150ms ease;
+          background-color 150ms ease,
+          color 150ms ease;
       }
       body[data-look="wizard"] .runtime-act .change:hover:not(:disabled) {
-        border-color: rgba(26, 26, 22, 0.15);
-        background: var(--field);
+        background: rgba(26, 26, 22, 0.09);
+        color: var(--ink);
       }
       body[data-look="wizard"] .runtime-act .change:active:not(:disabled) {
         transform: scale(var(--press-scale));
@@ -3546,14 +3571,19 @@
         font-size: 12.5px;
         color: var(--muted);
       }
-      .rt .badge {
+      .rt .badge,
+      .rt .badge[data-ok="true"] {
         display: inline-flex;
-        background: none;
+        align-items: center;
+        justify-content: center;
+        background: transparent;
+        color: var(--muted);
         padding: 0;
       }
       body[data-look="wizard"] .rt .badge svg {
-        width: 24px;
-        height: 24px;
+        width: 16px;
+        height: 16px;
+        display: block;
       }
       /* A sign-in's link, code and paste box sit on lines of their own
          under the name: the row grows from the top instead of centring two
@@ -3975,8 +4005,23 @@
                     id="local-recheck"
                     type="button"
                     hidden
-                    data-t="checkAgain"
-                  ></button>
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 16 16"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M13.2 6.4A5.3 5.3 0 0 0 3.4 4.6M2.8 9.6a5.3 5.3 0 0 0 9.8 1.8M3.2 2.2v2.6h2.6M12.8 13.8v-2.6h-2.6"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      /></svg
+                    ><span data-t="checkAgain"></span>
+                  </button>
                 </div>
               </div>
               <button
@@ -5082,9 +5127,9 @@
       // The steps of connecting to a team server.
       const ORDER = ["server", "signin", "connect", "permissions"];
       const check = '<svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>';
-      // A signed-in tick in a soft green disc.
+      // A clean neutral tick without a colored badge disc.
       const CHECK =
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="rgba(63,138,76,.11)" stroke="none"/><path d="M7.8 12.3 10.6 15 16.3 9.2" fill="none" stroke="#3f8a4c" stroke-width="1.7"/></svg>';
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       const RADIO =
         '<svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6 9.6 3.6" fill="none" stroke="#fff" stroke-width="1.8"/></svg>';
       // Each model's mark, as on the app's Local models page
@@ -8957,6 +9002,7 @@
         $("local-driver-guide").disabled = busy;
         $("local-recheck").hidden = !visible || !canRecheck;
         $("local-recheck").disabled = busy || driverInstalling;
+        $("local-recheck").dataset.busy = String(models.state === "checking");
         $("local-plan-actions").hidden =
           $("local-recheck").hidden && !showDriverActions;
         $("local-card-item").dataset.actions = showDriverActions
