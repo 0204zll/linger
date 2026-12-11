@@ -60,8 +60,9 @@ export function ChannelStatusBadge({
 }
 
 /**
- * Shared collapsible card shell for every IM channel on Settings › Channels
- * (WeChat, iMessage, and future channels). The expand chevron and clickable
+ * Shared collapsible row for every IM channel on Settings › Channels
+ * (WeChat, iMessage, and future channels); the page lists the rows in one
+ * SettingsCard. The expand chevron and clickable
  * header render whenever `collapsible ?? enabled` is true so paused bindings
  * remain accessible; notices render in `notice` directly under the header.
  */
@@ -127,7 +128,7 @@ export function ChannelCard({
   );
 
   return (
-    <section aria-label={title} className="rounded-2xl bg-card shadow-outline">
+    <section aria-label={title}>
       <div className="flex min-h-14 items-center gap-3 px-4 py-3">
         {canExpand ? (
           <button

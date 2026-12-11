@@ -31,6 +31,7 @@ import { writeClipboardText } from "@/lib/clipboard";
 import { ChannelCard, type ChannelStatusTone } from "./channel-card";
 import { channelsMessages } from "./channels.messages";
 import { QrCodeGraphic } from "./qr-code-graphic";
+import { SettingsCard } from "./settings-ui";
 
 type IMChannelBinding = components["schemas"]["IMChannelBinding"];
 type IMChannelListResponse = components["schemas"]["IMChannelListResponse"];
@@ -738,15 +739,6 @@ export function ChannelsSettingsPage() {
       </header>
 
       <div className="mt-6 flex min-w-0 flex-col gap-4">
-        {imessage && imessageStatus ? (
-          <DesktopIMessageDetail
-            defaultAdding={openIMessage}
-            defaultOpen={openIMessage}
-            imessage={imessage}
-            status={imessageStatus}
-          />
-        ) : null}
-
         {channelsQuery.isError ? (
           <FormFeedback tone="danger">
             {t(channelsMessages.loadFailed)}
@@ -759,20 +751,31 @@ export function ChannelsSettingsPage() {
           </p>
         ) : null}
 
-        <WeChatChannelCard
-          actionError={actionError}
-          available={Boolean(data?.available)}
-          binding={wechatBinding}
-          busy={busy}
-          defaultOpen={openWeChat}
-          disconnecting={disconnectMutation.isPending}
-          loading={channelsQuery.isPending}
-          onConnect={() => setPairingOpen(true)}
-          onDisconnect={() => disconnectMutation.mutate()}
-          onToggle={(enabled) => toggleMutation.mutate(enabled)}
-          status={wechatStatus}
-          statusError={wechatError}
-        />
+        <SettingsCard>
+          {imessage && imessageStatus ? (
+            <DesktopIMessageDetail
+              defaultAdding={openIMessage}
+              defaultOpen={openIMessage}
+              imessage={imessage}
+              status={imessageStatus}
+            />
+          ) : null}
+
+          <WeChatChannelCard
+            actionError={actionError}
+            available={Boolean(data?.available)}
+            binding={wechatBinding}
+            busy={busy}
+            defaultOpen={openWeChat}
+            disconnecting={disconnectMutation.isPending}
+            loading={channelsQuery.isPending}
+            onConnect={() => setPairingOpen(true)}
+            onDisconnect={() => disconnectMutation.mutate()}
+            onToggle={(enabled) => toggleMutation.mutate(enabled)}
+            status={wechatStatus}
+            statusError={wechatError}
+          />
+        </SettingsCard>
       </div>
 
       {pairingOpen ? (

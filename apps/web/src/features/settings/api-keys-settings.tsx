@@ -4,7 +4,6 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { StatusPill } from "@/components/ui/status-pill";
 import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
@@ -69,24 +68,6 @@ export function ApiKeysSettings() {
   );
 }
 
-/** Where a server key comes from; a missing key needs no label beside Add key. */
-export function KeySourcePill({
-  source,
-}: {
-  source: "environment" | "stored";
-}) {
-  const t = useT();
-  return (
-    <StatusPill>
-      {t(
-        source === "environment"
-          ? accountSettingsMessages.keySetByServer
-          : accountSettingsMessages.keyActive,
-      )}
-    </StatusPill>
-  );
-}
-
 /** Shared provider API key row used across Settings › Third party and Settings › Voice. */
 export function ProviderKeySettingRow({
   canSave,
@@ -115,12 +96,7 @@ export function ProviderKeySettingRow({
         <AppLogo name={name} url={logoUrl} />
       </RowMark>
       <div className="min-w-0 flex-1">
-        <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
-          {name}
-          {source && source !== "none" ? (
-            <KeySourcePill source={source} />
-          ) : null}
-        </p>
+        <p className="text-sm font-medium text-foreground">{name}</p>
         <p className="mt-0.5 text-xs text-muted-foreground">{detail}</p>
       </div>
       {canSave ? (

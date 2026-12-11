@@ -152,8 +152,6 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   apiKeys: "API keys",
   providerKey: "{provider} key",
   providerKeySaved: "{provider} key saved",
-  keySetByServer: "Set by your server",
-  keyActive: "Active",
   replaceKey: "Replace key",
   addKey: "Add key",
   composioDetail: "Connects Gmail, GitHub, Slack, Notion and other apps.",

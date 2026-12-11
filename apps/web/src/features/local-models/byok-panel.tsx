@@ -353,6 +353,37 @@ export function ByokPanel({
   return (
     <form aria-label={t(m.modeByok)} onSubmit={save}>
       <div className={settingsCardClassName}>
+        <ByokRow
+          description={
+            parsedUrl ? byokProtocolLabels[parsedUrl.protocol] : undefined
+          }
+          htmlFor={`${ids}-url`}
+          label={t(m.byokUrl)}
+        >
+          <input
+            aria-describedby={urlInvalid ? urlHintId : undefined}
+            aria-invalid={urlInvalid || undefined}
+            autoComplete="off"
+            className="ui-field-control ui-field-quiet w-full text-sm"
+            disabled={disabled}
+            id={`${ids}-url`}
+            inputMode="url"
+            onBlur={() => dispatchDraft({ type: "normalizeUrl" })}
+            onChange={(event) => {
+              dispatchDraft({ type: "setUrl", value: event.target.value });
+              resetAll();
+            }}
+            placeholder="https://api.openai.com/v1/chat/completions"
+            spellCheck={false}
+            value={urlValue}
+          />
+          {urlInvalid ? (
+            <p className="mt-1.5 text-xs text-app-danger" id={urlHintId}>
+              {t(m.byokUrlInvalid)}
+            </p>
+          ) : null}
+        </ByokRow>
+
         <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
           <ByokCombobox
             aria-describedby={models.isError ? modelHintId : undefined}
@@ -434,37 +465,6 @@ export function ByokPanel({
               </button>
             ) : null}
           </div>
-        </ByokRow>
-
-        <ByokRow
-          description={
-            parsedUrl ? byokProtocolLabels[parsedUrl.protocol] : undefined
-          }
-          htmlFor={`${ids}-url`}
-          label={t(m.byokUrl)}
-        >
-          <input
-            aria-describedby={urlInvalid ? urlHintId : undefined}
-            aria-invalid={urlInvalid || undefined}
-            autoComplete="off"
-            className="ui-field-control ui-field-quiet w-full text-sm"
-            disabled={disabled}
-            id={`${ids}-url`}
-            inputMode="url"
-            onBlur={() => dispatchDraft({ type: "normalizeUrl" })}
-            onChange={(event) => {
-              dispatchDraft({ type: "setUrl", value: event.target.value });
-              resetAll();
-            }}
-            placeholder="https://api.openai.com/v1/chat/completions"
-            spellCheck={false}
-            value={urlValue}
-          />
-          {urlInvalid ? (
-            <p className="mt-1.5 text-xs text-app-danger" id={urlHintId}>
-              {t(m.byokUrlInvalid)}
-            </p>
-          ) : null}
         </ByokRow>
       </div>
 
