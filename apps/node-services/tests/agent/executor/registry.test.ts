@@ -1467,6 +1467,29 @@ describe("Execution Context AgentManager", () => {
     ).toHaveLength(refs.length);
   });
 
+  it("aborts configuration inventory when closing during restore", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const entered = new Deferred();
+    const list = vi.spyOn(ghostStore, "list").mockImplementation(
+      async (signal) => {
+        if (!signal) throw new Error("Expected a restore abort signal");
+        entered.resolve();
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        signal.throwIfAborted();
+        return [];
+      },
+    );
+    const harness = createHarness({ ghostStore });
+
+    const restoring = harness.manager.restore();
+    await Promise.race([entered.promise, restoring]);
+    await Promise.all([restoring, harness.manager.close()]);
+
+    expect(list.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+
   it.each(["configuration", "eligibility", "open"] as const)(
     "stops restoring active Contexts when shutdown begins during %s",
     async (stage) => {
@@ -1481,11 +1504,11 @@ describe("Execution Context AgentManager", () => {
       const release = new Deferred();
       const inspected: string[] = [];
       if (stage === "configuration") {
-        const readGhost = ghostStore.get.bind(ghostStore);
-        vi.spyOn(ghostStore, "get").mockImplementationOnce(async (agentId) => {
-          entered.resolve();
-          await release.promise;
-          return readGhost(agentId);
+        Object.assign(ghostStore, {
+          async refresh() {
+            entered.resolve();
+            await release.promise;
+          },
         });
       }
       const harness = createHarness({
@@ -1521,7 +1544,7 @@ describe("Execution Context AgentManager", () => {
         inspected,
         runtimes: [...harness.fakes].map(([key, fake]) => [key, fake.calls]),
       }).toEqual({
-        inspected: stage === "configuration" ? [] : [firstKey],
+        inspected: [firstKey],
         runtimes: stage === "open" ? [[firstKey, ["create", "stop"]]] : [],
       });
     },

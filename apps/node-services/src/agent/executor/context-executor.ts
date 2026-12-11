@@ -705,6 +705,9 @@ export class ContextExecutor<TRuntimeSettings> {
   }
 
   requestActive(reason: string, persistTarget = true): Promise<void> {
+    const managerClosed = () =>
+      new AgentManagerError("manager_closed", "Executor registry is closed");
+    if (this.#host.isClosing()) return Promise.reject(managerClosed());
     const requestedAt = performance.now();
     if (
       reason === "trusted_turn" ||
@@ -723,6 +726,7 @@ export class ContextExecutor<TRuntimeSettings> {
     const current = this.#activeTransitions.get(activationKey);
     if (current) return current;
     const operation = this.#appendTransition(async () => {
+      if (this.#host.isClosing()) throw managerClosed();
       const transitionStartedAt = performance.now();
       if (persistTarget) {
         await this.#host.persistTargetResidency(this.ref, "active");
@@ -741,6 +745,7 @@ export class ContextExecutor<TRuntimeSettings> {
 
       const activationCheckStartedAt = performance.now();
       await this.#host.checkActivationOrDefer(this);
+      if (this.#host.isClosing()) throw managerClosed();
       const activationCheckedAt = performance.now();
       const fallback = this.#status;
       this.#status = "starting";

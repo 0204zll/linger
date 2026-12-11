@@ -338,6 +338,7 @@ export class ExecutorRegistry<
   #unsubscribeContextStore: (() => void) | null = null;
   #unsubscribeContextUnbind: (() => void) | null = null;
   #closePromise: Promise<void> | null = null;
+  readonly #configurationReads = new AbortController();
 
   constructor(options: ExecutorRegistryDependencies<TRuntimeSettings>) {
     this.#identityResolver = options.identityResolver;
@@ -560,12 +561,16 @@ export class ExecutorRegistry<
       const startedAt = Date.now();
       this.#startContextStoreSync();
       const configurationFailures = new Map<AgentId, unknown>();
-      const ghosts = await this.#ghostStore.list(
-        undefined,
-        (agentId, error) => {
+      const signal = this.#configurationReads.signal;
+      const ghosts = await this.#ghostStore
+        .list(signal, (agentId, error) => {
           configurationFailures.set(agentId, error);
-        },
-      );
+        })
+        .catch((error: unknown) => {
+          if (error === signal.reason && signal.aborted) return [];
+          throw error;
+        });
+      if (this.#closePromise) return;
       const storedRecords = await this.#contextStore.list();
       for (const record of storedRecords) {
         if (record.terminalReason !== undefined) {
@@ -655,7 +660,7 @@ export class ExecutorRegistry<
                   await context.requestActive("restore");
                 }
               } catch (error) {
-                if (error instanceof TerminalExecutionContextError) return;
+                if (this.#closePromise || error instanceof TerminalExecutionContextError) return;
                 if (
                   this.#shouldSuspendRestoreFailure(
                     record.ref,
@@ -1093,10 +1098,12 @@ export class ExecutorRegistry<
   }
 
   async #restoreAgentContexts(agentId: AgentId): Promise<void> {
+    if (this.#closePromise) return;
     const records = (await this.#contextStore.list()).filter(
       (record) => record.ref.agentId === agentId,
     );
     const ghost = await this.#ghostStore.get(agentId);
+    if (this.#closePromise) return;
     if (!ghost) {
       throw new AgentManagerError(
         "agent_not_registered",
@@ -1113,11 +1120,13 @@ export class ExecutorRegistry<
         .filter((record) => record.terminalReason === undefined)
         .map((record) =>
           this.#restoreOperations.run(async () => {
+            if (this.#closePromise) return;
             try {
               const context = await this.#materializeContext(
                 record,
                 "restored",
               );
+              if (this.#closePromise) return;
               if (
                 record.targetResidency === "active" &&
                 (this.#lazyRestoreReasons.get(
@@ -1128,9 +1137,10 @@ export class ExecutorRegistry<
                     context.runtime,
                   )))
               ) {
-                await context.requestActive("agent_update");
+                if (!this.#closePromise) await context.requestActive("agent_update");
               }
             } catch (error) {
+              if (this.#closePromise) return;
               // The callback must return before TeamHub can commit active.
               // Materialization/activation already retained a background retry.
               if (
@@ -1426,6 +1436,7 @@ export class ExecutorRegistry<
     const refreshed = await this.#ghostStore.refresh?.(record.ref.agentId, {
       shareInFlight: true,
     });
+    this.#assertOpen();
     const storedGhost = await this.#ghostStore.get(record.ref.agentId);
     if (storedGhost)
       await this.#assertActivationReady(
@@ -1439,6 +1450,7 @@ export class ExecutorRegistry<
       record.ref.agentId,
       storedGhost,
     );
+    this.#assertOpen();
     const context = new ContextExecutor<TRuntimeSettings>({
       host: this.#host,
       services: this.#executorServices,
@@ -2299,6 +2311,7 @@ export class ExecutorRegistry<
               const hadBinding = this.#contexts.has(key);
               await this.#reconcileStoredContext(current);
               if (
+                !this.#closePromise &&
                 current.terminalReason === undefined &&
                 current.targetResidency === "suspended" &&
                 !this.#unboundContextKeys.has(key)
@@ -2376,7 +2389,7 @@ export class ExecutorRegistry<
       this.#lazyRestoreReasons.delete(key);
     }
     const ghost = await this.#ghostStore.get(record.ref.agentId);
-    if (!ghost) return;
+    if (!ghost || this.#closePromise) return;
     const existing = this.#contexts.get(key);
     const wasMaterialized = existing !== undefined;
     const bootstrap = wasMaterialized ? "restored" : "new";
@@ -2384,6 +2397,7 @@ export class ExecutorRegistry<
       record.targetResidency === "active"
         ? await this.#materializeCurrentContextRevision(record, bootstrap)
         : (existing ?? (await this.#materializeContext(record, bootstrap)));
+    if (this.#closePromise) return;
     if (record.targetResidency === "active") {
       if (
         this.#lazyRestoreReasons.has(key) &&
@@ -2405,7 +2419,7 @@ export class ExecutorRegistry<
           if (previousFailure) throw previousFailure.error;
           await context.requestActive("store_sync", false);
         } catch (error) {
-          if (error instanceof TerminalExecutionContextError) return;
+          if (this.#closePromise || error instanceof TerminalExecutionContextError) return;
           if (
             this.#shouldSuspendRestoreFailure(record.ref, ghost.runtime, error)
           ) {
@@ -2988,6 +3002,12 @@ export class ExecutorRegistry<
     fields: Readonly<Record<string, unknown>> = {},
   ): void {
     const tracked = operation.catch((error: unknown) => {
+      if (
+        this.#closePromise &&
+        error instanceof AgentManagerError &&
+        error.code === "manager_closed"
+      )
+        return;
       const logger =
         typeof target === "string"
           ? this.#logger.child({ agentId: target })
@@ -2999,6 +3019,7 @@ export class ExecutorRegistry<
   }
 
   async #performClose(runGracePeriodMs: number): Promise<void> {
+    this.#configurationReads.abort();
     const runGraceDeadline = Date.now() + runGracePeriodMs;
     const failures: unknown[] = [];
     this.#unsubscribeContextStore?.();
