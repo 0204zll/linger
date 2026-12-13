@@ -102,6 +102,8 @@ GitHub reads the connected account, its repositories, issues and pull requests a
 
 Other Connected Apps (such as Canva or Linear) have no dedicated commands and are called through `teamhub apps search/execute`. TeamHub classifies every call into three confirmation tiers: known reads (explicitly allowlisted read tools, tools declaring Composio `readOnlyHint` without destructive hints or verbs, and a `LINEAR_RUN_QUERY_OR_MUTATION` document declaring only queries) run at once, as do safe preparatory writes unless the connection is set to `always_ask`; non-destructive workspace writes (`confirm_rememberable`) follow the per-agent `write_policy` (`auto`, `always_allow`, or `always_ask`); and strict actions (outbound sends, deletes, shares, and unlisted tools) always wait for the sponsor's confirmation card and never offer "Always allow".
 
+Figma reads and exports accept nested instance node IDs, such as `I1:2;3:4`, through `--node` or a selected-node link. Instance paths require the `I` prefix and at least one descendant segment; incomplete paths are rejected before account lookup. Quote IDs containing semicolons when entering them in a shell. Multi-node exports name each output file from its node ID, replacing colons with hyphens and semicolons with underscores.
+
 `teamhub apps connect <app-key>` asks for access to any Connected App that supports Agent tools; without an authorized account it posts an authorization card in the current chat. `teamhub apps auto-reminders list|set` lists or toggles automatic reminders for the Sponsor's own connections.
 
 ## Web search
