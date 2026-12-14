@@ -560,7 +560,7 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 		ContextWindow: snapshot.ContextWindow,
 		Private:       private,
 	}
-	detected := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
+	detected, budget := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
 	if detected == "" {
 		m.mu.Lock()
 		if m.byokGeneration == expectedGen && m.byokNativeSchemaProbedKey == probeKey {
@@ -579,15 +579,18 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 	if err != nil || current == nil || byokNativeSchemaProbeKey(*current) != probeKey {
 		return false, false
 	}
-	m.byokNativeSchemaProbedKey = probeKey
 	if !needsByokNativeJSONSchemaReprobe(*current) {
 		return false, false
 	}
 	current.NativeJSONSchema = detected
-	current.NativeJSONSchemaProbeVersion = byokNativeJSONSchemaProbeVersion
+	current.NativeJSONSchemaProbeVersion = byokSchemaProbeVersion(detected, snapshot.ThinkingControl)
+	current.ReasoningBudgetSupported = budget
 	if err := SaveByokCredentials(m.stateDir, *current); err != nil {
 		slog.Warn("local_models.byok_native_json_schema_save_failed", "error", err)
-		return false, false
+		return false, true
+	}
+	if snapshot.ThinkingControl != "" {
+		m.byokNativeSchemaProbedKey = probeKey
 	}
 	return true, false
 }
