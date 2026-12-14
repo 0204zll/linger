@@ -63,6 +63,8 @@ export interface IncrementalTtsChunkerOptions {
    * short sentences immediately while skipping tiny opening comma fragments.
    */
   readonly firstClauseCommaMinWeight?: number;
+  /** Allow whole-clause engines to start work at subsequent clause boundaries. */
+  readonly laterClauseCommaMinWeight?: number;
 }
 
 /**
@@ -79,8 +81,8 @@ export class IncrementalTtsChunker {
   readonly #firstForceWeight: number;
   readonly #laterMinWeight: number;
   readonly #laterMaxWeight: number;
-  readonly #splitFirstClauseOnComma: boolean;
   readonly #firstCommaMinWeight: number;
+  readonly #laterCommaMinWeight: number;
   #rawCarry = "";
   #insideThink = false;
   #pending = "";
@@ -96,11 +98,14 @@ export class IncrementalTtsChunker {
       options.laterClauseMinWeight ?? LATER_CLAUSE_MIN_WEIGHT;
     this.#laterMaxWeight =
       options.laterClauseMaxWeight ?? LATER_CLAUSE_MAX_WEIGHT;
-    this.#splitFirstClauseOnComma = options.splitFirstClauseOnComma ?? true;
-    this.#firstCommaMinWeight = Math.max(
-      this.#firstMinWeight,
-      options.firstClauseCommaMinWeight ?? this.#firstMinWeight,
-    );
+    this.#laterCommaMinWeight = options.laterClauseCommaMinWeight ?? Infinity;
+    this.#firstCommaMinWeight =
+      options.splitFirstClauseOnComma === false
+        ? Infinity
+        : Math.max(
+            this.#firstMinWeight,
+            options.firstClauseCommaMinWeight ?? this.#firstMinWeight,
+          );
   }
 
   get emittedCount(): number {
@@ -202,8 +207,9 @@ export class IncrementalTtsChunker {
     let lastUnspacedIdx = -1;
     const minWeight = isFirst ? this.#firstMinWeight : this.#laterMinWeight;
     const forceWeight = isFirst ? this.#firstForceWeight : this.#laterMaxWeight;
-    const splitOnComma = isFirst && this.#splitFirstClauseOnComma;
-    const commaMinWeight = isFirst ? this.#firstCommaMinWeight : minWeight;
+    const commaMinWeight = isFirst
+      ? this.#firstCommaMinWeight
+      : this.#laterCommaMinWeight;
 
     let i = 0;
     while (i < buffer.length) {
@@ -256,7 +262,7 @@ export class IncrementalTtsChunker {
           continue;
         }
         lastClauseIdx = nextIdx;
-        if (splitOnComma && weight >= commaMinWeight) {
+        if (weight >= commaMinWeight) {
           return nextIdx;
         }
       } else if (ch === " ") {

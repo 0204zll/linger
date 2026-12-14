@@ -40,13 +40,12 @@ const MOSS_FIRST_CLAUSE_FORCE_WEIGHT = 210;
 const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
 const MOSS_LATER_CLAUSE_MAX_WEIGHT = 400;
 const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
-// Whole-chunk CPU TTS (Kokoro) pays ~600-700 ms fixed ONNX overhead per call
-// and runs best on full sentences (like Kokoro-FastAPI / LiveKit sentence
-// chunking). Emit complete short opening sentences immediately, only fall back
-// to an opening comma split once enough audio runway (~2.4 s+) is built, and
-// keep later clauses on sentence boundaries up to ~40-45 CJK / ~150 Latin chars.
+// Kokoro returns no audio until it has synthesized the entire request.
+// Split long lists at natural pauses so the next request can finish while
+// the previous one plays. Keep short sentences and phrases together.
+const WHOLE_CHUNK_MAX_PREBUFFER_MS = 1_000;
 const WHOLE_CHUNK_FIRST_CLAUSE_MIN_WEIGHT = 28;
-const WHOLE_CHUNK_FIRST_CLAUSE_COMMA_MIN_WEIGHT = 45;
+const WHOLE_CHUNK_COMMA_MIN_WEIGHT = 45;
 const WHOLE_CHUNK_FIRST_CLAUSE_FORCE_WEIGHT = 90;
 const WHOLE_CHUNK_LATER_CLAUSE_MIN_WEIGHT = 60;
 const WHOLE_CHUNK_LATER_CLAUSE_MAX_WEIGHT = 150;
@@ -199,7 +198,8 @@ export function createCascadedClauseChunker(
     return new IncrementalTtsChunker({
       speed,
       firstClauseMinWeight: WHOLE_CHUNK_FIRST_CLAUSE_MIN_WEIGHT,
-      firstClauseCommaMinWeight: WHOLE_CHUNK_FIRST_CLAUSE_COMMA_MIN_WEIGHT,
+      firstClauseCommaMinWeight: WHOLE_CHUNK_COMMA_MIN_WEIGHT,
+      laterClauseCommaMinWeight: WHOLE_CHUNK_COMMA_MIN_WEIGHT,
       firstClauseForceWeight: WHOLE_CHUNK_FIRST_CLAUSE_FORCE_WEIGHT,
       laterClauseMinWeight: WHOLE_CHUNK_LATER_CLAUSE_MIN_WEIGHT,
       laterClauseMaxWeight: WHOLE_CHUNK_LATER_CLAUSE_MAX_WEIGHT,
@@ -243,6 +243,54 @@ export function mergeAdjacentClauses(
     text: mergedText,
     pauseAfterMs: mergedPauseAfterMs,
   };
+}
+
+// Only a slow whole-clause opening can need a head start. Include the
+// natural pause already available and count only queued synthesis requests.
+function openingDelayMs(params: ConsumeTurnTtsParams): number {
+  const { turnState, pendingClauses } = params;
+  const opening = turnState.spokenLedger[0];
+  const pause = turnState.pendingPause;
+  if (
+    !opening ||
+    !pause ||
+    !pendingClauses.length ||
+    turnState.firstClauseSynthStartedAtMs === undefined ||
+    turnState.firstAudioAtMs === undefined
+  )
+    return 0;
+  const elapsed =
+    turnState.firstAudioAtMs - turnState.firstClauseSynthStartedAtMs;
+  if (elapsed <= opening.durationMs) return 0;
+
+  const firstWeight = Math.max(1, weightedSpeechLength(opening.text));
+  const remaining = pendingClauses.slice();
+  let longest = firstWeight;
+  let requests = 0;
+  while (remaining.length) {
+    const next = mergeAdjacentClauses(
+      remaining.shift()!,
+      remaining,
+      turnState.mergeLaterMaxWeight,
+    );
+    longest = Math.max(longest, weightedSpeechLength(next.text));
+    requests++;
+  }
+
+  // A short opening pause may hide the cost of another identical request
+  // but not a longer one. Budget for the slowest queued request. Only the
+  // opening's remaining pause is known before trimming later audio.
+  const deficit = (elapsed * longest) / firstWeight - opening.durationMs;
+  const quiet = remainingInterSegmentPauseMs(
+    pause.pauseAfterMs,
+    pause.emittedTrailingQuietSamples,
+    REPLY_SAMPLE_RATE,
+  );
+  if (deficit <= quiet) return 0;
+  return Math.min(
+    WHOLE_CHUNK_MAX_PREBUFFER_MS,
+    Math.ceil(requests * deficit - quiet),
+  );
 }
 
 /**
@@ -345,7 +393,8 @@ export class CascadedTtsPlayer {
     const mergeLaterMaxWeight = autoregressiveTts
       ? MOSS_LATER_CLAUSE_MAX_WEIGHT
       : isWholeChunkSentenceTts(this.#config.modelId)
-        ? WHOLE_CHUNK_LATER_CLAUSE_MAX_WEIGHT
+        ? // Recombine only a short tail, never two complete comma clauses.
+          WHOLE_CHUNK_LATER_CLAUSE_MIN_WEIGHT
         : 0;
     // Share one continuation context across all clauses of the same MOSS turn
     // so later sentences inherit Clause 0's acoustic state (timbre/pitch/energy).
@@ -429,8 +478,59 @@ export class CascadedTtsPlayer {
   }
 
   async consumeClauses(params: ConsumeTurnTtsParams): Promise<void> {
-    // Streams synthesized PCM clauses serially in strict order with crossfade
-    // and natural inter-clause pauses.
+    const { turnState, signal } = params;
+    if (
+      !isWholeChunkSentenceTts(this.#config.modelId) ||
+      turnState.update ||
+      turnState.playedCursorMs > 0
+    ) {
+      return this.#consume(params);
+    }
+
+    // Until the first batch is released, the session must still be listening.
+    // Publishing audio_started early arms echo rejection and can lose a short
+    // continuation. Hold the caption with the audio, never the next synthesis.
+    let held: Array<string | Int16Array> | undefined = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      clearTimeout(timer);
+      const batch = held;
+      held = undefined;
+      if (!batch?.length || signal.aborted || !params.isActive()) return;
+      turnState.firstAudioAtMs = performance.now();
+      params.onAudioStarted();
+      for (const item of batch) {
+        if (typeof item === "string") params.onTextDelta(item);
+        else params.onAudioDelta(item);
+      }
+    };
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      await this.#consume(
+        {
+          ...params,
+          onAudioStarted: () => {},
+          onTextDelta: (text) =>
+            held ? held.push(text) : params.onTextDelta(text),
+          onAudioDelta: (pcm) =>
+            held ? held.push(pcm) : params.onAudioDelta(pcm),
+        },
+        () => {
+          const delay = openingDelayMs(params);
+          if (delay) timer = setTimeout(release, delay);
+          else release();
+        },
+      );
+    } finally {
+      signal.removeEventListener("abort", release);
+      release();
+    }
+  }
+
+  async #consume(
+    params: ConsumeTurnTtsParams,
+    onOpening?: () => void,
+  ): Promise<void> {
     while (!params.signal.aborted && params.isActive()) {
       const next = params.pendingClauses.shift();
       if (!next) {
@@ -444,6 +544,10 @@ export class CascadedTtsPlayer {
         params.turnState.mergeLaterMaxWeight,
       );
       await this.#playClause(params, clause);
+      if (onOpening && params.turnState.audioStarted) {
+        onOpening();
+        onOpening = undefined;
+      }
     }
   }
 

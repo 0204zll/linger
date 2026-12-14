@@ -6,6 +6,7 @@ import {
   CascadedLiveSession,
   type CascadedLiveTurnMetrics,
 } from "./cascaded-live.js";
+import { CascadedTtsPlayer } from "./cascaded-live-tts.js";
 import { buildCascadedLocalAsrOptions } from "./live-agent.js";
 import { LocalASRProvider } from "./local-asr.js";
 import { SonioxASRProvider } from "./soniox.js";
@@ -4570,6 +4571,143 @@ describe("CascadedLiveSession", () => {
     ]);
 
     await session.close();
+  });
+
+  it.each([
+    { elapsed: 700, wait: 0 },
+    { elapsed: 1150, pause: 160, wait: 0 },
+    { elapsed: 1050, pause: 160, longer: true, wait: 1000 },
+    { elapsed: 700, pause: 160, longer: true, wait: 0 },
+    { elapsed: 1150, wait: 300 },
+    { elapsed: 1100, longer: true, wait: 1000 },
+    { elapsed: 2200, wait: 1000 },
+    { elapsed: 2200, wait: 1000, finish: true },
+    { elapsed: 2200, wait: 1000, cancel: true },
+    { elapsed: 2200, wait: 0, update: true },
+  ])(
+    "keeps the microphone open until slow Kokoro speech can start (%o)",
+    async ({ elapsed, wait, pause, longer, cancel, finish, update }) => {
+      vi.useFakeTimers();
+      const abort = new AbortController();
+      const synthesizing = createDeferred();
+      const resume = createDeferred();
+      const events: string[] = [];
+      let calls = 0;
+      const player = new CascadedTtsPlayer("session", "connection", {
+        modelId: "kokoro-v1.0-int8",
+        synthesize: async () => {
+          if (++calls === 1)
+            await new Promise((resolve) => setTimeout(resolve, elapsed));
+          else if (calls === 2) {
+            synthesizing.resolve();
+            await resume.promise;
+          }
+          return { pcm: syntheticSpeechPcm(1), sampleRate: 24_000 };
+        },
+      });
+      const state = player.createTurnState({
+        turnId: "one",
+        basePlaybackOffsetMs: 0,
+        update: Boolean(update),
+        spokenLedger: [],
+      });
+      try {
+        const done = player.consumeClauses({
+          turnState: state,
+          pendingClauses: Array.from({ length: 3 }, (_, index) => ({
+            index,
+            text: "One complete phrase of the reply.".repeat(
+              longer && index ? 2 : 1,
+            ),
+            pauseAfterMs: pause ?? 0,
+          })),
+          isLlmFinished: () => true,
+          waitForClause: async () => {},
+          isActive: () => true,
+          signal: abort.signal,
+          onAudioStarted: () => events.push("start"),
+          onTextDelta: () => events.push("text"),
+          onAudioDelta: () => events.push("frame"),
+          onProviderError: (detail) => events.push(detail),
+        });
+        await vi.advanceTimersByTimeAsync(elapsed);
+        await synthesizing.promise;
+        if (wait) {
+          await vi.advanceTimersByTimeAsync(wait - 1);
+          expect(events).toEqual([]);
+          if (cancel) abort.abort();
+          else if (finish) {
+            resume.resolve();
+            await done;
+          } else await vi.advanceTimersByTimeAsync(1);
+        }
+        if (!cancel)
+          expect(events.slice(0, 3)).toEqual(["start", "text", "frame"]);
+        resume.resolve();
+        await done;
+        await vi.advanceTimersByTimeAsync(1500);
+        if (cancel) expect(events).toEqual([]);
+        else {
+          expect(events.filter((e) => e === "start")).toHaveLength(1);
+          expect(events.filter((e) => e === "text")).toHaveLength(3);
+          expect(events.filter((e) => e === "frame")).toHaveLength(
+            150 + (pause ?? 0) / 10,
+          );
+        }
+      } finally {
+        resume.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("starts the next Kokoro clause while text is streaming and keeps queued clauses short", async () => {
+    // Whole-clause synthesis must finish before the preceding audio runs out.
+    // Simulate a list in an unspaced script and a busy synthesizer.
+    const opening = "\u3042\u3001".repeat(7);
+    const second = "\u3044\u3001".repeat(7);
+    const third = "\u3046\u3001".repeat(7);
+    const last = "\u3048\u3001".repeat(6) + "\u304a\u3002";
+    const ready = createDeferred();
+    const batches: string[] = [];
+    let started = 0;
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_kokoro_list",
+      asr: createFakeAsr().provider,
+      vad: createScriptedVad([]),
+      eotDetector: { predict: async () => 0.9 },
+      setup: {
+        instructions: "Speak naturally.",
+        tools: [],
+        history: [{ role: "user", text: "Read the list." }],
+        tenantId: "tenant_1",
+      },
+      llmStream: async function* () {
+        for (const text of opening + second) yield { type: "delta", text };
+        await flushMicrotasks();
+        started = batches.length;
+        yield { type: "delta", text: third + last };
+        ready.resolve();
+        yield { type: "done", effort: "none" };
+      },
+      tts: {
+        modelId: "kokoro-v1.0-int8",
+        synthesize: async ({ text }) => {
+          batches.push(text);
+          if (batches.length > 1) await ready.promise;
+          return { pcm: syntheticSpeechPcm(0.4), sampleRate: 24_000 };
+        },
+      },
+    });
+    try {
+      const iter = session.events()[Symbol.asyncIterator]();
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+      expect(started).toBe(2);
+      expect(batches).toEqual([opening, second, third, last]);
+    } finally {
+      await session.close();
+    }
   });
 
   it("softens exclamation marks and drawl tildes before MOSS synthesis while keeping the emitted transcript unchanged", async () => {
