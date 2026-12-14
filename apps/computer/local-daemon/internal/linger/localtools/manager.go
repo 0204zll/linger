@@ -29,13 +29,14 @@ import (
 // Options contains locally resolved installation paths. No wire request can
 // supply a tool executable or persistent profile path.
 type Options struct {
-	StateDirectory       string
-	NodePath             string
-	PlaywrightEntry      string
-	CuaPath              string
-	ComputerID           string
-	DisplayName          string
-	NativeHostExecutable string
+	TakeoverPath, TakeoverSecret string
+	StateDirectory               string
+	NodePath                     string
+	PlaywrightEntry              string
+	CuaPath                      string
+	ComputerID                   string
+	DisplayName                  string
+	NativeHostExecutable         string
 	// CuaEmbedded requires an already-running Cua child owned by the trusted
 	// embedding host. Its real OS grants must be attributed to that host.
 	// The ordinary signed-app installation never enables this option.
@@ -50,6 +51,7 @@ type Options struct {
 }
 
 type Manager struct {
+	takeover *takeoverBridge
 	// liveSlot admits one Live browser call at a time; see lockLive.
 	liveSlot     chan struct{}
 	liveSessions map[string]*liveBrowserSession
@@ -174,6 +176,11 @@ func New(options Options) (*Manager, error) {
 			slog.Warn("agent_browser.retire_quit_record_failed", "error", err)
 		}
 	}
+	bridge, err := startTakeover(options.TakeoverPath, options.TakeoverSecret)
+	if err != nil {
+		return nil, err
+	}
+	m.takeover = bridge
 	return m, nil
 }
 
@@ -299,6 +306,7 @@ type operation struct {
 	// mode. Guarded by mu.
 	chromeInputs      int
 	chromeBlocked     string
+	takeoverStopped   bool
 	chromeSites       map[string]bool
 	linuxAgentBrowser bool
 	// chromeHeld holds each window this task opened with launch_app to
@@ -352,7 +360,9 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
 		op.userChromeRejected.Store(true)
 	}
-	op.chromeRequired = op.userChrome == nil && m.everydayChromeForOwner(spec.TenantID, spec.OwnerActorID)
+	// An opt-in handoff host starts unconnected owners in the isolated Agent
+	// profile. Never substitute that profile for an existing connection.
+	op.chromeRequired = m.takeover == nil && op.userChrome == nil && m.everydayChromeForOwner(spec.TenantID, spec.OwnerActorID)
 	catalog, err := m.toolCatalog(ctx, op)
 	if err != nil {
 		return errors.Join(err, op.close())
@@ -742,7 +752,7 @@ func (m *Manager) namedJournal(name string) (*actionJournal, error) {
 
 // holdLane takes a lane unless ctx already holds it, so a run_actions call
 // keeps the screen and the clipboard until it ends. A cancelled call stops
-// waiting. No call holds two lanes. Browser calls take their lane only after
+// waiting. Only a browser handoff holds both, desktop first. Browser calls take their lane only after
 // their Chrome profile, so a call never waits for a profile while it holds a
 // lane.
 func (m *Manager) holdLane(ctx context.Context, name string) (context.Context, func(), error) {
@@ -980,6 +990,10 @@ func (op *operation) releaseSocketsDir() {
 }
 
 func (m *Manager) Close() error {
+	if m.takeover != nil {
+		m.takeover.revoke()
+		_ = m.takeover.server.Close()
+	}
 	m.mu.Lock()
 	ops := make([]*operation, 0, len(m.operations))
 	for op := range m.operations {

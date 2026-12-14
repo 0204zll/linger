@@ -1,0 +1,135 @@
+package localtools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+)
+
+type handoffFixture struct {
+	writes int
+	lost   bool
+}
+
+func (f *handoffFixture) input(context.Context, string, float64, float64, float64, float64, string) error {
+	f.writes++
+	return nil
+}
+func (f *handoffFixture) frame(context.Context) ([]byte, int, int, error) {
+	return []byte("same frame"), 1024, 768, nil
+}
+func (f *handoffFixture) validate(context.Context) error {
+	if f.lost {
+		return errTakeoverPageLost
+	}
+	return nil
+}
+
+func testHandoff(t *testing.T) (*takeoverBridge, *handoffFixture, takeoverRequest) {
+	t.Helper()
+	page := &handoffFixture{}
+	run := takeoverRun{RunID: "run", ContextKey: "scope", AgentID: "agent", TenantID: "tenant", OwnerActorID: "owner", ComputerID: "computer"}
+	h := &handoff{ctx: t.Context(), run: run, id: "id", status: "pending", done: make(chan struct{}), page: page, expires: time.Now().Add(time.Minute)}
+	return &takeoverBridge{current: h, secret: "private"}, page, takeoverRequest{PhoneID: "one", SessionID: "session", RoomID: "room", ID: h.id, Runs: []takeoverRun{run}, Command: &takeoverCommand{Action: "claim"}}
+}
+
+func TestTakeoverScope(t *testing.T) {
+	b, _, r := testHandoff(t)
+	raw, _ := json.Marshal(r)
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(raw)))
+	if w.Code != 403 {
+		t.Fatal("accepted unauthenticated request")
+	}
+	run := r.Runs[0]
+	r.Runs[0].RunID = "old"
+	if _, code := b.handle(t.Context(), r); code != 403 {
+		t.Fatal("accepted previous Run")
+	}
+	r.Runs[0] = run
+	var wg sync.WaitGroup
+	results := make(chan int, 2)
+	for _, phone := range []string{"one", "two"} {
+		wg.Go(func() {
+			req := r
+			req.PhoneID = phone
+			_, code := b.handle(t.Context(), req)
+			results <- code
+		})
+	}
+	wg.Wait()
+	if first, second := <-results, <-results; !(first == 200 && second == 409 || first == 409 && second == 200) {
+		t.Fatalf("simultaneous claims: %d, %d", first, second)
+	}
+}
+
+func TestTakeoverConsumeFrame(t *testing.T) {
+	b, page, r := testHandoff(t)
+	call := func(want int) {
+		t.Helper()
+		if _, code := b.handle(t.Context(), r); code != want {
+			t.Fatalf("%s: %d, want %d", r.Command.Action, code, want)
+		}
+	}
+	call(200)
+	h := b.current
+	r.Command = &takeoverCommand{Lease: h.lease, Action: "frame"}
+	r.SessionID = "new"
+	call(403)
+	r.SessionID = "session"
+	call(200)
+	call(200)
+	r.Command.Action = "text"
+	r.Command.Text = "example"
+	call(409)
+	r.Command.Version = 1
+	call(200)
+	call(409)
+	if page.writes != 1 {
+		t.Fatal("replayed input")
+	}
+	h.last = time.Now().Add(-16 * time.Second)
+	r.Command.Action = "frame"
+	call(403)
+	r.Command = &takeoverCommand{Action: "claim"}
+	call(200)
+	r.Command = &takeoverCommand{Action: "return", Lease: h.lease}
+	call(200)
+	call(410)
+	b.revoke()
+	if h.status != "returned" || h.page != nil || h.lease != "" {
+		t.Fatal("revocation replaced a confirmed return")
+	}
+}
+
+func TestTakeoverRevocation(t *testing.T) {
+	for _, mode := range []string{"cancelled", "expired", "lost"} {
+		t.Run(mode, func(t *testing.T) {
+			b, page, r := testHandoff(t)
+			_, _ = b.handle(t.Context(), r)
+			h := b.current
+			r.Command = &takeoverCommand{Action: "return", Lease: h.lease}
+			switch mode {
+			case "cancelled":
+				b.revoke()
+			case "expired":
+				h.expires = time.Now()
+			case "lost":
+				page.lost = true
+			}
+			if _, code := b.handle(t.Context(), r); code != 410 || h.status != mode || h.page != nil {
+				t.Fatalf("status %d after %s", code, mode)
+			}
+			select {
+			case <-h.done:
+			default:
+				t.Fatal("reporter still blocked")
+			}
+		})
+	}
+}

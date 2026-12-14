@@ -500,7 +500,7 @@ func (c *cuaSession) countScriptInputs(result json.RawMessage) {
 	}
 }
 
-const reportBlockerDescription = "Report a check on a page of the Computer's own browser that only the user may pass, as soon as a read or screenshot shows one. kind: captcha (a puzzle, slider or image check), verification (a code by text or mail, a QR scan, an identity check), login_required (a sign-in wall), rate_limited (the site says there were too many requests or asks to try later), content_unavailable (only this item cannot be viewed). url is the page's address as the address bar shows it. Except after content_unavailable, which only skips that item, the Computer sends that browser no more input in this task. Never try to pass the check yourself."
+const reportBlockerDescription = "Report a check on a page of the Computer's own browser that only the user may pass, as soon as a read or screenshot shows one. kind: captcha (a puzzle, slider or image check), verification (a code by text or mail, a QR scan, an identity check), login_required (a sign-in wall), rate_limited (the site says there were too many requests or asks to try later), content_unavailable (only this item cannot be viewed). Pass only the current origin (scheme and host, no path or query) as url. Return the report result. Only takeover=returned allows checking the original tab again. Skip content_unavailable items and respect rate limits. Never try to pass the check yourself."
 
 func reportBlockerSchema() json.RawMessage {
 	encoded, _ := json.Marshal(schema(map[string]any{

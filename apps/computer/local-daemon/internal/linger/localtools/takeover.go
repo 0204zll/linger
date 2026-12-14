@@ -1,0 +1,349 @@
+package localtools
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+)
+
+// TakeoverGuide describes the additional result of report_blocker on a
+// Computer whose owner enabled the private mobile browser channel.
+const TakeoverGuide = "Paired phone mode: ui.humanPage(homeURL) can open a single isolated Agent Chrome tab for phone assistance. Use the returned web refs with v.type, v.click and v.press. On sign-in walls, login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha. Never solve checks, share codes or ask for a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, continue there and check actual results after submission. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
+
+// The desktop lane admits one handoff at a time. The original tool call
+// retains both lanes and the original Operation until all input has drained.
+type takeoverBridge struct {
+	server  *http.Server
+	secret  string
+	mu      sync.Mutex
+	current *handoff
+}
+
+type takeoverRun struct {
+	RunID, ContextKey, TenantID, OwnerActorID, ComputerID, AgentID, TaskID string
+}
+
+type takeoverRequest struct {
+	PhoneID, SessionID, RoomID, ID string
+	Runs                           []takeoverRun
+	Command                        *takeoverCommand
+}
+type takeoverCommand struct {
+	Action, Lease, Text string
+	Version             uint64
+	X, Y, ToX, ToY      *float64
+}
+
+type handoffPage interface {
+	frame(context.Context) ([]byte, int, int, error)
+	input(context.Context, string, float64, float64, float64, float64, string) error
+	validate(context.Context) error
+}
+
+type handoff struct {
+	ctx                      context.Context
+	run                      takeoverRun
+	id, origin, kind, status string
+	expires                  time.Time
+	done                     chan struct{}
+	page                     handoffPage
+	phone, session, lease    string
+	last                     time.Time
+	version                  uint64
+	digest                   [32]byte
+	ready                    bool
+}
+
+func startTakeover(path, secret string) (*takeoverBridge, error) {
+	if path == "" && secret == "" {
+		return nil, nil
+	}
+	if runtime.GOOS != "darwin" || len(secret) < 32 || !filepath.IsAbs(path) || privatefs.CheckPath(filepath.Dir(path), "directory", true) != nil {
+		return nil, errors.New("invalid private browser takeover configuration")
+	}
+	if entry, err := os.Lstat(path); err == nil && entry.Mode()&os.ModeSocket != 0 {
+		conn, dialErr := net.DialTimeout("unix", path, time.Second)
+		if dialErr == nil {
+			_ = conn.Close()
+			return nil, errors.New("browser takeover already running")
+		}
+		if !errors.Is(dialErr, syscall.ECONNREFUSED) {
+			return nil, dialErr
+		}
+		if err = os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	b := &takeoverBridge{secret: secret}
+	b.server = &http.Server{Handler: b, ReadTimeout: 3 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 4096}
+	go func() { _ = b.server.Serve(listener) }()
+	return b, nil
+}
+
+func (b *takeoverBridge) revoke() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current != nil {
+		b.current.finish("cancelled")
+	}
+}
+
+func (h *handoff) finish(state string) {
+	if h.status != "pending" && h.status != "controlled" {
+		return
+	}
+	h.status = state
+	h.clear()
+	h.page = nil
+	close(h.done)
+}
+func (h *handoff) clear() {
+	h.lease, h.phone, h.session = "", "", ""
+	h.ready = false
+}
+
+func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (json.RawMessage, bool) {
+	b := op.manager.takeover
+	if b == nil {
+		return nil, false
+	}
+	var check struct{ Kind, URL string }
+	if json.Unmarshal(args, &check) != nil || (check.Kind != "login_required" && check.Kind != "captcha" && check.Kind != "verification") {
+		return nil, false
+	}
+	s := op.spec
+	run := takeoverRun{RunID: s.ExecutionRunRef, ContextKey: s.ScopeID, TenantID: s.TenantID, OwnerActorID: s.OwnerActorID, ComputerID: s.ComputerID, AgentID: s.AgentID}
+	if run.RunID == "" || run.ContextKey == "" || run.AgentID == "" || run.OwnerActorID == "" || run.TenantID == "" || run.ComputerID == "" {
+		return nil, false
+	}
+	wait, stop := schedulingContext(ctx)
+	defer stop()
+	expires := time.Now().Add(2 * time.Minute)
+	if d, ok := wait.Deadline(); ok && d.Add(-5*time.Second).Before(expires) {
+		expires = d.Add(-5 * time.Second)
+	}
+	if time.Until(expires) < 10*time.Second {
+		return nil, false
+	}
+	p, err := op.pinTakeoverPage(wait, check.URL)
+	if err != nil {
+		return nil, false
+	}
+	defer p.close()
+	h := &handoff{ctx: wait, run: run, id: rand.Text(), origin: p.origin, kind: check.Kind, status: "pending", expires: expires, done: make(chan struct{}), page: p}
+	b.mu.Lock()
+	b.current = h
+	b.mu.Unlock()
+	timer := time.NewTimer(time.Until(expires))
+	defer timer.Stop()
+	select {
+	case <-h.done:
+	case <-timer.C:
+	case <-wait.Done():
+	case <-op.ctx.Done():
+	}
+	b.mu.Lock()
+	h.finish("expired")
+	state := h.status
+	b.mu.Unlock()
+	text := "Browser takeover ended without a confirmed return. Stop here. Do not inspect, reopen or act on this page."
+	op.mu.Lock()
+	if state == "returned" {
+		if op.chromeBlocked == check.Kind {
+			op.chromeBlocked = ""
+		}
+		text = "The user returned the original tab. Verification is not confirmed. Read the current page with ui.page() without a URL. If still blocked, report the check again. Otherwise continue this task on that tab only. Verify search results after submission; read back uncertain actions before retrying."
+	} else {
+		op.takeoverStopped = true
+		op.chromeBlocked = check.Kind
+	}
+	op.mu.Unlock()
+	result, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "structuredContent": map[string]string{"takeover": state}})
+	return result, true
+}
+
+// Only TeamHub knows which active runs this phone may operate. Never use
+// coordinates, a URL or a browser identifier supplied by the client to route.
+func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.secret)) != 1 {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/browser-takeover/pending" {
+		w.Header().Set("Content-Type", "application/json")
+		b.mu.Lock()
+		h := b.current
+		notice := map[string]string{}
+		if h != nil && h.ctx.Err() == nil && time.Now().Before(h.expires) && h.status == "pending" {
+			notice["id"], notice["runId"] = h.id, h.run.RunID
+		}
+		b.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(notice)
+		return
+	}
+	if r.Method != http.MethodPost || r.URL.Path != "/browser-takeover" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	var req takeoverRequest
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil || req.PhoneID == "" || req.SessionID == "" || req.RoomID == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	result, status := b.handle(r.Context(), req)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if status == 200 {
+		_ = json.NewEncoder(w).Encode(result)
+	}
+}
+
+func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.current
+	if h != nil {
+		for _, run := range req.Runs {
+			task := run.TaskID
+			run.TaskID = ""
+			if run == h.run {
+				return h.apply(ctx, req, task)
+			}
+		}
+	}
+	if req.Command == nil {
+		return map[string]any{"takeover": nil}, 200
+	}
+	return nil, 403
+}
+
+func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (any, int) {
+	now := time.Now()
+	if h.ctx.Err() != nil || !now.Before(h.expires) {
+		h.finish("expired")
+	}
+	if h.status == "controlled" && now.Sub(h.last) >= 15*time.Second {
+		h.clear()
+		h.status = "pending"
+	}
+	c := r.Command
+	if c == nil {
+		state := map[string]any{"id": h.id, "kind": h.kind, "origin": h.origin, "status": h.status, "expiresAt": h.expires.UTC()}
+		if task != "" {
+			state["taskId"] = task
+		}
+		return map[string]any{"takeover": state}, 200
+	}
+	if r.ID != h.id || h.page == nil {
+		return nil, 410
+	}
+	if ctx.Err() != nil {
+		return nil, 409
+	}
+	work, cancel := context.WithDeadline(ctx, h.expires)
+	stop := context.AfterFunc(h.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	if c.Action == "claim" {
+		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
+			return nil, 409
+		}
+		if h.page.validate(work) != nil {
+			h.finish("lost")
+			return nil, 410
+		}
+		h.phone, h.session, h.lease, h.last, h.status, h.ready = r.PhoneID, r.SessionID, rand.Text(), now, "controlled", false
+		return map[string]string{"lease": h.lease}, 200
+	}
+	if h.status != "controlled" || r.PhoneID != h.phone || r.SessionID != h.session || c.Lease != h.lease {
+		return nil, 403
+	}
+	h.last = now
+	var err error
+	switch c.Action {
+	case "release":
+		h.clear()
+		h.status = "pending"
+	case "return":
+		if err = h.page.validate(work); err == nil {
+			h.finish("returned")
+		}
+	case "cancel":
+		h.finish("cancelled")
+	case "frame":
+		wasReady := h.ready
+		h.ready = false
+		var image []byte
+		var width, height int
+		image, width, height, err = h.page.frame(work)
+		if err == nil {
+			sum := sha256.Sum256(image)
+			if !wasReady || sum != h.digest {
+				h.version++
+				h.digest = sum
+			}
+			h.ready = true
+			return map[string]any{"image": image, "width": width, "height": height, "version": h.version}, 200
+		}
+	default:
+		if !h.ready || c.Version != h.version {
+			return nil, 409
+		}
+		var x, y, tx, ty float64
+		switch c.Action {
+		case "scroll", "drag", "tap":
+			if c.X == nil || c.Y == nil {
+				return nil, 400
+			}
+			x, y = *c.X, *c.Y
+			if c.Action != "tap" {
+				if c.ToX == nil || c.ToY == nil {
+					return nil, 400
+				}
+				tx, ty = *c.ToX, *c.ToY
+			}
+		case "enter", "backspace":
+		case "text":
+			if len(c.Text) == 0 || len(c.Text) > 1024 {
+				return nil, 400
+			}
+		default:
+			return nil, 400
+		}
+		// Consume before dispatch, including when the reply is lost.
+		h.ready = false
+		err = h.page.input(work, c.Action, x, y, tx, ty, c.Text)
+	}
+	if errors.Is(err, errTakeoverStale) {
+		return nil, 409
+	}
+	if err != nil {
+		h.finish("lost")
+		return nil, 410
+	}
+	return struct{}{}, 200
+}

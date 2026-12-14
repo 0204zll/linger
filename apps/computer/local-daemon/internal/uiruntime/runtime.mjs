@@ -7202,7 +7202,7 @@ const bridgeBytecode =
       };
       const reportBlocker = (kind, blockerUrl) => c.report_blocker({
         kind: String(kind || '').trim(),
-        url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
+        url: uiFeatures.phone_browser ? extractOrigin(pageURL || lastPageURL || blockerUrl) : (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
       });
       const full = async (fullOpts) => {
         const nextCompact = (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean')
@@ -8112,7 +8112,20 @@ const bridgeBytecode =
       };
       const sameURLAllowed = trimmedURL === humanPageSession?.url && (!humanPageSession?.deepLinkAllowed || allowDeepLink);
       const isRootOrSameURL = !hasURL || sameURLAllowed || (requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin));
-      if (humanPageSession && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
+      // A paired host may provide an isolated tab for a site entry. Keep
+      // explicitly requested native windows and deep links on their own path.
+      // Once chosen, never resolve a missing tab by reopening the home URL.
+      if (uiFeatures.phone_browser && !optsObj.name && !optsObj.bundle_id && optsObj.reopen !== true) {
+        if (humanPageSession?.channel === 'phone_browser' && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
+          return pageFn();
+        }
+        if (!humanPageSession && requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin)) {
+          const view = await pageFn(trimmedURL);
+          humanPageSession = {origin: requestedOrigin, url: trimmedURL, channel: 'phone_browser'};
+          return view;
+        }
+      }
+      if (humanPageSession && humanPageSession.channel !== 'phone_browser' && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
         const reusedView = await openSessionView(humanPageSession, true);
         if (reusedView) return reusedView;
       }

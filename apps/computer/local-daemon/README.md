@@ -1922,6 +1922,21 @@ in-page) and refuses constructed search or filter URLs with
 `COMPUTER_DEEPLINK_BLOCKED` unless explicit deep-link authorization is passed:
 the Agent reaches a search or filtered listing through the site's own search
 box, menus and links, as a person does.
+On macOS a co-located TeamHub and Daemon can opt into paired-phone
+assistance with matching `LINGER_BROWSER_TAKEOVER_SOCKET` and
+`LINGER_BROWSER_TAKEOVER_SECRET` settings. The socket lives in a private
+directory. Eligible runs may use one isolated Agent Chrome tab from the
+first `ui.humanPage(homeURL)`. This does not expose native windows, the
+user's Chrome profile or the rest of the desktop.
+
+For login, verification and CAPTCHA blockers on that tab, `report_blocker`
+holds the original operation for up to two minutes within its existing
+deadline. One paired connection at a time can request frames and send input.
+After return the Agent must read the original tab without navigating,
+verify the check cleared and observe actual results after submission.
+Cancellation, expiry or a lost target stops this attempt. Restarting the
+Daemon drops pending assistance. Rate limits never trigger a handoff.
+
 Input to that browser is paced after each action completes: 650 to 1800 ms
 between inputs (plus an automatic 3 to 6 s reading breather once 10 inputs land
 within 60 s; 600 to 1500 ms inside a script; typed text 45 ms per character;

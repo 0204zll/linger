@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/flynn/noise"
+
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 )
 
 // wire is one WebSocket carrying a session: a LAN socket or a Relay data
@@ -144,7 +146,7 @@ func (g *Gateway) serve(parent context.Context, w wire, route string) {
 		return
 	}
 	cancel()
-	sessionCtx, sessionCancel := context.WithCancelCause(parent)
+	sessionCtx, sessionCancel := context.WithCancelCause(context.WithValue(parent, connectionIDKey{}, ids.New("connection")))
 	s := &session{
 		gateway: g, phone: phone, wire: w, recv: recv, send: send,
 		logger: g.logger.With("phone_id", phone.ID, "route", route),

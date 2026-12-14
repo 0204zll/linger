@@ -848,17 +848,18 @@ func (a *App) startJobs(ctx context.Context, runs func(Worker) bool) error {
 		a.addVoiceJobs(features)
 	}
 	a.addExternalAppJobs(features, runs(ReminderJobs))
+	var push *mobilepush.Worker
 	if a.mobileGateway != nil {
-		mobilepush.AddWorker(features.workers, features.queues,
-			mobilepush.NewWorker(a.pool, a.mobileGateway.HostID(), &http.Client{
-				Timeout: 20 * time.Second,
-				// A grant goes only to the service the phone named, never on.
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}, a.logger, func(accountID, roomID string) bool {
-				// The Web and the phone both send Room presence while the
-				// Human looks at the Room; only this Human's own counts.
-				return a.roomPresence.presentFor(accountID, roomID, time.Now())
-			}))
+		push = mobilepush.NewWorker(a.pool, a.mobileGateway.HostID(), &http.Client{
+			Timeout: 20 * time.Second,
+			// A grant goes only to the service the phone named, never on.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}, a.logger, func(accountID, roomID string) bool {
+			// The Web and the phone both send Room presence while the
+			// Human looks at the Room; only this Human's own counts.
+			return a.roomPresence.presentFor(accountID, roomID, time.Now())
+		})
+		mobilepush.AddWorker(features.workers, features.queues, push)
 	}
 	riverWorkers := features.workers
 	document.AddJobWorkers(riverWorkers, a.documents, a.publishedWikiGraphUpdater())
@@ -924,6 +925,9 @@ func (a *App) startJobs(ctx context.Context, runs func(Worker) bool) error {
 		return fmt.Errorf("start TeamHub jobs: %w", err)
 	}
 	a.riverClient = riverClient
+	if push != nil && runs(MobileGateway) {
+		a.startBrowserTakeoverAlerts(push)
+	}
 	// River's queues poll rarely, so jobs that fall due later need this
 	// notifier; it is woken on commit and sleeps until the next due time.
 	dueNotifier := jobs.NewDueNotifier(a.pool, riverOptions, nil)

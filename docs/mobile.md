@@ -200,6 +200,62 @@ must name the Push Service the computer trusts,
 `TEAMHUB_MOBILE_PUSH_SERVICE_URL` (by default `https://relay.heylinger.com`),
 or it answers 400 `PUSH_SERVICE_NOT_ALLOWED`.
 
+### Browser takeover
+
+A paired phone can control a waiting task tab on a Mac running both TeamHub
+and the Computer Daemon. This feature is off by default. Set
+`LINGER_BROWSER_TAKEOVER_SOCKET` to the same absolute Unix socket path in both
+processes. The socket (0600) and its parent directory (0700) must belong to
+the current user. Supply an independent random `LINGER_BROWSER_TAKEOVER_SECRET`
+of at least 32 bytes to both processes. Keep it out of the phone and Agent
+environment.
+
+The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
+session. The response has a nullable `takeover` with the opaque request ID,
+origin, reason, expiry, status and optional Task ID. The Computer owner must
+still participate in the Room. A Task accepts its work Room or its origin
+Room. The owner must participate in the work Room in either case. The query
+excludes cancelled, retired and finished Runs. The request is transient and
+does not create a Message or persistent Decision.
+
+With both the job queue and Mobile Gateway running, TeamHub polls the
+authenticated private socket every two seconds. `GET /browser-takeover/pending`
+returns only the pending request and Run IDs, or an empty object. Each
+TeamHub process makes one delivery attempt per request. Before each send,
+it verifies that the same request is still pending and that this phone can
+assist the active Run. The standard decision alert respects notification
+preferences and recent Room presence. Its handle contains the Host ID, the
+original chat Room ID (the work Room when no origin exists), and a fresh
+random event ID. No request ID, Run ID or website information leaves the
+computer in the alert. Tapping the alert opens the Room and reads the live
+request. A missed alert does not prevent access through the Room.
+
+`POST /v0/rooms/{roomId}/browser-takeover/{id}` takes a
+`BrowserTakeoverCommand` and a fresh Idempotency-Key. The Computer grants
+one `claim` lease bound to the phone and current Noise connection. A
+`frame` request fetches a base64 JPEG, width, height and version. Each
+input consumes that version once. Coordinates are normalized to the page
+viewport. The phone reads a new frame after input, including after a missing
+receipt. It never replays input. A `release` or 15 seconds of inactivity
+allows a new claim. A reconnect requires a new claim too. A `return`
+hands the page back for verification. A `cancel` ends the request.
+
+For every read and command TeamHub derives the approved phone identity,
+connection and authorized running contexts. It sends one private HTTP
+`POST /browser-takeover` on the socket using Bearer authentication. Its
+JSON body contains `phoneId`, `sessionId` (random per Noise handshake),
+`roomId`, and `runs`. Each Run carries `runId`, `contextKey`, `tenantId`,
+`ownerActorId`, `computerId`, `agentId` (management ID) and `taskId`
+(empty for a chat). Commands also carry the request `id` and `command`.
+The Daemon matches its current Operation before returning the Product API
+response. The phone cannot supply these Run identities or a browser target.
+
+HTTP 403 requires a valid lease, 409 requires a fresh frame or another
+claim after the current holder releases, and 410 means the request is
+gone. An unavailable Daemon returns 503. TeamHub discards upstream error
+bodies, follows no redirects and stores no frame, lease, input or command
+receipt. The only at-most-once input guard is the consumed frame version.
+
 ## Relay protocol
 
 The Relay keeps no state beyond the hosts online now and its rate-limit

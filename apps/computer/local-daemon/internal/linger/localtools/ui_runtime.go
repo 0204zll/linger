@@ -87,18 +87,19 @@ type retainedImage struct {
 
 // uiExecution keeps script state for one Operation and execution lease.
 type uiExecution struct {
-	cancel    context.CancelFunc
-	set       *mcpproxy.Set
-	endpoints map[string]mcpproxy.ToolEndpoint
-	catalogs  map[string][]tool
-	engine    *uiruntime.Runtime
-	server    *toolServer
-	slot      chan struct{}
-	closeOnce sync.Once
-	closeErr  error
-	sequence  uint64
-	blocked   map[string]bool
-	receipts  []uiDispatchReceipt
+	phoneBrowser bool
+	cancel       context.CancelFunc
+	set          *mcpproxy.Set
+	endpoints    map[string]mcpproxy.ToolEndpoint
+	catalogs     map[string][]tool
+	engine       *uiruntime.Runtime
+	server       *toolServer
+	slot         chan struct{}
+	closeOnce    sync.Once
+	closeErr     error
+	sequence     uint64
+	blocked      map[string]bool
+	receipts     []uiDispatchReceipt
 	// driverFailed records that a driver call of this execution failed.
 	driverFailed       bool
 	lastDriverCallID   uint64
@@ -166,7 +167,8 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
-	if op := m.operationForIdentity(identity); op != nil && op.pauseGate != nil {
+	if op := m.operationForIdentity(identity); op != nil {
+		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
 		u.pauseGate = op.pauseGate
 		u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
 	}
@@ -182,11 +184,13 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if u.pauseGate != nil {
 		maxWall = 9*time.Minute + defaultMaxPauseBudget
 	}
+	flags := uiFeatureFlagMap(u.features)
+	flags["phone_browser"] = u.phoneBrowser
 	engine, err := uiruntime.New(ctx, uiruntime.Options{
 		NodePath:         m.options.NodePath,
 		QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"),
 		Platform:         u.targetOS(),
-		Features:         uiFeatureFlagMap(u.features),
+		Features:         flags,
 		Dispatch:         u.dispatch,
 		ValidateHumanSession: func(ctx context.Context, session uiruntime.HumanSession) bool {
 			return u.validateHumanSession(ctx, m.operationForIdentity(identity), session)
@@ -198,7 +202,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return err
 	}
 	u.engine = engine
-	server, err := openToolServerWithPauseGate(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout, u.pauseGate)
+	tools := unifiedUIToolsForOS(u.targetOS())
+	if u.phoneBrowser {
+		tools[0].Description += " " + TakeoverGuide
+	}
+	server, err := openToolServerWithPauseGate(ctx, identity, tools, u.call, unifiedToolTimeout, u.pauseGate)
 	if err != nil {
 		return errors.Join(err, u.close())
 	}
@@ -423,9 +431,9 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2WithAppHints(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints)
+		return buildUIPlaybookV2WithAppHintsForSession(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints, u.phoneBrowser)
 	}
-	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
+	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser)
 }
 
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {

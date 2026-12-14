@@ -303,6 +303,14 @@ func deadline(d time.Duration) time.Time { return time.Now().Add(d) }
 
 type phoneSessionKey struct{}
 type phoneIDKey struct{}
+type connectionIDKey struct{}
+
+// ConnectionID distinguishes successive Noise handshakes by the same phone.
+// A lease issued on one connection cannot authorize input on another.
+func ConnectionID(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(connectionIDKey{}).(string)
+	return id, ok && id != ""
+}
 
 // WithPhoneSession marks a request the Gateway dispatches for a Paired Phone.
 // Only in-process code can set it, so no network request can claim it.

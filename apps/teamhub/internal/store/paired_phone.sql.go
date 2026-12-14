@@ -361,7 +361,7 @@ func (q *Queries) ListPairedPhones(ctx context.Context, arg ListPairedPhonesPara
 }
 
 const listPushTargetsForRoom = `-- name: ListPushTargetsForRoom :many
-SELECT p.id, p.account_id, p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
+SELECT p.id, p.account_id, p.session_id::text AS session_id, p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
        human.id AS human_actor_id, p.push_replies, p.push_decisions, p.push_when_active,
        coalesce(state.read_through_room_seq, 0)::bigint AS read_through_room_seq
 FROM paired_phones p
@@ -379,6 +379,7 @@ type ListPushTargetsForRoomParams struct {
 type ListPushTargetsForRoomRow struct {
 	ID                 string `json:"id"`
 	AccountID          string `json:"account_id"`
+	SessionID          string `json:"session_id"`
 	PushGrant          string `json:"push_grant"`
 	PushServiceUrl     string `json:"push_service_url"`
 	HumanActorID       string `json:"human_actor_id"`
@@ -402,6 +403,7 @@ func (q *Queries) ListPushTargetsForRoom(ctx context.Context, arg ListPushTarget
 		if err := rows.Scan(
 			&i.ID,
 			&i.AccountID,
+			&i.SessionID,
 			&i.PushGrant,
 			&i.PushServiceUrl,
 			&i.HumanActorID,

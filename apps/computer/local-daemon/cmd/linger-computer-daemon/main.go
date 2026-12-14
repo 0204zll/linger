@@ -457,6 +457,7 @@ func run(args []string) (resultErr error) {
 		}
 		uiFeatures := computer.UIFeatures
 		toolManager, err = localtools.New(localtools.Options{
+			TakeoverPath: os.Getenv("LINGER_BROWSER_TAKEOVER_SOCKET"), TakeoverSecret: os.Getenv("LINGER_BROWSER_TAKEOVER_SECRET"),
 			StateDirectory: computer.StateDirectory, Environment: hostEnvironment,
 			NodePath: toolInstallation.NodePath, PlaywrightEntry: toolInstallation.PlaywrightEntry, CuaPath: cuaPath,
 			ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,

@@ -609,6 +609,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   refusals return generic `MODEL_SOURCE_FAILED` (HTTP 502), and timeouts,
   `MODEL_SOURCE_EXPIRED`, or client disconnects return `MODEL_SOURCE_UNCONFIRMED`
   (HTTP 504).
+- Browser takeover (`internal/app/handlers_browser_takeover.go`) requires
+  the Computer owner's paired phone on its current Noise connection. Check
+  the running context and Room in `ListBrowserTakeoverRuns` on every call.
+  The optional same-host Daemon socket only carries transient commands and
+  bounded responses. Never persist requests, frames, or leases in a command
+  ledger, log, or Room. The job queue polls for pending requests and sends
+  content-free decision alerts through `internal/mobilepush`. A notification
+  handle never contains a Run or takeover ID. See `docs/mobile.md` for the
+  protocol.
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

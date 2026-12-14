@@ -1,0 +1,113 @@
+//go:build unix
+
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
+)
+
+func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
+	// A nested macOS TempDir can exceed the Unix socket path limit.
+	dir, err := os.MkdirTemp("", "bt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "gateway")
+	cfg := config.MobileConfig{BrowserTakeoverSocket: path, BrowserTakeoverSecret: rand.Text() + rand.Text()}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var notice atomic.Value
+	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+cfg.BrowserTakeoverSecret {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/browser-takeover/pending" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(notice.Load())
+			return
+		}
+		if r.URL.Path != "/browser-takeover" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var req takeoverRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.PhoneID != "phone" || req.SessionID != "connection" || len(req.Runs) != 1 || req.Runs[0].RunID != "run" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch req.ID {
+		case "stale":
+			w.WriteHeader(http.StatusConflict)
+		case "redirect":
+			http.Redirect(w, r, "/browser-takeover", http.StatusTemporaryRedirect)
+		case "invalid":
+			_, _ = w.Write([]byte(`{"image":"unexpected"}`))
+		default:
+			_, _ = w.Write([]byte(`{"takeover":null}`))
+		}
+	})}
+	go func() { _ = server.Serve(l) }()
+	t.Cleanup(func() { _ = server.Close() })
+	req := takeoverRequest{PhoneID: "phone", SessionID: "connection", RoomID: "room", Runs: []pairedphone.TakeoverRun{{RunID: "run"}}}
+	result, status := callTakeover(t.Context(), cfg, req)
+	if status != http.StatusOK || result.(*httpapi.BrowserTakeoverState).Takeover != nil {
+		t.Fatalf("unexpected state (%d)", status)
+	}
+	for id, want := range map[string]int{"invalid": 503, "stale": 409, "redirect": 307} {
+		req.ID = id
+		if v, status := callTakeover(t.Context(), cfg, req); v != nil || status != want {
+			t.Errorf("%s: status %d, want %d", id, status, want)
+		}
+	}
+	a := &App{cfg: config.Config{Mobile: cfg}, workerContext: t.Context()}
+	var sends int
+	alert := func(_ context.Context, runID string, pending func() bool) error {
+		if runID != "run" || !pending() {
+			t.Fatal("missing pending notice")
+		}
+		sends++
+		notice.Store(takeoverNotice{})
+		if pending() {
+			t.Fatal("stale request still eligible")
+		}
+		return nil
+	}
+	last := a.pollTakeoverNotice(takeoverNotice{}, alert)
+	last = a.pollTakeoverNotice(last, alert)
+	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
+	last = a.pollTakeoverNotice(last, alert)
+	if sends != 1 {
+		t.Fatal("reopened request caused duplicate alert")
+	}
+	notice.Store(takeoverNotice{ID: "second", RunID: "run"})
+	a.pollTakeoverNotice(last, alert)
+	if sends != 2 {
+		t.Fatal("new check on same run did not alert")
+	}
+	req.ID = ""
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, status := callTakeover(t.Context(), cfg, req); status != http.StatusServiceUnavailable {
+		t.Fatalf("access with shared directory: %d", status)
+	}
+}

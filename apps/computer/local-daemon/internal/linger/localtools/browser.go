@@ -94,11 +94,24 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 		return nil, err
 	}
 	defer release()
+	op.mu.Lock()
+	stopped := op.takeoverStopped
+	op.mu.Unlock()
+	if stopped {
+		return nil, errors.New("COMPUTER_SITE_BLOCKED: browser takeover ended without return")
+	}
+	resuming := op.pages.returnedID != ""
+	if resuming && name != "browser_snapshot" {
+		return nil, fmt.Errorf("BROWSER_OBSERVE_REQUIRED: read the returned tab with ui.page() without a URL first: %w", errNotSent)
+	}
 	chrome, err := op.resolveUserChrome(ctx)
 	if err != nil {
 		return nil, err
 	}
 	isUserChrome = chrome != nil
+	if resuming && isUserChrome {
+		return nil, op.stopTakeoverResume()
+	}
 	if requestedURL != "" {
 		if site := siteOf(requestedURL); site != "" {
 			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
@@ -127,7 +140,10 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 		return nil, err
 	}
 	defer releaseFocus()
-	if chrome == nil {
+	if resuming && !op.originalBrowserAvailable(ctx) {
+		return nil, op.stopTakeoverResume()
+	}
+	if chrome == nil && !resuming {
 		if err := op.dropExitedBrowser(); err != nil {
 			return nil, err
 		}
@@ -140,6 +156,14 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	op.mu.Unlock()
 	if unknown {
 		return nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "an earlier browser action of this task has no verified cleanup receipt; the browser stays blocked until the task ends: %w", errNotSent)
+	}
+	// Keep the same action budgets when the private browser hosts a
+	// site that would ordinarily run in a native window.
+	if op.manager.takeover != nil && chrome == nil && !op.live && !browserReadTools[name] {
+		if _, err := op.paceAgentChrome(ctx, 1); err != nil {
+			return nil, err
+		}
+		defer op.finishAgentChromeInput()
 	}
 	// An Agent Chrome action is recorded for that Agent; one in the owner's
 	// Chrome for the seat this task holds, which another task may take next.
@@ -225,8 +249,19 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
+	op.pages.targetID = ""
 	result, err := op.requestBrowserTimed(ctx, name, args, &timing)
+	if err == nil {
+		op.pages.targetID = op.nativeProxy.solePage()
+	}
 	confirmed = !errors.Is(err, errOutcomeUnknown)
+	if resuming {
+		url, _ := op.pages.current()
+		if err != nil || toolResultError(result) != nil || op.pages.targetID != op.pages.returnedID || takeoverOrigin(url) != op.pages.returnedOrigin {
+			return nil, op.stopTakeoverResume()
+		}
+		op.pages.returnedID, op.pages.returnedOrigin = "", ""
+	}
 	if err == nil {
 		result = op.annotateBotWall(result, botWallChannelAgentCDP, requestedURL)
 	}

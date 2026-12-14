@@ -31,6 +31,10 @@ func uiExecDescription(targetOS string) string {
 // buildUIPlaybook builds the lazy, OS-scoped and surface-scoped playbook
 // attached once to the first ui_exec reply and returned by ui.help('guide').
 func buildUIPlaybook(targetOS string, hasBrowser, hasComputer bool) string {
+	return buildUIPlaybookForSession(targetOS, hasBrowser, hasComputer, false)
+}
+
+func buildUIPlaybookForSession(targetOS string, hasBrowser, hasComputer, phoneBrowser bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
@@ -51,9 +55,9 @@ Core ui_exec workflow:
 Browser surface (ui.page / ui.browser):
 - Use ui.page(url) whenever the user explicitly asks to browse or search in a browser or their local browser (instead of bypassing the browser with web search). Open a URL with let v = await ui.page(url), or read the already-open page without navigating using let v = await ui.page(). Calling ui.page(url) when already at url reuses the live page instead of reloading (pass {reload: true} only when a hard reload is intentionally required). Read v.text and chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot().
 - Returned browser page views show only the elements inside the viewport by default, followed by a - Viewport: line counting off-viewport elements, while v.text inside the script keeps the whole page. On very long pages, pass {scope: 'viewport'} to ui.page(url, {scope: 'viewport'}) / v.observe({scope: 'viewport'}) / v.snapshot({scope: 'viewport'}) for fast in-page viewport pruning; call await v.full() for the whole page, and off-viewport locator misses automatically escalate once to a full-page snapshot.
-- Watched/signed-in sites (humanlike-browse): use let v = await ui.humanPage(homeURL) from step 1 (zero-CDP; start at the site home URL or an explicit user-supplied direct non-search URL, reuse via await ui.humanPage(), navigate in-page via v.fillAndSubmit/v.type/v.click/v.observe/v.scroll rather than constructing search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED, and never probe social/marketplace accounts with ui.page first).
+- `+browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): use let v = await ui.humanPage(homeURL) from step 1 (zero-CDP; start at the site home URL or an explicit user-supplied direct non-search URL, reuse via await ui.humanPage(), navigate in-page via v.fillAndSubmit/v.type/v.click/v.observe/v.scroll rather than constructing search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED, and never probe social/marketplace accounts with ui.page first).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.")+`
 - Pace naturally (at most 1-2 items per turn, no tight loops); draft only and never auto-submit posts, payments, or irreversible actions unless explicitly authorized.
-- On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or rate-limit page (or COMPUTER_BOT_WALL), never attempt to solve or bypass it; stop immediately, call await v.reportBlocker(kind, url) (or await ui.computer.report_blocker({kind, url})), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task.
+- `+browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or rate-limit page (or COMPUTER_BOT_WALL), never attempt to solve or bypass it; stop immediately, call await v.reportBlocker(kind, url) (or await ui.computer.report_blocker({kind, url})), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task.`, TakeoverGuide)+`
 - Controls can be addressed directly by their ref from v.text (e.g. v.click('e4'), v.type('e5', 'hello')) or by exact (role, name) (including empty name '' for unnamed controls like - textbox [ref=e5] and inline-text controls of any role).
 - Workspace HTML files open directly via ui.page('file:///...'); never start an ad-hoc HTTP server just to preview local workspace HTML.
 - For pixel-targeted grids, canvases, or dense visual regions, use return await v.capture({som: true}) (or {grid: N}) to overlay non-destructive coordinate rulers and labeled grid cells (A1, B1, ...) with exact logical CSS (x, y) centers, or return await v.zoom({x, y, width, height}, {som: true}) for a crisp zoomed crop without mutating the page. Only a CSS viewport image or zoomed viewport crop delivered in a successful reply authorizes one coordinate click via return await ui.clickAt(x, y, {visual: 'always', som: true}) (or chain const next = await ui.clickAt(x, y, {visual: 'always'}); return await next.zoom(rect, {som: true})). If the viewport changed, capture again; if post-click readback fails, keep the confirmed click receipt and observe without replaying the click.
@@ -119,6 +123,10 @@ func buildUIPlaybookV2(targetOS string, hasBrowser, hasComputer bool) string {
 // when appHintsEnabled is true, omits app-specific instructions that are
 // injected lazily per canonical application ID via app_hints.go.
 func buildUIPlaybookV2WithAppHints(targetOS string, hasBrowser, hasComputer, appHintsEnabled bool) string {
+	return buildUIPlaybookV2WithAppHintsForSession(targetOS, hasBrowser, hasComputer, appHintsEnabled, false)
+}
+
+func buildUIPlaybookV2WithAppHintsForSession(targetOS string, hasBrowser, hasComputer, appHintsEnabled, phoneBrowser bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
@@ -137,8 +145,8 @@ Core ui_exec workflow:
 Browser surface (ui.page / ui.humanPage):
 - Open a live page with let v = await ui.page(url) (reuses the page if already at url; {reload: true} forces reload) or read current page with let v = await ui.page(). Chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot() using ref 'e4' or exact (role, name).
 - On long pages pass {scope: 'viewport'} for fast in-page pruning; call await v.full() for full text. Open workspace HTML directly via ui.page('file:///...').
-- Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).
-- On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.
+- `+browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.")+`
+- `+browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.`, TakeoverGuide)+`
 - For pixel grids or canvases, use return await v.capture({som: true}) or v.zoom(rect, {som: true}), then ui.clickAt(x, y, {visual: 'always'}).
 `))
 	}
@@ -175,4 +183,11 @@ macOS desktop surface:
 		}
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+func browserGuidance(phoneBrowser bool, standard, paired string) string {
+	if phoneBrowser {
+		return paired
+	}
+	return standard
 }

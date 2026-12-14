@@ -2652,6 +2652,69 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/rooms/{roomId}/browser-takeover:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    get:
+      tags: [Messages]
+      operationId: getBrowserTakeover
+      summary: Find a waiting browser page for the Computer owner's paired phone.
+      responses:
+        '200':
+          description: The current request or null if there is none for this phone.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/browser-takeover.yaml#/components/schemas/BrowserTakeoverState'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/rooms/{roomId}/browser-takeover/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    post:
+      tags: [Messages]
+      operationId: controlBrowserTakeover
+      summary: Issue a transient command for an active browser request on this connection.
+      parameters:
+        - $ref: '../components/common.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/browser-takeover.yaml#/components/schemas/BrowserTakeoverCommand'
+      responses:
+        '200':
+          description: The response to one command. Never persist this response.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/browser-takeover.yaml#/components/schemas/BrowserTakeoverResult'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '410':
+          $ref: '../components/common.yaml#/components/responses/Gone'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/rooms/{roomId}/run-statuses:
     parameters:
       - $ref: '#/components/parameters/RoomId'

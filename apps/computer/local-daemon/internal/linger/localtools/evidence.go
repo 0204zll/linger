@@ -120,6 +120,9 @@ func (op *operation) browserScreenshot(ctx context.Context) *permission.Screensh
 		return nil
 	}
 	defer releaseCalls()
+	if op.pages.returnedID != "" {
+		return nil
+	}
 	ctx, release, err := op.manager.holdLane(ctx, browserLane(op.spec.AgentID))
 	if err != nil {
 		return nil
@@ -396,6 +399,11 @@ func quotedPrefix(text string) (string, bool) {
 // browserPages remembers the current page and the elements of the snapshots
 // the Agent has seen, by reference.
 type browserPages struct {
+	// Under holdBrowserCalls, keep the Agent's last observed target and the
+	// target it must re-observe when the Human returns control.
+	targetID                   string
+	returnedID, returnedOrigin string
+
 	mu    sync.Mutex
 	url   string
 	title string

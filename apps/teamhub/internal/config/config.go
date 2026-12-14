@@ -161,6 +161,8 @@ type PermissionReviewConfig struct {
 
 // MobileConfig configures the Mobile Gateway that Paired Phones reach.
 type MobileConfig struct {
+	BrowserTakeoverSocket string
+	BrowserTakeoverSecret string
 	// StaticKeySecret is the computer's X25519 private key, derived from
 	// LINGER_SECRET_SEED; the Gateway is off without it.
 	StaticKeySecret []byte
@@ -425,6 +427,8 @@ func applyEnvironment(cfg *Config) {
 			cfg.Mobile.RelayURL = trimmed
 		}
 	}
+	setNonemptyEnvironment(&cfg.Mobile.BrowserTakeoverSocket, "LINGER_BROWSER_TAKEOVER_SOCKET")
+	setNonemptyEnvironment(&cfg.Mobile.BrowserTakeoverSecret, "LINGER_BROWSER_TAKEOVER_SECRET")
 	setNonemptyEnvironment(&cfg.Mobile.PushServiceURL, "TEAMHUB_MOBILE_PUSH_SERVICE_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {
 		cfg.Mobile.LANAddress = strings.TrimSpace(value)

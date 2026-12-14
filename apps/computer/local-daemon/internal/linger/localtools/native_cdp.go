@@ -31,6 +31,7 @@ type nativeCDPProxy struct {
 	pending  int
 	sockets  map[*websocket.Conn]bool
 	wg       sync.WaitGroup
+	pages    map[string]string // Playwright session ID to Chrome page target ID
 }
 
 func openNativeCDPProxy(base string) (*nativeCDPProxy, error) {
@@ -277,9 +278,13 @@ func (p *nativeCDPProxy) socket(w http.ResponseWriter, r *http.Request, suffix s
 			break
 		}
 		var message struct {
-			ID uint64 `json:"id"`
+			ID     uint64 `json:"id"`
+			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(data, &message)
+		if message.Method == "Target.attachedToTarget" || message.Method == "Target.detachedFromTarget" {
+			p.observeTarget(message.Method, data)
+		}
 		if message.ID != 0 {
 			p.mu.Lock()
 			localMu.Lock()

@@ -694,6 +694,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		return c.runActions(ctx, args)
 	case "report_blocker":
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			if result, offered := c.op.offerTakeover(ctx, args); offered {
+				return result, nil
+			}
 			return c.reportBlocker(args)
 		}
 	case "open_url":

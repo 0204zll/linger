@@ -137,6 +137,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPut, "/v0/rooms/:roomId/read-state", nil, session, a.updateRoomReadState),
 		route(http.MethodGet, "/v0/rooms/:roomId/routines", httpapi.ListRoomRoutinesParams{}, session, a.listRoomRoutines),
 		route(http.MethodPost, "/v0/rooms/:roomId/routines", nil, session, a.createRoomRoutine),
+		route(http.MethodGet, "/v0/rooms/:roomId/browser-takeover", nil, session, a.browserTakeover),
+		route(http.MethodPost, "/v0/rooms/:roomId/browser-takeover/:id", httpapi.ControlBrowserTakeoverParams{}, session, idempotencyKeyRequired, a.browserTakeover),
 		route(http.MethodGet, "/v0/rooms/:roomId/run-statuses", nil, session, a.listRoomRunStatuses),
 		route(http.MethodGet, "/v0/rooms/:roomId/runs/:runId/activities", nil, session, a.getRunActivities),
 		route(http.MethodPost, "/v0/rooms/:roomId/runs/:runId/cancel", nil, session, a.cancelRoomRun),

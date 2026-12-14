@@ -477,3 +477,34 @@ func TestAHandshakeForAnotherComputerFails(t *testing.T) {
 		t.Fatalf("read after a wrong-key handshake = %v, want the socket closed", err)
 	}
 }
+
+func TestTakeoverLeaseConnectionChangesWhenPhoneResumes(t *testing.T) {
+	ids := make(chan string, 3)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := ConnectionID(r.Context())
+		ids <- id
+		w.WriteHeader(http.StatusOK)
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite": true}})
+	static := phoneKey(t)
+	phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "invite", Name: "Phone", Platform: "ios"}, static)
+	read := func(p *testPhone, stream uint32, method, suffix string) string {
+		t.Helper()
+		head, _ := json.Marshal(requestHead{Method: method, Path: "/v0/rooms/r/browser-takeover" + suffix})
+		p.write(frameRequest, stream, head)
+		p.write(frameEnd, stream, nil)
+		response, _ := p.response(stream)
+		if response.Status != http.StatusOK {
+			t.Fatalf("status %d", response.Status)
+		}
+		return <-ids
+	}
+	first := read(phone, 1, "GET", "")
+	if first == "" || first != read(phone, 3, "POST", "/target") {
+		t.Fatal("connection changed within a session")
+	}
+	resumed, _ := startSession(t, g, helloPayload{Type: "resume"}, static)
+	if next := read(resumed, 1, "GET", ""); next == "" || next == first {
+		t.Fatal("connection identity reused after resume")
+	}
+}

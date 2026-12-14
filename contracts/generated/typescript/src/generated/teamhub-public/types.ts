@@ -1893,6 +1893,45 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/rooms/{roomId}/browser-takeover": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    /** Find a waiting browser page for the Computer owner's paired phone. */
+    get: operations["getBrowserTakeover"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/browser-takeover/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        id: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Issue a transient command for an active browser request on this connection. */
+    post: operations["controlBrowserTakeover"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/rooms/{roomId}/run-statuses": {
     parameters: {
       query?: never;
@@ -8191,6 +8230,62 @@ export interface components {
       /** @description true when another page is needed before reaching latest_room_seq. */
       has_more: boolean;
     };
+    BrowserTakeover: {
+      id: components["schemas"]["Id"];
+      /** @description The pinned page's HTTP(S) origin, without path or credentials. */
+      origin: string;
+      /** @enum {string} */
+      kind: "login_required" | "verification" | "captcha";
+      expiresAt: components["schemas"]["Timestamp"];
+      taskId?: components["schemas"]["Id"];
+      /** @enum {string} */
+      status:
+        | "pending"
+        | "controlled"
+        | "returned"
+        | "cancelled"
+        | "expired"
+        | "lost";
+    };
+    BrowserTakeoverState: {
+      takeover: components["schemas"]["BrowserTakeover"] | null;
+    };
+    /** @description Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt. */
+    BrowserTakeoverCommand: {
+      /** @enum {string} */
+      action:
+        | "claim"
+        | "frame"
+        | "tap"
+        | "drag"
+        | "scroll"
+        | "text"
+        | "enter"
+        | "backspace"
+        | "release"
+        | "return"
+        | "cancel";
+      lease?: string;
+      version?: number;
+      /** Format: double */
+      x?: number;
+      /** Format: double */
+      y?: number;
+      /** Format: double */
+      toX?: number;
+      /** Format: double */
+      toY?: number;
+      /** @description Up to 1024 UTF-8 bytes for a single insertion. */
+      text?: string;
+    };
+    /** @description A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object. */
+    BrowserTakeoverResult: {
+      lease?: string;
+      image?: string;
+      width?: number;
+      height?: number;
+      version?: number;
+    };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];
     };
@@ -13780,6 +13875,69 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  getBrowserTakeover: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The current request or null if there is none for this phone. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserTakeoverState"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  controlBrowserTakeover: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        id: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BrowserTakeoverCommand"];
+      };
+    };
+    responses: {
+      /** @description The response to one command. Never persist this response. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserTakeoverResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   listRoomRunStatuses: {

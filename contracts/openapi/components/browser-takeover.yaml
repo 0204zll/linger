@@ -1,0 +1,115 @@
+components:
+  schemas:
+    BrowserTakeover:
+      type: object
+      additionalProperties: false
+      required: [id, origin, kind, expiresAt, status]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        origin:
+          type: string
+          description: The pinned page's HTTP(S) origin, without path or credentials.
+        kind:
+          type: string
+          enum: [login_required, verification, captcha]
+          x-enum-varnames:
+            [
+              BrowserTakeoverLoginRequired,
+              BrowserTakeoverVerification,
+              BrowserTakeoverCaptcha,
+            ]
+        expiresAt:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        taskId:
+          $ref: "./common.yaml#/components/schemas/Id"
+        status:
+          type: string
+          enum: [pending, controlled, returned, cancelled, expired, lost]
+          x-enum-varnames:
+            [
+              BrowserTakeoverPending,
+              BrowserTakeoverControlled,
+              BrowserTakeoverReturned,
+              BrowserTakeoverCancelled,
+              BrowserTakeoverExpired,
+              BrowserTakeoverLost,
+            ]
+    BrowserTakeoverState:
+      type: object
+      additionalProperties: false
+      required: [takeover]
+      properties:
+        takeover:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/BrowserTakeover"
+    BrowserTakeoverCommand:
+      type: object
+      additionalProperties: false
+      description: >-
+        Claim before interacting. All subsequent commands carry the lease on the
+        same paired connection. Input consumes a frame version. Coordinates
+        are fractions of the viewport, with scroll following finger motion.
+        Never queue, persist or replay a command on a missing receipt.
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum:
+            [
+              claim,
+              frame,
+              tap,
+              drag,
+              scroll,
+              text,
+              enter,
+              backspace,
+              release,
+              return,
+              cancel,
+            ]
+          x-enum-varnames:
+            [
+              BrowserTakeoverClaim,
+              BrowserTakeoverFrame,
+              BrowserTakeoverTap,
+              BrowserTakeoverDrag,
+              BrowserTakeoverScroll,
+              BrowserTakeoverText,
+              BrowserTakeoverEnter,
+              BrowserTakeoverBackspace,
+              BrowserTakeoverRelease,
+              BrowserTakeoverReturn,
+              BrowserTakeoverCancel,
+            ]
+        lease:
+          type: string
+          maxLength: 128
+        version:
+          type: integer
+          minimum: 1
+        x: { type: number, format: double, minimum: 0, maximum: 1 }
+        y: { type: number, format: double, minimum: 0, maximum: 1 }
+        toX: { type: number, format: double, minimum: 0, maximum: 1 }
+        toY: { type: number, format: double, minimum: 0, maximum: 1 }
+        text:
+          type: string
+          description: Up to 1024 UTF-8 bytes for a single insertion.
+          maxLength: 1024
+    BrowserTakeoverResult:
+      type: object
+      additionalProperties: false
+      description: A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object.
+      properties:
+        lease:
+          type: string
+        image:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        version:
+          type: integer

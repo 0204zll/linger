@@ -671,6 +671,102 @@ func (e BrowserPairingStateState) Valid() bool {
 	}
 }
 
+// Defines values for BrowserTakeoverKind.
+const (
+	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
+	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
+	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
+func (e BrowserTakeoverKind) Valid() bool {
+	switch e {
+	case BrowserTakeoverCaptcha:
+		return true
+	case BrowserTakeoverLoginRequired:
+		return true
+	case BrowserTakeoverVerification:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserTakeoverStatus.
+const (
+	BrowserTakeoverCancelled  BrowserTakeoverStatus = "cancelled"
+	BrowserTakeoverControlled BrowserTakeoverStatus = "controlled"
+	BrowserTakeoverExpired    BrowserTakeoverStatus = "expired"
+	BrowserTakeoverLost       BrowserTakeoverStatus = "lost"
+	BrowserTakeoverPending    BrowserTakeoverStatus = "pending"
+	BrowserTakeoverReturned   BrowserTakeoverStatus = "returned"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverStatus enum.
+func (e BrowserTakeoverStatus) Valid() bool {
+	switch e {
+	case BrowserTakeoverCancelled:
+		return true
+	case BrowserTakeoverControlled:
+		return true
+	case BrowserTakeoverExpired:
+		return true
+	case BrowserTakeoverLost:
+		return true
+	case BrowserTakeoverPending:
+		return true
+	case BrowserTakeoverReturned:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserTakeoverCommandAction.
+const (
+	BrowserTakeoverBackspace BrowserTakeoverCommandAction = "backspace"
+	BrowserTakeoverCancel    BrowserTakeoverCommandAction = "cancel"
+	BrowserTakeoverClaim     BrowserTakeoverCommandAction = "claim"
+	BrowserTakeoverDrag      BrowserTakeoverCommandAction = "drag"
+	BrowserTakeoverEnter     BrowserTakeoverCommandAction = "enter"
+	BrowserTakeoverFrame     BrowserTakeoverCommandAction = "frame"
+	BrowserTakeoverRelease   BrowserTakeoverCommandAction = "release"
+	BrowserTakeoverReturn    BrowserTakeoverCommandAction = "return"
+	BrowserTakeoverScroll    BrowserTakeoverCommandAction = "scroll"
+	BrowserTakeoverTap       BrowserTakeoverCommandAction = "tap"
+	BrowserTakeoverText      BrowserTakeoverCommandAction = "text"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverCommandAction enum.
+func (e BrowserTakeoverCommandAction) Valid() bool {
+	switch e {
+	case BrowserTakeoverBackspace:
+		return true
+	case BrowserTakeoverCancel:
+		return true
+	case BrowserTakeoverClaim:
+		return true
+	case BrowserTakeoverDrag:
+		return true
+	case BrowserTakeoverEnter:
+		return true
+	case BrowserTakeoverFrame:
+		return true
+	case BrowserTakeoverRelease:
+		return true
+	case BrowserTakeoverReturn:
+		return true
+	case BrowserTakeoverScroll:
+		return true
+	case BrowserTakeoverTap:
+		return true
+	case BrowserTakeoverText:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ByokProtocol.
 const (
 	ByokProtocolAnthropic       ByokProtocol = "anthropic"
@@ -6858,6 +6954,60 @@ type BrowserPairingStateState string
 
 // BrowserProfile A Chrome profile directory name inside the user's Chrome data directory.
 type BrowserProfile = string
+
+// BrowserTakeover defines model for BrowserTakeover.
+type BrowserTakeover struct {
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expiresAt"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id   Id                  `json:"id"`
+	Kind BrowserTakeoverKind `json:"kind"`
+
+	// Origin The pinned page's HTTP(S) origin, without path or credentials.
+	Origin string                `json:"origin"`
+	Status BrowserTakeoverStatus `json:"status"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"taskId,omitempty"`
+}
+
+// BrowserTakeoverKind defines model for BrowserTakeover.Kind.
+type BrowserTakeoverKind string
+
+// BrowserTakeoverStatus defines model for BrowserTakeover.Status.
+type BrowserTakeoverStatus string
+
+// BrowserTakeoverCommand Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
+type BrowserTakeoverCommand struct {
+	Action BrowserTakeoverCommandAction `json:"action"`
+	Lease  *string                      `json:"lease,omitempty"`
+
+	// Text Up to 1024 UTF-8 bytes for a single insertion.
+	Text    *string  `json:"text,omitempty"`
+	ToX     *float64 `json:"toX,omitempty"`
+	ToY     *float64 `json:"toY,omitempty"`
+	Version *int     `json:"version,omitempty"`
+	X       *float64 `json:"x,omitempty"`
+	Y       *float64 `json:"y,omitempty"`
+}
+
+// BrowserTakeoverCommandAction defines model for BrowserTakeoverCommand.Action.
+type BrowserTakeoverCommandAction string
+
+// BrowserTakeoverResult A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object.
+type BrowserTakeoverResult struct {
+	Height  *int    `json:"height,omitempty"`
+	Image   *string `json:"image,omitempty"`
+	Lease   *string `json:"lease,omitempty"`
+	Version *int    `json:"version,omitempty"`
+	Width   *int    `json:"width,omitempty"`
+}
+
+// BrowserTakeoverState defines model for BrowserTakeoverState.
+type BrowserTakeoverState struct {
+	Takeover *BrowserTakeover `json:"takeover"`
+}
 
 // ByokEndpointInput A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service.
 type ByokEndpointInput struct {
@@ -13252,6 +13402,12 @@ type SearchLibraryDocumentsParams struct {
 	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// ControlBrowserTakeoverParams defines parameters for ControlBrowserTakeover.
+type ControlBrowserTakeoverParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // ListRoomDocumentsParams defines parameters for ListRoomDocuments.
 type ListRoomDocumentsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -13692,6 +13848,9 @@ type UpdateMobileRelayNodeJSONRequestBody = UpdateMobileRelayNodeRequest
 
 // UpdateRoomJSONRequestBody defines body for UpdateRoom for application/json ContentType.
 type UpdateRoomJSONRequestBody = RoomUpdateRequest
+
+// ControlBrowserTakeoverJSONRequestBody defines body for ControlBrowserTakeover for application/json ContentType.
+type ControlBrowserTakeoverJSONRequestBody = BrowserTakeoverCommand
 
 // CreateRoomDocumentJSONRequestBody defines body for CreateRoomDocument for application/json ContentType.
 type CreateRoomDocumentJSONRequestBody = ContextDocumentCreateRequest

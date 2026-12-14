@@ -231,6 +231,7 @@ func (m *Manager) StopAllComputerUse() {
 	if m == nil {
 		return
 	}
+	m.takeover.revoke()
 	m.computerUseMu.Lock()
 	matchedOps := make([]*operation, 0, len(m.computerUseWindows))
 	for op := range m.computerUseWindows {
