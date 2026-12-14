@@ -1,12 +1,16 @@
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { sanitizeTextForSpeech } from "./tts-text.js";
 import type { ASREvent, ASRProvider, ASRStream } from "./asr.js";
 import {
   CascadedLiveSession,
   type CascadedLiveTurnMetrics,
 } from "./cascaded-live.js";
-import { CascadedTtsPlayer } from "./cascaded-live-tts.js";
+import {
+  CascadedTtsPlayer,
+  createCascadedClauseChunker,
+} from "./cascaded-live-tts.js";
 import { buildCascadedLocalAsrOptions } from "./live-agent.js";
 import { LocalASRProvider } from "./local-asr.js";
 import { SonioxASRProvider } from "./soniox.js";
@@ -839,16 +843,19 @@ describe("CascadedLiveSession", () => {
   });
 
   it.each([
-    { secondMs: 54, releaseMs: 54 },
-    { secondMs: 612, releaseMs: 1320 },
-    { secondMs: 1500, releaseMs: 1320 },
-    { secondMs: 300, releaseMs: 460, steady: true },
-    { secondMs: 612, releaseMs: 712, catchUp: true },
-    { secondMs: 612, releaseMs: 612, short: true },
-    { secondMs: 612, releaseMs: 1320, cancel: true },
+    { waits: [54, 40], releaseMs: 94 },
+    // Two fast blocks and the leading silence can fill the track before
+    // the first stall in actual synthesis.
+    { waits: [61, 251], releaseMs: 312 },
+    { waits: [612], releaseMs: 1320 },
+    { waits: [1500], releaseMs: 1320 },
+    { waits: [300, 80, 80, 80], releaseMs: 540 },
+    { waits: [612, 100, 0, 0, 0, 0, 0], releaseMs: 712 },
+    { waits: [612], releaseMs: 612, short: true },
+    { waits: [612], releaseMs: 1320, cancel: true },
   ])(
     "starts MOSS on time and absorbs a slow opening without leaking canceled audio (%o)",
-    async ({ secondMs, releaseMs, catchUp, short, cancel, steady }) => {
+    async ({ waits, releaseMs, short, cancel }) => {
       vi.useFakeTimers();
       const abort = new AbortController();
       const finish = createDeferred();
@@ -865,19 +872,11 @@ describe("CascadedLiveSession", () => {
             sampleRate: 24_000,
           };
           yield frame;
-          await new Promise((resolve) => setTimeout(resolve, secondMs));
-          yield frame;
+          for (const wait of waits) {
+            if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+            yield frame;
+          }
           if (short) return;
-          if (steady) {
-            for (let i = 0; i < 3; i++) {
-              await new Promise((resolve) => setTimeout(resolve, 80));
-              yield frame;
-            }
-          }
-          if (catchUp) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
-            for (let i = 0; i < 6; i++) yield frame;
-          }
           await finish.promise;
           yield frame;
         },
@@ -918,8 +917,7 @@ describe("CascadedLiveSession", () => {
         else {
           expect(events.filter((e) => e === "start")).toHaveLength(1);
           expect(events.filter((e) => e === "caption")).toHaveLength(1);
-          const expectedMs =
-            100 + 80 * (short ? 2 : catchUp ? 9 : steady ? 6 : 3);
+          const expectedMs = 100 + 80 * (waits.length + (short ? 1 : 2));
           expect(samples).toBe(expectedMs * 24);
         }
       } finally {
@@ -1549,6 +1547,84 @@ describe("CascadedLiveSession", () => {
 
     await session.close();
   });
+
+  it("starts a complete MOSS opening while a long next sentence is still streaming", () => {
+    const opening = "\u3072\u3068\u3064\u305a\u3064\u6570\u3048\u3002";
+    const continuation = "\u3042\u3001".repeat(18) + "\u3044\u3002";
+    for (const streamed of [true, false]) {
+      const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+      const text = opening + continuation;
+      const clauses = (streamed ? [...text] : [text]).flatMap((delta) =>
+        chunker.push(delta),
+      );
+      expect(clauses.map((c) => c.text)).toEqual([opening, continuation]);
+      expect(chunker.flush()).toEqual([]);
+    }
+  });
+
+  it("holds short interjections and never splits a single long MOSS sentence at a comma", () => {
+    const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+    const first = "Yes. ";
+    const rest =
+      "We can read a whole sequence of short words, keeping the delivery smooth until the end.";
+    expect(chunker.push(first + rest.slice(0, -1))).toEqual([]);
+    expect(chunker.push(".").map((c) => c.text)).toEqual([first + rest]);
+  });
+
+  it.each([
+    ...[
+      "The project site is https://myexample.org?view=reports",
+      "The saved file is called myreport.docx",
+      "**The proposed launch window is open.**",
+      'The reviewer replied "We can ship."',
+    ].map(
+      (prefix) =>
+        prefix +
+        " The next sentence is long enough to make the model start speaking while more words arrive.",
+    ),
+    'Checking this now. <tool_call>{"note":"How did it go? ' +
+      "a".repeat(85) +
+      '"}</tool_call>',
+  ])("keeps the MOSS opening intact when punctuation belongs to %s", (text) => {
+    const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+    const spoken = [...text].flatMap((delta) => chunker.push(delta));
+    spoken.push(...chunker.flush());
+    expect(spoken.map((c) => c.text)).toEqual([sanitizeTextForSpeech(text)]);
+  });
+
+  it.each([
+    [
+      "moss-tts-nano-100m",
+      "The department will issue another detailed statement after the final report has been submitted tomorrow. ",
+    ],
+    ["kokoro-v1.0-int8", "\u6771\u4eac".repeat(14) + "\u3002 "],
+  ])(
+    "never exposes private spans in the tail after an early cut for %s",
+    (model, body) => {
+      const opening = "I can walk you through the report. ";
+      for (const hidden of [
+        "https://example.org/view?mode=reports",
+        '<tool_call>{"note":"How did it go? This part must not be spoken"}</tool_call>',
+        '<function=example>{"note":"How did it go? This part must not be spoken"}</function>',
+        "~~~\nHow did it go? This part must not be spoken\n~~~",
+      ]) {
+        const text = opening + body + "See " + hidden + " now.";
+        for (const deltas of [Array.from(text), [text]]) {
+          const chunker = createCascadedClauseChunker(1, model);
+          const parts = [
+            ...deltas.flatMap((delta) => chunker.push(delta)),
+            ...chunker.flush(),
+          ];
+          expect(
+            parts
+              .map((c) => c.text)
+              .join("")
+              .replace(/\s/gu, ""),
+          ).toBe(sanitizeTextForSpeech(text).replace(/\s/gu, ""));
+        }
+      }
+    },
+  );
 
   it("merges consecutive short sentences for MOSS into continuous synthesis calls", async () => {
     const asr = createFakeAsr();
@@ -4669,7 +4745,9 @@ describe("CascadedLiveSession", () => {
     { elapsed: 1150, pause: 160, wait: 0 },
     { elapsed: 1050, pause: 160, longTail: true, wait: 0 },
     { elapsed: 1050, pause: 160, longer: true, wait: 1000 },
-    { elapsed: 700, pause: 160, longer: true, wait: 0 },
+    { elapsed: 700, pause: 160, longer: true, wait: 240 },
+    { elapsed: 500, pause: 160, longer: true, wait: 0 },
+    { elapsed: 900, longer: true, wait: 500, early: true },
     { elapsed: 1150, wait: 300 },
     { elapsed: 1100, longer: true, wait: 1000 },
     { elapsed: 2200, wait: 1000 },
@@ -4687,11 +4765,13 @@ describe("CascadedLiveSession", () => {
       finish,
       update,
       longTail,
+      early,
     }) => {
       vi.useFakeTimers();
       const abort = new AbortController();
       const synthesizing = createDeferred();
       const resume = createDeferred();
+      const third = createDeferred();
       const events: string[] = [];
       let calls = 0;
       const player = new CascadedTtsPlayer("session", "connection", {
@@ -4702,7 +4782,7 @@ describe("CascadedLiveSession", () => {
           else if (calls === 2) {
             synthesizing.resolve();
             await resume.promise;
-          }
+          } else if (early) await third.promise;
           return { pcm: syntheticSpeechPcm(1), sampleRate: 24_000 };
         },
       });
@@ -4741,7 +4821,13 @@ describe("CascadedLiveSession", () => {
         if (wait) {
           await vi.advanceTimersByTimeAsync(wait - 1);
           expect(events).toEqual([]);
-          if (cancel) abort.abort();
+          if (early) {
+            resume.resolve();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(calls).toBe(3);
+            expect(events.slice(0, 3)).toEqual(["start", "text", "frame"]);
+            third.resolve();
+          } else if (cancel) abort.abort();
           else if (finish) {
             resume.resolve();
             await done;
@@ -4763,10 +4849,38 @@ describe("CascadedLiveSession", () => {
         }
       } finally {
         resume.resolve();
+        third.resolve();
         vi.useRealTimers();
       }
     },
   );
+
+  it("lets Kokoro synthesize a long unspaced continuation before it finishes streaming", () => {
+    const opening = "\u3053\u308c\u304b\u3089\u8aad\u307f\u307e\u3059\u3002";
+    const word = "\u6771\u4eac";
+    const body = word.repeat(15);
+    const tail = "\u3002";
+    const chunker = createCascadedClauseChunker(1, "kokoro-v1.0-int8");
+    const first = chunker.push(opening);
+    expect(first.map((c) => c.text)).toEqual([opening]);
+    const early = [...body].flatMap((ch) => chunker.push(ch));
+    expect(early).toHaveLength(1);
+    expect(early[0]!.text.endsWith(word)).toBe(true);
+    const rest = [...chunker.push(tail), ...chunker.flush()];
+    expect([...early, ...rest].map((c) => c.text).join("")).toBe(body + tail);
+  });
+
+  it("does not introduce early cuts into a Kokoro URL or a mixed-script identifier", () => {
+    const chunker = createCascadedClauseChunker(1, "kokoro-v1.0-int8");
+    chunker.push("Here are the details of the meeting.");
+    const id = "v3-" + "\u3042".repeat(29);
+    expect(chunker.push(id)).toEqual([]);
+    expect(chunker.flush().map((c) => c.text)).toEqual([id]);
+    expect(chunker.push("https://example.org/" + "\u3042".repeat(28))).toEqual(
+      [],
+    );
+    expect(chunker.flush()).toEqual([]);
+  });
 
   it("starts the next Kokoro clause while text is streaming and keeps queued clauses short", async () => {
     // Whole-clause synthesis must finish before the preceding audio runs out.
