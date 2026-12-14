@@ -165,36 +165,53 @@
     Daemon. `KitUpdater` (`kit_updater.go`, `kit_auto_update.go`) performs
     background channel polling (90 s initial delay plus bounded jitter, 6 h
     interval; disabled under `LINGER_LOCALMODELS_DEV_*`) against signed channel
-    feeds (probing `channels/v4/<ch>/` first, falling back to root
-    `channels/<ch>/` only when v4 is absent or ineligible for non-kill-switch
-    reasons such as partial rollout exclusion or a higher version floor — never
-    bypassing an explicit `rollout.percent == 0` kill-switch or a locally
-    rejected version in `rejected.json` — and going straight to region-ordered
-    npm dist-tag fallback on transport/5xx errors; optional
-    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL). Every
-    outbound HTTP request is a strictly read-only HTTPS `GET` with constant
-    `User-Agent: linger-computer-daemon`, no cookie jar, no client-added query
-    strings, and redirect `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For`
-    stripping; `computerID` is used strictly locally in `IsInRollout` SHA-256
-    bucketing. When automatic runtime updates are enabled (persisted default
-    `true` in `0600` `<toolsRoot>/auto-update.json`; overridable via
+    feeds. Channel subscription defaults fail-closed to `["stable"]` regardless
+    of bundled baseline version (including `.devN`, `rc`, formal semver, or
+    empty baselines); opting into `next` requires an explicit channel policy
+    (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` / Desktop
+    `beta`/`canary` > `computer.json` `local_models.update_channel`, which
+    polls `["next", "stable"]`), an explicit `--channel next` CLI/control
+    request (which persists `requestedChannel: "next"` in `active.json` so it
+    survives restarts even on a formal baseline until overtaken or rolled back,
+    while unsolicited `next` records under default `stable` are retired with
+    `active_channel_disallowed`), or a direct `/manifest.json` feed URL.
+    Channel checks probe `channels/v4/<ch>/` first, falling back to root
+    `channels/<ch>/` only when v4 is absent (HTTP 403/404) or ineligible for
+    non-kill-switch reasons such as partial rollout exclusion or a higher
+    version floor — never bypassing an explicit `rollout.percent == 0`
+    kill-switch, a locally rejected version in `rejected.json`, or a v4
+    verification/policy failure (such as an invalid Ed25519 signature).
+    Explicit HTTP 403/404 responses on v4 (even if the legacy root probe
+    encounters a 5xx or transport error) or on root mean the channel pointer is
+    unpublished and never fall back to npm dist-tags; region-ordered npm
+    dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN
+    outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
+    feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
+    with constant `User-Agent: linger-computer-daemon`, no cookie jar, no
+    client-added query strings, and redirect
+    `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For` stripping;
+    `computerID` is used strictly locally in `IsInRollout` SHA-256 bucketing.
+    When automatic runtime updates are enabled (persisted default `true` in
+    `0600` `<toolsRoot>/auto-update.json`; overridable via
     `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls silently apply
-    ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits through the
-    same verification, smoke-test, job-quiesced hot-swap, and automatic-rollback
-    pipeline, with deterministic per-`<version>:<sha256>` retry backoff and
-    failure suppression to prevent retry loops; turning the toggle off falls
-    back strictly to metadata-only checks plus manual apply. On apply, it reuses
-    any already-verified shared Python runtime for `npm-package-v2` kits
-    (downloading only the thin kit on cache hit) or downloads via region-ordered
-    mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
-    unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
-    private ACLs) and PEP 552 `.pyc` source mtime preservation, runs isolated
-    pre-activation smoke checks (`capabilities --json`, `library status --json`
-    validated through `mapStatusWithSpecs` with non-nil host metadata and
-    rejection of total model-row wipeouts, plus `speech status --json` /
-    `tts status --json` when declared in `capabilities`), waits only for active
-    CLI download/load/unload jobs (`ActiveJobCount`) without disturbing active
-    LLM inference leases, persists the verified bundled baseline in
+    ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits (never
+    auto-applying `next` or prerelease candidates even when opted into `next`)
+    through the same verification, smoke-test, job-quiesced hot-swap, and
+    automatic-rollback pipeline, with deterministic per-`<version>:<sha256>`
+    retry backoff and failure suppression to prevent retry loops; turning the
+    toggle off falls back strictly to metadata-only checks plus manual apply.
+    On apply, it reuses any already-verified shared Python runtime for
+    `npm-package-v2` kits (downloading only the thin kit on cache hit) or
+    downloads via region-ordered mirrors over `netguard`-hardened HTTPS with
+    exact SHA-256 verification, unpacks safely with POSIX `0700`/`0600`
+    permissions (Windows owner-only private ACLs) and PEP 552 `.pyc` source
+    mtime preservation, runs isolated pre-activation smoke checks
+    (`capabilities --json`, `library status --json` validated through
+    `mapStatusWithSpecs` with non-nil host metadata and rejection of total
+    model-row wipeouts, plus `speech status --json` / `tts status --json` when
+    declared in `capabilities`), waits only for active CLI download/load/unload
+    jobs (`ActiveJobCount`) without disturbing active LLM inference leases,
+    persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
     `active.json` retirements, and kit GC never lose the baseline, atomically

@@ -298,10 +298,12 @@ func TestKitUpdaterSilentAutoUpdateStableThinKitOnly(t *testing.T) {
 		kit := buildRunnableV2ThinKitArchive(t, "0.2.0rc2", strings.Repeat("c", 40), rt, fakeKitPythonConfig{})
 		rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelNext, 320, kit, nil)
 
+		var nextHits atomic.Int32
 		var tarballHits atomic.Int32
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/cli/localmodels/channels/v4/next/manifest.json":
+				nextHits.Add(1)
 				_, _ = w.Write(rawManifest)
 			case "/cli/localmodels/channels/v4/next/manifest.json.sig":
 				_, _ = w.Write([]byte(sig))
@@ -314,6 +316,30 @@ func TestKitUpdaterSilentAutoUpdateStableThinKitOnly(t *testing.T) {
 		}))
 		defer ts.Close()
 
+		// Without explicit channel opt-in, even a prerelease baseline defaults
+		// fail-closed to stable and never polls the next channel.
+		defaultUpdater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-next-rc-default",
+			LingerVersion:      "0.2.4",
+			DaemonVersion:      "0.77.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defaultUpdater.runBackgroundCycle(context.Background())
+		defaultUpdater.Close()
+		if nextHits.Load() != 0 || tarballHits.Load() != 0 {
+			t.Fatalf("default stable policy must not poll next or download tarballs, got nextHits=%d tarballHits=%d", nextHits.Load(), tarballHits.Load())
+		}
+
+		// With explicit next opt-in (e.g. Desktop beta/canary), next candidates
+		// are surfaced as available but strictly excluded from silent auto-apply.
 		updater := NewKitUpdater(KitUpdaterOptions{
 			ToolHandle:         env.handle,
 			BundledTool:        env.bundled,
@@ -323,6 +349,7 @@ func TestKitUpdaterSilentAutoUpdateStableThinKitOnly(t *testing.T) {
 			ComputerID:         "comp-next-rc",
 			LingerVersion:      "0.2.4",
 			DaemonVersion:      "0.77.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -332,11 +359,75 @@ func TestKitUpdaterSilentAutoUpdateStableThinKitOnly(t *testing.T) {
 
 		updater.runBackgroundCycle(context.Background())
 		st := updater.Status()
-		if st.State != KitUpdateStateAvailable || st.AutoUpdateSkipReason != KitAutoUpdateSkipNonStable {
+		if st.State != KitUpdateStateAvailable || st.Channel != KitChannelNext || st.AutoUpdateSkipReason != KitAutoUpdateSkipNonStable {
 			t.Fatalf("expected non_stable_channel skip on next RC, got %+v", st)
 		}
 		if tarballHits.Load() != 0 {
 			t.Fatalf("expected 0 tarball hits for next channel, got %d", tarballHits.Load())
+		}
+	})
+
+	t.Run("Desktop beta opt-in over formal 0.2.0 surfaces next as available without silent auto-apply and allows manual Apply", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.2.0")
+		target := CurrentKitTarget()
+		rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+		kit := buildRunnableV2ThinKitArchive(t, "0.2.1rc1", strings.Repeat("9", 40), rt, fakeKitPythonConfig{})
+		rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelNext, 325, kit, nil)
+
+		var tarballHits atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/v4/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/v4/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + kit.version + "/" + target + ".tgz":
+				tarballHits.Add(1)
+				_, _ = w.Write(kit.archiveBytes)
+			case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+				tarballHits.Add(1)
+				_, _ = w.Write(rt.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-beta-optin-020",
+			LingerVersion:      "0.2.4",
+			DaemonVersion:      "0.77.0",
+			UpdateChannel:      "beta",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		updater.runBackgroundCycle(context.Background())
+		st := updater.Status()
+		if !st.AutoUpdateEnabled {
+			t.Fatalf("expected AutoUpdateEnabled=true by default, got %+v", st)
+		}
+		if st.State != KitUpdateStateAvailable || st.Channel != KitChannelNext || st.AvailableVersion != "0.2.1rc1" || st.AutoUpdateSkipReason != KitAutoUpdateSkipNonStable {
+			t.Fatalf("expected beta opt-in to surface next candidate with non_stable_channel skip, got %+v", st)
+		}
+		if tarballHits.Load() != 0 {
+			t.Fatalf("expected 0 tarball hits before manual Apply, got %d", tarballHits.Load())
+		}
+
+		applied, err := updater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil {
+			t.Fatalf("manual Apply on opted-in beta next candidate failed: %v", err)
+		}
+		if applied.State != KitUpdateStateUpToDate || applied.CurrentOrigin != KitOriginActive || applied.CurrentVersion != "0.2.1rc1" || applied.AutoUpdated {
+			t.Fatalf("expected manual Apply to activate 0.2.1rc1 with AutoUpdated=false, got %+v", applied)
 		}
 	})
 
