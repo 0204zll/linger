@@ -694,8 +694,10 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		return c.runActions(ctx, args)
 	case "report_blocker":
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-			if result, offered := c.op.offerTakeover(ctx, args); offered {
-				return result, nil
+			// Return through the reviewed driver before pinning the tab. The
+			// outer UI call owns the wait, never the desktop lane or JS sandbox.
+			if c.op.phoneReports && phoneChallenge(args) {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
 			}
 			return c.reportBlocker(args)
 		}

@@ -20,11 +20,12 @@ var ErrCleanupUnconfirmed = errors.New("local tool cleanup is unconfirmed")
 // from a remote Relay descriptor. It retains native MCP image content and its
 // own downstream cleanup receipt instead of treating HTTP close as proof.
 type LocalBinding struct {
-	Name      string
-	URL       string
-	ToolNames []string
-	WaitReady func(context.Context) error
-	Close     func() error
+	Name            string
+	URL             string
+	ToolNames       []string
+	WaitReady       func(context.Context) error
+	WaitingForHuman func() bool
+	Close           func() error
 	// Evidence describes the target of one of the binding's tool calls for
 	// the permission review, or returns nil.
 	Evidence func(ctx context.Context, tool string, input json.RawMessage) *permission.Evidence
@@ -70,6 +71,16 @@ func (s *Set) AddLocal(binding LocalBinding) error {
 	s.config = encoded
 	s.local = append(s.local, binding)
 	return nil
+}
+
+// WaitingForHuman reports a pending, locally verified human interaction for this Run.
+func (s *Set) WaitingForHuman() bool {
+	for _, b := range s.local {
+		if b.WaitingForHuman != nil && b.WaitingForHuman() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Set) LocalToolNames() []string {

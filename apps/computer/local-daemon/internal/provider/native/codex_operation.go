@@ -618,7 +618,9 @@ func (op *codexOperation) waitTurn(ctx context.Context) codexFailure {
 	}
 	// Reconcile notifications that arrived before turn/start acknowledged.
 	syncTimers()
-	waiting := func() bool { return op.bridge != nil && op.bridge.Waiting() }
+	waiting := func() bool {
+		return (op.bridge != nil && op.bridge.Waiting()) || (op.spec.WaitingForHuman != nil && op.spec.WaitingForHuman())
+	}
 	for {
 		select {
 		case <-op.terminal:

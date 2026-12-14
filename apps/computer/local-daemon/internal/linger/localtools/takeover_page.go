@@ -63,11 +63,14 @@ type takeoverPage struct {
 	seq                         uint64
 	release                     func()
 	seen                        takeoverView
+	viewportWidth               int
+	measured                    takeoverView
+	layoutContext               int
 }
 
 type takeoverView struct {
 	loader, url                                    string
-	layout                                         float64
+	layout, contentWidth                           float64
 	ClientWidth, ClientHeight, PageX, PageY, Scale float64
 }
 
@@ -195,6 +198,13 @@ func (p *takeoverPage) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ws != nil {
+		if p.viewportWidth != 0 {
+			// Cancellation may have expired the request. Clear the override on
+			// this same session before detaching, without opening another target.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.clearViewport(ctx)
+			cancel()
+		}
 		_ = p.ws.Close()
 		p.ws = nil
 	}
@@ -294,7 +304,10 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 			Frame struct{ ID, LoaderID, URL, SecurityOrigin string }
 		}
 	}
-	var metrics struct{ CSSVisualViewport takeoverView }
+	var metrics struct {
+		CSSVisualViewport takeoverView
+		CSSContentSize    struct{ Width float64 }
+	}
 	if p.checkTarget(ctx, true) != nil || p.call(ctx, "Page.getFrameTree", nil, &tree) != nil || p.call(ctx, "Page.getLayoutMetrics", nil, &metrics) != nil {
 		return takeoverView{}, errTakeoverPageLost
 	}
@@ -316,10 +329,139 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 	for _, metric := range perf.Metrics {
 		if metric.Name == "LayoutCount" {
 			v.loader, v.url, v.layout = f.LoaderID, f.URL, metric.Value
+			v.contentWidth = metrics.CSSContentSize.Width
 			return v, nil
 		}
 	}
 	return takeoverView{}, errTakeoverPageLost
+}
+
+const phoneViewportWidth = 430
+
+// Resize only the claimed tab. Keep desktop layout rules, user agent, cookies
+// and input model intact. The override belongs to this CDP session, so clearing
+// it follows the actual window even if the owner resized it while connected.
+func (p *takeoverPage) setPhoneViewport(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, err := p.view(ctx)
+	if err != nil || p.viewportWidth != 0 {
+		return err
+	}
+	v, err = p.resizeViewport(ctx, v, phoneViewportWidth, 680)
+	if err == nil {
+		_, err = p.fitDesktop(ctx, v)
+	}
+	return err
+}
+
+func (p *takeoverPage) resizeViewport(ctx context.Context, before takeoverView, width, height int) (takeoverView, error) {
+	p.seen = takeoverView{}
+	// A lost reply may mean the resize took effect. close must undo it too.
+	p.viewportWidth = width
+	// A phone-width desktop viewport at 1x blurs small type on Retina screens.
+	scale := 1
+	if width == phoneViewportWidth {
+		scale = 2
+	}
+	if err := p.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": width, "height": height, "mobile": false, "deviceScaleFactor": scale,
+	}, nil); err != nil {
+		return takeoverView{}, err
+	}
+	after, err := p.view(ctx)
+	if err != nil || after.loader != before.loader || after.url != before.url {
+		return takeoverView{}, errTakeoverPageLost
+	}
+	return after, nil
+}
+
+// Desktop pages may impose a minimum width only after the login dialog
+// appears. Grow at most once per claim so responsive breakpoints do not loop.
+func (p *takeoverPage) fitDesktop(ctx context.Context, v takeoverView) (takeoverView, error) {
+	if p.viewportWidth != phoneViewportWidth || v == p.measured {
+		return v, nil
+	}
+	required := v.contentWidth
+	if required <= v.ClientWidth+2 {
+		var err error
+		required, err = p.dialogWidth(ctx, v.loader)
+		if err != nil {
+			return takeoverView{}, err
+		}
+		if required <= v.ClientWidth+2 {
+			p.measured = v
+			return v, nil
+		}
+	}
+	width := int(math.Ceil(min(1600, max(1024, required+20))))
+	return p.resizeViewport(ctx, v, width, 1024)
+}
+
+// Fixed dialogs can be wider than the page without increasing its scroll
+// width. Measure in a separate world with unmodified DOM APIs. Only a number
+// comes back; no form values, page text or client-provided code cross CDP.
+func (p *takeoverPage) dialogWidth(ctx context.Context, loader string) (float64, error) {
+	const measure = `(() => {
+		const controls = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],form,input,canvas');
+		let width = 0;
+		for (let i=0; i<Math.min(controls.length,64); i++) {
+			let node=controls[i];
+			for (let level=0; node && node!==document.body && level<6; level++,node=node.parentElement) {
+				const r=node.getBoundingClientRect();
+				if (!r.width || !r.height || r.right<=0 || r.left>=innerWidth || r.bottom<=0 || r.top>=innerHeight) continue;
+				if (r.left < -2 || r.right > innerWidth+2) width=Math.max(width,r.width,r.right,innerWidth-r.left);
+			}
+		}
+		return width;
+	})()`
+	if p.measured.loader != loader || p.layoutContext == 0 {
+		var world struct{ ExecutionContextID int }
+		if p.call(ctx, "Page.createIsolatedWorld", map[string]any{
+			"frameId": p.targetID, "worldName": "linger-viewport",
+		}, &world) != nil || world.ExecutionContextID <= 0 {
+			return 0, errTakeoverPageLost
+		}
+		p.layoutContext = world.ExecutionContextID
+	}
+	var response struct {
+		Result struct {
+			Type  string
+			Value float64
+		}
+	}
+	if p.call(ctx, "Runtime.evaluate", map[string]any{
+		"expression": measure, "contextId": p.layoutContext, "returnByValue": true,
+		"silent": true, "timeout": 250, "allowUnsafeEvalBlockedByCSP": false,
+	}, &response) != nil {
+		return 0, errTakeoverPageLost
+	}
+	if response.Result.Type != "number" {
+		return 1024, nil
+	}
+	return response.Result.Value, nil
+}
+
+func (p *takeoverPage) clearViewport(ctx context.Context) error {
+	p.seen, p.measured = takeoverView{}, takeoverView{}
+	if p.viewportWidth == 0 {
+		return nil
+	}
+	if err := p.call(ctx, "Emulation.clearDeviceMetricsOverride", nil, nil); err != nil {
+		return err
+	}
+	p.viewportWidth = 0
+	return nil
+}
+
+func (p *takeoverPage) restoreViewport(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.clearViewport(ctx); err != nil {
+		return err
+	}
+	_, err := p.view(ctx)
+	return err
 }
 
 func (p *takeoverPage) validate(ctx context.Context) error {
@@ -337,8 +479,12 @@ func (p *takeoverPage) frame(ctx context.Context) ([]byte, int, int, error) {
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	v, err = p.fitDesktop(ctx, v)
+	if err != nil {
+		return nil, 0, 0, err
+	}
 	var shot struct{ Data []byte }
-	params := map[string]any{"format": "jpeg", "quality": 70, "fromSurface": true, "captureBeyondViewport": false}
+	params := map[string]any{"format": "jpeg", "quality": 84, "fromSurface": true, "captureBeyondViewport": false}
 	if p.call(ctx, "Page.captureScreenshot", params, &shot) != nil || len(shot.Data) > 2<<20 {
 		return nil, 0, 0, errTakeoverPageLost
 	}

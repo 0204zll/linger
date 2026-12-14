@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -87,19 +88,22 @@ type retainedImage struct {
 
 // uiExecution keeps script state for one Operation and execution lease.
 type uiExecution struct {
-	phoneBrowser bool
-	cancel       context.CancelFunc
-	set          *mcpproxy.Set
-	endpoints    map[string]mcpproxy.ToolEndpoint
-	catalogs     map[string][]tool
-	engine       *uiruntime.Runtime
-	server       *toolServer
-	slot         chan struct{}
-	closeOnce    sync.Once
-	closeErr     error
-	sequence     uint64
-	blocked      map[string]bool
-	receipts     []uiDispatchReceipt
+	phoneBrowser    bool
+	phoneOperation  *operation
+	waitingForPhone atomic.Bool
+	phoneCheck      json.RawMessage
+	cancel          context.CancelFunc
+	set             *mcpproxy.Set
+	endpoints       map[string]mcpproxy.ToolEndpoint
+	catalogs        map[string][]tool
+	engine          *uiruntime.Runtime
+	server          *toolServer
+	slot            chan struct{}
+	closeOnce       sync.Once
+	closeErr        error
+	sequence        uint64
+	blocked         map[string]bool
+	receipts        []uiDispatchReceipt
 	// driverFailed records that a driver call of this execution failed.
 	driverFailed       bool
 	lastDriverCallID   uint64
@@ -169,6 +173,10 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
 	if op := m.operationForIdentity(identity); op != nil {
 		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
+		if u.phoneBrowser {
+			u.phoneOperation = op
+			op.phoneReports = true
+		}
 		u.pauseGate = op.pauseGate
 		u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
 	}
@@ -206,7 +214,15 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if u.phoneBrowser {
 		tools[0].Description += " " + TakeoverGuide
 	}
-	server, err := openToolServerWithPauseGate(ctx, identity, tools, u.call, unifiedToolTimeout, u.pauseGate)
+	// Only the outer call may wait on the phone. The JS sandbox and all nested
+	// drivers still get their normal short execution budgets.
+	timeout := unifiedToolTimeout
+	call := u.call
+	if u.phoneBrowser {
+		timeout += phoneWaitLimit
+		call = u.phoneOperation.wrap(call)
+	}
+	server, err := openToolServerWithPauseGate(ctx, identity, tools, call, timeout, u.pauseGate)
 	if err != nil {
 		return errors.Join(err, u.close())
 	}
@@ -214,11 +230,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if err = set.PrivatizeComputerTools(identity, spec.PermissionReview); err != nil {
 		return errors.Join(err, u.close())
 	}
-	bindingTimeout := unifiedToolTimeout
+	bindingTimeout := timeout
 	if u.pauseGate != nil {
-		bindingTimeout = unifiedToolTimeout + defaultMaxPauseBudget
+		bindingTimeout += defaultMaxPauseBudget
 	}
-	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout}); err != nil {
+	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout, WaitingForHuman: u.waitingForPhone.Load}); err != nil {
 		return errors.Join(err, u.close())
 	}
 	return nil
@@ -517,6 +533,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if !allowHelpLookup && ((!u.anyDriverAction && u.noActionStreak >= 3) || (u.noActionStreak >= 5) || (u.noActionStreak >= 2 && codeHash == u.lastNoActionHash)) {
 		return u.loopGuardReply("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user."), nil
 	}
+	outer := ctx
+	u.phoneCheck = nil
 	budget := 165 * time.Second
 	if input.TimeoutMS != nil {
 		if *input.TimeoutMS < minUIExecutionBudget.Milliseconds() || *input.TimeoutMS > (9*time.Minute).Milliseconds() {
@@ -552,6 +570,21 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}()
 	if len(u.receipts) > 0 {
 		u.anyDriverAction = true
+	}
+	if u.phoneCheck != nil {
+		check := u.phoneCheck
+		u.phoneCheck = nil
+		stop()
+		cancel()
+		if err != nil || schedulingError(outer) != nil {
+			return u.phoneOperation.reportBlocker(check)
+		}
+		u.waitingForPhone.Store(true)
+		defer u.waitingForPhone.Store(false)
+		if result, ok := u.phoneOperation.offerTakeover(outer, check); ok {
+			return result, nil
+		}
+		return u.phoneOperation.reportBlocker(check)
 	}
 	hasRetainedImage := outputHasRetainedImage(result.Output) || u.visualTransformed
 	isPureHelp := u.helpCalled && isPureUIHelpScript(input.Code)
@@ -1881,6 +1914,9 @@ func normalizeUIErrorSignature(message string) string {
 }
 
 func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output json.RawMessage, err error) {
+	if u.phoneCheck != nil {
+		return nil, fmt.Errorf("browser handoff requires a new observation: %w", errNotSent)
+	}
 	structuredCode := ""
 	var structuredOccluder json.RawMessage
 	skipDriverFailed := false
@@ -2135,6 +2171,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, classifiedUIError{err: codedError("COMPUTER_ACTION_UNKNOWN", "UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
+		Takeover    string             `json:"takeover"`
 		Outcome     string             `json:"outcome"`
 		Code        string             `json:"code"`
 		Error       cuaStructuredError `json:"error"`
@@ -2193,6 +2230,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, callErr
 	}
 	u.receipts[index].Status = "confirmed"
+	if u.phoneOperation != nil && endpoint.Name == "computer" && name == "report_blocker" && structured.Takeover == "pending" {
+		u.phoneCheck = bytes.Clone(call.Arguments)
+	}
 	delete(u.lastResults, endpoint.Name)
 	retained, err := u.retainImages(result, call)
 	if err == nil && call.Namespace == "browser" {

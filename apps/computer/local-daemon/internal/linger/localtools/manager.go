@@ -307,6 +307,7 @@ type operation struct {
 	chromeInputs      int
 	chromeBlocked     string
 	takeoverStopped   bool
+	phoneReports      bool
 	chromeSites       map[string]bool
 	linuxAgentBrowser bool
 	// chromeHeld holds each window this task opened with launch_app to

@@ -236,8 +236,10 @@ one `claim` lease bound to the phone and current Noise connection. A
 `frame` request fetches a base64 JPEG, width, height and version. Each
 input consumes that version once. Coordinates are normalized to the page
 viewport. The phone reads a new frame after input, including after a missing
-receipt. It never replays input. A `release` or 15 seconds of inactivity
-allows a new claim. A reconnect requires a new claim too. A `return`
+receipt. It never replays input. The request can wait up to 12 hours while the original operation remains
+active. A `release`, five minutes without page input or 15 seconds without
+contact allows a new claim. Frame reads count as contact but never extend
+the input deadline. A reconnect requires a new claim too. A `return`
 hands the page back for verification. A `cancel` ends the request.
 
 For every read and command TeamHub derives the approved phone identity,

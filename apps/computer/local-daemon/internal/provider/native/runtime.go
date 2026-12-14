@@ -129,6 +129,7 @@ type RunSpec struct {
 	MCPServers            json.RawMessage
 	Effort                string
 	HumanInteraction      *HumanInteractionBridge
+	WaitingForHuman       func() bool
 	PermissionReviewer    *permission.Reviewer
 	StopHook              StopHookFunc
 	CodexPermissionHook   *permission.CodexHook

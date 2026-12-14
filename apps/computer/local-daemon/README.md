@@ -1930,8 +1930,15 @@ first `ui.humanPage(homeURL)`. This does not expose native windows, the
 user's Chrome profile or the rest of the desktop.
 
 For login, verification and CAPTCHA blockers on that tab, `report_blocker`
-holds the original operation for up to two minutes within its existing
-deadline. One paired connection at a time can request frames and send input.
+returns from the private driver and finishes the bounded JavaScript call
+before the outer UI tool waits. The original operation and browser tab can
+wait up to 12 hours within the Run deadline. The shared desktop remains free
+while waiting. HTTP whitespace keeps the single tool response alive.
+One paired connection at a time can request frames and send input. Claiming
+temporarily resizes the same tab to a portrait viewport. Wide dialogs use a
+desktop layout. Release restores the original viewport. Five minutes without
+page input or 15 seconds without contact releases control, leaving the
+request available.
 After return the Agent must read the original tab without navigating,
 verify the check cleared and observe actual results after submission.
 Cancellation, expiry or a lost target stops this attempt. Restarting the

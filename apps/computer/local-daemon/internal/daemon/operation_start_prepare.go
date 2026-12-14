@@ -179,6 +179,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence
 			spec.LocalAllowed = proxies.LocalAllowed
+			spec.WaitingForHuman = proxies.WaitingForHuman
 			if proxies.HasComputerTargetResolver() {
 				spec.ResolveComputerTarget = proxies.ResolveComputerTarget
 			}

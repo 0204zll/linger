@@ -133,3 +133,46 @@ func TestTakeoverRevocation(t *testing.T) {
 		})
 	}
 }
+
+func TestTakeoverWaitingAndIdleControlAreIndependent(t *testing.T) {
+	b, page, r := testHandoff(t)
+	h := b.current
+	h.desktop = make(chan struct{}, 1)
+	h.expires = time.Now().Add(phoneWaitLimit - 3*time.Hour)
+	if _, code := b.handle(t.Context(), r); code != 200 || !h.hasDesktop {
+		t.Fatal("late claim failed")
+	}
+	lease := h.lease
+	h.lastInput = time.Now().Add(-phoneIdleLimit)
+	h.last = time.Now()
+	r.Command = &takeoverCommand{Action: "frame", Lease: lease}
+	if _, code := b.handle(t.Context(), r); code != 403 || h.hasDesktop || h.status != "pending" || h.page != page {
+		t.Fatal("idle control should release the desktop, not the page")
+	}
+	r.Command = &takeoverCommand{Action: "claim"}
+	if _, code := b.handle(t.Context(), r); code != 200 || h.lease == lease {
+		t.Fatal("cannot reclaim the page")
+	}
+	b.revoke()
+	if len(h.desktop) != 0 {
+		t.Fatal("cancelled handoff still holds desktop")
+	}
+}
+
+func TestTakeoverHeartbeatKeepsOneJSONResponse(t *testing.T) {
+	rec := httptest.NewRecorder()
+	heartbeat := responseHeartbeat(rec)
+	for range 3 {
+		if err := heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !rec.Flushed || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatal("idle response wasn't flushed")
+	}
+	_, _ = rec.WriteString(`{"id":1,"result":"returned"}`)
+	var result struct{ Result string }
+	if json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Result != "returned" {
+		t.Fatal("heartbeat changed the response")
+	}
+}

@@ -40,14 +40,14 @@ func TestTakeoverChrome(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/done" {
-			if r.URL.Query().Get("q") != "phone" {
+			if r.FormValue("q") != "phone" {
 				http.Error(w, "unexpected input", 400)
 				return
 			}
-			_, _ = io.WriteString(w, `<html><body><h1>Same page resumed</h1><script>window.onload = () => fetch("/ready")</script></body></html>`)
+			_, _ = io.WriteString(w, `<html><body><form role="dialog" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:840px"><h1>Same page resumed</h1></form><script>window.onload = () => fetch("/ready")</script></body></html>`)
 			return
 		}
-		_, _ = io.WriteString(w, `<html><body style="display:grid;place-items:center;height:90vh;"><form action=/done><input style="height:200px;width:300px" name=q></form></body></html>`)
+		_, _ = io.WriteString(w, `<html><body style="display:grid;place-items:center;height:90vh;"><form method=post action=/done><input style="height:200px;width:300px" name=q></form></body></html>`)
 	}))
 	defer landing.Close()
 	state := t.TempDir()
@@ -112,35 +112,78 @@ func TestTakeoverChrome(t *testing.T) {
 	if len(m.lane(browserLane(op.spec.AgentID))) != 1 || len(op.browserCalls) != 1 || op.browser != nil {
 		t.Fatal("the browser tool was not suspended")
 	}
-	takeFrame := func() {
+	if p.viewportWidth != 0 {
+		t.Fatal("changed the viewport before claim")
+	}
+	original, err := p.view(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDesktop := func(v takeoverView) {
+		t.Helper()
+		if original.ClientWidth != v.ClientWidth || original.ClientHeight != v.ClientHeight {
+			t.Fatalf("desktop size not restored: %vx%v, want %vx%v", v.ClientWidth, v.ClientHeight, original.ClientWidth, original.ClientHeight)
+		}
+	}
+	takeFrame := func(p *takeoverPage) (int, int) {
+		t.Helper()
 		_, width, height, err := p.frame(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("frame: %dx%d", width, height)
+		return width, height
 	}
 	send := func(action, text string) {
 		if err := p.input(ctx, action, .5, .5, .5, .5, text); err != nil {
 			t.Fatal(err)
 		}
 	}
-	takeFrame()
+	if err := p.setPhoneViewport(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w, h := takeFrame(p); w != 860 || h != 1360 {
+		t.Fatal("expected a portrait viewport")
+	}
+	if p.seen.loader != original.loader || p.seen.url != original.url {
+		t.Fatal("claim caused navigation")
+	}
+	if err := p.restoreViewport(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.input(ctx, "tap", .5, .5, 0, 0, ""); !errors.Is(err, errTakeoverStale) {
+		t.Fatal("accepted input for the released viewport")
+	}
+	takeFrame(p)
+	checkDesktop(p.seen)
+	if err := p.setPhoneViewport(ctx); err != nil {
+		t.Fatal(err)
+	}
+	takeFrame(p)
 	send("tap", "")
 	if err := p.input(ctx, "text", 0, 0, 0, 0, "stale"); !errors.Is(err, errTakeoverStale) {
 		t.Fatal("stale frame accepted")
 	}
-	takeFrame()
+	takeFrame(p)
 	send("text", "phone")
-	takeFrame()
+	takeFrame(p)
 	send("enter", "")
 	select {
 	case <-loaded:
 	case <-ctx.Done():
 		t.Fatal("the page did not accept the form input")
 	}
-	takeFrame()
+	if w, _ := takeFrame(p); w < 840 {
+		t.Fatal("a fixed desktop dialog was clipped")
+	}
 	if err := p.validate(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// A canceled request cannot clear emulation. close must still restore it.
+	aborted, abort := context.WithCancel(ctx)
+	abort()
+	if p.restoreViewport(aborted) == nil {
+		t.Fatal("a canceled request acknowledged viewport restoration")
 	}
 	p.close()
 	if _, err := op.nativeBrowserCall(ctx, "browser_navigate", json.RawMessage(`{"url":"about:blank"}`)); !errors.Is(err, errNotSent) {
@@ -161,6 +204,8 @@ func TestTakeoverChrome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	takeFrame(p2)
+	checkDesktop(p2.seen)
 	p2.close()
 	if err := nb.close(); err != nil {
 		t.Fatal(err)

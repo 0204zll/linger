@@ -19,6 +19,21 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
+type responseHeartbeatKey struct{}
+
+// A runtime may close an idle HTTP connection before the Human notices a
+// pending request. JSON whitespace keeps one reply alive without exposing
+// intermediate results. Only the handler goroutine writes this response.
+func responseHeartbeat(w http.ResponseWriter) func() error {
+	return func() error {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte("\n")); err != nil {
+			return err
+		}
+		return http.NewResponseController(w).Flush()
+	}
+}
+
 type toolServer struct {
 	server    *http.Server
 	url       string
@@ -202,6 +217,9 @@ func (s *toolServer) handle(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		startedTool = true
+		if params.Name == "ui_exec" && s.timeout > unifiedToolTimeout {
+			ctx = context.WithValue(ctx, responseHeartbeatKey{}, responseHeartbeat(w))
+		}
 		result, err = s.call(ctx, params.Name, params.Arguments)
 	default:
 		err = errors.New("MCP method is unavailable")

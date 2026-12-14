@@ -82,7 +82,8 @@ type OperationSpec struct {
 	LocalEvidence func(ctx context.Context, tool, input string) *permission.Evidence
 	// LocalAllowed reports whether a local browser or desktop call runs
 	// without review.
-	LocalAllowed func(tool, input string) bool
+	LocalAllowed    func(tool, input string) bool
+	WaitingForHuman func() bool
 	// ResolveComputerTarget resolves the macOS application target for a
 	// computer tool call before permission review.
 	ResolveComputerTarget func(ctx context.Context, tool, input string) *permission.Desktop
@@ -257,6 +258,7 @@ func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Resu
 	spec.TrustedLocalMCPTools = nil
 	spec.LocalEvidence = nil
 	spec.LocalAllowed = nil
+	spec.WaitingForHuman = nil
 	spec.ResolveComputerTarget = nil
 	spec.RegisterToolReviewer = nil
 	execution, err := e.Start(ctx, spec, func(context.Context, protocol.Event) error { return nil })
@@ -692,6 +694,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		runSpec := native.RunSpec{
 			HumanInteraction:      questions,
+			WaitingForHuman:       spec.WaitingForHuman,
 			PermissionReviewer:    reviewer,
 			StopHook:              stopHook,
 			CodexPermissionHook:   codexHook,
