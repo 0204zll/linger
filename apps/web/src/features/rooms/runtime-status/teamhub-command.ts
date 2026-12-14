@@ -166,15 +166,28 @@ export function isTeamHubCommand(command: string | string[]): boolean {
   });
 }
 
+const ONE_WORD_TEAMHUB_COMMANDS = new Set(["image-gen", "video-gen"]);
+
+const THREE_WORD_TEAMHUB_GROUPS = new Set([
+  "apps auto-reminders",
+  "computer permissions",
+  "docs comment",
+  "docs file",
+  "docs image",
+  "knowledge raw",
+  "knowledge wiki",
+  "profile skill",
+]);
+
 /**
  * Reports whether a shell script or argv is purely a TeamHub CLI call (with
  * optional shell scaffolding or output-shaping pipeline stages), excluding
- * compound scripts that also run unrelated commands like `npm test && teamhub ...`.
+ * compound or piped scripts that also run unrelated commands like
+ * `npm test && teamhub ...` or `teamhub ... | python3 ...`.
  */
 export function isPureTeamHubCommand(command: string | string[]): boolean {
   const { segments } = unwrapTeamHubSegments(command);
   let sawTeamHub = false;
-  let afterPipe = false;
   for (const segment of segments) {
     const words = segmentCommandWords(segment.words);
     const program = words[0];
@@ -183,19 +196,18 @@ export function isPureTeamHubCommand(command: string | string[]): boolean {
         sawTeamHub = true;
       } else {
         const base = program.split(/[/\\]/).pop()?.toLowerCase() ?? "";
-        if (!TEAMHUB_SCAFFOLDING.has(base) && !afterPipe) {
+        if (!TEAMHUB_SCAFFOLDING.has(base)) {
           return false;
         }
       }
     }
-    afterPipe = segment.separator === "|";
   }
   return sawTeamHub;
 }
 
 /**
  * Extracts a stable operation key (e.g. `web search`, `web open:modelscope.cn`,
- * `docs update`, `gmail send`) from a TeamHub CLI invocation.
+ * `docs update`, `docs comment reply`, `gmail send`) from a TeamHub CLI call.
  */
 export function extractTeamHubOperationKey(
   command: string | string[],
@@ -215,7 +227,15 @@ export function extractTeamHubOperationKey(
     }
     const path: string[] = [];
     for (const arg of rest) {
-      if (path.length === 3 || !/^[a-z][a-z0-9-]*$/.test(arg)) break;
+      if (!/^[a-z][a-z0-9-]*$/.test(arg)) break;
+      if (path.length === 1 && ONE_WORD_TEAMHUB_COMMANDS.has(path[0]!)) break;
+      if (
+        path.length === 2 &&
+        !THREE_WORD_TEAMHUB_GROUPS.has(`${path[0]!} ${path[1]!}`)
+      ) {
+        break;
+      }
+      if (path.length === 3) break;
       path.push(arg);
     }
     if (!path.length) continue;

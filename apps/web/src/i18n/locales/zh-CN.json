@@ -2218,7 +2218,6 @@
     "teamhub_set_reminders_failed": "设置提醒",
     "teamhub_search_knowledge_failed": "搜索知识库",
     "teamhub_read_knowledge_failed": "读取知识库内容",
-    "teamhub_open_web_failed": "获取网页",
     "teamhub_list_web_failed": "查看网页搜索设置",
     "teamhub_connect_web_failed": "请求搜索密钥",
     "teamhub_list_tracking_failed": "查看跟踪事项",

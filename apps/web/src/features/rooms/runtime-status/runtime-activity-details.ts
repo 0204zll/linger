@@ -12,16 +12,20 @@ import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import { toolNameLabel } from "./runtime-tool-presentation";
 import { formatTeamHubActivityError } from "./teamhub-error";
 
-export const EPHEMERAL_PROGRESS_LABELS = new Set([
-  "Working",
-  "Receiving output",
-  "Applying patch",
-  "Running tool",
-  "Running delegated task",
+/** Fixed daemon progress labels translated in cards and hidden once settled. */
+export const FIXED_PROGRESS_LABELS: ReadonlyMap<
+  string,
+  Message<string>
+> = new Map<string, Message<string>>([
+  ["Working", m.stateWorking],
+  ["Receiving output", m.progressReceivingOutput],
+  ["Applying patch", m.progressApplyingPatch],
+  ["Running tool", m.progressRunningTool],
+  ["Running delegated task", m.progressRunningDelegatedTask],
 ]);
 
 export function isEphemeralProgressLabel(detail: string): boolean {
-  return EPHEMERAL_PROGRESS_LABELS.has(detail.trim());
+  return FIXED_PROGRESS_LABELS.has(detail.trim());
 }
 
 const INTERNAL_INPUT_KEYS = new Set([

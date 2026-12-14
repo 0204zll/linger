@@ -2,13 +2,13 @@ import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 
 import {
   activityBlockDetail,
+  FIXED_PROGRESS_LABELS,
   type ActivityDetailField,
 } from "./runtime-activity-details";
 import type {
@@ -21,14 +21,6 @@ import { toolNameLabel } from "./runtime-tool-presentation";
 import { isTeamHubActivityEntries } from "./teamhub-error";
 
 const COPIED_RESET_MS = 1300;
-
-const progressLabels = new Map<string, Message<string>>([
-  ["Working", m.stateWorking],
-  ["Receiving output", m.progressReceivingOutput],
-  ["Applying patch", m.progressApplyingPatch],
-  ["Running tool", m.progressRunningTool],
-  ["Running delegated task", m.progressRunningDelegatedTask],
-]);
 
 export function ActivityStatusBadge({ label }: { label: string }) {
   return (
@@ -205,7 +197,7 @@ export function RuntimeActivityEntries({
     const note = entry.type === "progress" && entry.detail;
     if (!note || !note.trim()) return [];
     const trimmed = note.trim();
-    const message = progressLabels.get(trimmed);
+    const message = FIXED_PROGRESS_LABELS.get(trimmed);
     if (outcome !== undefined && message) return [];
     return [message ? t(message) : note];
   });

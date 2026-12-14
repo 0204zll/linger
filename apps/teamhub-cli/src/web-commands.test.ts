@@ -268,6 +268,33 @@ describe("teamhub web open", () => {
     expect(f.errors.join("")).toContain(
       "page_unreadable: The site answered HTTP 403. Try a provider backend with --backend",
     );
+    expect(f.errors.join("")).toContain("Reason: http_error");
+    expect(f.errors.join("")).toContain("HTTP status: 403");
+
+    const jsOnly = await fixture(
+      () =>
+        new Response("<html><body><script>boot()</script></body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    expect(
+      await jsOnly.run(["web", "open", "https://spa.example/", "--json"]),
+    ).toBe(1);
+    expect(JSON.parse(jsOnly.errors.join("")).error.details).toEqual({
+      reason: "javascript_required",
+    });
+
+    const pdf = await fixture(
+      () =>
+        new Response("%PDF-1.7", {
+          status: 200,
+          headers: { "content-type": "application/pdf" },
+        }),
+    );
+    expect(await pdf.run(["web", "open", "https://doc.example/a.pdf"])).toBe(1);
+    expect(pdf.errors.join("")).toContain("Reason: unsupported_media_type");
+    expect(pdf.errors.join("")).toContain("Media type: application/pdf");
   });
 });
 

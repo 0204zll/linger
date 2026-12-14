@@ -12,10 +12,11 @@ import {
 } from "./teamhub-error";
 
 describe("parseTeamHubCliError", () => {
-  it("parses standard teamhub CLI text errors and ignores metadata lines", () => {
+  it("parses standard teamhub CLI text errors along with structured metadata lines", () => {
     const raw = [
       "teamhub: search_quota_exhausted: The Brave Search account has no credit or quota left. Run again with --backend set to a ready backend (you), or tell the user.",
       "Command: teamhub web search",
+      "Backend: brave",
       "Request ID: request_83db299769baf0f04de21d3d9d07786a",
       "Ready backends: you",
       "",
@@ -23,12 +24,14 @@ describe("parseTeamHubCliError", () => {
     ].join("\n");
     expect(parseTeamHubCliError(raw)).toEqual({
       code: "search_quota_exhausted",
+      command: "web search",
+      details: { backend: "brave" },
       message:
         "The Brave Search account has no credit or quota left. Run again with --backend set to a ready backend (you), or tell the user.",
     });
   });
 
-  it("parses teamhub --json error envelopes only with TeamHub provenance and recovers clipped envelopes", () => {
+  it("parses teamhub --json error envelopes only with TeamHub provenance and safely recovers clipped envelopes", () => {
     const raw = `${JSON.stringify({
       error: {
         code: "version_conflict",
@@ -54,6 +57,28 @@ describe("parseTeamHubCliError", () => {
       command: "web search",
       details: { backend: "tavily" },
     });
+
+    // Clipped in the middle of http_status digits must NOT yield a truncated number (40).
+    const clippedStatus =
+      '{"error":{"code":"page_unreadable","message":"The site answered HTTP 403.","command":"web open","details":{"reason":"http_error","http_status":40';
+    expect(
+      parseTeamHubCliError(clippedStatus, { allowJsonEnvelope: true }),
+    ).toEqual({
+      code: "page_unreadable",
+      message: "The site answered HTTP 403.",
+      command: "web open",
+      details: { reason: "http_error" },
+    });
+
+    // Clipped before `message`'s closing quote still recovers `code` for localization.
+    const clippedMessage =
+      '{"error":{"code":"search_quota_exhausted","message":"The Tavily account has no credit or quota left and was clipped before closing';
+    expect(
+      parseTeamHubCliError(clippedMessage, { allowJsonEnvelope: true }),
+    ).toEqual({
+      code: "search_quota_exhausted",
+      message: "",
+    });
   });
 
   it("returns undefined for non-teamhub errors", () => {
@@ -69,33 +94,47 @@ describe("formatTeamHubActivityError", () => {
   });
 
   it.each(["en", "zh-CN"] as const)(
-    "formats known teamhub CLI errors into concise single-line copy in %s",
+    "formats known teamhub CLI errors strictly from structured code and details in %s",
     async (language) => {
       await setLanguage(language);
       const zh = zhCN.runtimeStatus;
       const cases = [
         [
-          "teamhub: page_unreadable: The page has no readable text; it may need JavaScript. Try a provider backend with --backend.\nCommand: teamhub web open\n\nCommand exited with code 1",
+          "teamhub: page_unreadable: The page has no readable text; it may need JavaScript. Try a provider backend with --backend.\nCommand: teamhub web open\nReason: javascript_required\n\nCommand exited with code 1",
           "Page requires JavaScript to read.",
           zh.teamhubErrPageNeedsJs,
         ],
         [
-          "teamhub: page_unreadable: The site answered HTTP 403. Try a provider backend with --backend.",
+          "teamhub: page_unreadable: The site answered HTTP 403. Try a provider backend with --backend.\nCommand: teamhub web open\nReason: http_error\nHTTP status: 403",
           "Site returned HTTP 403.",
           zh.teamhubErrPageHttpStatus.replace("{status}", "403"),
         ],
         [
-          "teamhub: page_unreadable: The page could not be reached from this computer. Check the URL.",
+          "teamhub: page_unreadable: The page could not be reached from this computer.\nCommand: teamhub web open\nReason: unreachable",
           "Could not reach the page.",
           zh.teamhubErrPageUnreachable,
         ],
         [
-          "teamhub: page_unreadable: The page is application/pdf, not HTML or text. Try a provider backend with --backend.",
+          "teamhub: page_unreadable: The page is application/pdf, not HTML or text.\nCommand: teamhub web open\nReason: unsupported_media_type\nMedia type: application/pdf",
           "Page is application/pdf, not readable text.",
           zh.teamhubErrPageUnsupportedType.replace("{type}", "application/pdf"),
         ],
         [
-          "teamhub: search_quota_exhausted: The Brave Search account has no credit or quota left. Run again with --backend set to a ready backend (you), or tell the user.\nCommand: teamhub web search\nRequest ID: req_1\nReady backends: you",
+          "teamhub: page_unreadable: The page is application/javascript, not HTML or text.\nCommand: teamhub web open\nReason: unsupported_media_type\nMedia type: application/javascript",
+          "Page is application/javascript, not readable text.",
+          zh.teamhubErrPageUnsupportedType.replace(
+            "{type}",
+            "application/javascript",
+          ),
+        ],
+        [
+          // Legacy text without structured Reason/HTTP status falls back to code-level copy, never scraping English prose.
+          "teamhub: page_unreadable: The page has no readable text; it may need JavaScript.\nCommand: teamhub web open",
+          "Could not read page content.",
+          zh.teamhubErrPageUnreadable,
+        ],
+        [
+          "teamhub: search_quota_exhausted: The Brave Search account has no credit or quota left.\nCommand: teamhub web search\nBackend: brave\nRequest ID: req_1\nReady backends: you",
           "Brave Search quota reached.",
           zh.teamhubErrSearchQuotaProvider.replace(
             "{provider}",
@@ -103,12 +142,22 @@ describe("formatTeamHubActivityError", () => {
           ),
         ],
         [
-          "teamhub: search_key_requested: Waiting for the user to add a Tavily API key; a card asking for it is in the chat.",
+          '{"error":{"code":"search_quota_exhausted","message":"Truncated before closing quote',
+          "Web search quota reached.",
+          zh.teamhubErrSearchQuota,
+        ],
+        [
+          "teamhub: search_key_requested: Waiting for the user to add a Tavily API key; a card asking for it is in the chat.\nCommand: teamhub web search\nBackend: tavily",
           "Waiting for a web search API key.",
           zh.teamhubErrSearchKeyRequested,
         ],
         [
-          "teamhub: provider_rate_limited: Tavily is rate limiting web search. Wait 30 seconds and retry.",
+          "teamhub: provider_rate_limited: DuckDuckGo is rate limiting web search.\nCommand: teamhub web search\nBackend: duckduckgo",
+          "DuckDuckGo is rate limiting requests.",
+          zh.teamhubErrRateLimitedProvider.replace("{provider}", "DuckDuckGo"),
+        ],
+        [
+          "teamhub: provider_rate_limited: Tavily is rate limiting web search.\nCommand: teamhub web search\nBackend: tavily",
           "Tavily is rate limiting requests.",
           zh.teamhubErrRateLimitedProvider.replace("{provider}", "Tavily"),
         ],
@@ -121,14 +170,6 @@ describe("formatTeamHubActivityError", () => {
           "teamhub: version_conflict: The Document changed. Preserve local changes.\nBase version: v1\nCurrent version: v2",
           "Resource changed since it was read.",
           zh.teamhubErrConflict,
-        ],
-        [
-          "teamhub: page_unreadable: The page is application/javascript, not HTML or text. Try a provider backend with --backend.",
-          "Page is application/javascript, not readable text.",
-          zh.teamhubErrPageUnsupportedType.replace(
-            "{type}",
-            "application/javascript",
-          ),
         ],
         [
           "teamhub: path_conflict: A file already exists at this path; choose a different path.",
@@ -155,7 +196,25 @@ describe("formatTeamHubActivityError", () => {
     },
   );
 
-  it("preserves dotted names, strips agent prompts, and leaves non-TeamHub JSON errors untouched", () => {
+  it("preserves intact sentences on unmapped CLI codes and leaves non-TeamHub stderr untouched", () => {
+    expect(
+      formatTeamHubActivityError(
+        translate,
+        "teamhub: artifact_reference_invalid: A referenced Artifact is invalid or unavailable; check its ID.",
+        true,
+      ),
+    ).toBe("A referenced Artifact is invalid or unavailable; check its ID.");
+
+    expect(
+      formatTeamHubActivityError(
+        translate,
+        "teamhub: profile_document_invalid: The Personal Profile document has an invalid field; see the issues for its path. Text is plain: no heading lines, images or scripts.",
+        true,
+      ),
+    ).toBe(
+      "The Personal Profile document has an invalid field; see the issues for its path.",
+    );
+
     expect(
       formatTeamHubActivityError(
         translate,
@@ -172,14 +231,6 @@ describe("formatTeamHubActivityError", () => {
       ),
     ).toBe("The team.md document is invalid; fix each issue's path.");
 
-    expect(
-      formatTeamHubActivityError(
-        translate,
-        "teamhub: custom_limit: Storage quota reached. Run again with --compact or tell the user.\nCommand: teamhub files put\nRequest ID: req_123",
-        true,
-      ),
-    ).toBe("Storage quota reached.");
-
     // Generic JSON from a non-TeamHub script must NOT be swallowed.
     expect(
       formatTeamHubActivityError(
@@ -189,6 +240,16 @@ describe("formatTeamHubActivityError", () => {
       ),
     ).toBeUndefined();
 
+    // Multi-line traceback without TeamHub CLI metadata must NOT be truncated even if isTeamHubCmd were true.
+    expect(
+      formatTeamHubActivityError(
+        translate,
+        "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: 'results'",
+        true,
+      ),
+    ).toBeUndefined();
+
+    // Top-truncated TeamHub CLI stderr with `Command: teamhub ...` metadata falls back cleanly.
     expect(
       formatTeamHubActivityError(
         translate,
@@ -214,7 +275,7 @@ describe("formatTeamHubActivityError", () => {
 });
 
 describe("isTeamHubActivityEntries & teamHubErrorBadgeKind", () => {
-  it("detects teamhub steps from commands, actions, or teamhub error envelopes", () => {
+  it("detects pure teamhub steps and excludes compound or piped non-TeamHub scripts", () => {
     expect(
       isTeamHubActivityEntries([
         {
@@ -268,7 +329,7 @@ describe("isTeamHubActivityEntries & teamHubErrorBadgeKind", () => {
         },
       ]),
     ).toBe(false);
-    // Compound script failing before TeamHub runs is NOT attributed to TeamHub.
+    // Piped non-TeamHub script failing in Python is NOT attributed to TeamHub.
     expect(
       isTeamHubActivityEntries([
         {
@@ -277,7 +338,32 @@ describe("isTeamHubActivityEntries & teamHubErrorBadgeKind", () => {
             label: "Input",
             format: "json",
             content: JSON.stringify({
-              command: "npm test && teamhub message send --content done",
+              command: 'teamhub web search "rust" --json | python3 -c "1/0"',
+            }),
+          },
+        },
+        {
+          type: "content",
+          block: {
+            label: "Error",
+            format: "text",
+            content:
+              'Traceback (most recent call last):\n  File "<string>", line 1\nZeroDivisionError: division by zero',
+          },
+        },
+      ]),
+    ).toBe(false);
+    // Compound piped script failing before TeamHub runs is NOT attributed to TeamHub.
+    expect(
+      isTeamHubActivityEntries([
+        {
+          type: "content",
+          block: {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command:
+                "echo yes | npm test && teamhub message send --content done",
             }),
           },
         },
@@ -315,32 +401,38 @@ describe("isTeamHubActivityEntries & teamHubErrorBadgeKind", () => {
     ).toBe(false);
   });
 
-  it("computes distinct operation keys so unrelated TeamHub tools do not match as retries", () => {
-    const gmailSend = teamHubOperationKey([
+  it("computes stable operation keys without absorbing positional args", () => {
+    const entry = (command: string) => [
       {
-        type: "content",
+        type: "content" as const,
         block: {
           label: "Input",
-          format: "json",
-          content: JSON.stringify({
-            command: "teamhub gmail send --to a@b.com",
-          }),
+          format: "json" as const,
+          content: JSON.stringify({ command }),
         },
       },
-    ]);
-    const appsList = teamHubOperationKey([
-      {
-        type: "content",
-        block: {
-          label: "Input",
-          format: "json",
-          content: JSON.stringify({ command: "teamhub apps list" }),
-        },
-      },
-    ]);
-    expect(gmailSend).toBe("cmd:gmail send");
-    expect(appsList).toBe("cmd:apps list");
-    expect(gmailSend).not.toBe(appsList);
+    ];
+    expect(teamHubOperationKey(entry("teamhub gmail send --to a@b.com"))).toBe(
+      "cmd:gmail send",
+    );
+    expect(teamHubOperationKey(entry("teamhub apps list"))).toBe(
+      "cmd:apps list",
+    );
+    expect(teamHubOperationKey(entry('teamhub web search "rust"'))).toBe(
+      "cmd:web search",
+    );
+    expect(
+      teamHubOperationKey(entry('teamhub web search --backend you "rust"')),
+    ).toBe("cmd:web search");
+    expect(teamHubOperationKey(entry("teamhub apps execute slack"))).toBe(
+      "cmd:apps execute",
+    );
+    expect(
+      teamHubOperationKey(entry("teamhub apps execute --account acc_1 slack")),
+    ).toBe("cmd:apps execute");
+    expect(
+      teamHubOperationKey(entry("teamhub docs comment reply comment_1")),
+    ).toBe("cmd:docs comment reply");
   });
 
   it("classifies skipped and waiting control-flow teamhub error codes", () => {
@@ -375,7 +467,7 @@ describe("isTeamHubActivityEntries & teamHubErrorBadgeKind", () => {
           block: {
             label: "Error",
             format: "text",
-            content: "teamhub: page_unreadable: Needs JavaScript.",
+            content: "teamhub: provider_rate_limited: Rate limited.",
           },
         },
       ]),

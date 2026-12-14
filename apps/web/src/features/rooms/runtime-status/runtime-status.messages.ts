@@ -535,7 +535,6 @@ export const statusActionFailedMessages = defineMessages("runtimeStatus", {
   teamhub_set_reminders_failed: "Set reminders",
   teamhub_search_knowledge_failed: "Search knowledge",
   teamhub_read_knowledge_failed: "Read knowledge",
-  teamhub_open_web_failed: "Fetch web pages",
   teamhub_list_web_failed: "Check web search",
   teamhub_connect_web_failed: "Ask for a search key",
   teamhub_list_tracking_failed: "Check tracking items",

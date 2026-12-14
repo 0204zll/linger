@@ -603,7 +603,7 @@ export function buildActivityDisplayBlocks(
         blocks.push({
           key: `cluster:${pending[0]!.id}`,
           kind: "action_cluster",
-          live: false,
+          live: isRunActive && pending.some((step) => step.active),
           steps: pending,
         });
         pending = [];

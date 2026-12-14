@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   extractTeamHubMessageDeliveryText,
+  extractTeamHubOperationKey,
   extractTeamHubWebOpenSite,
+  isPureTeamHubCommand,
   isTeamHubCommand,
   isTeamHubMessageDelivery,
   splitTeamHubCommand,
@@ -194,5 +196,55 @@ describe("TeamHub command helpers", () => {
     expect(
       extractTeamHubWebOpenSite("teamhub web search https://example.com"),
     ).toBeUndefined();
+  });
+
+  it("distinguishes pure teamhub commands from piped or compound non-TeamHub scripts", () => {
+    expect(
+      isPureTeamHubCommand(
+        'teamhub web open "https://www.modelscope.cn/posts/439687" 2>&1 | head -200',
+      ),
+    ).toBe(true);
+    expect(
+      isPureTeamHubCommand('teamhub web search "rust" --json | jq .results'),
+    ).toBe(true);
+    expect(
+      isPureTeamHubCommand(
+        'teamhub web search "rust" --json | python3 -c "pass"',
+      ),
+    ).toBe(false);
+    expect(
+      isPureTeamHubCommand(
+        "echo yes | npm test && teamhub message send --content done",
+      ),
+    ).toBe(false);
+  });
+
+  it("extracts stable operation keys without folding positional arguments", () => {
+    expect(extractTeamHubOperationKey('teamhub web search "rust"')).toBe(
+      "web search",
+    );
+    expect(
+      extractTeamHubOperationKey('teamhub web search --backend you "rust"'),
+    ).toBe("web search");
+    expect(extractTeamHubOperationKey("teamhub apps execute slack")).toBe(
+      "apps execute",
+    );
+    expect(
+      extractTeamHubOperationKey("teamhub apps execute --account acc_1 slack"),
+    ).toBe("apps execute");
+    expect(extractTeamHubOperationKey("teamhub image-gen sunset")).toBe(
+      "image-gen",
+    );
+    expect(
+      extractTeamHubOperationKey("teamhub docs comment reply comment_1"),
+    ).toBe("docs comment reply");
+    expect(extractTeamHubOperationKey("teamhub apps auto-reminders list")).toBe(
+      "apps auto-reminders list",
+    );
+    expect(
+      extractTeamHubOperationKey(
+        'teamhub web open "https://www.modelscope.cn/posts/439687"',
+      ),
+    ).toBe("web open:modelscope.cn");
   });
 });

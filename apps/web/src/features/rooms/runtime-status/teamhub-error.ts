@@ -1,5 +1,9 @@
 import { isRecord } from "@linger/service-kit";
 
+import {
+  isWebSearchKeyBackend,
+  webSearchBackendName,
+} from "@/features/web-search/web-search-backends";
 import type { Translate } from "@/i18n/language";
 
 import type { RuntimeActivityEntry } from "./runtime-presentation-events";
@@ -17,29 +21,20 @@ export interface ParsedTeamHubError {
   details?: {
     backend?: string;
     httpStatus?: number;
+    mediaType?: string;
     reason?: string;
   };
 }
 
 const TEAMHUB_ERROR_LINE = /^teamhub:\s*([a-z0-9_-]+):\s*(.+)$/im;
-
-const TEAMHUB_METADATA_LINE =
-  /^(?:Command|Target|Context|Base version|Current version|Operation ID|Request ID|Retry after|Authorization card|Existing message|Draft|Ready backends|Unknown or unavailable Skills|Available Skills|Completed step|Candidates|Account|Issue|Commands in [^:]+|Usage):/i;
+const TEAMHUB_TEXT_COMMAND_LINE = /^Command:\s*teamhub(?:\s+(.+))?$/im;
+const TEAMHUB_TEXT_BACKEND_LINE = /^Backend:\s*([a-z0-9_-]+)$/im;
+const TEAMHUB_TEXT_REASON_LINE = /^Reason:\s*([a-z0-9_-]+)$/im;
+const TEAMHUB_TEXT_HTTP_STATUS_LINE = /^HTTP status:\s*(\d{3})$/im;
+const TEAMHUB_TEXT_MEDIA_TYPE_LINE = /^Media type:\s*([^\s;]+)$/im;
 
 const EXIT_CODE_LINE =
   /^(?:Command|Process) exited with(?: status| code)? \d+\.?$/i;
-
-const TRAILING_AGENT_HINT =
-  /\s+(?:Run again\b|Try\b|Check\b|End your turn\b|Wait \d+\b|No other backend\b|Do not repeat\b|Preserve local changes\b|See the issues\b|If the user declines\b).*$/i;
-
-const WEB_BACKEND_NAMES: Readonly<Record<string, string>> = {
-  tavily: "Tavily",
-  brave: "Brave Search",
-  firecrawl: "Firecrawl",
-  exa: "Exa",
-  you: "You.com",
-  duckduckgo: "DuckDuckGo",
-};
 
 function decodeJsonStringLiteral(raw: string): string | undefined {
   try {
@@ -64,8 +59,36 @@ function extractClippedJsonNumber(
   text: string,
   field: string,
 ): number | undefined {
-  const match = new RegExp(`"${field}"\\s*:\\s*(\\d+)`).exec(text);
+  // Require a JSON delimiter after the digits so a 500-rune clip inside a
+  // number (e.g. `"http_status":40…`) does not yield a truncated status code.
+  const match = new RegExp(`"${field}"\\s*:\\s*(\\d+)(?=[,}\\s])`).exec(text);
   return match ? Number(match[1]) : undefined;
+}
+
+function parseTextMetadata(text: string): {
+  command?: string;
+  details?: ParsedTeamHubError["details"];
+} {
+  const command = TEAMHUB_TEXT_COMMAND_LINE.exec(text)?.[1]?.trim();
+  const backend = TEAMHUB_TEXT_BACKEND_LINE.exec(text)?.[1]
+    ?.trim()
+    .toLowerCase();
+  const reason = TEAMHUB_TEXT_REASON_LINE.exec(text)?.[1]?.trim().toLowerCase();
+  const httpStatusRaw = TEAMHUB_TEXT_HTTP_STATUS_LINE.exec(text)?.[1];
+  const httpStatus = httpStatusRaw ? Number(httpStatusRaw) : undefined;
+  const mediaType = TEAMHUB_TEXT_MEDIA_TYPE_LINE.exec(text)?.[1]
+    ?.trim()
+    .toLowerCase();
+  const details = {
+    ...(backend ? { backend } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(mediaType ? { mediaType } : {}),
+    ...(reason ? { reason } : {}),
+  };
+  return {
+    ...(command ? { command } : {}),
+    ...(Object.keys(details).length ? { details } : {}),
+  };
 }
 
 function parseJsonErrorEnvelope(
@@ -106,6 +129,9 @@ function parseJsonErrorEnvelope(
               ...(typeof detailsRecord.http_status === "number"
                 ? { httpStatus: detailsRecord.http_status }
                 : {}),
+              ...(typeof detailsRecord.media_type === "string"
+                ? { mediaType: detailsRecord.media_type.trim().toLowerCase() }
+                : {}),
               ...(typeof detailsRecord.reason === "string"
                 ? { reason: detailsRecord.reason.trim().toLowerCase() }
                 : {}),
@@ -121,42 +147,48 @@ function parseJsonErrorEnvelope(
         }
       }
     } catch {
-      // Recover code/message when the daemon clipped a long `--json` error envelope at 500 chars.
+      // Recover structured fields when the daemon clipped a long `--json` error
+      // envelope at 500 runes, even if `message` was truncated before its quote.
       if (!/^\{\s*"error"\s*:\s*\{/.test(candidate)) continue;
       const code = extractClippedJsonField(candidate, "code")
         ?.trim()
         .toLowerCase();
-      const message = extractClippedJsonField(candidate, "message")?.trim();
+      if (!code) continue;
+      const message =
+        extractClippedJsonField(candidate, "message")?.trim() ?? "";
       const command = extractClippedJsonField(candidate, "command")?.trim();
       const backend = extractClippedJsonField(candidate, "backend")
+        ?.trim()
+        .toLowerCase();
+      const mediaType = extractClippedJsonField(candidate, "media_type")
         ?.trim()
         .toLowerCase();
       const reason = extractClippedJsonField(candidate, "reason")
         ?.trim()
         .toLowerCase();
       const httpStatus = extractClippedJsonNumber(candidate, "http_status");
-      if (code && message) {
-        const details = {
-          ...(backend ? { backend } : {}),
-          ...(httpStatus !== undefined ? { httpStatus } : {}),
-          ...(reason ? { reason } : {}),
-        };
-        return {
-          code,
-          message,
-          ...(command ? { command } : {}),
-          ...(Object.keys(details).length ? { details } : {}),
-        };
-      }
+      const details = {
+        ...(backend ? { backend } : {}),
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(mediaType ? { mediaType } : {}),
+        ...(reason ? { reason } : {}),
+      };
+      return {
+        code,
+        message,
+        ...(command ? { command } : {}),
+        ...(Object.keys(details).length ? { details } : {}),
+      };
     }
   }
   return undefined;
 }
 
 /**
- * Parses a `teamhub` CLI text error (`teamhub: <code>: <message>`) or, when
- * TeamHub provenance is known (`allowJsonEnvelope`), a `--json` error envelope
- * (including envelopes truncated by the daemon's 500-rune clip).
+ * Parses a `teamhub` CLI text error (`teamhub: <code>: <message>`) with any
+ * structured metadata lines, or, when TeamHub provenance is known
+ * (`allowJsonEnvelope`), a `--json` error envelope (including envelopes
+ * truncated by the daemon's 500-rune clip).
  */
 export function parseTeamHubCliError(
   raw: string,
@@ -169,7 +201,15 @@ export function parseTeamHubCliError(
   if (textMatch) {
     const code = textMatch[1]!.toLowerCase();
     const message = textMatch[2]!.trim();
-    if (code && message) return { code, message };
+    if (code && message) {
+      const meta = parseTextMetadata(trimmed);
+      return {
+        code,
+        message,
+        ...(meta.command ? { command: meta.command } : {}),
+        ...(meta.details ? { details: meta.details } : {}),
+      };
+    }
   }
 
   if (options?.allowJsonEnvelope) {
@@ -257,7 +297,7 @@ function errorBlocksFromEntries(
 
 /**
  * Reports whether an activity step (and its failure, if any) belongs to the
- * TeamHub CLI rather than an unrelated command in a compound script.
+ * TeamHub CLI rather than an unrelated command in a compound or piped script.
  */
 export function isTeamHubActivityEntries(
   entries: readonly RuntimeActivityEntry[] = [],
@@ -270,9 +310,9 @@ export function isTeamHubActivityEntries(
   const command = commandFromActivityEntries(entries);
   if (command) {
     if (isPureTeamHubCommand(command)) return true;
-    // For compound mixed scripts (e.g. `npm test && teamhub message send`),
-    // only attribute the failure to TeamHub if a TeamHub CLI error envelope
-    // names a TeamHub command.
+    // For compound or piped mixed scripts (e.g. `npm test && teamhub ...` or
+    // `teamhub ... | python3 ...`), only attribute the failure to TeamHub if a
+    // TeamHub CLI error envelope names a TeamHub command.
     if (isTeamHubCommand(command)) {
       return errors.some((text) => {
         const parsed = parseTeamHubCliError(text, { allowJsonEnvelope: true });
@@ -302,7 +342,7 @@ export function teamHubOperationKey(
     if (op) return `cmd:${op}`;
   }
   const lastAction = statusActionsFromEntries(entries).at(-1);
-  if (lastAction) {
+  if (lastAction && lastAction.id !== "teamhub_generic") {
     return lastAction.target
       ? `action:${lastAction.id}:${lastAction.target}`
       : `action:${lastAction.id}`;
@@ -332,11 +372,9 @@ export function teamHubErrorBadgeKind(
   return undefined;
 }
 
-function conciseSentence(message: string): string {
-  const cleaned = message
-    .replace(TRAILING_AGENT_HINT, "")
-    .replace(/\s+/g, " ")
-    .trim();
+function firstSentence(message: string): string {
+  const cleaned = message.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
   // Split only on true sentence boundaries so dotted names like `You.com` or
   // `team.md` stay intact.
   const boundary = /[.!?](?=\s|$)/.exec(cleaned);
@@ -350,14 +388,20 @@ function conciseSentence(message: string): string {
 }
 
 function backendDisplayName(backend?: string): string | undefined {
-  if (!backend) return undefined;
-  return WEB_BACKEND_NAMES[backend.toLowerCase()];
+  const id = backend?.toLowerCase();
+  if (!id) return undefined;
+  if (id === "duckduckgo") return "DuckDuckGo";
+  const candidate = { id };
+  return isWebSearchKeyBackend(candidate)
+    ? webSearchBackendName(candidate.id)
+    : undefined;
 }
 
 /**
- * Formats a TeamHub CLI stderr/error block into a single concise user-facing line,
- * stripping internal CLI fields (`Command:`, `Request ID:`, `Ready backends:`,
- * exit codes, and agent recovery prompts). Returns `undefined` for non-TeamHub errors.
+ * Formats a TeamHub CLI stderr/error block into a single concise user-facing line
+ * from its structured `code` and `details`, stripping internal CLI fields
+ * (`Command:`, `Request ID:`, `Ready backends:`, exit codes). Returns `undefined`
+ * for non-TeamHub errors so unrelated tool output is never truncated.
  */
 export function formatTeamHubActivityError(
   t: Translate,
@@ -374,39 +418,30 @@ export function formatTeamHubActivityError(
             status: String(details.httpStatus),
           });
         }
-        // Check explicit unsupported MIME type before JavaScript fallback so
-        // `application/javascript` is reported as a MIME type, not JS rendering.
-        const mediaType = /^The page is ([^\s,]+), not HTML/i.exec(
-          message,
-        )?.[1];
-        if (mediaType) {
-          return t(m.teamhubErrPageUnsupportedType, { type: mediaType });
+        if (details?.mediaType) {
+          return t(m.teamhubErrPageUnsupportedType, {
+            type: details.mediaType,
+          });
         }
-        const http = /\bThe site answered HTTP\s+(\d{3})\b/i.exec(message)?.[1];
-        if (http) return t(m.teamhubErrPageHttpStatus, { status: http });
-        if (/\bmay need JavaScript\b/i.test(message)) {
+        if (details?.reason === "javascript_required") {
           return t(m.teamhubErrPageNeedsJs);
         }
-        if (/^The page could not be reached\b/i.test(message)) {
+        if (details?.reason === "unreachable") {
           return t(m.teamhubErrPageUnreachable);
         }
         return t(m.teamhubErrPageUnreadable);
       }
       case "search_quota_exhausted": {
-        const provider =
-          backendDisplayName(details?.backend) ??
-          /^The (.+?) account has no credit/i.exec(message)?.[1];
-        return provider && provider.toLowerCase() !== "web search"
+        const provider = backendDisplayName(details?.backend);
+        return provider
           ? t(m.teamhubErrSearchQuotaProvider, { provider })
           : t(m.teamhubErrSearchQuota);
       }
       case "search_key_requested":
         return t(m.teamhubErrSearchKeyRequested);
       case "provider_rate_limited": {
-        const provider =
-          backendDisplayName(details?.backend) ??
-          /^(.+?) is rate limiting\b/i.exec(message)?.[1];
-        return provider && provider.toLowerCase() !== "the application"
+        const provider = backendDisplayName(details?.backend);
+        return provider
           ? t(m.teamhubErrRateLimitedProvider, { provider })
           : t(m.teamhubErrRateLimited);
       }
@@ -468,23 +503,22 @@ export function formatTeamHubActivityError(
       case "too_large":
         return t(m.teamhubErrTooLarge);
       default:
-        return conciseSentence(message) || t(m.teamhubErrCommandFailed);
+        return firstSentence(message) || t(m.teamhubErrCommandFailed);
     }
   }
 
   if (!isTeamHubCmd) return undefined;
 
-  // Fallback for TeamHub CLI failures where the header line was truncated or absent.
-  const meaningful = raw
+  // Fallback only when TeamHub CLI's structured `Command: teamhub ...` metadata
+  // line is present (e.g., top-truncated CLI output); never truncate unrelated
+  // multi-line stderr such as a piped script traceback.
+  const commandMeta = TEAMHUB_TEXT_COMMAND_LINE.exec(raw);
+  if (!commandMeta) return undefined;
+  const beforeMetadata = raw.slice(0, commandMeta.index);
+  const meaningful = beforeMetadata
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(
-      (line) =>
-        line.length > 0 &&
-        !TEAMHUB_METADATA_LINE.test(line) &&
-        !EXIT_CODE_LINE.test(line) &&
-        !/^And \d+ more issues\.?$/i.test(line),
-    );
+    .filter((line) => line.length > 0 && !EXIT_CODE_LINE.test(line));
   const first = meaningful[0];
-  return first ? conciseSentence(first) : t(m.teamhubErrCommandFailed);
+  return first ? firstSentence(first) : t(m.teamhubErrCommandFailed);
 }

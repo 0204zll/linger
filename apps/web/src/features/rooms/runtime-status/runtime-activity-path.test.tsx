@@ -3142,6 +3142,7 @@ describe("Runtime activity path", () => {
             content: [
               "teamhub: search_quota_exhausted: The Brave Search account has no credit or quota left. Run again with --backend set to a ready backend (you), or tell the user.",
               "Command: teamhub web search",
+              "Backend: brave",
               "Request ID: request_83db299769baf0f04de21d3d9d07786a",
               "Ready backends: you",
               "",
@@ -3211,6 +3212,7 @@ describe("Runtime activity path", () => {
             content: [
               "teamhub: page_unreadable: The page has no readable text; it may need JavaScript. Try a provider backend with --backend.",
               "Command: teamhub web open",
+              "Reason: javascript_required",
               "",
               "Command exited with code 1",
             ].join("\n"),
@@ -3487,6 +3489,120 @@ describe("Runtime activity path", () => {
     // forward progress of their own and must stay visible individually (not collapsed).
     expect(screen.getByText("Search the web")).toBeVisible();
     expect(screen.getByText("Fetch example.com")).toBeVisible();
+  });
+
+  it("keeps live shimmer on an active phase composition after a failed TeamHub step without duplicating Working", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "search-fail",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: 'teamhub web search "rust"',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "search-fail",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content:
+              "teamhub: provider_rate_limited: DuckDuckGo is rate limiting web search.\nCommand: teamhub web search\nBackend: duckduckgo",
+          },
+        ],
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "phase-2",
+        kind: "tool",
+        title: "Preparing command",
+      }),
+    ];
+
+    const { container } = render(
+      <RuntimeActivityPath embedded lifecycle="active" records={records} />,
+    );
+    expect(
+      container.querySelector('[data-activity-live="true"]'),
+    ).not.toBeNull();
+    expect(screen.getByText("Preparing command")).toBeVisible();
+    expect(screen.queryByText("Working")).toBeNull();
+  });
+
+  it("marks single-word positional web search retries as Retried", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "s1",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: 'teamhub web search "rust"',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "s1",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content:
+              "teamhub: provider_rate_limited: DuckDuckGo is rate limiting web search.\nCommand: teamhub web search\nBackend: duckduckgo",
+          },
+        ],
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "s2",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: 'teamhub web search --backend you "rust"',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("4", {
+        type: "activity.finished",
+        activity_id: "s2",
+        outcome: "succeeded",
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Searched the web · 2 steps/ }),
+    );
+    expect(
+      screen.getByRole("button", { name: /Search the web.*Retried/ }),
+    ).toBeVisible();
   });
 });
 

@@ -232,6 +232,7 @@ export function formatCommandError(
       "backend",
       "origin",
       "reason",
+      "media_type",
       "ready_backends",
       "unknown_skills",
       "available_skills",
@@ -266,6 +267,19 @@ export function renderCommandError(error: CommandError): string {
   return [
     `teamhub: ${singleLine(error.code)}: ${error.message}`,
     error.command ? `Command: teamhub ${error.command}` : "",
+    typeof error.details?.backend === "string"
+      ? `Backend: ${singleLine(error.details.backend)}`
+      : "",
+    typeof error.details?.reason === "string"
+      ? `Reason: ${singleLine(error.details.reason)}`
+      : "",
+    error.code === "page_unreadable" &&
+    typeof error.details?.http_status === "number"
+      ? `HTTP status: ${error.details.http_status}`
+      : "",
+    typeof error.details?.media_type === "string"
+      ? `Media type: ${singleLine(error.details.media_type)}`
+      : "",
     error.target
       ? ["thread", "inbox"].includes(error.target.type)
         ? `Target: --${error.target.type} ${singleLine(error.target.id)}`
