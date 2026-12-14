@@ -30,6 +30,8 @@ import {
   type UpdateEntry,
 } from "./live-prompts.js";
 import {
+  livePlaybackMaxWaitMs,
+  livePlaybackPrebufferMs,
   LiveSessionError,
   type LiveAudioFrameMeta,
   type LiveFunctionCall,
@@ -66,8 +68,8 @@ const replyChunkSamples = 480;
  * Cushion the start of reply playback so provider network jitter or brief
  * local VAD/CPU spikes do not starve the WebRTC jitter buffer into PLC dropouts.
  */
-const playbackPrebufferSamples = replySampleRate * 0.2;
-const playbackPrebufferMaxWaitMs = 180;
+const playbackPrebufferSamples =
+  (replySampleRate * livePlaybackPrebufferMs) / 1_000;
 /** Local speech this long means the user is talking (16 kHz samples). */
 const talkingSamples = 16_000 / 4;
 const maximumTurns = 64;
@@ -1765,7 +1767,7 @@ export class LiveVoiceWorker {
     }
     this.prebufferTimer ??= setTimeout(
       () => this.flushPlaybackPrebuffer(),
-      playbackPrebufferMaxWaitMs,
+      livePlaybackMaxWaitMs,
     );
   }
 

@@ -1,5 +1,9 @@
 import type { SpeechActivity } from "./voice-activity.js";
 
+/** Shared start thresholds for the live track and streaming local speech. */
+export const livePlaybackPrebufferMs = 200;
+export const livePlaybackMaxWaitMs = 180;
+
 /** Provider-independent events. Audio/turn boundaries may be locally observed. */
 export interface LiveAudioFrameMeta {
   /** Downsampled 16 kHz mono PCM already produced by the worker's resampler. */

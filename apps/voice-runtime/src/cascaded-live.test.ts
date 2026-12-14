@@ -838,6 +838,97 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it.each([
+    { secondMs: 54, releaseMs: 54 },
+    { secondMs: 612, releaseMs: 1320 },
+    { secondMs: 1500, releaseMs: 1320 },
+    { secondMs: 300, releaseMs: 460, steady: true },
+    { secondMs: 612, releaseMs: 712, catchUp: true },
+    { secondMs: 612, releaseMs: 612, short: true },
+    { secondMs: 612, releaseMs: 1320, cancel: true },
+  ])(
+    "starts MOSS on time and absorbs a slow opening without leaking canceled audio (%o)",
+    async ({ secondMs, releaseMs, catchUp, short, cancel, steady }) => {
+      vi.useFakeTimers();
+      const abort = new AbortController();
+      const finish = createDeferred();
+      const events: string[] = [];
+      let samples = 0;
+      const player = new CascadedTtsPlayer("session", "connection", {
+        modelId: "moss-tts-nano-100m",
+        synthesize: async () => {
+          throw new Error("Expected streaming synthesis");
+        },
+        synthesizeStream: async function* () {
+          const frame = {
+            pcm: new Int16Array(1920).fill(6000),
+            sampleRate: 24_000,
+          };
+          yield frame;
+          await new Promise((resolve) => setTimeout(resolve, secondMs));
+          yield frame;
+          if (short) return;
+          if (steady) {
+            for (let i = 0; i < 3; i++) {
+              await new Promise((resolve) => setTimeout(resolve, 80));
+              yield frame;
+            }
+          }
+          if (catchUp) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            for (let i = 0; i < 6; i++) yield frame;
+          }
+          await finish.promise;
+          yield frame;
+        },
+      });
+      try {
+        const done = player.consumeClauses({
+          turnState: player.createTurnState({
+            turnId: "speech",
+            basePlaybackOffsetMs: 0,
+            update: false,
+            spokenLedger: [],
+          }),
+          pendingClauses: [
+            { index: 0, text: "Count to twenty.", pauseAfterMs: 0 },
+          ],
+          isLlmFinished: () => true,
+          waitForClause: async () => {},
+          isActive: () => true,
+          signal: abort.signal,
+          onAudioStarted: () => events.push("start"),
+          onTextDelta: () => events.push("caption"),
+          onAudioDelta: (pcm) => {
+            samples += pcm.length;
+            events.push("audio");
+          },
+          onProviderError: (error) => events.push(error),
+        });
+        await vi.advanceTimersByTimeAsync(releaseMs - 1);
+        expect(events).toEqual([]);
+        if (cancel) abort.abort();
+        await vi.advanceTimersByTimeAsync(1);
+        if (!cancel)
+          expect(events.slice(0, 3)).toEqual(["start", "caption", "audio"]);
+        finish.resolve();
+        await vi.advanceTimersByTimeAsync(1500);
+        await done;
+        if (cancel) expect(events).toEqual([]);
+        else {
+          expect(events.filter((e) => e === "start")).toHaveLength(1);
+          expect(events.filter((e) => e === "caption")).toHaveLength(1);
+          const expectedMs =
+            100 + 80 * (short ? 2 : catchUp ? 9 : steady ? 6 : 3);
+          expect(samples).toBe(expectedMs * 24);
+        }
+      } finally {
+        finish.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("merges short opening fragments for MOSS streaming TTS and caps runaway audio duration", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([]);
@@ -4576,6 +4667,7 @@ describe("CascadedLiveSession", () => {
   it.each([
     { elapsed: 700, wait: 0 },
     { elapsed: 1150, pause: 160, wait: 0 },
+    { elapsed: 1050, pause: 160, longTail: true, wait: 0 },
     { elapsed: 1050, pause: 160, longer: true, wait: 1000 },
     { elapsed: 700, pause: 160, longer: true, wait: 0 },
     { elapsed: 1150, wait: 300 },
@@ -4586,7 +4678,16 @@ describe("CascadedLiveSession", () => {
     { elapsed: 2200, wait: 0, update: true },
   ])(
     "keeps the microphone open until slow Kokoro speech can start (%o)",
-    async ({ elapsed, wait, pause, longer, cancel, finish, update }) => {
+    async ({
+      elapsed,
+      wait,
+      pause,
+      longer,
+      cancel,
+      finish,
+      update,
+      longTail,
+    }) => {
       vi.useFakeTimers();
       const abort = new AbortController();
       const synthesizing = createDeferred();
@@ -4614,13 +4715,18 @@ describe("CascadedLiveSession", () => {
       try {
         const done = player.consumeClauses({
           turnState: state,
-          pendingClauses: Array.from({ length: 3 }, (_, index) => ({
-            index,
-            text: "One complete phrase of the reply.".repeat(
-              longer && index ? 2 : 1,
-            ),
-            pauseAfterMs: pause ?? 0,
-          })),
+          pendingClauses: Array.from(
+            { length: longTail ? 4 : 3 },
+            (_, index) => ({
+              index,
+              text: longTail
+                ? "x".repeat(index === 3 ? 60 : 50)
+                : "One complete phrase of the reply.".repeat(
+                    longer && index ? 2 : 1,
+                  ),
+              pauseAfterMs: pause ?? 0,
+            }),
+          ),
           isLlmFinished: () => true,
           waitForClause: async () => {},
           isActive: () => true,
@@ -4649,9 +4755,10 @@ describe("CascadedLiveSession", () => {
         if (cancel) expect(events).toEqual([]);
         else {
           expect(events.filter((e) => e === "start")).toHaveLength(1);
-          expect(events.filter((e) => e === "text")).toHaveLength(3);
+          const count = longTail ? 4 : 3;
+          expect(events.filter((e) => e === "text")).toHaveLength(count);
           expect(events.filter((e) => e === "frame")).toHaveLength(
-            150 + (pause ?? 0) / 10,
+            50 * count + ((count - 1) * (pause ?? 0)) / 20,
           );
         }
       } finally {

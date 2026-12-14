@@ -6,6 +6,10 @@ import {
   type SpokenClauseLedgerEntry,
 } from "./incremental-tts-chunker.js";
 import {
+  livePlaybackMaxWaitMs,
+  livePlaybackPrebufferMs,
+} from "./live-session.js";
+import {
   DICTATION_TTS_TARGET_SAMPLE_RATE,
   isLocalTtsStreamUnsupportedError,
   resamplePcm16,
@@ -40,10 +44,13 @@ const MOSS_FIRST_CLAUSE_FORCE_WEIGHT = 210;
 const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
 const MOSS_LATER_CLAUSE_MAX_WEIGHT = 400;
 const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
+// Includes the track timeout when a stalled stream has less than one
+// playback buffer ready at release.
+const MAX_STREAM_START_MS = 1_500;
+const MAX_EXTRA_PREBUFFER_MS = 1_000;
 // Kokoro returns no audio until it has synthesized the entire request.
 // Split long lists at natural pauses so the next request can finish while
 // the previous one plays. Keep short sentences and phrases together.
-const WHOLE_CHUNK_MAX_PREBUFFER_MS = 1_000;
 const WHOLE_CHUNK_FIRST_CLAUSE_MIN_WEIGHT = 28;
 const WHOLE_CHUNK_COMMA_MIN_WEIGHT = 45;
 const WHOLE_CHUNK_FIRST_CLAUSE_FORCE_WEIGHT = 90;
@@ -265,32 +272,30 @@ function openingDelayMs(params: ConsumeTurnTtsParams): number {
 
   const firstWeight = Math.max(1, weightedSpeechLength(opening.text));
   const remaining = pendingClauses.slice();
-  let longest = firstWeight;
-  let requests = 0;
-  while (remaining.length) {
-    const next = mergeAdjacentClauses(
-      remaining.shift()!,
-      remaining,
-      turnState.mergeLaterMaxWeight,
-    );
-    longest = Math.max(longest, weightedSpeechLength(next.text));
-    requests++;
-  }
-
-  // A short opening pause may hide the cost of another identical request
-  // but not a longer one. Budget for the slowest queued request. Only the
-  // opening's remaining pause is known before trimming later audio.
-  const deficit = (elapsed * longest) / firstWeight - opening.durationMs;
   const quiet = remainingInterSegmentPauseMs(
     pause.pauseAfterMs,
     pause.emittedTrailingQuietSamples,
     REPLY_SAMPLE_RATE,
   );
-  if (deficit <= quiet) return 0;
-  return Math.min(
-    WHOLE_CHUNK_MAX_PREBUFFER_MS,
-    Math.ceil(requests * deficit - quiet),
-  );
+  let available = opening.durationMs + quiet;
+  let deficit = 0;
+  let delay = 0;
+  while (remaining.length && delay < MAX_EXTRA_PREBUFFER_MS) {
+    const next = mergeAdjacentClauses(
+      remaining.shift()!,
+      remaining,
+      turnState.mergeLaterMaxWeight,
+    );
+    // Keep the time saved by shorter requests. Count the measured cost of
+    // a longer request once more as headroom only if the stream is behind.
+    const ratio = weightedSpeechLength(next.text) / firstWeight;
+    const growth = elapsed * Math.max(0, ratio - 1);
+    deficit += elapsed + growth - available;
+    if (deficit > 0)
+      delay = Math.max(delay, deficit + Math.min(deficit, growth));
+    available = opening.durationMs + Math.min(quiet, next.pauseAfterMs);
+  }
+  return Math.min(MAX_EXTRA_PREBUFFER_MS, Math.ceil(delay));
 }
 
 /**
@@ -479,8 +484,9 @@ export class CascadedTtsPlayer {
 
   async consumeClauses(params: ConsumeTurnTtsParams): Promise<void> {
     const { turnState, signal } = params;
+    const streaming = turnState.autoregressiveTts;
     if (
-      !isWholeChunkSentenceTts(this.#config.modelId) ||
+      (!streaming && !isWholeChunkSentenceTts(this.#config.modelId)) ||
       turnState.update ||
       turnState.playedCursorMs > 0
     ) {
@@ -491,6 +497,8 @@ export class CascadedTtsPlayer {
     // Publishing audio_started early arms echo rejection and can lose a short
     // continuation. Hold the caption with the audio, never the next synthesis.
     let held: Array<string | Int16Array> | undefined = [];
+    let bufferedSamples = 0;
+    let catchUpLimitMs: number | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const release = () => {
       clearTimeout(timer);
@@ -509,13 +517,36 @@ export class CascadedTtsPlayer {
       await this.#consume(
         {
           ...params,
-          onAudioStarted: () => {},
+          onAudioStarted: () => {
+            if (streaming)
+              timer = setTimeout(
+                release,
+                MAX_STREAM_START_MS - livePlaybackMaxWaitMs,
+              );
+          },
           onTextDelta: (text) =>
             held ? held.push(text) : params.onTextDelta(text),
-          onAudioDelta: (pcm) =>
-            held ? held.push(pcm) : params.onAudioDelta(pcm),
+          onAudioDelta: (pcm) => {
+            if (!held) return params.onAudioDelta(pcm);
+            held.push(pcm);
+            if (!streaming || turnState.firstAudioAtMs === undefined) return;
+
+            bufferedSamples += pcm.length;
+            const bufferedMs = (bufferedSamples * 1_000) / REPLY_SAMPLE_RATE;
+            if (bufferedMs < livePlaybackPrebufferMs) return;
+
+            // A healthy stream starts as soon as it fills the normal track
+            // buffer. After a slow start, allow for two more such stalls.
+            // Freeze the target so a real-time stream can still reach it.
+            const elapsed = performance.now() - turnState.firstAudioAtMs;
+            catchUpLimitMs ??=
+              livePlaybackPrebufferMs +
+              2 * Math.max(0, elapsed - livePlaybackPrebufferMs);
+            if (bufferedMs >= Math.min(elapsed, catchUpLimitMs)) release();
+          },
         },
         () => {
+          if (streaming) return release();
           const delay = openingDelayMs(params);
           if (delay) timer = setTimeout(release, delay);
           else release();
