@@ -1142,11 +1142,6 @@ function statusLineQueue(
       activity.kind === "tool" && activity.activityId.startsWith("phase-");
     if (compose && activity.outcome === "succeeded" && mark !== lastActivity)
       continue;
-    const appearance = {
-      activityId: activity.activityId,
-      iconKind: activity.kind,
-      ...(compose ? { transient: "compose" as const } : {}),
-    };
     const phaseLabel = activityPhaseLabel(t, activity);
     const named = phaseLabel
       ? { steps: [phaseLabel] }
@@ -1156,6 +1151,11 @@ function statusLineQueue(
           toolInputFromEntries(activity.entries),
           activity.title,
         );
+    const appearance = {
+      activityId: activity.activityId,
+      iconKind: named.iconKind ?? activity.kind,
+      ...(compose ? { transient: "compose" as const } : {}),
+    };
     if (named.title) {
       items.push({
         key: `${activity.activityId}:title`,

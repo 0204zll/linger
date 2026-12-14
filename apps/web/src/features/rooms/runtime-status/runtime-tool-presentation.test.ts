@@ -705,6 +705,120 @@ describe("activityStatusLine", () => {
       ),
     ).toEqual({ steps });
   });
+
+  it.each(["en", "zh-CN"] as const)(
+    "upgrades legacy teamhub_open_web to browse/fetch_web and uses non-completed copy on failure in %s",
+    async (language) => {
+      await setLanguage(language);
+      const zh = zhCN.runtimeStatus;
+      const legacyPayload = {
+        command:
+          'teamhub web open "https://www.modelscope.cn/posts/439687" 2>&1 | head -200',
+        status_actions: [{ id: "teamhub_open_web" }],
+        status_steps: ["Reading a page"],
+      };
+      const legacyEntries = inputEntries(legacyPayload);
+      const dockLine = activityStatusLine(translate, "read", legacyPayload);
+      expect(dockLine).toEqual({
+        iconKind: "browse",
+        steps: [
+          language === "en"
+            ? "Fetching modelscope.cn"
+            : zh.fetch_web_target.replace("{target}", "modelscope.cn"),
+        ],
+      });
+
+      const active = toolPresentation(
+        translate,
+        "read",
+        "bash",
+        legacyEntries,
+        { active: true },
+      );
+      expect(active.category).toBe("browser");
+      expect(active.summary).toBe(
+        language === "en"
+          ? "Fetching modelscope.cn"
+          : zh.fetch_web_target.replace("{target}", "modelscope.cn"),
+      );
+
+      const succeeded = toolPresentation(
+        translate,
+        "read",
+        "bash",
+        legacyEntries,
+        { active: false, outcome: "succeeded" },
+      );
+      expect(succeeded.category).toBe("browser");
+      expect(succeeded.summary).toBe(
+        language === "en"
+          ? "Fetched modelscope.cn"
+          : zh.fetch_web_target_done.replace("{target}", "modelscope.cn"),
+      );
+
+      const failed = toolPresentation(
+        translate,
+        "read",
+        "bash",
+        legacyEntries,
+        { active: false, outcome: "failed" },
+      );
+      expect(failed.category).toBe("browser");
+      expect(failed.summary).toBe(
+        language === "en"
+          ? "Fetch modelscope.cn"
+          : zh.fetch_web_target_failed.replace("{target}", "modelscope.cn"),
+      );
+
+      const noUrlFallback = toolPresentation(
+        translate,
+        "read",
+        "bash",
+        inputEntries({
+          command: 'teamhub web open "$url"',
+          status_actions: [{ id: "teamhub_open_web" }],
+        }),
+        { active: false, outcome: "failed" },
+      );
+      expect(noUrlFallback.category).toBe("browser");
+      expect(noUrlFallback.summary).toBe(
+        language === "en" ? "Fetch web pages" : zh.fetch_web_failed,
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "search",
+          "bash",
+          inputEntries({ status_actions: [{ id: "search_web" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Search the web" : zh.search_web_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "tool",
+          "bash",
+          inputEntries({
+            status_actions: [{ id: "connector_post", target: "Gmail" }],
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Post in Gmail"
+          : zh.connector_post_target_failed.replace("{target}", "Gmail"),
+      );
+
+      expect(
+        toolPresentation(translate, "message", "bash", undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Send update" : zh.summaryMessageFailed);
+    },
+  );
 });
 
 function inputEntries(payload: Record<string, unknown>) {

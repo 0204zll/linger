@@ -18,6 +18,7 @@ import {
   createdTaskId,
   type TaskCommand,
 } from "./task-command";
+import { isTeamHubActivityEntries } from "./teamhub-error";
 
 export type RuntimeActivityLifecycle =
   | "active"
@@ -575,16 +576,57 @@ export function buildActivityDisplayBlocks(
     let siblings: ActivityClusterStep[] = [];
     function appendSiblings() {
       if (!siblings.length) return;
-      blocks.push({
-        key: live ? groupKey : `cluster:${siblings[0]!.id}`,
-        kind: "action_cluster",
-        live,
-        steps: siblings,
-      });
+      const segment = siblings;
       siblings = [];
+      const hasAbnormal = segment.some((step) =>
+        isAbnormalActivityOutcome(step.outcome),
+      );
+      const hasExecutionProgress = segment.some(
+        (step) =>
+          !step.id.startsWith("phase-") &&
+          (step.active || step.outcome === "succeeded"),
+      );
+      if (!hasAbnormal || hasExecutionProgress) {
+        blocks.push({
+          key: live ? groupKey : `cluster:${segment[0]!.id}`,
+          kind: "action_cluster",
+          live,
+          steps: segment,
+        });
+        return;
+      }
+      // Without forward execution progress in this sub-segment, keep each
+      // abnormal step visible individually rather than collapsing failures.
+      let pending: ActivityClusterStep[] = [];
+      const flushPending = () => {
+        if (!pending.length) return;
+        blocks.push({
+          key: `cluster:${pending[0]!.id}`,
+          kind: "action_cluster",
+          live: false,
+          steps: pending,
+        });
+        pending = [];
+      };
+      for (const step of segment) {
+        if (isAbnormalActivityOutcome(step.outcome)) {
+          flushPending();
+          blocks.push({
+            key: `outcome-step:${step.id}`,
+            kind: "action_cluster",
+            live: false,
+            steps: [step],
+          });
+        } else {
+          pending.push(step);
+        }
+      }
+      flushPending();
     }
     for (const step of steps) {
-      if (isAbnormalActivityOutcome(step.outcome)) {
+      const deferTeamHubFailure =
+        step.outcome === "failed" && isTeamHubActivityEntries(step.entries);
+      if (isAbnormalActivityOutcome(step.outcome) && !deferTeamHubFailure) {
         if (!live) appendSiblings();
         blocks.push({
           key: `outcome-step:${step.id}`,

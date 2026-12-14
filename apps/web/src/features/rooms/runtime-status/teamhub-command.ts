@@ -62,9 +62,10 @@ function messageDeliveryFromArgs(
   return literal && text.trim() ? { messageText: text } : {};
 }
 
-export function parseTeamHubMessageDelivery(
-  command: string | string[],
-): MessageDelivery | undefined {
+function unwrapTeamHubSegments(command: string | string[]): {
+  literal: boolean;
+  segments: ShellCommand[];
+} {
   let segments: ShellCommand[] =
     typeof command === "string"
       ? splitTeamHubCommand(command)
@@ -80,6 +81,214 @@ export function parseTeamHubMessageDelivery(
     literal = !segments[0]?.shellSyntax;
     segments = splitTeamHubCommand(argv[2]!);
   }
+  return { literal, segments };
+}
+
+const SHELL_WRAPPERS = new Set([
+  "sudo",
+  "nice",
+  "timeout",
+  "stdbuf",
+  "caffeinate",
+  "env",
+]);
+
+function segmentCommandWords(words: readonly string[]): readonly string[] {
+  let offset = words[0] === "&" ? 1 : 0;
+  while (
+    offset < words.length &&
+    /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[offset]!)
+  ) {
+    offset += 1;
+  }
+  while (
+    offset + 1 < words.length &&
+    SHELL_WRAPPERS.has(words[offset]!.split(/[/\\]/).pop() ?? "")
+  ) {
+    offset += 1;
+    while (
+      offset + 1 < words.length &&
+      (words[offset]!.startsWith("-") ||
+        /^[+-]?[0-9][0-9.]*[a-zA-Z]?$/.test(words[offset]!) ||
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[offset]!))
+    ) {
+      offset += 1;
+    }
+  }
+  return words.slice(offset);
+}
+
+const TEAMHUB_SCAFFOLDING = new Set([
+  "cd",
+  "pushd",
+  "popd",
+  "echo",
+  "printf",
+  "export",
+  "unset",
+  "set",
+  "true",
+  "false",
+  ":",
+  "sleep",
+  "mkdir",
+  "cat",
+  "head",
+  "tail",
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "jq",
+  "yq",
+  "awk",
+  "gawk",
+  "sed",
+  "cut",
+  "tr",
+  "wc",
+  "sort",
+  "uniq",
+  "tee",
+  "xargs",
+  "less",
+  "more",
+  "bat",
+  "nl",
+]);
+
+/** Reports whether a shell script or argv invokes the TeamHub CLI. */
+export function isTeamHubCommand(command: string | string[]): boolean {
+  const { segments } = unwrapTeamHubSegments(command);
+  return segments.some((segment) => {
+    const [program] = segmentCommandWords(segment.words);
+    return Boolean(program && isTeamHubWord(program));
+  });
+}
+
+/**
+ * Reports whether a shell script or argv is purely a TeamHub CLI call (with
+ * optional shell scaffolding or output-shaping pipeline stages), excluding
+ * compound scripts that also run unrelated commands like `npm test && teamhub ...`.
+ */
+export function isPureTeamHubCommand(command: string | string[]): boolean {
+  const { segments } = unwrapTeamHubSegments(command);
+  let sawTeamHub = false;
+  let afterPipe = false;
+  for (const segment of segments) {
+    const words = segmentCommandWords(segment.words);
+    const program = words[0];
+    if (program) {
+      if (isTeamHubWord(program)) {
+        sawTeamHub = true;
+      } else {
+        const base = program.split(/[/\\]/).pop()?.toLowerCase() ?? "";
+        if (!TEAMHUB_SCAFFOLDING.has(base) && !afterPipe) {
+          return false;
+        }
+      }
+    }
+    afterPipe = segment.separator === "|";
+  }
+  return sawTeamHub;
+}
+
+/**
+ * Extracts a stable operation key (e.g. `web search`, `web open:modelscope.cn`,
+ * `docs update`, `gmail send`) from a TeamHub CLI invocation.
+ */
+export function extractTeamHubOperationKey(
+  command: string | string[],
+): string | undefined {
+  const { segments } = unwrapTeamHubSegments(command);
+  let key: string | undefined;
+  for (const segment of segments) {
+    const [program, ...rest] = segmentCommandWords(segment.words);
+    if (!program || !isTeamHubWord(program)) continue;
+    if (
+      rest.some(
+        (word) => word === "--help" || word === "-h" || word === "--schema",
+      )
+    ) {
+      key = "help";
+      continue;
+    }
+    const path: string[] = [];
+    for (const arg of rest) {
+      if (path.length === 3 || !/^[a-z][a-z0-9-]*$/.test(arg)) break;
+      path.push(arg);
+    }
+    if (!path.length) continue;
+    if (path[0] === "web" && path[1] === "open") {
+      const site = extractWebOpenSiteFromArgs(rest.slice(2));
+      key = site ? `web open:${site}` : "web open";
+    } else {
+      key = path.join(" ");
+    }
+  }
+  return key;
+}
+
+function extractWebOpenSiteFromArgs(
+  args: readonly string[],
+): string | undefined {
+  if (
+    args.some(
+      (word) => word === "--help" || word === "-h" || word === "--schema",
+    )
+  ) {
+    return undefined;
+  }
+  let afterOptions = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (!afterOptions && word === "--") {
+      afterOptions = true;
+      continue;
+    }
+    if (!afterOptions) {
+      if (word === "--backend" || word === "--output" || word === "-o") {
+        index += 1;
+        continue;
+      }
+      if (word.startsWith("-")) continue;
+    }
+    if (!word.startsWith("http://") && !word.startsWith("https://")) continue;
+    try {
+      const hostname = new URL(word).hostname.replace(/^www\./i, "");
+      if (!hostname || hostname.includes("$")) continue;
+      const chars = Array.from(hostname);
+      return chars.length > 40 ? `${chars.slice(0, 39).join("")}…` : hostname;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/** Extracts the site hostname from a `teamhub web open <url>` command. */
+export function extractTeamHubWebOpenSite(
+  command: string | string[],
+): string | undefined {
+  const { segments } = unwrapTeamHubSegments(command);
+  for (const segment of segments) {
+    const [program, group, operation, ...args] = segmentCommandWords(
+      segment.words,
+    );
+    if (!program || !isTeamHubWord(program)) continue;
+    if (group !== "web" || operation !== "open") continue;
+    const site = extractWebOpenSiteFromArgs(args);
+    if (site) return site;
+  }
+  return undefined;
+}
+
+export function parseTeamHubMessageDelivery(
+  command: string | string[],
+): MessageDelivery | undefined {
+  const unwrapped = unwrapTeamHubSegments(command);
+  const { segments } = unwrapped;
+  let { literal } = unwrapped;
   let pipedBody: string | null | undefined;
   for (const segment of segments) {
     const { words, separator, body } = segment;

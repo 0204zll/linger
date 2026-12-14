@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   extractTeamHubMessageDeliveryText,
+  extractTeamHubWebOpenSite,
+  isTeamHubCommand,
   isTeamHubMessageDelivery,
   splitTeamHubCommand,
 } from "./teamhub-command";
@@ -149,5 +151,48 @@ describe("extractTeamHubMessageDeliveryText", () => {
     "echo 'teamhub message send --content Done'",
   ])("leaves the delivery as a tool row for %s", (command) => {
     expect(extractTeamHubMessageDeliveryText(command)).toBeUndefined();
+  });
+});
+
+describe("TeamHub command helpers", () => {
+  it.each([
+    "teamhub web search 'ModelScope' 2>&1 | head -50",
+    "cd /work && teamhub docs update doc_1 --file plan.md",
+    "timeout 30 teamhub gmail send --to a@example.com",
+    "/usr/local/bin/teamhub.exe web open https://example.com",
+    "& 'C:\\Linger\\teamhub.cmd' apps execute slack",
+    ["/bin/zsh", "-lc", "teamhub message send --content hi"],
+  ])("identifies TeamHub CLI invocation: %s", (command) => {
+    expect(isTeamHubCommand(command)).toBe(true);
+  });
+
+  it.each([
+    "git status",
+    "echo 'teamhub web search foo'",
+    "pytest tests/teamhub_test.py",
+  ])("ignores non-TeamHub command: %s", (command) => {
+    expect(isTeamHubCommand(command)).toBe(false);
+  });
+
+  it("extracts site hostnames from teamhub web open commands", () => {
+    expect(
+      extractTeamHubWebOpenSite(
+        'teamhub web open "https://www.modelscope.cn/posts/439687" 2>&1 | head -200',
+      ),
+    ).toBe("modelscope.cn");
+    expect(
+      extractTeamHubWebOpenSite(
+        "teamhub web open --backend firecrawl --output page.md https://docs.example.com/a",
+      ),
+    ).toBe("docs.example.com");
+    expect(
+      extractTeamHubWebOpenSite('teamhub web open "$url"'),
+    ).toBeUndefined();
+    expect(
+      extractTeamHubWebOpenSite("teamhub web open --help"),
+    ).toBeUndefined();
+    expect(
+      extractTeamHubWebOpenSite("teamhub web search https://example.com"),
+    ).toBeUndefined();
   });
 });

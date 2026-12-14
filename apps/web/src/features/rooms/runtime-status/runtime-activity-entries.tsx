@@ -18,6 +18,7 @@ import type {
 import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 import { toolNameLabel } from "./runtime-tool-presentation";
+import { isTeamHubActivityEntries } from "./teamhub-error";
 
 const COPIED_RESET_MS = 1300;
 
@@ -194,15 +195,18 @@ export function RuntimeActivityEntries({
   tool: string;
 }) {
   const t = useT();
+  const isTeamHub = isTeamHubActivityEntries(entries);
   const contentBlocks = entries.flatMap((entry) => {
     if (entry.type !== "content") return [];
-    const block = activityBlockDetail(t, kind, entry.block);
+    const block = activityBlockDetail(t, kind, entry.block, { isTeamHub });
     return block ? [block] : [];
   });
   const progressNotes = entries.flatMap((entry) => {
     const note = entry.type === "progress" && entry.detail;
     if (!note || !note.trim()) return [];
-    const message = progressLabels.get(note);
+    const trimmed = note.trim();
+    const message = progressLabels.get(trimmed);
+    if (outcome !== undefined && message) return [];
     return [message ? t(message) : note];
   });
   const copyPayload = contentBlocks

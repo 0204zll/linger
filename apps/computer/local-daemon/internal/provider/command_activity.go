@@ -347,7 +347,6 @@ var teamhubPhrases = map[string]step{
 	"apps auto-reminders set":  {id: "teamhub_set_reminders", text: "Setting reminders"},
 	"knowledge search":         {id: "teamhub_search_knowledge", text: "Searching knowledge"},
 	"web search":               {id: "search_web", text: "Searching the web"},
-	"web open":                 {id: "teamhub_open_web", text: "Reading a page"},
 	"web list":                 {id: "teamhub_list_web", text: "Checking web search"},
 	"web connect":              {id: "teamhub_connect_web", text: "Asking for a search key"},
 	"knowledge read":           {id: "teamhub_read_knowledge", text: "Reading knowledge"},
@@ -408,7 +407,9 @@ func teamhubStep(args []string) step {
 		kind = native.ActivityMessageRead
 	case slices.Contains(path, "search"):
 		kind = native.ActivitySearch
-	case is("knowledge", "wiki", "read"), is("knowledge", "raw", "read"), is("docs", "get"), is("docs", "comment", "get"), is("docs", "image", "get"), is("web", "open"):
+	case is("web", "open"):
+		return fetchStep(webOpenURLs(args[2:])...)
+	case is("knowledge", "wiki", "read"), is("knowledge", "raw", "read"), is("docs", "get"), is("docs", "comment", "get"), is("docs", "image", "get"):
 		kind = native.ActivityRead
 	case is("docs", "create"), is("docs", "update"), is("docs", "replace"), is("docs", "comment", "reply"), is("docs", "comment", "replace"), is("docs", "image", "put"):
 		kind = native.ActivityFileChange
@@ -790,4 +791,24 @@ func flagValue(words []string, flag string) string {
 		}
 	}
 	return ""
+}
+
+func webOpenURLs(args []string) []string {
+	var urls []string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			urls = append(urls, args[index+1:]...)
+			break
+		}
+		if arg == "--backend" || arg == "--output" || arg == "-o" {
+			index++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		urls = append(urls, arg)
+	}
+	return urls
 }

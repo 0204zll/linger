@@ -3106,6 +3106,388 @@ describe("Runtime activity path", () => {
       }
     },
   );
+
+  it("folds recovered TeamHub failures into their cluster, simplifies CLI errors, hides settled ephemeral progress, and upgrades legacy web open", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "search-1",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command:
+                'teamhub web search "ModelScope DevCon 2026" 2>&1 | head -50',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.updated",
+        activity_id: "search-1",
+        detail: "Receiving output",
+      }),
+      record("3", {
+        type: "activity.finished",
+        activity_id: "search-1",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content: [
+              "teamhub: search_quota_exhausted: The Brave Search account has no credit or quota left. Run again with --backend set to a ready backend (you), or tell the user.",
+              "Command: teamhub web search",
+              "Request ID: request_83db299769baf0f04de21d3d9d07786a",
+              "Ready backends: you",
+              "",
+              "Command exited with code 1",
+            ].join("\n"),
+          },
+        ],
+      }),
+      record("4", {
+        type: "activity.started",
+        activity_id: "search-2",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command:
+                'teamhub web search "ModelScope DevCon 2026" --backend you',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("5", {
+        type: "activity.updated",
+        activity_id: "search-2",
+        detail: "Receiving output",
+      }),
+      record("6", {
+        type: "activity.finished",
+        activity_id: "search-2",
+        outcome: "succeeded",
+      }),
+      record("7", {
+        type: "activity.started",
+        activity_id: "open-1",
+        kind: "read",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command:
+                'teamhub web open "https://www.modelscope.cn/posts/439687" 2>&1 | head -200',
+              status_actions: [{ id: "teamhub_open_web" }],
+              status_steps: ["Reading a page"],
+            }),
+          },
+        ],
+      }),
+      record("8", {
+        type: "activity.updated",
+        activity_id: "open-1",
+        detail: "Receiving output",
+      }),
+      record("9", {
+        type: "activity.finished",
+        activity_id: "open-1",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content: [
+              "teamhub: page_unreadable: The page has no readable text; it may need JavaScript. Try a provider backend with --backend.",
+              "Command: teamhub web open",
+              "",
+              "Command exited with code 1",
+            ].join("\n"),
+          },
+        ],
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+
+    // Collapsed by default under the succeeded lead summary, never "Read a page".
+    const clusterButton = screen.getByRole("button", {
+      name: /Searched the web · 3 steps/,
+    });
+    expect(clusterButton).toBeVisible();
+    expect(clusterButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByRole("button")).toEqual([clusterButton]);
+    expect(screen.queryByText(/Read a page/i)).toBeNull();
+    expect(within(clusterButton).queryByText("Failed")).toBeNull();
+    expect(
+      document.getElementById(clusterButton.getAttribute("aria-controls")!),
+    ).toHaveAttribute("data-open", "false");
+
+    // Expand cluster: first search shows Retried, second search is quiet (settled ephemeral progress ignored),
+    // and web open shows Fetch modelscope.cn [Failed] with browse label.
+    fireEvent.click(clusterButton);
+    const retriedSearch = screen.getByRole("button", {
+      name: /Search the web.*Retried/,
+    });
+    expect(retriedSearch).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^Searched the web$/ }),
+    ).toBeNull();
+    const failedOpen = screen.getByRole("button", {
+      name: /Fetch modelscope\.cn.*Failed/,
+    });
+    expect(failedOpen).toBeVisible();
+
+    // Expand both cards: concise single-line localized reasons, zero CLI metadata or stale Receiving output.
+    fireEvent.click(retriedSearch);
+    fireEvent.click(failedOpen);
+    expect(screen.getByText("Brave Search quota reached.")).toBeVisible();
+    expect(screen.getByText("Page requires JavaScript to read.")).toBeVisible();
+    expect(
+      screen.queryByText(
+        /Request ID|Ready backends|Command exited|Receiving output/,
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps unrecovered TeamHub failures visible individually, labels skipped duplicates, and does not pin old TeamHub errors beyond the recent limit", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "gmail-1",
+        kind: "tool",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command:
+                'teamhub gmail send --to team@example.com --subject "Hi"',
+              status_actions: [{ id: "connector_post", target: "Gmail" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "gmail-1",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content:
+              "teamhub: provider_auth_failed: The application rejected the account's authorization.\nCommand: teamhub gmail send\nRequest ID: req_9",
+          },
+        ],
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "dup-1",
+        kind: "message",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: 'teamhub message send --content "Done"',
+            }),
+          },
+        ],
+      }),
+      record("4", {
+        type: "activity.finished",
+        activity_id: "dup-1",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content:
+              "teamhub: duplicate_message: You already sent a matching visible message.\nCommand: teamhub message send",
+          },
+        ],
+      }),
+    ];
+
+    const { rerender } = render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+    expect(
+      screen.getByRole("button", { name: /Post in Gmail.*Failed/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /Send update.*Skipped/ }),
+    ).toBeVisible();
+
+    // Once 10 newer narrative blocks arrive, old TeamHub failures fold behind "Show all activity".
+    const padded = [
+      ...records,
+      ...Array.from({ length: 10 }, (_, index) =>
+        record(String(10 + index), {
+          type: "status.changed",
+          status: "thinking",
+          title: `Later thought ${index}`,
+        }),
+      ),
+    ];
+    rerender(
+      <RuntimeActivityPath embedded lifecycle="ended" records={padded} />,
+    );
+    expect(screen.queryByText(/Post in Gmail/)).toBeNull();
+    expect(screen.queryByText(/Send update/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Show all activity/ }),
+    ).toBeVisible();
+  });
+
+  it("does not mark unrelated TeamHub commands as Retried and keeps failure-only sub-segments visible", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "gmail-fail",
+        kind: "tool",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: "teamhub gmail send --to a@example.com",
+              status_actions: [{ id: "connector_post", target: "Gmail" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "gmail-fail",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content: "teamhub: provider_auth_failed: Reconnect Gmail.",
+          },
+        ],
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "apps-ok",
+        kind: "tool",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: "teamhub apps list",
+              status_actions: [{ id: "teamhub_list_apps" }],
+            }),
+          },
+        ],
+      }),
+      record("4", {
+        type: "activity.finished",
+        activity_id: "apps-ok",
+        outcome: "succeeded",
+      }),
+      record("5", {
+        type: "activity.started",
+        activity_id: "ordinary-fail",
+        kind: "command",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({ command: "npm test" }),
+          },
+        ],
+      }),
+      record("6", {
+        type: "activity.finished",
+        activity_id: "ordinary-fail",
+        outcome: "failed",
+      }),
+      record("7", {
+        type: "activity.started",
+        activity_id: "th-fail-a",
+        kind: "search",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: 'teamhub web search "q1"',
+              status_actions: [{ id: "search_web" }],
+            }),
+          },
+        ],
+      }),
+      record("8", {
+        type: "activity.finished",
+        activity_id: "th-fail-a",
+        outcome: "failed",
+      }),
+      record("9", {
+        type: "activity.started",
+        activity_id: "th-fail-b",
+        kind: "browse",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: "teamhub web open https://example.com",
+              status_actions: [{ id: "fetch_web", target: "example.com" }],
+            }),
+          },
+        ],
+      }),
+      record("10", {
+        type: "activity.finished",
+        activity_id: "th-fail-b",
+        outcome: "failed",
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+
+    // First cluster folded `[gmail-fail, apps-ok]`; expanding shows Gmail as Failed, NOT Retried.
+    const firstCluster = screen.getByRole("button", {
+      name: /Checked connected apps · 2 steps/,
+    });
+    fireEvent.click(firstCluster);
+    expect(
+      screen.getByRole("button", { name: /Post in Gmail.*Failed/ }),
+    ).toBeVisible();
+    expect(screen.queryByText("Retried")).toBeNull();
+
+    // After the ordinary failure split, the trailing two failed TeamHub steps have no
+    // forward progress of their own and must stay visible individually (not collapsed).
+    expect(screen.getByText("Search the web")).toBeVisible();
+    expect(screen.getByText("Fetch example.com")).toBeVisible();
+  });
 });
 
 function record(
