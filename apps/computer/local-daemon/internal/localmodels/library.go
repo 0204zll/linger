@@ -205,6 +205,8 @@ type Library struct {
 	// activity tracks active use leases and last-used timestamps by model ID
 	// for idle auto-unload.
 	activity map[string]*modelActivity
+	// piInstances keeps a stable identity for each continuous model load.
+	piInstances map[string]*PiModelInstance
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -327,6 +329,7 @@ func New(options Options) *Library {
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
+		piInstances:           make(map[string]*PiModelInstance),
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
@@ -1124,6 +1127,9 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 		return
 	}
 	l.recordDiskEnginesLocked(records)
+	if rec, ok := matchDiskModelByPiModel(records, targetSpec.PiModel); ok {
+		l.observePiModelLocked(rec.ID, targetSpec.PiModel, targetSpec.BaseURL)
+	}
 	// Merge only targetSpec (never pre-unload disk records) and do not bump
 	// specGen so an authoritative Refresh still prunes unloaded providers.
 	l.specs = mergeLoadedSpecsInto(l.specs, []DirectPiModelSpec{targetSpec})
@@ -1728,6 +1734,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 	unloadedProviders := make(map[string]struct{}, len(unloadedIDs))
 	unloadedPiModels := make(map[string]struct{}, len(unloadedIDs))
 	for id := range unloadedIDs {
+		delete(l.piInstances, id)
 		l.evictThinkingControlsForModelLocked(id)
 		if pid := localPiProviderID(id); pid != "" {
 			unloadedProviders[pid] = struct{}{}
@@ -2654,6 +2661,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	if action.Name == ActionLoad {
 		l.evictThinkingControlsForModelLocked(action.Model)
 		if final != nil && final.Event == "result" {
+			delete(l.piInstances, action.Model)
 			l.touchActivityLocked(action.Model)
 		}
 	}
@@ -3945,11 +3953,21 @@ func (l *Library) syncLoadedActivityLocked(snapshot wire.LocalModelsSnapshot) {
 			continue
 		}
 		loaded[model.ID] = struct{}{}
+		if model.Endpoint != nil {
+			l.observePiModelLocked(model.ID, model.PiModel, model.Endpoint.BaseURL)
+		} else {
+			delete(l.piInstances, model.ID)
+		}
 		act := l.activity[model.ID]
 		if act == nil {
 			l.activity[model.ID] = &modelActivity{lastUsedAt: now}
 		} else if act.lastUsedAt.IsZero() && act.activeLeases == 0 {
 			act.lastUsedAt = now
+		}
+	}
+	for id := range l.piInstances {
+		if _, stillLoaded := loaded[id]; !stillLoaded {
+			delete(l.piInstances, id)
 		}
 	}
 	for id, act := range l.activity {

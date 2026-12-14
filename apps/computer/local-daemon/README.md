@@ -326,6 +326,23 @@ before a Run, the downloaded model that Run's Agent names.
   that Run the same error, but a Run whose own budget ran out does not. A
   model that is not in the library, or a status read that fails, lets the
   Run start as before.
+- Cold Pi resumes. The Daemon tracks sessions from their first successful
+  turn start or completion on a loaded local library model. Restarting
+  the Daemon or reloading the model clears that knowledge. For an unknown
+  resumed session the start path adds bounded local directory and file reads
+  outside the admission lock, with no additional network requests. Any saved
+  PolyStrata, llama.cpp, or Splash conversation for that model skips rotation.
+  The Daemon also checks `caches/<id>-<quant>` when the model plan specifies
+  quantization. Static prompt pins do not count. With no cache, a validated
+  Pi session whose estimated prompt exceeds 6,144 tokens returns
+  `context_too_long` before Pi starts. The estimate includes system, base and
+  developer instructions, the incoming message, and Pi's active context after
+  edits, including the latest compaction summary and any turns it kept.
+  Unverifiable sessions follow normal Pi resume handling.
+  The Agent Service retries with recent messages in a fresh session. For
+  ten minutes the Daemon can match that previous session once and instruct
+  Pi to check recent history and only the relevant tail of any exported
+  transcript before acting. Other recovery hints stay unchanged.
 - Installer lock. A quit starts the installer's stop after the app is gone;
   it cancels and unloads the library's models while holding the installer's
   local-models lock, `operation.sqlite` beside the tool's state directory
