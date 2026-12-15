@@ -31,6 +31,7 @@ const (
 	// antigravityDefaultModel keeps the model the account already selects.
 	antigravityDefaultModel = "antigravity-default"
 	antigravityEventBuffer  = 256
+	antigravityWriteGuide   = "For workspace files, use write_file with a Path relative to the current working directory. Linger resolves it before execution. Do not copy the workspace hash into the path."
 )
 
 var (
@@ -630,16 +631,31 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 	}
 }
 
-func (t *antigravityTurn) writesOtherView(tool string, args map[string]any) bool {
+func (t *antigravityTurn) writePathHook(tool string, args map[string]any) AntigravityHookResponse {
 	if tool != "write_file" && tool != "write_to_file" {
-		return false
+		return AntigravityHookResponse{}
 	}
 	for _, key := range []string{"Path", "TargetFile", "path", "file_path"} {
-		if target, ok := args[key].(string); ok && target != "" {
-			return permission.OtherContextView(t.spec.Dir, target)
+		target, _ := args[key].(string)
+		if target == "" {
+			continue
 		}
+		relative := !filepath.IsAbs(target)
+		if relative {
+			if !filepath.IsLocal(target) {
+				return AntigravityHookResponse{Decision: "deny", Reason: "Relative paths must stay inside the current workspace: " + t.spec.Dir}
+			}
+			target = filepath.Join(t.spec.Dir, target)
+		}
+		if permission.OtherContextView(t.spec.Dir, target) {
+			return AntigravityHookResponse{Decision: "deny", Reason: "This path belongs to a different context view. Retry with a path relative to the current workspace: " + t.spec.Dir}
+		}
+		if relative {
+			return AntigravityHookResponse{Decision: "allow", Overwrite: map[string]string{key: target}}
+		}
+		break
 	}
-	return false
+	return AntigravityHookResponse{}
 }
 
 func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) AntigravityHookResponse {
@@ -695,8 +711,10 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 		if t.compaction {
 			return AntigravityHookResponse{Decision: "deny", Reason: "Tools are disabled during compaction."}
 		}
-		if call := req.ToolCall; call != nil && t.writesOtherView(call.Name, call.Args) {
-			return AntigravityHookResponse{Decision: "deny", Reason: "This path belongs to a different context view. Retry with the current workspace: " + t.spec.Dir}
+		if call := req.ToolCall; call != nil {
+			if response := t.writePathHook(call.Name, call.Args); response.Decision != "" {
+				return response
+			}
 		}
 		if t.spec.ShellTextHook != "" && runtime.GOOS != "windows" && req.ToolCall != nil {
 			toolName := strings.ToLower(strings.TrimSpace(req.ToolCall.Name))
@@ -866,6 +884,13 @@ func (t *antigravityTurn) drive(prompt string, servers []any) {
 func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	started := time.Now()
 	conn, spec := t.proc.conn, t.spec
+	// Only a managed PreToolUse hook can resolve relative paths for agy.
+	if t.hookEP != nil {
+		if spec.SystemPrompt != "" {
+			spec.SystemPrompt += "\n\n"
+		}
+		spec.SystemPrompt += antigravityWriteGuide
+	}
 	failed := func(code, message string) Outcome {
 		return Outcome{Status: statusFailed, FailureCode: code, Error: message, PublicDetail: message, ElapsedMs: time.Since(started).Milliseconds()}
 	}
@@ -1797,7 +1822,7 @@ func (t *antigravityTurn) permission(frame acpFrame) {
 	// same boundary before either automatic or reviewed ACP approval.
 	call := request.ToolCall
 	tool, input := antigravityToolName(call), antigravityInput(call.RawInput)
-	allow := !t.compaction && !t.writesOtherView(tool, input)
+	allow := !t.compaction && t.writePathHook(tool, input).Decision != "deny"
 	if reviewer := t.spec.PermissionReviewer; allow && reviewer != nil {
 		review := toolReview("antigravity", tool, call.Kind == "execute", input, t.spec.Dir)
 		allow = reviewer.Review(t.runCtx, review).Decision == permission.Allow

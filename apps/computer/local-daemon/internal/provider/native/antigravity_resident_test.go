@@ -235,7 +235,7 @@ func TestAntigravityResidentHotUpdatesSystemPrompt(t *testing.T) {
 	if len(resumes) != 2 {
 		t.Fatalf("session/resume count=%d, want 2", len(resumes))
 	}
-	for i, wantPrompt := range []string{"Be thorough.", ""} {
+	for i, wantPrompt := range []string{"Be thorough.\n\n" + antigravityWriteGuide, antigravityWriteGuide} {
 		params := resumes[i]["params"].(map[string]any)
 		servers, _ := json.Marshal(params["mcpServers"])
 		if string(servers) != "[]" {

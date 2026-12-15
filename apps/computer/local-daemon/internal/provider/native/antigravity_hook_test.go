@@ -388,6 +388,45 @@ func TestAntigravityPreToolUseMatchers(t *testing.T) {
 	}
 }
 
+func TestAntigravityRelativeWriteHook(t *testing.T) {
+	ep, err := newAntigravityHookEndpoint("daemon", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ep.Close() })
+	dir := filepath.Join(t.TempDir(), "working dir")
+	turn := &antigravityTurn{spec: RunSpec{Dir: dir}, proc: &acpProcess{}}
+	t.Cleanup(ep.Register("session", turn.onHook))
+	for _, tc := range []struct{ tool, key, path string }{
+		{"write_file", "Path", "./playground/a.json"},
+		{"write_file", "Path", "playground/a.json"},
+		{"write_to_file", "TargetFile", "playground/a.json"},
+	} {
+		call := &AntigravityHookToolCall{Name: tc.tool, Args: map[string]any{tc.key: tc.path, "Content": "unchanged"}}
+		raw, err := json.Marshal(AntigravityHookRequest{HookEventName: "PreToolUse", ConversationID: "session", ToolCall: call})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if code := AntigravityRunHook(bytes.NewReader(raw), &out, io.Discard, ep.URL()+"?event=PreToolUse"); code != 0 {
+			t.Fatalf("hook exit code = %d", code)
+		}
+		var resp struct {
+			Decision  string            `json:"decision"`
+			Overwrite map[string]string `json:"overwrite"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Decision != "allow" || len(resp.Overwrite) != 1 || resp.Overwrite[tc.key] != filepath.Join(dir, "playground", "a.json") {
+			t.Errorf("%s %q returned %s", tc.tool, tc.path, out.String())
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("hook created a directory: %v", err)
+	}
+}
+
 func TestAntigravityContextViewWrites(t *testing.T) {
 	root := t.TempDir()
 	views := filepath.Join(root, "context-views")
@@ -405,16 +444,18 @@ func TestAntigravityContextViewWrites(t *testing.T) {
 	}{
 		{"typo", "write_file", "Path", filepath.Join(typo, "workspace", "args.json"), "deny"},
 		{"existing", "write_to_file", "TargetFile", filepath.Join(other, "args.json"), "deny"},
+		{"outside via parent", "write_file", "Path", "../outside.json", "deny"},
 		{"relative escape", "write_file", "path", "../../another/workspace/args.json", "deny"},
 		{"prefix", "write_file", "Path", filepath.Dir(dir) + "-other/workspace/args.json", "deny"},
 		{"nested", "write_file", "Path", filepath.Join(dir, "playground", "new", "args.json"), "allow"},
 		{"outside", "write_file", "Path", filepath.Join(root, "context-views-backup", "file"), "allow"},
 		{"read", "read_file", "Path", filepath.Join(other, "file"), "allow"},
+		{"relative read", "read_file", "Path", "playground/file", "allow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := &AntigravityHookToolCall{Name: tc.tool, Args: map[string]any{tc.key: tc.path}}
 			resp := turn.onHook(t.Context(), AntigravityHookRequest{HookEventName: "PreToolUse", ToolCall: call})
-			if resp.Decision != tc.decision || tc.decision == "deny" && !strings.Contains(resp.Reason, dir) {
+			if resp.Decision != tc.decision || len(resp.Overwrite) != 0 || tc.decision == "deny" && !strings.Contains(resp.Reason, dir) {
 				t.Errorf("hook response = %+v, want %s", resp, tc.decision)
 			}
 

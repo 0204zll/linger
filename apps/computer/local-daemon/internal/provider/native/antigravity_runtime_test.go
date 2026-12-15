@@ -134,7 +134,7 @@ func TestAntigravityRunsOneTurnOverACP(t *testing.T) {
 	if open["cwd"] != h.dir {
 		t.Fatalf("cwd=%v", open["cwd"])
 	}
-	if appended := open["_meta"].(map[string]any)["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)["append"]; appended != "Be brief." {
+	if appended := open["_meta"].(map[string]any)["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)["append"]; appended != "Be brief.\n\n"+antigravityWriteGuide {
 		t.Fatalf("append=%v", appended)
 	}
 	servers, _ := json.Marshal(open["mcpServers"])
@@ -151,6 +151,26 @@ func TestAntigravityRunsOneTurnOverACP(t *testing.T) {
 	}
 	if len(requests["authenticate"]) != 0 {
 		t.Fatal("a signed-in Antigravity must not be re-authenticated")
+	}
+}
+
+func TestAntigravityLeavesPromptUnchangedWithoutHooks(t *testing.T) {
+	previous := antigravityHookEndpointFunc
+	t.Cleanup(func() { antigravityHookEndpointFunc = previous })
+	antigravityHookEndpointFunc = func() (*AntigravityHookEndpoint, error) {
+		return nil, errors.New("hook endpoint unavailable")
+	}
+	h := newAgyHarness(t, "turn", nil)
+	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{Dir: h.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out := drainAgy(t, run); out.Status != statusCompleted {
+		t.Fatalf("outcome=%+v", out)
+	}
+	open := h.requests(t)["session/new"][0]["params"].(map[string]any)
+	if open["_meta"] != nil {
+		t.Fatalf("unexpected instructions without hooks: %v", open["_meta"])
 	}
 }
 

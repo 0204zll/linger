@@ -1062,8 +1062,13 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   first positive `usage_update` `used` value as `pre_tokens`, parks the process
   back only when the turn ends cleanly with no open tool calls and a valid
   release fence, and otherwise retires the process before returning.
-- Before `write_file` or `write_to_file` creates directories, the managed
-  `PreToolUse` hook rejects paths into a sibling of the current Context view
+- With managed hooks, Antigravity is instructed to prefer workspace-relative
+  paths for `write_file`. Before `write_file` or `write_to_file` runs, the
+  `PreToolUse` hook resolves local relative paths against the Run's working
+  directory and overwrites only the path argument. The native tool performs
+  permission checks and writes the file. Relative paths that escape the
+  workspace are rejected. Without the hook, agy requires an absolute path.
+- Before directory creation, the hook rejects paths into a sibling Context view
   under `context-views` and returns the current workspace for a retry. ACP
   permission requests repeat this check even when the hook cannot run or
   the Run has no permission reviewer. Ordinary external paths and shared

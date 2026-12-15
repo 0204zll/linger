@@ -68,6 +68,7 @@ type AntigravityInjectStep struct {
 type AntigravityHookResponse struct {
 	Decision    string                  `json:"decision,omitempty"`
 	Reason      string                  `json:"reason,omitempty"`
+	Overwrite   map[string]string       `json:"overwrite,omitempty"`
 	InjectSteps []AntigravityInjectStep `json:"injectSteps,omitempty"`
 }
 
