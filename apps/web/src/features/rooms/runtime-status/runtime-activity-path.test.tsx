@@ -1060,28 +1060,77 @@ describe("Runtime activity path", () => {
       rerender(<RuntimeActivityPath records={prefillStart} embedded />);
       expect(screen.getByText("Prefilling your context (20%)")).toBeVisible();
       expect(container.querySelector(".tabular-nums")).not.toBeNull();
+      // Transition from Waiting for model into prefilling_context blur-morphs in place.
+      expect(container.querySelector(".activity-morph-out")?.textContent).toBe(
+        "Waiting for model",
+      );
+      expect(container.querySelector(".activity-morph-in")?.textContent).toBe(
+        "Prefilling your context (20%)",
+      );
 
       act(() => {
         vi.advanceTimersByTime(400);
       });
+      expect(container.querySelector(".activity-morph-out")).toBeNull();
 
-      rerender(
-        <RuntimeActivityPath
-          records={[
-            ...prefillStart,
-            record("4", {
-              type: "activity.updated",
-              activity_id: "phase-prefill",
-              detail: "Working",
-              progress: { done: 720, total: 1000, cached: 50, percent: 72 },
-            }),
-          ]}
-          embedded
-        />,
-      );
+      const prefillUpdated = [
+        ...prefillStart,
+        record("4", {
+          type: "activity.updated",
+          activity_id: "phase-prefill",
+          detail: "Working",
+          progress: { done: 720, total: 1000, cached: 50, percent: 72 },
+        }),
+      ];
+      rerender(<RuntimeActivityPath records={prefillUpdated} embedded />);
       expect(screen.getByText("Prefilling your context (72%)")).toBeVisible();
       expect(container.querySelector(".activity-morph-out")).toBeNull();
       expect(container.querySelector(".activity-morph-in")).toBeNull();
+
+      // Finishing prefilling_context into Thinking blur-morphs cleanly without hard swap.
+      const thinkingRecords = [
+        ...prefillUpdated,
+        record("5", {
+          type: "activity.finished",
+          activity_id: "phase-prefill",
+          outcome: "succeeded",
+        }),
+        record("6", {
+          type: "status.changed",
+          status: "thinking",
+        }),
+      ];
+      rerender(<RuntimeActivityPath records={thinkingRecords} embedded />);
+      expect(screen.getByText("Thinking")).toBeVisible();
+      expect(container.querySelector(".activity-morph-out")?.textContent).toBe(
+        "Prefilling your context (72%)",
+      );
+      expect(container.querySelector(".activity-morph-in")?.textContent).toBe(
+        "Thinking",
+      );
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(container.querySelector(".activity-morph-out")).toBeNull();
+
+      // Transitioning into Responding also blur-morphs cleanly.
+      const respondingRecords = [
+        ...thinkingRecords,
+        record("7", {
+          type: "activity.started",
+          activity_id: "phase-responding",
+          kind: "response",
+          title: "responding",
+        }),
+      ];
+      rerender(<RuntimeActivityPath records={respondingRecords} embedded />);
+      expect(screen.getByText("Typing")).toBeVisible();
+      expect(container.querySelector(".activity-morph-out")?.textContent).toBe(
+        "Thinking",
+      );
+      expect(container.querySelector(".activity-morph-in")?.textContent).toBe(
+        "Typing",
+      );
 
       // Directly verify ActivityMorphText preserves morphKey across the 340ms
       // cleanup timer after morphing from awaiting_model into prefilling_context.
@@ -1116,6 +1165,236 @@ describe("Runtime activity path", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the live status row mounted across split snapshots and earlier-history toggles", () => {
+    vi.useFakeTimers();
+    try {
+      const priorThoughts = Array.from({ length: 11 }, (_, idx) =>
+        record(String(idx + 1), {
+          type: "status.changed",
+          status: "thinking",
+          title: `Step ${idx + 1}`,
+        }),
+      );
+      const baseWait = [
+        ...priorThoughts,
+        record("12", {
+          type: "activity.started",
+          activity_id: "phase-wait",
+          kind: "response",
+          title: "awaiting_model",
+        }),
+      ];
+      const { container, rerender } = render(
+        <RuntimeActivityPath
+          records={baseWait}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      const list = screen.getByRole("list", { name: "Activity log" });
+      const liveRow = list.lastElementChild;
+      expect(liveRow).toHaveTextContent("Waiting for model");
+      // 1 Show-all button + 7 recent thoughts + 1 trailing live row = 9 list items, 4 hidden.
+      expect(list.children).toHaveLength(9);
+      expect(
+        screen.getByRole("button", { name: "Show all activity (4 more)" }),
+      ).toBeVisible();
+
+      // Split snapshot 1: awaiting_model finishes before prefilling_context arrives.
+      // History budget stays identical (no extra visible thought, no hidden-count churn).
+      const splitBeforePrefill = [
+        ...baseWait,
+        record("13", {
+          type: "activity.finished",
+          activity_id: "phase-wait",
+          outcome: "succeeded",
+        }),
+      ];
+      rerender(
+        <RuntimeActivityPath
+          records={splitBeforePrefill}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+      expect(screen.getByText("Working")).toBeVisible();
+      expect(list.children).toHaveLength(9);
+      expect(
+        screen.getByRole("button", { name: "Show all activity (4 more)" }),
+      ).toBeVisible();
+
+      // Prefilling arrives in the next snapshot: same live row morphs cleanly.
+      const prefillStart = [
+        ...splitBeforePrefill,
+        record("14", {
+          type: "activity.started",
+          activity_id: "phase-prefill",
+          kind: "response",
+          title: "prefilling_context",
+          progress: { done: 2000, total: 10000, percent: 20 },
+        }),
+      ];
+      rerender(
+        <RuntimeActivityPath
+          records={prefillStart}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+      expect(screen.getByText("Prefilling your context (20%)")).toBeVisible();
+      expect(list.children).toHaveLength(9);
+      expect(
+        screen.getByRole("button", { name: "Show all activity (4 more)" }),
+      ).toBeVisible();
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+
+      // Expanding earlier activity shifts visible block count from 8 to 12+,
+      // yet the live prefill row must stay mounted without interrupting in-place updates.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all activity (4 more)" }),
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+
+      const prefillTick = [
+        ...prefillStart,
+        record("15", {
+          type: "activity.updated",
+          activity_id: "phase-prefill",
+          detail: "Working",
+          progress: { done: 6500, total: 10000, percent: 65 },
+        }),
+      ];
+      rerender(
+        <RuntimeActivityPath
+          records={prefillTick}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+      expect(screen.getByText("Prefilling your context (65%)")).toBeVisible();
+      expect(container.querySelector(".activity-morph-out")).toBeNull();
+
+      // Split snapshot 2: prefilling_context finishes before Thinking arrives.
+      const splitAfterPrefill = [
+        ...prefillTick,
+        record("16", {
+          type: "activity.finished",
+          activity_id: "phase-prefill",
+          outcome: "succeeded",
+        }),
+      ];
+      rerender(
+        <RuntimeActivityPath
+          records={splitAfterPrefill}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+      expect(screen.getByText("Working")).toBeVisible();
+
+      rerender(
+        <RuntimeActivityPath
+          records={[
+            ...splitAfterPrefill,
+            record("17", { type: "status.changed", status: "thinking" }),
+          ]}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(list.lastElementChild).toBe(liveRow);
+      expect(screen.getByText("Thinking")).toBeVisible();
+
+      // Boundary check: with exactly 8 prior thoughts, Show all activity (1 more)
+      // stays visible across Waiting -> Working fallback -> Prefilling without flickering.
+      const exactEight = Array.from({ length: 8 }, (_, idx) =>
+        record(String(idx + 1), {
+          type: "status.changed",
+          status: "thinking",
+          title: `Boundary ${idx + 1}`,
+        }),
+      );
+      const boundaryWait = [
+        ...exactEight,
+        record("9", {
+          type: "activity.started",
+          activity_id: "phase-b-wait",
+          kind: "response",
+          title: "awaiting_model",
+        }),
+      ];
+      const boundary = render(
+        <RuntimeActivityPath
+          records={boundaryWait}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(
+        within(boundary.container).getByRole("button", {
+          name: "Show all activity (1 more)",
+        }),
+      ).toBeVisible();
+      boundary.rerender(
+        <RuntimeActivityPath
+          records={[
+            ...boundaryWait,
+            record("10", {
+              type: "activity.finished",
+              activity_id: "phase-b-wait",
+              outcome: "succeeded",
+            }),
+          ]}
+          emptyLiveStatus="Working"
+          embedded
+        />,
+      );
+      expect(
+        within(boundary.container).getByRole("button", {
+          name: "Show all activity (1 more)",
+        }),
+      ).toBeVisible();
+      boundary.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("omits fallback Working notice when expanding earlier history reveals an active message activity", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "msg-live",
+        kind: "message",
+        title: "teamhub_post_message",
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={records}
+        emptyLiveStatus="Working"
+        embedded
+      />,
+    );
+
+    // Concise view hides intermediate message steps and displays the fallback live notice.
+    expect(screen.getByText("Working")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show all activity (1 more)" }),
+    );
+    // Expanded view shows the live message step itself without duplicating Working.
+    expect(screen.getByText("Sending update")).toBeVisible();
+    expect(screen.queryByText("Working")).toBeNull();
   });
 
   it("keeps failed and canceled prefilling_context histories free of intermediate percentage messages in en and zh-CN", async () => {

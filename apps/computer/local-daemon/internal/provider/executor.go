@@ -810,6 +810,13 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		emitProjected := func(events []any) {
 			for _, projected := range events {
 				event := projected.(map[string]any)
+				if event["type"] == "activity.started" && event["kind"] == "response" && event["title"] == "prefilling_context" && executionCtx.Err() != nil {
+					if id, _ := event["activity_id"].(string); id != "" && projection.phases["prefilling_context"] == id {
+						delete(projection.phases, "prefilling_context")
+						projection.cancelPendingPrefill()
+						continue
+					}
+				}
 				if err := emitEvent(ctx, event); err != nil {
 					// Projection releases a finished activity before its ledger append.
 					if event["type"] == "activity.finished" {
@@ -838,7 +845,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 			deadline = next
 			if next.IsZero() {
-				flushTimer.Stop()
+				if flushTimer != nil {
+					flushTimer.Stop()
+				}
 				flushC = nil
 			} else {
 				if flushTimer == nil {
@@ -855,6 +864,26 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 		}()
 
+		cancelC := executionCtx.Done()
+		handleEvent := func(message native.Event) {
+			if executionFailure != "" {
+				return
+			}
+			if executionCtx.Err() != nil {
+				projection.cancelPendingPrefill()
+			}
+			if spec.OperationKind == "run.start" && message.Kind == native.EventStatus && message.Status == "running" && message.TurnID == "" {
+				return
+			}
+			if spec.OnSessionStarted != nil && message.Kind == native.EventStatus && message.TurnID != "" {
+				spec.OnSessionStarted(message.SessionID)
+			}
+			if message.Kind == native.EventText && (message.Body != "" || message.Output != "") {
+				emittedResponseText = true
+			}
+			emitProjected(projection.project(message))
+		}
+
 	drainEvents:
 		for {
 			var reviewC <-chan struct{}
@@ -866,26 +895,51 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				if executionFailure == "" {
 					drainReviews()
 				}
+			case <-cancelC:
+				cancelC = nil
+				projection.cancelPendingPrefill()
 			case message, ok := <-session.Events:
 				if !ok {
 					syncTimer(time.Time{})
 					break drainEvents
 				}
-				if executionFailure != "" {
-					continue
-				}
-				if spec.OperationKind == "run.start" && message.Kind == native.EventStatus && message.Status == "running" && message.TurnID == "" {
-					continue
-				}
-				if spec.OnSessionStarted != nil && message.Kind == native.EventStatus && message.TurnID != "" {
-					spec.OnSessionStarted(message.SessionID)
-				}
-				if message.Kind == native.EventText && (message.Body != "" || message.Output != "") {
-					emittedResponseText = true
-				}
-				emitProjected(projection.project(message))
+				handleEvent(message)
 			case <-flushC:
-				emitProjected(projection.flushUntil(time.Now()))
+				deadline = time.Time{}
+				flushC = nil
+				if executionCtx.Err() != nil {
+					projection.cancelPendingPrefill()
+				}
+				now := time.Now()
+				// Before surfacing a due prefill deadline, drain already-buffered
+				// native events so queued completions or near-completion updates win
+				// without starving responding/reasoning timers or reviews elsewhere.
+				if projection.hasDuePrefill(now) {
+					maxDrain := max(cap(session.Events), 16)
+				drainPrefillBacklog:
+					for drained := 0; drained < maxDrain; drained++ {
+						select {
+						case message, ok := <-session.Events:
+							if !ok {
+								syncTimer(time.Time{})
+								break drainEvents
+							}
+							handleEvent(message)
+							if executionFailure != "" || !projection.hasDuePrefill(now) {
+								break drainPrefillBacklog
+							}
+						default:
+							break drainPrefillBacklog
+						}
+					}
+					now = time.Now()
+				}
+				if executionFailure == "" {
+					if executionCtx.Err() != nil {
+						projection.cancelPendingPrefill()
+					}
+					emitProjected(projection.flushUntil(now))
+				}
 			}
 			if executionFailure == "" {
 				syncTimer(projection.nextDeadline())

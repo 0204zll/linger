@@ -1002,3 +1002,365 @@ func TestExecutorRetriesUndeliveredPhaseFinishOnTeardown(t *testing.T) {
 		t.Fatalf("result = %+v, phase = %q, finish attempts = %d, delivered = %d", result, phaseID, attempts, delivered)
 	}
 }
+
+func TestExecutorCancellationDuringPrefillGraceWithDelayedNativeCleanupNeverSurfacesPrefill(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		pct := func(v int) *int { return &v }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		messages := make(chan native.Event, 8)
+		results := make(chan native.Outcome, 1)
+
+		executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+		}}
+
+		var emitted []map[string]any
+		execution, err := executor.Start(ctx, OperationSpec{
+			OperationKind:            "run.start",
+			Provider:                 "codex",
+			ExecutablePath:           "/bin/codex",
+			WorkingDirectory:         dir,
+			TaskID:                   "cancel-prefill-grace",
+			SupportsActivityProgress: true,
+		}, func(_ context.Context, event protocol.Event) error {
+			// Mirror the real ledger: terminal/in-flight appends still succeed while canceling.
+			var payload map[string]any
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				return err
+			}
+			emitted = append(emitted, payload)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		messages <- native.Event{Kind: native.EventStatus, TurnID: "turn"}
+		messages <- native.Event{Kind: native.EventAwaitingModel}
+		messages <- native.Event{
+			Kind:            native.EventPrefillProgress,
+			ObservedAt:      time.Now(),
+			PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 0, Total: 10000, Percent: pct(0)},
+		}
+		synctest.Wait()
+
+		// Cancel 100ms before grace expiry while native cleanup takes 300ms (crossing 1.8s)
+		// and even emits a late prefill progress frame during shutdown.
+		time.Sleep(prefillGraceDelay - 100*time.Millisecond)
+		cancel()
+		synctest.Wait()
+		messages <- native.Event{
+			Kind:            native.EventPrefillProgress,
+			ObservedAt:      time.Now(),
+			PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 500, Total: 10000, Percent: pct(5)},
+		}
+		time.Sleep(300 * time.Millisecond)
+		close(messages)
+		results <- native.Outcome{Status: "cancelled", ExitConfirmed: true}
+		close(results)
+
+		result := <-execution.Result
+		if result.Status != "cancelled" {
+			t.Fatalf("result = %+v, want cancelled", result)
+		}
+		var waitID string
+		var waitCanceled bool
+		for _, ev := range emitted {
+			if ev["title"] == "prefilling_context" {
+				t.Fatalf("prefilling_context surfaced after cancellation: %v", emitted)
+			}
+			if ev["type"] == "activity.started" && ev["title"] == "awaiting_model" {
+				waitID = ev["activity_id"].(string)
+			}
+			if ev["type"] == "activity.finished" && ev["activity_id"] == waitID && ev["outcome"] == "canceled" {
+				waitCanceled = true
+			}
+		}
+		if waitID == "" || !waitCanceled {
+			t.Fatalf("expected awaiting_model started and canceled, got %v", emitted)
+		}
+	})
+}
+
+func TestExecutorBufferedLifecycleEventsBeatExpiredPrefillGraceTimer(t *testing.T) {
+	dir := t.TempDir()
+	pct := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name      string
+		followUps func(t0 time.Time) []native.Event
+		blockFor  time.Duration
+		afterWait time.Duration
+	}{
+		{
+			name: "buffered_response_within_grace",
+			followUps: func(t0 time.Time) []native.Event {
+				return []native.Event{
+					{Kind: native.EventResponding, ObservedAt: t0.Add(1200 * time.Millisecond)},
+				}
+			},
+			blockFor:  prefillGraceDelay + 200*time.Millisecond,
+			afterWait: 200 * time.Millisecond,
+		},
+		{
+			name: "buffered_near_completion_85_percent",
+			followUps: func(t0 time.Time) []native.Event {
+				return []native.Event{
+					{
+						Kind:            native.EventPrefillProgress,
+						ObservedAt:      t0.Add(1500 * time.Millisecond),
+						PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 1700, Total: 2000, Percent: pct(85)},
+					},
+				}
+			},
+			blockFor:  prefillGraceDelay + 200*time.Millisecond,
+			afterWait: 200 * time.Millisecond,
+		},
+		{
+			name: "buffered_post_deadline_progress_followed_by_buffered_output",
+			followUps: func(t0 time.Time) []native.Event {
+				return []native.Event{
+					{
+						Kind:            native.EventPrefillProgress,
+						ObservedAt:      t0.Add(1900 * time.Millisecond),
+						PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 500, Total: 2000, Percent: pct(25)},
+					},
+					{
+						Kind:       native.EventReasoning,
+						ObservedAt: t0.Add(2100 * time.Millisecond),
+						Body:       "Thinking",
+						Complete:   true,
+					},
+				}
+			},
+			blockFor:  2400 * time.Millisecond,
+			afterWait: 200 * time.Millisecond,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for iter := range 20 {
+				synctest.Test(t, func(t *testing.T) {
+					messages := make(chan native.Event, 8)
+					results := make(chan native.Outcome, 1)
+					gate := make(chan struct{})
+
+					executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+						return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+					}}
+
+					var emitted []map[string]any
+					var blockedOnce bool
+					execution, err := executor.Start(t.Context(), OperationSpec{
+						OperationKind:            "run.start",
+						Provider:                 "codex",
+						ExecutablePath:           "/bin/codex",
+						WorkingDirectory:         dir,
+						TaskID:                   fmt.Sprintf("backpressure-%s-%d", tc.name, iter),
+						SupportsActivityProgress: true,
+					}, func(_ context.Context, event protocol.Event) error {
+						var payload map[string]any
+						if err := json.Unmarshal(event.Payload, &payload); err != nil {
+							return err
+						}
+						emitted = append(emitted, payload)
+						// Simulate emit backpressure right after awaiting_model so the
+						// initial prefill and follow-up events are already buffered before
+						// the executor resumes consuming them.
+						if !blockedOnce && payload["title"] == "awaiting_model" {
+							blockedOnce = true
+							<-gate
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					t0 := time.Now()
+					messages <- native.Event{Kind: native.EventStatus, TurnID: "turn", ObservedAt: t0}
+					messages <- native.Event{Kind: native.EventAwaitingModel, ObservedAt: t0}
+					synctest.Wait()
+
+					messages <- native.Event{
+						Kind:            native.EventPrefillProgress,
+						ObservedAt:      t0,
+						PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 0, Total: 2000, Percent: pct(0)},
+					}
+					for _, ev := range tc.followUps(t0) {
+						messages <- ev
+					}
+
+					// Advance clock past prefillGraceDelay before releasing emit backpressure.
+					time.Sleep(tc.blockFor)
+					close(gate)
+					synctest.Wait()
+					time.Sleep(tc.afterWait)
+					close(messages)
+					results <- native.Outcome{Status: "completed", ExitConfirmed: true}
+					close(results)
+
+					result := <-execution.Result
+					if result.Status != "completed" {
+						t.Fatalf("iter %d result = %+v", iter, result)
+					}
+					for _, ev := range emitted {
+						if ev["title"] == "prefilling_context" {
+							t.Fatalf("iter %d expired timer beat buffered %s: %v", iter, tc.name, emitted)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestExecutorRespondingDeadlineNotStarvedBySustainedBufferedStream(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		messages := make(chan native.Event, 64)
+		results := make(chan native.Outcome, 1)
+
+		executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+		}}
+
+		var emitted []map[string]any
+		execution, err := executor.Start(t.Context(), OperationSpec{
+			OperationKind:    "run.start",
+			Provider:         "codex",
+			ExecutablePath:   "/bin/codex",
+			WorkingDirectory: dir,
+			TaskID:           "responding-fairness",
+		}, func(_ context.Context, event protocol.Event) error {
+			var payload map[string]any
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				return err
+			}
+			emitted = append(emitted, payload)
+			// Slow ledger write (30ms per delta) while deltas remain buffered in session.Events.
+			if payload["type"] == "message.delta" {
+				time.Sleep(30 * time.Millisecond)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		messages <- native.Event{Kind: native.EventStatus, TurnID: "turn"}
+		// Queue 30 streaming deltas (~900ms of slow ledger writes, well past 400ms respondingDelay)
+		// followed by the final model response so session.Events stays continuously readable.
+		for i := range 30 {
+			messages <- native.Event{
+				Kind:          native.EventText,
+				ID:            "msg-1",
+				Body:          fmt.Sprintf("chunk-%d ", i),
+				StreamingText: true,
+			}
+		}
+		messages <- native.Event{
+			Kind:     native.EventModelResponse,
+			Response: &native.ModelResponse{Usage: native.TokenCount{Output: 30}},
+		}
+		close(messages)
+		results <- native.Outcome{Status: "completed", ExitConfirmed: true}
+		close(results)
+
+		result := <-execution.Result
+		if result.Status != "completed" {
+			t.Fatalf("result = %+v", result)
+		}
+		var sawResponding bool
+		for _, ev := range emitted {
+			if ev["type"] == "activity.started" && ev["title"] == "responding" {
+				sawResponding = true
+				break
+			}
+		}
+		if !sawResponding {
+			t.Fatalf("responding deadline was starved during sustained buffered stream: %v", emitted)
+		}
+	})
+}
+
+func TestExecutorCancellationBetweenAwaitFinishAndPrefillStartNeverEmitsPrefill(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		pct := func(v int) *int { return &v }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		messages := make(chan native.Event, 8)
+		results := make(chan native.Outcome, 1)
+
+		executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+		}}
+
+		var waitID string
+		var emitted []map[string]any
+		execution, err := executor.Start(ctx, OperationSpec{
+			OperationKind:            "run.start",
+			Provider:                 "codex",
+			ExecutablePath:           "/bin/codex",
+			WorkingDirectory:         dir,
+			TaskID:                   "cancel-mid-flush",
+			SupportsActivityProgress: true,
+		}, func(_ context.Context, event protocol.Event) error {
+			var payload map[string]any
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				return err
+			}
+			emitted = append(emitted, payload)
+			if payload["type"] == "activity.started" && payload["title"] == "awaiting_model" {
+				waitID = payload["activity_id"].(string)
+			}
+			// Simulate cancellation arriving while awaiting_model's finish write is in flight,
+			// with the real ledger still accepting the canceled-context append.
+			if payload["type"] == "activity.finished" && payload["activity_id"] == waitID {
+				cancel()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		messages <- native.Event{Kind: native.EventStatus, TurnID: "turn"}
+		messages <- native.Event{Kind: native.EventAwaitingModel}
+		messages <- native.Event{
+			Kind:            native.EventPrefillProgress,
+			ObservedAt:      time.Now(),
+			PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 0, Total: 10000, Percent: pct(0)},
+		}
+		synctest.Wait()
+
+		// Let the grace timer expire so flushPendingPrefill emits awaiting_model finish
+		// and triggers cancellation before prefilling_context start is committed.
+		time.Sleep(prefillGraceDelay)
+		synctest.Wait()
+		close(messages)
+		results <- native.Outcome{Status: "cancelled", ExitConfirmed: true}
+		close(results)
+
+		result := <-execution.Result
+		if result.Status != "cancelled" {
+			t.Fatalf("result = %+v, want cancelled", result)
+		}
+		startedIDs := map[string]bool{}
+		for _, ev := range emitted {
+			if ev["title"] == "prefilling_context" {
+				t.Fatalf("prefilling_context leaked after mid-flush cancellation: %v", emitted)
+			}
+			switch ev["type"] {
+			case "activity.started":
+				startedIDs[ev["activity_id"].(string)] = true
+			case "activity.finished":
+				id := ev["activity_id"].(string)
+				if !startedIDs[id] {
+					t.Fatalf("orphan activity.finished for never-started %q: %v", id, emitted)
+				}
+			}
+		}
+	})
+}

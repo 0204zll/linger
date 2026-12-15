@@ -808,6 +808,60 @@ describe("advanceAgentStatusLine", () => {
     expect(
       dual2.current?.content.tone === "live" && dual2.current.content.text,
     ).toBe("Prefilling your context (85%)");
+
+    // Unquantified prefill -> quantified percentage updates in place, then finishing into
+    // Thinking (without phase: true) still transitions immediately despite < minShowMs.
+    const unquant0 = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          runKey: "r2",
+          content: prefill("Prefilling your context", "phase-9"),
+          activeActivityIds: ["phase-9"],
+        },
+      ],
+    });
+    const unquant1 = advanceAgentStatusLine(unquant0, {
+      now: 350,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          runKey: "r2",
+          content: prefill("Prefilling your context (30%)", "phase-9"),
+          activeActivityIds: ["phase-9"],
+        },
+      ],
+    });
+    expect(
+      unquant1.current?.content.tone === "live" &&
+        unquant1.current.content.text,
+    ).toBe("Prefilling your context (30%)");
+    expect(unquant1.previous).toBeUndefined();
+    expect(unquant1.changedAt).toBe(unquant0.changedAt);
+
+    const toThinking = advanceAgentStatusLine(unquant1, {
+      now: 500,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          runKey: "r2",
+          content: live("Thinking"),
+          activeActivityIds: [],
+        },
+      ],
+    });
+    expect(
+      toThinking.current?.content.tone === "live" &&
+        toThinking.current.content.text,
+    ).toBe("Thinking");
+    expect(
+      toThinking.previous?.content.tone === "live" &&
+        toThinking.previous.content.text,
+    ).toBe("Prefilling your context (30%)");
   });
 });
 

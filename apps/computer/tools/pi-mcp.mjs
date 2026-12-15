@@ -1521,6 +1521,10 @@ export const PREFILL_PROGRESS_STATUS_KEY = "linger.prefill_progress";
 
 const PREFILL_PROGRESS_MIN_INTERVAL_MS = 400;
 const PREFILL_PROGRESS_MIN_PERCENT_DELTA = 5;
+const PREFILL_PROGRESS_SUPPRESS_PERCENT = 85;
+const PREFILL_PROGRESS_GRACE_DELAY_MS = 1800;
+const PREFILL_PROGRESS_SUPPRESS_REMAIN_MS = 1000;
+const PREFILL_PROGRESS_MIN_UNCACHED_TOKENS = 800;
 const STRATA_PROGRESS_HEADER = "X-Strata-Progress";
 const STRATA_PROGRESS_HEADER_LOWER = "x-strata-progress";
 
@@ -1721,16 +1725,46 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
   const guard = getForegroundRequestGuard(pi);
 
   let inEligibleRequest = false;
+  let requestTotal = 0;
+  let inheritedHighWater = false;
+  let inheritedDone = 0;
+  let inheritedPercent = 0;
+  let inheritedBaselineTotal = 0;
   let lastStage;
   let lastPercent;
   let lastDone;
+  let lastTotal;
+  let prefillDeadlineAt = 0;
+  let prefillBaselineAt = 0;
+  let prefillBaselineDone;
+  let prefillBaselineTotal;
+  let forwardedShortEta = false;
   let lastEmitAt = 0;
+
+  const resetEpisode = (stage = undefined) => {
+    lastStage = stage;
+    lastPercent = undefined;
+    lastDone = undefined;
+    lastTotal = undefined;
+    prefillDeadlineAt = 0;
+    prefillBaselineAt = 0;
+    prefillBaselineDone = undefined;
+    prefillBaselineTotal = undefined;
+    forwardedShortEta = false;
+  };
+
+  const resetRequestMeta = () => {
+    requestTotal = 0;
+    inheritedHighWater = false;
+    inheritedDone = 0;
+    inheritedPercent = 0;
+    inheritedBaselineTotal = 0;
+  };
 
   const resetProgress = () => {
     inEligibleRequest = false;
-    lastStage = undefined;
-    lastPercent = undefined;
-    lastDone = undefined;
+    resetRequestMeta();
+    resetEpisode();
     lastEmitAt = 0;
   };
 
@@ -1752,9 +1786,8 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
       return;
     }
     inEligibleRequest = true;
-    lastStage = undefined;
-    lastPercent = undefined;
-    lastDone = undefined;
+    resetRequestMeta();
+    resetEpisode();
     lastEmitAt = 0;
   });
 
@@ -1775,17 +1808,19 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
       if (!stageChanged) {
         return undefined;
       }
-      lastStage = "queued";
-      lastPercent = undefined;
-      lastDone = undefined;
+      resetEpisode("queued");
       lastEmitAt = now;
       ctx?.ui?.setStatus?.(PREFILL_PROGRESS_STATUS_KEY, JSON.stringify(parsed));
       return undefined;
     }
     let percent = parsed.percent;
     let prefillDone = parsed.prefillDone;
+    const hasTotals = parsed.prefillTotal > 0;
+    const totalChanged =
+      !stageChanged && hasTotals && parsed.prefillTotal !== lastTotal;
     if (!stageChanged) {
       if (
+        !totalChanged &&
         percent !== undefined &&
         lastPercent !== undefined &&
         percent < lastPercent
@@ -1793,12 +1828,84 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
         percent = lastPercent;
       }
       if (
-        parsed.prefillTotal > 0 &&
+        !totalChanged &&
+        hasTotals &&
         lastDone !== undefined &&
         prefillDone < lastDone
       ) {
         prefillDone = Math.min(lastDone, parsed.prefillTotal);
       }
+    }
+    let clearedInheritedClamp = false;
+    const expandedRetry =
+      hasTotals &&
+      requestTotal > 0 &&
+      parsed.prefillTotal > requestTotal &&
+      parsed.prefillTotal >= PREFILL_PROGRESS_MIN_UNCACHED_TOKENS;
+    if (expandedRetry) {
+      requestTotal = parsed.prefillTotal;
+      prefillBaselineAt = now;
+      prefillBaselineTotal = parsed.prefillTotal;
+      prefillDeadlineAt = now + PREFILL_PROGRESS_GRACE_DELAY_MS;
+      forwardedShortEta = false;
+      if ((percent ?? 0) > 0) {
+        inheritedHighWater = true;
+        inheritedDone = prefillDone;
+        inheritedPercent = percent;
+        inheritedBaselineTotal = parsed.prefillTotal;
+        prefillBaselineDone = 0;
+      } else {
+        inheritedHighWater = false;
+        inheritedDone = 0;
+        inheritedPercent = 0;
+        inheritedBaselineTotal = 0;
+        prefillBaselineDone = prefillDone;
+      }
+    } else if (hasTotals) {
+      const newBaseline =
+        stageChanged ||
+        totalChanged ||
+        prefillBaselineTotal !== parsed.prefillTotal;
+      if (newBaseline) {
+        const sameInheritedTotal =
+          inheritedHighWater && parsed.prefillTotal === inheritedBaselineTotal;
+        requestTotal = parsed.prefillTotal;
+        prefillBaselineAt = now;
+        prefillBaselineTotal = parsed.prefillTotal;
+        forwardedShortEta = false;
+        if (
+          sameInheritedTotal &&
+          prefillDone <= inheritedDone &&
+          (percent ?? 0) <= inheritedPercent
+        ) {
+          prefillBaselineDone = 0;
+        } else {
+          if (inheritedHighWater) {
+            clearedInheritedClamp = true;
+          }
+          inheritedHighWater = false;
+          inheritedDone = 0;
+          inheritedPercent = 0;
+          inheritedBaselineTotal = 0;
+          prefillBaselineDone = prefillDone;
+        }
+        if (parsed.prefillTotal < PREFILL_PROGRESS_MIN_UNCACHED_TOKENS) {
+          prefillDeadlineAt = 0;
+        } else if (prefillDeadlineAt === 0) {
+          prefillDeadlineAt = now + PREFILL_PROGRESS_GRACE_DELAY_MS;
+        }
+      } else if (
+        inheritedHighWater &&
+        (prefillDone > inheritedDone || (percent ?? 0) > inheritedPercent)
+      ) {
+        inheritedHighWater = false;
+        inheritedDone = 0;
+        inheritedPercent = 0;
+        inheritedBaselineTotal = 0;
+        clearedInheritedClamp = true;
+      }
+    } else if (stageChanged && prefillDeadlineAt === 0) {
+      prefillDeadlineAt = now + PREFILL_PROGRESS_GRACE_DELAY_MS;
     }
     const percentDelta =
       percent !== undefined && lastPercent !== undefined
@@ -1807,9 +1914,47 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
           ? minPercentDelta
           : 0;
     const elapsed = now - lastEmitAt;
-    const changed = percent !== lastPercent || prefillDone !== lastDone;
+    const changed =
+      totalChanged || percent !== lastPercent || prefillDone !== lastDone;
+    // Bypass throttling when crossing either the 85% or <1s grace-expiry ETA
+    // near-completion suppression threshold (or when genuine progress breaks an
+    // inherited retry clamp) so the Daemon evaluates fresh progress at grace expiry.
+    const crossedPercentSuppress =
+      percent !== undefined &&
+      percent >= PREFILL_PROGRESS_SUPPRESS_PERCENT &&
+      (lastPercent === undefined ||
+        lastPercent < PREFILL_PROGRESS_SUPPRESS_PERCENT);
+    let crossedEtaSuppress = false;
+    let decisivelyShortEta = false;
+    if (
+      !inheritedHighWater &&
+      !forwardedShortEta &&
+      hasTotals &&
+      prefillDeadlineAt > 0 &&
+      prefillBaselineTotal === parsed.prefillTotal &&
+      prefillBaselineDone !== undefined
+    ) {
+      const progressed = prefillDone - prefillBaselineDone;
+      const remaining = parsed.prefillTotal - prefillDone;
+      const evalElapsed = Math.max(now, prefillDeadlineAt) - prefillBaselineAt;
+      if (progressed > 0 && remaining >= 0 && evalElapsed > 0) {
+        const estRemainingMs = evalElapsed * (remaining / progressed);
+        if (estRemainingMs < PREFILL_PROGRESS_SUPPRESS_REMAIN_MS) {
+          crossedEtaSuppress = true;
+          // Keep forwarding until ETA is comfortably below 1s so a few ms of
+          // timer jitter at grace expiry cannot flip a borderline ~999ms frame.
+          decisivelyShortEta =
+            (evalElapsed + 100) * (remaining / progressed) <
+            PREFILL_PROGRESS_SUPPRESS_REMAIN_MS;
+        }
+      }
+    }
     if (
       !stageChanged &&
+      !totalChanged &&
+      !crossedPercentSuppress &&
+      !crossedEtaSuppress &&
+      !clearedInheritedClamp &&
       percentDelta < minPercentDelta &&
       !(elapsed >= minIntervalMs && changed)
     ) {
@@ -1822,6 +1967,12 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
     lastStage = "prefilling";
     lastPercent = percent;
     lastDone = normalized.prefillDone;
+    if (parsed.prefillTotal > 0) {
+      lastTotal = parsed.prefillTotal;
+    }
+    if (decisivelyShortEta) {
+      forwardedShortEta = true;
+    }
     lastEmitAt = now;
     ctx?.ui?.setStatus?.(
       PREFILL_PROGRESS_STATUS_KEY,

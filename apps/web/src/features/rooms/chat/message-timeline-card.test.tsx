@@ -2207,6 +2207,42 @@ describe("Room Message timeline cards", () => {
       ];
       view.rerender(renderDock());
       expect(shownStatus()).toBe("Codex: Typing");
+      expect(
+        dock.querySelector(".town-status-roll-out")?.textContent,
+      ).toContain("Prefilling your context (68%)");
+
+      // Long prefill finishing directly into Thinking also transitions immediately without stalling.
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      records = [
+        ...records,
+        runtimeActivityFinishedRecord("8", "phase-resp", "succeeded"),
+        runtimeActivityStartedRecord(
+          "9",
+          "phase-prefill-2",
+          "response",
+          "prefilling_context",
+          "segment-1",
+          undefined,
+          { done: 3000, total: 10000, percent: 30 },
+        ),
+      ];
+      view.rerender(renderDock());
+      expect(shownStatus()).toBe("Codex: Prefilling your context (30%)");
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      records = [
+        ...records,
+        runtimeActivityFinishedRecord("10", "phase-prefill-2", "succeeded"),
+        runtimeStatusRecord("11", "thinking"),
+      ];
+      view.rerender(renderDock());
+      expect(shownStatus()).toBe("Codex: Thinking");
+      expect(
+        dock.querySelector(".town-status-roll-out")?.textContent,
+      ).toContain("Prefilling your context (30%)");
 
       // Concurrent dual Agents keep independent queued vs prefilling states with zero cross-talk.
       const agentA = runStatus({

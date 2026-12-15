@@ -142,9 +142,28 @@ export function RuntimeActivityPath({
     [items, isRunActive],
   );
   const blocks = showEarlier ? fullBlocks : conciseBlocks;
+  const conciseTrailing = conciseBlocks.at(-1);
+  const hasConciseTrailingLiveBlock =
+    conciseTrailing?.kind === "phase" ||
+    conciseTrailing?.kind === "status_notice";
+  // Reserve one slot in the recent-history window when the fallback live notice
+  // stands in for a trailing phase across split snapshots so row count and
+  // "Show all activity" never jump during phase handoffs.
+  const reserveFallbackSlot =
+    isRunActive &&
+    Boolean(emptyLiveStatus) &&
+    !hasConciseTrailingLiveBlock &&
+    !conciseBlocks.some(
+      (block) =>
+        (block.kind === "action_cluster" && block.live) ||
+        ((block.kind === "thinking" || block.kind === "task") && block.active),
+    );
+  const recentLimit = reserveFallbackSlot
+    ? RECENT_BLOCK_LIMIT - 1
+    : RECENT_BLOCK_LIMIT;
   const recentBlocks = conciseBlocks.filter(
     (block, index) =>
-      index >= conciseBlocks.length - RECENT_BLOCK_LIMIT ||
+      index >= conciseBlocks.length - recentLimit ||
       block.kind === "plan" ||
       (block.kind === "task" && isAbnormalActivityOutcome(block.outcome)) ||
       (block.kind === "action_cluster" &&
@@ -167,7 +186,7 @@ export function RuntimeActivityPath({
   const visibleBlocks = showEarlier ? fullBlocks : recentBlocks;
   const showLiveNotice =
     isRunActive &&
-    emptyLiveStatus &&
+    Boolean(emptyLiveStatus) &&
     !visibleBlocks.some(
       (block) =>
         block.kind === "phase" ||
@@ -175,6 +194,18 @@ export function RuntimeActivityPath({
         (block.kind === "action_cluster" && block.live) ||
         ((block.kind === "thinking" || block.kind === "task") && block.active),
     );
+  const trailingBlock = visibleBlocks.at(-1);
+  const hasTrailingLiveBlock =
+    trailingBlock?.kind === "phase" || trailingBlock?.kind === "status_notice";
+  const bodyBlocks = hasTrailingLiveBlock
+    ? visibleBlocks.slice(0, -1)
+    : visibleBlocks;
+  const trailingLiveNotice =
+    trailingBlock?.kind === "phase" || trailingBlock?.kind === "status_notice"
+      ? liveNoticePresentation(t, trailingBlock, queueAhead)
+      : showLiveNotice && emptyLiveStatus
+        ? { text: emptyLiveStatus, thinking: false }
+        : undefined;
   const latestKey = blocks.at(-1)?.key;
 
   const updateScrollState = useCallback(() => {
@@ -273,7 +304,7 @@ export function RuntimeActivityPath({
           </button>
         </li>
       ) : null}
-      {visibleBlocks.map((block) => (
+      {bodyBlocks.map((block) => (
         <RuntimeActivityDisplayRow
           block={block}
           key={block.key}
@@ -296,7 +327,14 @@ export function RuntimeActivityPath({
           {t(m.waitingForDecision)}
         </li>
       ) : null}
-      {showLiveNotice ? <ActivityStatusNotice text={emptyLiveStatus} /> : null}
+      {trailingLiveNotice ? (
+        <ActivityStatusNotice
+          key="live-status-notice"
+          morphKey={trailingLiveNotice.morphKey}
+          text={trailingLiveNotice.text}
+          thinking={trailingLiveNotice.thinking}
+        />
+      ) : null}
     </ol>
   );
 
@@ -395,6 +433,41 @@ function ActivityStatusNotice({
   );
 }
 
+function liveNoticePresentation(
+  t: ReturnType<typeof useT>,
+  block: Extract<
+    RuntimeActivityDisplayBlock,
+    { kind: "phase" | "status_notice" }
+  >,
+  queueAhead?: number,
+): { morphKey?: string; text: string; thinking: boolean } {
+  if (block.kind === "phase") {
+    return {
+      morphKey:
+        block.activity.kind === "response" &&
+        block.activity.title === "prefilling_context"
+          ? `prefilling_context:${block.activity.activityId}`
+          : undefined,
+      text: activityPhaseLabel(t, block.activity) ?? block.activity.title,
+      thinking: false,
+    };
+  }
+  const state = block.stateKind;
+  return {
+    text:
+      state === "queued"
+        ? runtimeQueueLabel(t, block.queueAhead ?? queueAhead)
+        : t(
+            state === "thinking"
+              ? m.stateThinking
+              : state === "loading_local_model"
+                ? m.loadingLocalModel
+                : m.stateWaitingBackground,
+          ),
+    thinking: state === "thinking",
+  };
+}
+
 function RuntimeActivityDisplayRow({
   block,
   message,
@@ -409,32 +482,15 @@ function RuntimeActivityDisplayRow({
   roomId?: string;
 }) {
   const t = useT();
-  if (block.kind === "phase") {
+  if (block.kind === "phase" || block.kind === "status_notice") {
+    const notice = liveNoticePresentation(t, block, queueAhead);
     return (
       <ActivityStatusNotice
-        morphKey={
-          block.activity.kind === "response" &&
-          block.activity.title === "prefilling_context"
-            ? `prefilling_context:${block.activity.activityId}`
-            : undefined
-        }
-        text={activityPhaseLabel(t, block.activity) ?? block.activity.title}
+        morphKey={notice.morphKey}
+        text={notice.text}
+        thinking={notice.thinking}
       />
     );
-  }
-  if (block.kind === "status_notice") {
-    const state = block.stateKind;
-    const text =
-      state === "queued"
-        ? runtimeQueueLabel(t, block.queueAhead ?? queueAhead)
-        : t(
-            state === "thinking"
-              ? m.stateThinking
-              : state === "loading_local_model"
-                ? m.loadingLocalModel
-                : m.stateWaitingBackground,
-          );
-    return <ActivityStatusNotice text={text} thinking={state === "thinking"} />;
   }
   if (block.kind === "thinking") {
     return (

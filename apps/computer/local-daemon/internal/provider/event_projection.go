@@ -44,10 +44,8 @@ type eventProjection struct {
 	prestartCompactionOutcome     string
 	supportsPrestartRuntimeStages bool
 	supportsActivityProgress      bool
-	prefillLastEmitAt             time.Time
-	prefillLastPercent            int
-	prefillLastDone               int64
-	prefillHasLast                bool
+	prefillCanceled               bool
+	prefill                       prefillEpisode
 	prestartStage                 string
 	pendingRetryCount             int
 	requireRunStarted             bool
