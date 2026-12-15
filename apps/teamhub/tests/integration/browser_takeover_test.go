@@ -17,9 +17,8 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
-func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
-	allowParallelIntegrationTest(t)
-	env := newRuntimeStateTestEnv(t)
+func pairTakeoverPhone(t *testing.T, env runtimeStateTestEnv) (*pairedphone.Service, store.ListBrowserTakeoverRunsParams) {
+	t.Helper()
 	ctx := t.Context()
 	if _, err := env.pool.Exec(ctx, `
 		INSERT INTO local_computers(computer_id,display_name,status,owner_tenant_id,owner_actor_id)
@@ -46,6 +45,15 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 	if err := env.pool.QueryRow(ctx, "SELECT session_id FROM paired_phones WHERE id=$1", phone.ID).Scan(&args.SessionID); err != nil {
 		t.Fatal(err)
 	}
+	return phones, args
+}
+
+func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+	phones, args := pairTakeoverPhone(t, env)
+	account := args.AccountID
 	submitted, err := env.service.SubmitTrustedTurn(ctx, agentruntimestate.SubmitTrustedTurnInput{
 		ContextKey: env.contextKey, Epoch: env.epoch,
 		Inputs: []agentruntimestate.RuntimeInput{runtimeInput("browser-input", "trusted_turn", "", "work")},
@@ -101,7 +109,7 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 	}
 	check(args, 1)
 	alert(true, 0)
-	if err := phones.SetPushGrant(ctx, phone.ID, "test", server.URL); err != nil {
+	if err := phones.SetPushGrant(ctx, args.PhoneID, "test", server.URL); err != nil {
 		t.Fatal(err)
 	}
 	alert(false, 0)
@@ -116,6 +124,7 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	second, err := phones.Pair(ctx, mobilegateway.PairRequest{Invite: secondInvite.Token, Platform: "ios", PublicKey: key})
 	if err != nil {
@@ -129,15 +138,21 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 	}
 	alert(true, 2)
 	alert(true, 2)
-	if err := phones.Remove(ctx, account, second.ID); err != nil {
+	// A detached phone remains a Room push target, but cannot claim a
+	// browser or receive verification alerts until it has a live session.
+	if _, err := env.pool.Exec(ctx, "UPDATE paired_phones SET session_id=NULL WHERE id=$1", second.ID); err != nil {
 		t.Fatal(err)
 	}
+	targets, err := store.New(env.pool).ListPushTargetsForRoom(ctx, store.ListPushTargetsForRoomParams{TenantID: "tenant_acme", RoomID: args.RoomID})
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("got %d push targets, want both phones: %v", len(targets), err)
+	}
 	requestID = "next"
-	if err := phones.SetPushPreferences(ctx, phone.ID, pairedphone.PushPreferences{}); err != nil {
+	if err := phones.SetPushPreferences(ctx, args.PhoneID, pairedphone.PushPreferences{}); err != nil {
 		t.Fatal(err)
 	}
 	alert(true, 2)
-	if err := phones.SetPushPreferences(ctx, phone.ID, pairedphone.PushPreferences{Decisions: true, WhenActive: true}); err != nil {
+	if err := phones.SetPushPreferences(ctx, args.PhoneID, pairedphone.PushPreferences{Decisions: true, WhenActive: true}); err != nil {
 		t.Fatal(err)
 	}
 	present = true
@@ -148,10 +163,86 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 	wrong = args
 	wrong.SessionID = "other"
 	check(wrong, 0)
-	if err := phones.Remove(ctx, account, phone.ID); err != nil {
+	if err := phones.Remove(ctx, account, args.PhoneID); err != nil {
 		t.Fatal(err)
 	}
 	check(args, 0)
 	requestID = "after-remove"
 	alert(true, 3)
+}
+
+func TestBrowserTakeoverThreadChecksParentMembership(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+	_, args := pairTakeoverPhone(t, env)
+	const thread = "room_takeover_thread"
+	insertRuntimeStatusMessageFixture(t, env.pool, args.RoomID, "message_thread_root", "root")
+	createThreadRoomFixture(t, env.pool, args.RoomID, thread, "message_thread_root")
+	submitted, err := env.service.SubmitTrustedTurn(ctx, agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Inputs: []agentruntimestate.RuntimeInput{runtimeInput("thread-input", "trusted_turn", "thread:"+thread, "work")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.ClaimLocalRun(ctx, agentruntimestate.ClaimLocalRunInput{ClaimID: "thread-run", ContextKey: env.contextKey, Epoch: env.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(env.pool)
+	alert, err := q.GetBrowserTakeoverAlertRoom(ctx, submitted.RunID)
+	if err != nil || alert.RoomID != thread {
+		t.Fatalf("alert Room=%q, want Thread: %v", alert.RoomID, err)
+	}
+	assertTakeoverCount(t, env, args, 0)
+	args.RoomID = thread
+	assertTakeoverCount(t, env, args, 1)
+	if _, err := env.pool.Exec(ctx, "DELETE FROM room_members WHERE room_id=$1 AND actor_id='actor_acme_alice'", testRuntimeInboxRoom); err != nil {
+		t.Fatal(err)
+	}
+	assertTakeoverCount(t, env, args, 0)
+}
+
+func assertTakeoverCount(t *testing.T, env runtimeStateTestEnv, args store.ListBrowserTakeoverRunsParams, want int) {
+	t.Helper()
+	runs, err := store.New(env.pool).ListBrowserTakeoverRuns(t.Context(), args)
+	if err != nil || len(runs) != want {
+		t.Fatalf("got %d Runs for %s, want %d: %v", len(runs), args.RoomID, want, err)
+	}
+}
+
+func TestBrowserTakeoverOriginRequiresWorkRoomMembership(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+	_, args := pairTakeoverPhone(t, env)
+	const task = "task_browser"
+	const origin = "room_browser_origin"
+	insertRuntimeRoomMembership(t, env.pool, origin)
+	insertDirectInboxTask(t, env, task, true, true)
+	if _, err := env.pool.Exec(ctx, `INSERT INTO work_item_room_links(work_item_id,tenant_id,link_type,room_id,linked_by_actor_id) VALUES($1,'tenant_acme','origin',$2,'actor_acme_alice')`, task, origin); err != nil {
+		t.Fatal(err)
+	}
+	alter, err := env.service.EnsureContext(ctx, agentruntimestate.EnsureContextInput{
+		Ref: agentruntimestate.ContextRef{Kind: "alter_ego", AgentID: testRuntimeAgentID, TaskID: task}, TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contextKey := alter.Context.ContextKey
+	if _, err := env.service.SubmitTrustedTurn(ctx, agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: contextKey, Epoch: env.epoch,
+		Inputs: []agentruntimestate.RuntimeInput{runtimeInput("task-input", "trusted_turn", "meta:actor_acme_official:"+task, "work")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.ClaimLocalRun(ctx, agentruntimestate.ClaimLocalRunInput{ClaimID: "task-run", ContextKey: contextKey, Epoch: env.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	args.RoomID = origin
+	assertTakeoverCount(t, env, args, 1)
+	if _, err := env.pool.Exec(ctx, "DELETE FROM room_members WHERE room_id=$1 AND actor_id='actor_acme_alice'", testRuntimeInboxRoom); err != nil {
+		t.Fatal(err)
+	}
+	assertTakeoverCount(t, env, args, 0)
 }

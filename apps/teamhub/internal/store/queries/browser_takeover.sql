@@ -20,14 +20,16 @@ JOIN agent_local_runs run
   ON run.context_key=ctx.context_key AND run.status='running' AND NOT run.cancellation_requested
 JOIN rooms room ON room.id=sqlc.arg(room_id)::text AND room.tenant_id=owner.tenant_id
  AND room.deleted_at IS NULL AND room.deletion_started_at IS NULL
+JOIN active_room_members membership
+  ON membership.room_id=collaboration_membership_room_id(room.id) AND membership.actor_id=owner.id
 WHERE phone.id=sqlc.arg(phone_id)::text AND phone.session_id=sqlc.arg(session_id)::text
   AND phone.account_id=sqlc.arg(account_id)::text AND phone.approved_at IS NOT NULL AND phone.removed_at IS NULL
   AND room_actor_participating(room.id,owner.id)
   AND (
-    (ctx.context_kind='meta' AND ctx.room_id=room.id AND run.status_room_id=room.id
+    (ctx.context_kind='meta' AND ctx.room_id=membership.room_id AND run.status_room_id=room.id
        AND EXISTS (
          SELECT 1 FROM active_room_members member
-         WHERE member.room_id=room.id AND member.actor_id=ctx.agent_actor_id
+         WHERE member.room_id=ctx.room_id AND member.actor_id=ctx.agent_actor_id
            AND member.membership_epoch_id=ctx.membership_epoch_id
        ))
     OR (ctx.context_kind='alter_ego' AND EXISTS (
@@ -41,7 +43,12 @@ WHERE phone.id=sqlc.arg(phone_id)::text AND phone.session_id=sqlc.arg(session_id
        AND participant.agent_management_id=ctx.agent_management_id
       JOIN work_item_room_links work
         ON work.work_item_id=item.id AND work.tenant_id=item.tenant_id AND work.link_type='work'
-       AND work.room_id=run.status_room_id AND room_actor_participating(work.room_id,owner.id)
+       AND work.room_id=run.status_room_id
+      JOIN rooms work_room ON work_room.id=work.room_id AND work_room.tenant_id=work.tenant_id
+       AND work_room.deleted_at IS NULL AND work_room.deletion_started_at IS NULL
+      JOIN active_room_members work_member
+        ON work_member.room_id=collaboration_membership_room_id(work.room_id) AND work_member.actor_id=owner.id
+       AND room_actor_participating(work.room_id,owner.id)
       WHERE item.id=ctx.task_id AND item.tenant_id=ctx.tenant_id AND item.kind='task' AND item.archived_at IS NULL
         AND (work.room_id=room.id OR EXISTS (
           SELECT 1 FROM work_item_room_links origin WHERE origin.work_item_id=item.id

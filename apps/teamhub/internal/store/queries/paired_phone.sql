@@ -89,7 +89,7 @@ WHERE id = $1 AND push_grant = $2;
 -- name: ListPushTargetsForRoom :many
 -- The phones of the Account that owns a Space's Human, with what each wants
 -- to hear about and how far its Human has read the Room.
-SELECT p.id, p.account_id, p.session_id::text AS session_id, p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
+SELECT p.id, p.account_id, coalesce(p.session_id, '')::text AS session_id, p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
        human.id AS human_actor_id, p.push_replies, p.push_decisions, p.push_when_active,
        coalesce(state.read_through_room_seq, 0)::bigint AS read_through_room_seq
 FROM paired_phones p
