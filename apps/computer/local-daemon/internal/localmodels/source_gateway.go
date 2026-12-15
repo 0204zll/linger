@@ -589,12 +589,12 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 		slog.Warn("local_models.byok_native_json_schema_save_failed", "error", err)
 		return false, true
 	}
-	// Saving the fallback stream is progress, but a timed-out budget probe
-	// still needs the same cooldown and retry as other transient failures.
-	if needsByokNativeJSONSchemaReprobe(*current) {
-		return true, true
-	}
 	if snapshot.ThinkingControl != "" {
+		// Only an attempted budget check can time out. Missing thinking
+		// control has its own retry policy in the metadata probe.
+		if needsByokNativeJSONSchemaReprobe(*current) {
+			return true, true
+		}
 		m.byokNativeSchemaProbedKey = probeKey
 	}
 	return true, false
