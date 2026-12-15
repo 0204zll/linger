@@ -774,10 +774,11 @@ describe("Context Runtime Activator", () => {
     await activated.deactivate();
   });
 
-  it("forwards the presence prestart and the source Run's process fields through the synchronized Provider", async () => {
+  it("forwards presence prestart, process fields and user stops through the synchronized Provider", async () => {
     const ref = metaRef();
     const sourceRun: AgentRun = {
       ...emptyRun(),
+      cancel: vi.fn(),
       processReused: true,
       dispatchedAtUnixMs: 1_700_000_000_100,
     };
@@ -837,6 +838,8 @@ describe("Context Runtime Activator", () => {
     expect(run).not.toBe(sourceRun);
     expect(run.processReused).toBe(true);
     expect(run.dispatchedAtUnixMs).toBe(1_700_000_000_100);
+    run.cancel("user_stop");
+    expect(sourceRun.cancel).toHaveBeenCalledExactlyOnceWith("user_stop");
     await activated.deactivate();
   });
 
