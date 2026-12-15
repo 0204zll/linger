@@ -1334,6 +1334,34 @@ function isPrunableUnnamedWrapper(
   if (attrs && attrs.elemId && !/^_NS:\d+$/.test(attrs.elemId)) return false;
   return true;
 }
+const NON_VALUE_LABEL_ROLES = new Set([
+  "axbutton",
+  "button",
+  "axcheckbox",
+  "checkbox",
+  "axradiobutton",
+  "radiobutton",
+  "axwindow",
+  "window",
+  "axtextfield",
+  "axsecuretextfield",
+  "axsearchfield",
+  "axcombobox",
+  "edit",
+  "entry",
+  "combobox",
+  "axlink",
+  "link",
+  "axmenuitem",
+  "menuitem",
+  "axtab",
+  "tab",
+  "tabitem",
+]);
+function canRedactRowQuotedName(roleCompact, quotedName) {
+  if (!quotedName || quotedName === '""') return false;
+  return !NON_VALUE_LABEL_ROLES.has(roleCompact);
+}
 function collectSensitiveRowIdsFromTree(treeText) {
   const sensitiveIds = new Set();
   if (typeof treeText !== "string" || !treeText) return sensitiveIds;
@@ -1442,7 +1470,6 @@ function collectSensitiveRowIdsFromTree(treeText) {
       attrs.elemId,
       trimmed,
     );
-    if (directSensitive) sensitiveIds.add(itemNum);
     if (
       indent === 0 &&
       (roleCompact === "tablecolumnheader" || roleCompact === "columnheader")
@@ -1758,6 +1785,11 @@ function getHostWindowFullText(windowKey, expectedSinceId = "") {
   }
   return cached.text;
 }
+function isReindexedDiffText(text) {
+  return /(?:^|\s)since_status=reindexed\b|^reindexed:/m.test(
+    String(text || ""),
+  );
+}
 function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
   if (!rawDiffText) return { mergedFull: "", scanText: "" };
   const normDiff =
@@ -1766,19 +1798,9 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
       : rawDiffText;
   const firstNl = normDiff.indexOf("\n");
   const headerLine = firstNl >= 0 ? normDiff.slice(0, firstNl) : normDiff;
-  const rawHeaderWindow =
-    normDiff.length > 1024 ? normDiff.slice(0, 1024) : normDiff;
-  const firstRowOffset = rawHeaderWindow.search(
-    /^\s*(?:(?:[-+~]\s+)?\[\d+\]\*?\s+|-\s+[A-Za-z])/m,
-  );
-  const headerSlice =
-    firstRowOffset >= 0
-      ? rawHeaderWindow.slice(0, firstRowOffset)
-      : rawHeaderWindow;
-  if (/(?:\bsince_status=reindexed\b|^reindexed:)/m.test(headerSlice)) {
-    return { mergedFull: "", scanText: "" };
-  }
-  const hasPrev = typeof prevText === "string" && prevText.length > 0;
+  const isReindexed = isReindexedDiffText(normDiff);
+  const hasPrev =
+    !isReindexed && typeof prevText === "string" && prevText.length > 0;
   const rowMap = new Map();
   let rootWindowId = null;
   let firstOutsideId = null;
@@ -1903,6 +1925,7 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
     });
   }
   if (!sawDeltaOp) {
+    if (isReindexed) return { mergedFull: "", scanText: normDiff };
     if (!hasPrev) return { mergedFull: "", scanText: "" };
     const prevNorm =
       prevText.indexOf("\r") >= 0 ? prevText.replace(/\r\n/g, "\n") : prevText;
@@ -2011,10 +2034,12 @@ function slimWindowDiffText(
   const lines = normalized.split("\n");
   if (lines.length <= 1) return rawText;
   const hostWinKey = extractHostWindowKey(lines[0]);
+  const isReindexed = isReindexedDiffText(normalized);
   const sinceId = extractHostSinceId(normalized);
-  const effectivePrev =
-    prevFullText ||
-    (hostWinKey ? getHostWindowFullText(hostWinKey, sinceId) : "");
+  const effectivePrev = isReindexed
+    ? ""
+    : prevFullText ||
+      (hostWinKey ? getHostWindowFullText(hostWinKey, sinceId) : "");
   const sensitiveIds = new Set();
   if (effectivePrev) {
     for (const id of collectSensitiveRowIdsFromTree(effectivePrev)) {
@@ -2168,7 +2193,7 @@ function slimWindowDiffText(
         flatLine = redactCompactLineValue(flatLine, valStart, valEnd);
       }
       if (
-        quotedName &&
+        canRedactRowQuotedName(roleCompact, quotedName) &&
         (rowInheritedSensitive || roleCompact === "tablecell") &&
         (roleCompact === "tablecell" ||
           !desktopListRowRoles.has(roleCompact)) &&
@@ -2226,15 +2251,21 @@ function formatCompactWindowTreeDetailed(
   }
   const hostWinKey = extractHostWindowKey(allLines[0]);
   if (!ignoreHeaderDelta && isWindowHeaderDelta(allLines, firstItemIdx)) {
+    const isReindexed = isReindexedDiffText(normalized);
     const sinceId = extractHostSinceId(normalized);
-    const prevHostFull = hostWinKey
-      ? getHostWindowFullText(hostWinKey, sinceId)
-      : "";
+    const prevHostFull =
+      !isReindexed && hostWinKey
+        ? getHostWindowFullText(hostWinKey, sinceId)
+        : "";
     const merged = mergeHostWindowRowsForSensitiveScan(
       prevHostFull,
       normalized,
     );
-    if (allowHostCacheWrite && hostWinKey && !merged.mergedFull) {
+    if (
+      allowHostCacheWrite &&
+      hostWinKey &&
+      (isReindexed || !merged.mergedFull)
+    ) {
       hostWindowFullTextCache.delete(hostWinKey);
     }
     const slimmedDiff = slimWindowDiffText(
@@ -2624,7 +2655,7 @@ function formatCompactWindowTreeDetailed(
           for (const sub of n.unnumberedSubLines) sub.sensitive = true;
         }
         if (
-          n.quotedName &&
+          canRedactRowQuotedName(n.roleCompact, n.quotedName) &&
           (!n.sensitive ||
             !isPureSensitiveLabelText(unquoteRowField(n.quotedName)))
         ) {
@@ -2784,7 +2815,7 @@ function formatCompactWindowTreeDetailed(
               for (const sub of mNode.unnumberedSubLines) sub.sensitive = true;
             }
             if (
-              mNode.quotedName &&
+              canRedactRowQuotedName(mNode.roleCompact, mNode.quotedName) &&
               (!mNode.sensitive ||
                 !isPureSensitiveLabelText(unquoteRowField(mNode.quotedName)))
             ) {
@@ -2871,7 +2902,7 @@ function formatCompactWindowTreeDetailed(
               for (const sub of mNode.unnumberedSubLines) sub.sensitive = true;
             }
             if (
-              mNode.quotedName &&
+              canRedactRowQuotedName(mNode.roleCompact, mNode.quotedName) &&
               (!mNode.sensitive ||
                 !isPureSensitiveLabelText(unquoteRowField(mNode.quotedName)))
             ) {

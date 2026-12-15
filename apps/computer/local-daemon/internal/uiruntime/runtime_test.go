@@ -14511,8 +14511,9 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
 			}
 			// Line-2 reindexed diff must invalidate stale pre-reindex host cache so ID [5]
-			// (which is now a non-sensitive Button after reindex) is not falsely treated as
-			// the old sensitive AXCell [5].
+			// (which is now a non-sensitive Button after reindex) is not falsely redacted on
+			// the reindexed turn itself OR on the subsequent diff, while newly added sensitive
+			// rows inside a reindexed diff are still redacted.
 			if wrapStep == 3 {
 				reindexed := strings.Join([]string{
 					"window_id=12 pid=55 snapshot_id=sc003 since=sc002 since_status=diff",
@@ -14523,11 +14524,23 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 				}, "\n")
 				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": reindexed}}})
 			}
-			postReindexDiff := strings.Join([]string{
-				"window_id=12 pid=55 snapshot_id=sc004 since=sc003 since_status=diff",
-				`~ [5] AXButton "PublicStatusUpdated"`,
+			if wrapStep == 4 {
+				postReindexDiff := strings.Join([]string{
+					"window_id=12 pid=55 snapshot_id=sc004 since=sc003 since_status=diff",
+					`~ [5] AXButton "PublicStatusUpdated"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": postReindexDiff}}})
+			}
+			// Trailing reindexed: footer after diff rows must still invalidate stale cache AND
+			// redact newly added sensitive rows in the reindexed diff itself.
+			trailingReindexDiff := strings.Join([]string{
+				"window_id=12 pid=55 snapshot_id=sc005 since=sc004 since_status=diff",
+				`+ [20] AXRow`,
+				`+ [21] AXCell "API Key"`,
+				`+ [22] AXCell "sk-reindexed-new-secret-999"`,
+				"reindexed: [1-10] -> [2-11]",
 			}, "\n")
-			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": postReindexDiff}}})
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": trailingReindexDiff}}})
 		},
 		Limits{},
 	)
@@ -14549,9 +14562,94 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 	if !strings.Contains(wrapDiffOut, "[REDACTED]") || !strings.Contains(wrapDiffOut, "Carol") {
 		t.Fatalf("expected diff wrapper secret redacted and next non-sensitive row preserved: %s", wrapDiffOut)
 	}
-	_ = execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc002" });`)
+	reindexReply := execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc002" });`)
+	if !strings.Contains(string(reindexReply.Value), "PublicStatus") || strings.Contains(string(reindexReply.Value), `AXButton \"[REDACTED]\"`) {
+		t.Fatalf("reindexed turn itself reused stale pre-reindex cache and falsely redacted PublicStatus: %s", reindexReply.Value)
+	}
 	postReindex := execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc003" });`)
 	if !strings.Contains(string(postReindex.Value), "PublicStatusUpdated") {
 		t.Fatalf("line-2 reindexed diff failed to invalidate stale pre-reindex host cache: %s", postReindex.Value)
+	}
+	trailingReindex := execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc004" });`)
+	trailingOut := string(trailingReindex.Value)
+	if strings.Contains(trailingOut, "sk-reindexed-new-secret-999") {
+		t.Fatalf("reindexed diff with trailing footer leaked newly added sensitive row: %s", trailingOut)
+	}
+	if !strings.Contains(trailingOut, "[REDACTED]") {
+		t.Fatalf("expected newly added sensitive row in reindexed diff to be redacted: %s", trailingOut)
+	}
+
+	// 4. Standalone sensitive UI controls (windows, buttons, checkboxes, inputs) must preserve
+	//    their readable labels on both Turn 1 full trees and subsequent diffs while redacting values.
+	standaloneStep := 0
+	rStandalone := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"darwin",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "get_window_state" {
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+			standaloneStep++
+			if standaloneStep == 1 {
+				tree := strings.Join([]string{
+					"window_id=14 pid=55 elements=18 snapshot_id=sd001",
+					"element_token for row [N] = sd001:N",
+					`- [1] AXWindow "Password Manager" [actions=[raise]]`,
+					`  - [3] AXTextField "Current Password" = "pw-current-1" [actions=[confirm]]`,
+					`  - [4] AXTextField "New Password" = "pw-new-2" [actions=[confirm]]`,
+					`  - [5] AXTextField "Confirm Password" = "pw-confirm-3" [actions=[confirm]]`,
+					`  - [6] AXButton "Forgot Password?" [actions=[press]]`,
+					`  - [8] AXCheckBox "Remember Password" [actions=[press]]`,
+					`  - [9] AXButton "Pin tab" [actions=[press]]`,
+					`  - [10] AXButton "Generate API Token" [actions=[press]]`,
+					`  - [11] AXTextField "" (Password) = "pw-empty-name-4" [actions=[confirm]]`,
+					`  - [12] AXButton "Save" [actions=[press]]`,
+					`  - [13] AXButton "Cancel" [actions=[press]]`,
+					`  - [14] AXButton "Help" [actions=[press]]`,
+					`  - [15] AXButton "Export" [actions=[press]]`,
+					`  - [16] AXButton "Import" [actions=[press]]`,
+					`  - [17] AXButton "Sync" [actions=[press]]`,
+					`  - [18] AXButton "Settings" [actions=[press]]`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			}
+			diff := strings.Join([]string{
+				"window_id=14 pid=55 snapshot_id=sd002 since=sd001 since_status=diff",
+				`~ [3] AXTextField "Current Password" = "pw-updated-9"`,
+				`~ [6] AXButton "Forgot Password?" [focused]`,
+				`~ [10] AXButton "Generate API Token" [focused]`,
+				`~ [11] AXTextField "" (Password) = "pw-updated-10"`,
+			}, "\n")
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+		},
+		Limits{},
+	)
+	stFull := execute(t, rStandalone, `return await ui.window(55, 14).observe();`)
+	stFullOut := string(stFull.Value)
+	for _, label := range []string{"Password Manager", "Current Password", "New Password", "Confirm Password", "Forgot Password?", "Remember Password", "Pin tab", "Generate API Token"} {
+		if !strings.Contains(stFullOut, label) {
+			t.Fatalf("Turn 1 full tree blinded standalone UI label %q: %s", label, stFullOut)
+		}
+	}
+	for _, secret := range []string{"pw-current-1", "pw-new-2", "pw-confirm-3", "pw-empty-name-4"} {
+		if strings.Contains(stFullOut, secret) {
+			t.Fatalf("Turn 1 full tree leaked standalone password value %q: %s", secret, stFullOut)
+		}
+	}
+	if strings.Contains(stFullOut, `AXTextField \"[REDACTED]\"`) {
+		t.Fatalf("empty-name AXTextField had its empty label replaced with [REDACTED]: %s", stFullOut)
+	}
+	stDiff := execute(t, rStandalone, `return await ui.window(55, 14).observe();`)
+	stDiffOut := string(stDiff.Value)
+	for _, label := range []string{"Current Password", "Forgot Password?", "Generate API Token"} {
+		if !strings.Contains(stDiffOut, label) {
+			t.Fatalf("diff blinded standalone UI label %q: %s", label, stDiffOut)
+		}
+	}
+	for _, secret := range []string{"pw-updated-9", "pw-updated-10"} {
+		if strings.Contains(stDiffOut, secret) {
+			t.Fatalf("diff leaked updated standalone password value %q: %s", secret, stDiffOut)
+		}
 	}
 }
