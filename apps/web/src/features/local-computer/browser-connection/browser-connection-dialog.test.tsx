@@ -1,3 +1,4 @@
+import { sleep } from "@linger/service-kit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -385,7 +386,36 @@ describe("BrowserConnectionDialog", () => {
 
     // No extra refetch on window focus once the extension is installed.
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(statusGets).toBe(2));
+    await sleep(0);
+    expect(statusGets).toBe(2);
+  });
+
+  it("shows error feedback when refreshing browser status fails over cached data", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(
+      browserConnectionQueryKey(tenantId, mac.computer_id),
+      isolatedPairingReady,
+    );
+    setup(
+      async () => {
+        throw new TeamHubError({
+          code: "BROWSER_CONNECTION_TIMEOUT",
+          message: "timed out",
+          status: 504,
+        });
+      },
+      [mac],
+      { queryClient },
+    );
+
+    expect(
+      await screen.findByText(
+        "Connection timed out. Make sure Chrome is open and the extension is enabled, then try again.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Connect Chrome" })).toBeNull();
   });
 
   it("refetches extension_installed on mount even when a fresh false entry is cached", async () => {

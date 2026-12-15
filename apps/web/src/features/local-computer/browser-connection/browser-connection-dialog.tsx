@@ -203,7 +203,8 @@ export function BrowserConnectionDialog({
     ? browserConnectionErrorMessage(failure.error, t)
     : null;
 
-  const needsExtensionInstall = current?.extension_installed === false;
+  const needsExtensionInstall =
+    !savedConnectionInvalid && current?.extension_installed === false;
   const pairing = current?.pairing;
   const pairingFailure =
     pairing && (pairing.state === "failed" || pairing.state === "expired")
@@ -264,6 +265,7 @@ export function BrowserConnectionDialog({
     (!lockedComputerId && computers.length > 1) ||
     !online ||
     (online && status.isPending) ||
+    status.isError ||
     !current ||
     unsupported ||
     (linked && !editing && !activePairing) ||
@@ -571,7 +573,7 @@ function BrowserConnectionNotice({
       </p>
     );
   }
-  if (!current) {
+  if (!current || error) {
     return (
       <FormFeedback tone="danger">
         {browserConnectionErrorMessage(error, t)}
@@ -670,7 +672,7 @@ function useRefreshMissingExtensionOnFocus(
       const cached =
         queryClient.getQueryData<TeamHubBrowserConnectionStatus>(queryKey);
       if (cached?.extension_installed === false) {
-        void queryClient.refetchQueries({ queryKey });
+        void queryClient.refetchQueries({ queryKey }, { cancelRefetch: false });
       }
     }
     window.addEventListener("focus", handleWindowFocus);
