@@ -899,6 +899,53 @@ describe("VoiceSettingsPage", () => {
     },
   );
 
+  it("keeps a saved Cohere Nano selection until the owner picks SenseVoice as Tiny", async () => {
+    const cohereId = "cohere-transcribe-2.0-nano";
+    const fixture = setupFixture({
+      settings: { local_model_id: cohereId, speech_provider: "local" },
+      view: {
+        models: [
+          senseVoiceModel({
+            disk_size_bytes: 459 * 1024 * 1024,
+            id: cohereId,
+            language_count: 14,
+            name: "Cohere Transcribe 2 Nano",
+            quality_rating: "high-multilingual",
+            state: "idle",
+          }),
+          senseVoiceModel({ state: "idle" }),
+        ],
+      },
+    });
+    renderVoicePage(fixture);
+    const listening = await findListening();
+    const legacyRow = await findSpeechRow(listening, cohereId);
+    expect(
+      within(legacyRow).getByRole("radio", { name: "Legacy" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(legacyRow).getByRole("button", { name: "Delete Legacy" }),
+    ).toBeEnabled();
+    expect(fixture.settingsUpdates).toHaveLength(0);
+
+    fireEvent.click(within(listening).getByRole("radio", { name: "Tiny" }));
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        local_computer_id: computerId,
+        local_model_id: "sensevoice-small",
+        speech_provider: "local",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual(
+        expect.objectContaining({
+          action: "load",
+          model_id: "sensevoice-small",
+        }),
+      ),
+    );
+  });
+
   it("offers local speech models by capability and names one only when expanded", async () => {
     const fixture = setupFixture();
     renderVoicePage(fixture);

@@ -8,10 +8,7 @@ import {
   voiceModelCapabilityLabels,
   voiceModelSummary,
 } from "./voice-model-choice";
-import {
-  sortLocalSpeechModels,
-  visibleLocalSpeechModels,
-} from "./voice-settings-queries";
+import { visibleLocalSpeechModels } from "./voice-settings-queries";
 import {
   applySteadyDownload,
   formatSpeechDownloadPercent,
@@ -223,7 +220,7 @@ describe("visibleLocalSpeechModels & voiceModelCapabilityLabels", () => {
     vram_estimate_bytes: 0,
   };
 
-  function speechCatalog(senseVoiceState: TeamHubLocalSpeechModel["state"]) {
+  function speechCatalog(cohereState: TeamHubLocalSpeechModel["state"]) {
     return [
       {
         ...base,
@@ -241,7 +238,7 @@ describe("visibleLocalSpeechModels & voiceModelCapabilityLabels", () => {
         language_count: 5,
         name: "SenseVoice Small (INT8)",
         quality_rating: "fast-cjk",
-        state: senseVoiceState,
+        state: "absent",
       },
       {
         ...base,
@@ -250,40 +247,53 @@ describe("visibleLocalSpeechModels & voiceModelCapabilityLabels", () => {
         language_count: 14,
         name: "Cohere Transcribe 2 Nano (ONNX)",
         quality_rating: "high-multilingual",
-        state: "absent",
+        state: cohereState,
       },
     ] satisfies TeamHubLocalSpeechModel[];
   }
 
-  it("gives Accurate and Tiny stable labels and marks already-downloaded superseded fast-cjk rows as Legacy", () => {
-    const raw = speechCatalog("idle");
-    const sorted = sortLocalSpeechModels(raw);
-    expect(sorted.map((model) => model.id)).toEqual([
-      "qwen3-asr-0.6b",
-      "cohere-transcribe-2.0-nano",
-      "sensevoice-small",
-    ]);
-
-    const visible = visibleLocalSpeechModels(raw);
+  it("offers SenseVoice as Tiny and hides an absent Cohere Nano", () => {
+    const visible = visibleLocalSpeechModels(speechCatalog("absent"));
     expect(visible.map((model) => model.id)).toEqual([
       "qwen3-asr-0.6b",
-      "cohere-transcribe-2.0-nano",
       "sensevoice-small",
     ]);
 
     const labels = voiceModelCapabilityLabels(visible, translate);
     expect(labels.get("qwen3-asr-0.6b")).toBe("Accurate");
-    expect(labels.get("cohere-transcribe-2.0-nano")).toBe("Tiny");
-    expect(labels.get("sensevoice-small")).toBe("Legacy");
+    expect(labels.get("sensevoice-small")).toBe("Tiny");
   });
 
-  it("soft-retires absent fast-cjk models once a compact multilingual replacement is present", () => {
-    const visible = visibleLocalSpeechModels(speechCatalog("absent"));
-    expect(visible.map((model) => model.id)).toEqual([
-      "qwen3-asr-0.6b",
-      "cohere-transcribe-2.0-nano",
-    ]);
+  it.each(["downloading", "failed", "idle", "loading", "loaded"] as const)(
+    "keeps a %s Cohere Nano manageable as Legacy after Tiny",
+    (state) => {
+      const visible = visibleLocalSpeechModels(speechCatalog(state).reverse());
+      expect(visible.map((model) => model.id)).toEqual([
+        "qwen3-asr-0.6b",
+        "sensevoice-small",
+        "cohere-transcribe-2.0-nano",
+      ]);
 
+      const labels = voiceModelCapabilityLabels(visible, translate);
+      expect(labels.get("sensevoice-small")).toBe("Tiny");
+      expect(labels.get("cohere-transcribe-2.0-nano")).toBe("Legacy");
+    },
+  );
+
+  it("does not hide another compact multilingual model by size", () => {
+    const models = speechCatalog("absent").map((model) =>
+      model.id === "cohere-transcribe-2.0-nano"
+        ? { ...model, id: "another-compact-model" }
+        : model,
+    );
+    expect(visibleLocalSpeechModels(models)).toHaveLength(3);
+  });
+
+  it("keeps the compact multilingual option on kits without SenseVoice", () => {
+    const models = speechCatalog("absent").filter(
+      (model) => model.id !== "sensevoice-small",
+    );
+    const visible = visibleLocalSpeechModels(models);
     const labels = voiceModelCapabilityLabels(visible, translate);
     expect(labels.get("qwen3-asr-0.6b")).toBe("Accurate");
     expect(labels.get("cohere-transcribe-2.0-nano")).toBe("Tiny");

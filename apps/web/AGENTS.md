@@ -325,13 +325,15 @@ computer` group. An absent model is downloadable unless the Computer refuses
      Both local lists are radio groups of `ModelChoiceRow`s
      (`voice-model-choice.tsx`); the row itself is the radio that picks the
      model. Rows carry no brand icon or model name: the title is a capability
-     label from structured fields only (`quality_rating`, `language_count`,
-     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard, Legacy;
-     `visibleLocalSpeechModels` soft-retires absent `fast-cjk` rows once a
-     compact multilingual `< 550 MiB` replacement takes the `Tiny` slot, while
-     keeping already-downloaded `fast-cjk` rows usable and deletable as `Legacy`;
-     remaining same-tier collisions read Higher or Best quality by size) and the
-     one line under it names
+     label from structured fields (`quality_rating`, `language_count`,
+     `disk_size_bytes`). The `fast-cjk` model (SenseVoice Small) is `Tiny`.
+     When it is offered, `visibleLocalSpeechModels` hides absent
+     `cohere-transcribe-2.0-nano` rows and keeps existing downloads usable
+     and deletable as `Legacy`. Without `fast-cjk`, a compact multilingual
+     model under 550 MiB can be `Tiny` alongside a full-size `Accurate` model.
+     Other labels include Multilingual and Standard. Any
+     remaining same-tier collisions read Higher or Best quality by size.
+     The line under the label names
      up to two known languages (e.g. `English and Chinese · {size}`) or falls
      back to `{count} languages · {size}`, replaced by download, loading or
      failure status while one applies. Download, Cancel, Retry, and (once

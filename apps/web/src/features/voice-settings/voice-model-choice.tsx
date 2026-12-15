@@ -11,8 +11,8 @@ import { formatSpeechSize } from "./voice-speech-copy";
 
 /** Small enough to call a model Tiny when it reports no quality tier. */
 const TINY_MODEL_BYTES = 300 * 1024 * 1024;
-/** Compact high-multilingual speech models (e.g. Cohere Nano) take the Tiny slot instead of colliding with Accurate. */
-export const COMPACT_MULTILINGUAL_MAX_BYTES = 550 * 1024 * 1024;
+/** Kits without a fast-cjk option can still offer a smaller multilingual model as Tiny. */
+const COMPACT_MULTILINGUAL_MAX_BYTES = 550 * 1024 * 1024;
 /** Language count from which a model reads as Multilingual. */
 const MULTILINGUAL_LANGUAGE_COUNT = 10;
 
@@ -46,9 +46,7 @@ type CapabilityMessage =
   | typeof m.capabilityStandard
   | typeof m.capabilityTiny;
 
-export function isCompactMultilingualSpeechModel(
-  model: Pick<VoiceModelTraits, "disk_size_bytes" | "quality_rating">,
-): boolean {
+function isCompactMultilingualSpeechModel(model: VoiceModelTraits): boolean {
   return (
     model.quality_rating === "high-multilingual" &&
     model.disk_size_bytes > 0 &&
@@ -56,39 +54,21 @@ export function isCompactMultilingualSpeechModel(
   );
 }
 
-/**
- * True when the catalog advertises both a full-size `high-multilingual` model
- * (Accurate) and a compact `< 550 MiB` `high-multilingual` peer (Tiny, such as
- * Cohere Nano). Requiring both peers keeps single-model catalogs and older kits
- * on `Accurate` + `Tiny` without hiding `fast-cjk`.
- */
-export function hasCompactMultilingualPeer(
-  models: readonly Pick<
-    VoiceModelTraits,
-    "disk_size_bytes" | "quality_rating"
-  >[],
-): boolean {
-  let hasLarge = false;
-  let hasCompact = false;
-  for (const model of models) {
-    if (model.quality_rating !== "high-multilingual") continue;
-    if (isCompactMultilingualSpeechModel(model)) {
-      hasCompact = true;
-    } else {
-      hasLarge = true;
-    }
-  }
-  return hasLarge && hasCompact;
+/** Limit retirement to Cohere Nano so a new kit's other small models stay available. */
+export function legacySpeechModelId(
+  models: readonly VoiceModelTraits[],
+): string | undefined {
+  return models.some((model) => model.quality_rating === "fast-cjk")
+    ? "cohere-transcribe-2.0-nano"
+    : undefined;
 }
 
 function baseCapability(
   model: VoiceModelTraits,
-  compactPeerPresent: boolean,
+  compactAsTiny: boolean,
 ): CapabilityMessage {
-  if (model.quality_rating === "fast-cjk") {
-    return compactPeerPresent ? m.capabilityLegacy : m.capabilityTiny;
-  }
-  if (compactPeerPresent && isCompactMultilingualSpeechModel(model))
+  if (model.quality_rating === "fast-cjk") return m.capabilityTiny;
+  if (compactAsTiny && isCompactMultilingualSpeechModel(model))
     return m.capabilityTiny;
   if (model.quality_rating === "high-multilingual") return m.capabilityAccurate;
   if (model.language_count >= MULTILINGUAL_LANGUAGE_COUNT)
@@ -107,10 +87,20 @@ export function voiceModelCapabilityLabels(
   models: readonly VoiceModelTraits[],
   t: Translate,
 ): ReadonlyMap<string, string> {
-  const compactPeerPresent = hasCompactMultilingualPeer(models);
+  const legacyId = legacySpeechModelId(models);
+  const compactAsTiny =
+    !legacyId &&
+    models.some(
+      (model) =>
+        model.quality_rating === "high-multilingual" &&
+        !isCompactMultilingualSpeechModel(model),
+    );
   const groups = new Map<CapabilityMessage, VoiceModelTraits[]>();
   for (const model of models) {
-    const base = baseCapability(model, compactPeerPresent);
+    const base =
+      model.id === legacyId
+        ? m.capabilityLegacy
+        : baseCapability(model, compactAsTiny);
     groups.set(base, [...(groups.get(base) ?? []), model]);
   }
   const labels = new Map<string, string>();

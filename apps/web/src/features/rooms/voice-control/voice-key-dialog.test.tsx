@@ -534,20 +534,36 @@ describe("VoiceKeyDialog", () => {
             {
               active: false,
               commercial_notice: null,
-              disk_size_bytes: 601_882_624,
-              engine: "whisper.cpp" as const,
-              gpu_supported: true,
-              id: "whisper-large-v3-turbo",
-              language_count: 99,
+              disk_size_bytes: 941 * 1024 * 1024,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "qwen3-asr-0.6b",
+              language_count: 30,
               languages: ["auto"],
-              license: "MIT",
-              license_url:
-                "https://huggingface.co/openai/whisper-large-v3-turbo/blob/main/LICENSE",
-              name: "Whisper Large v3 Turbo (Q5_0)",
+              license: "Apache-2.0",
+              license_url: "https://example.test/license",
+              name: "Qwen3-ASR 0.6B",
               quality_rating: "high-multilingual" as const,
               ram_estimate_bytes: 1_288_490_188,
               state: "absent" as const,
-              vram_estimate_bytes: 1_073_741_824,
+              vram_estimate_bytes: 0,
+            },
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 459 * 1024 * 1024,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "cohere-transcribe-2.0-nano",
+              language_count: 14,
+              languages: ["en", "zh"],
+              license: "Apache-2.0",
+              license_url: "https://example.test/license",
+              name: "Cohere Transcribe 2 Nano",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 1_288_490_188,
+              state: "absent" as const,
+              vram_estimate_bytes: 0,
             },
           ],
           viewer_is_owner: true,
@@ -614,6 +630,9 @@ describe("VoiceKeyDialog", () => {
     );
     expect(await screen.findByText("Tiny")).toBeInTheDocument();
     expect(screen.getByText("Accurate")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-quick-speech-model]")).toHaveLength(
+      2,
+    );
     expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
     expect(
       screen.getByRole("link", { name: "More voice settings" }),

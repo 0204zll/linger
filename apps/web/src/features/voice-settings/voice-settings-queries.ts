@@ -14,7 +14,7 @@ import type {
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
 
-import { hasCompactMultilingualPeer } from "./voice-model-choice";
+import { legacySpeechModelId } from "./voice-model-choice";
 
 const voiceSettingsPath = "/v0/tenants/{tenantId}/voice-settings";
 const localSpeechPath =
@@ -36,46 +36,27 @@ export const DEFAULT_VOICE_SETTINGS: TeamHubVoiceSettings = {
   use_gpu: true,
 };
 
-function speechQualityRank(qualityRating: string | undefined): number {
-  if (qualityRating === "high-multilingual") return 2;
-  if (qualityRating === "fast-cjk") return 0;
-  return 1;
-}
-
 /**
- * Orders local speech models consistently across Settings and quick setup:
- * highest capability tier first, then larger models before smaller ones so
- * Accurate sits directly above Tiny (and any downloaded Legacy row).
- */
-export function sortLocalSpeechModels(
-  models: readonly TeamHubLocalSpeechModel[],
-): TeamHubLocalSpeechModel[] {
-  return [...models].sort((left, right) => {
-    const rankDiff =
-      speechQualityRank(right.quality_rating) -
-      speechQualityRank(left.quality_rating);
-    if (rankDiff !== 0) return rankDiff;
-    return right.disk_size_bytes - left.disk_size_bytes;
-  });
-}
-
-/**
- * Filters and orders local speech models for Settings and quick setup:
- * soft-retires absent fast-cjk models once a compact multilingual replacement
- * is advertised by the Computer, while keeping already-downloaded legacy rows
- * usable and deletable until removed.
+ * Keep existing downloads and retries manageable after Tiny. Only hide a
+ * legacy model when it is absent, without changing the dispatch order.
  */
 export function visibleLocalSpeechModels(
   models: readonly TeamHubLocalSpeechModel[],
 ): TeamHubLocalSpeechModel[] {
-  const hasCompactReplacement = hasCompactMultilingualPeer(models);
-  const visible = hasCompactReplacement
-    ? models.filter(
-        (model) =>
-          !(model.quality_rating === "fast-cjk" && model.state === "absent"),
-      )
-    : models;
-  return sortLocalSpeechModels(visible);
+  const legacyId = legacySpeechModelId(models);
+  function rank(model: TeamHubLocalSpeechModel): number {
+    if (model.id === legacyId) return -1;
+    if (model.quality_rating === "high-multilingual") return 2;
+    if (model.quality_rating === "fast-cjk") return 0;
+    return 1;
+  }
+  return models
+    .filter((model) => model.id !== legacyId || model.state !== "absent")
+    .sort(
+      (left, right) =>
+        rank(right) - rank(left) ||
+        right.disk_size_bytes - left.disk_size_bytes,
+    );
 }
 
 export type SpeechInventoryComputer = TeamHubLocalComputerPage["items"][number];

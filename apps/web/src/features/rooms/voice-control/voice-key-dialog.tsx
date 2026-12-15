@@ -609,7 +609,7 @@ function LocalQuickSetupPanel({
   }, [effectivePolicy]);
 
   const selectedSpeech = resolveSelectedSpeechModel(
-    speechModels,
+    speechQuery.data?.available ? speechQuery.data.models : [],
     settings.local_model_id,
     speechQuery.data?.config?.model_id,
   );
