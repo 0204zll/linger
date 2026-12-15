@@ -180,10 +180,7 @@ func reconcileExplicitWarmupThinking(
 		return fmt.Errorf("Pi prefix warm-up get_state omitted active model for effort %q", effort)
 	}
 	wantCanonical := canonicalEffortName(requestedThinking)
-	if wantCanonical != "none" {
-		if !catalog.Model.Reasoning {
-			return fmt.Errorf("Pi model %q does not support reasoning for warm-up effort %q", model, effort)
-		}
+	if catalog.Model.Reasoning {
 		support := piEffortSupport(catalog.Model.ThinkingLevelMap, "")
 		if support == nil {
 			return fmt.Errorf("Pi model %q has no thinking capability map for warm-up effort %q", model, effort)
@@ -192,6 +189,8 @@ func reconcileExplicitWarmupThinking(
 		if canonicalEffortName(clamped) != wantCanonical {
 			return fmt.Errorf("Pi model %q does not support warm-up effort %q (effective level %q)", model, effort, clamped)
 		}
+	} else if wantCanonical != "none" {
+		return fmt.Errorf("Pi model %q does not support reasoning for warm-up effort %q", model, effort)
 	}
 	if canonicalEffortName(catalog.ThinkingLevel) == wantCanonical {
 		return nil

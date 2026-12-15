@@ -478,7 +478,7 @@ func TestPrefixWarmupMacOSUnifiedDualEngine(t *testing.T) {
 	})
 }
 
-func TestProbePolyStrataReasoningEffortAndTargetWaitIdle(t *testing.T) {
+func TestProbePolyStrataReasoningEffortAndTargetBeginIdleStep(t *testing.T) {
 	// Non-loopback URL is rejected fail-closed without issuing HTTP traffic.
 	if got := ProbePolyStrataReasoningEffort(t.Context(), nil, "https://example.com/v1", "secret"); got.EffortPosition != "" {
 		t.Fatalf("non-loopback probe = %+v, want empty", got)
@@ -553,7 +553,12 @@ func TestProbePolyStrataReasoningEffortAndTargetWaitIdle(t *testing.T) {
 		http.Redirect(w, r, redirectTarget.URL+r.URL.Path, http.StatusFound)
 	}))
 	defer redirectServer.Close()
-	customClient := &http.Client{}
+	customClient := &http.Client{Transport: &http.Transport{}}
+	if safe := loopbackProbeClient(customClient); safe.Transport == nil {
+		t.Fatal("loopbackProbeClient returned nil transport")
+	} else if tr, ok := safe.Transport.(*http.Transport); !ok || !tr.DisableKeepAlives || tr.Proxy != nil {
+		t.Fatalf("loopbackProbeClient transport = %#v, want DisableKeepAlives=true and Proxy=nil", safe.Transport)
+	}
 	if got := ProbePolyStrataReasoningEffort(t.Context(), customClient, redirectServer.URL+"/v1", "key-123"); got.EffortPosition != "" {
 		t.Fatalf("redirect probe = %+v, want empty", got)
 	}
@@ -570,8 +575,47 @@ func TestProbePolyStrataReasoningEffortAndTargetWaitIdle(t *testing.T) {
 		t.Fatalf("mismatched spec BaseURL leaked api key %q, want empty", gotKey)
 	}
 
+	// Deploy-record API key fallback enforces endpoint match and header safety.
+	stateDir := t.TempDir()
+	modelsDir := filepath.Join(stateDir, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deployDir := filepath.Join(stateDir, "deploy-qwen4")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "api-key"), []byte("deploy-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deployRecordJSON, err := json.Marshal(map[string]any{
+		"id": "qwen4:Q4",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": server.URL + "/v1", "model": "qwen4"},
+			"service":  map[string]any{"deploy_dir": deployDir},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "qwen4_Q4.json"), deployRecordJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gotKey := resolveWarmupEndpointAPIKey(stateDir, "qwen4:Q4", server.URL+"/v1", "", ""); gotKey != "deploy-secret" {
+		t.Fatalf("deploy-record fallback key = %q, want deploy-secret", gotKey)
+	}
+	if gotKey := resolveWarmupEndpointAPIKey(stateDir, "qwen4:Q4", redirectTarget.URL+"/v1", "", ""); gotKey != "" {
+		t.Fatalf("mismatched deploy-record endpoint leaked key %q, want empty", gotKey)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "api-key"), []byte("bad\r\nheader\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gotKey := resolveWarmupEndpointAPIKey(stateDir, "qwen4:Q4", server.URL+"/v1", "", ""); gotKey != "" {
+		t.Fatalf("unsafe CRLF deploy api key = %q, want empty", gotKey)
+	}
+
 	// Verify reconcilePrefixWarmups forwards Efforts, DefaultEffort, EndpointAPIKey,
-	// WaitIdle, and BeginIdleStep (blocks while lease active and preempts mid-step).
+	// and BeginIdleStep (blocks while lease active and preempts mid-step).
 	fake := newFakeTool(t)
 	keyPath := filepath.Join(t.TempDir(), "api-key")
 	if err := os.WriteFile(keyPath, []byte("key-123\n"), 0o600); err != nil {
@@ -620,28 +664,40 @@ func TestProbePolyStrataReasoningEffortAndTargetWaitIdle(t *testing.T) {
 	if target.EndpointAPIKey != "key-123" || target.DefaultEffort != "low" || len(target.Efforts) != 3 {
 		t.Fatalf("target = %+v, want apiKey=key-123 default=low efforts=[low high xhigh]", target)
 	}
-	if target.WaitIdle == nil || target.BeginIdleStep == nil {
-		t.Fatal("target.WaitIdle or target.BeginIdleStep is nil")
+	if target.BeginIdleStep == nil {
+		t.Fatal("target.BeginIdleStep is nil")
 	}
 
 	release := library.AcquireUse("localmodels-lib-qwen4/qwen4")
-	unblocked := make(chan error, 1)
+	type beginResult struct {
+		stepCtx     context.Context
+		isPreempted func() bool
+		releaseStep func()
+		err         error
+	}
+	unblocked := make(chan beginResult, 1)
 	go func() {
-		unblocked <- target.WaitIdle(t.Context())
+		stepCtx, isPreempted, releaseStep, err := target.BeginIdleStep(t.Context(), t.Context())
+		unblocked <- beginResult{stepCtx: stepCtx, isPreempted: isPreempted, releaseStep: releaseStep, err: err}
 	}()
 	select {
-	case err := <-unblocked:
-		t.Fatalf("WaitIdle returned early while lease active: %v", err)
+	case res := <-unblocked:
+		if res.releaseStep != nil {
+			res.releaseStep()
+		}
+		t.Fatalf("BeginIdleStep returned early while lease active: %v", res.err)
 	case <-time.After(80 * time.Millisecond):
 	}
 	release()
+	var res beginResult
 	select {
-	case err := <-unblocked:
-		if err != nil {
-			t.Fatalf("WaitIdle after lease release returned %v, want nil", err)
+	case res = <-unblocked:
+		if res.err != nil {
+			t.Fatalf("BeginIdleStep after lease release returned %v, want nil", res.err)
 		}
+		res.releaseStep()
 	case <-time.After(5 * time.Second):
-		t.Fatal("WaitIdle did not wake after AcquireUse lease release")
+		t.Fatal("BeginIdleStep did not wake after AcquireUse lease release")
 	}
 
 	// BeginIdleStep immediately cancels stepCtx and marks preempted when a lease is acquired mid-step.

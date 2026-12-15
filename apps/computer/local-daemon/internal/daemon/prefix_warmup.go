@@ -266,22 +266,6 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 						)
 						break
 					}
-				} else if target.WaitIdle != nil {
-					idleErr := target.WaitIdle(idleWaitCtx)
-					idleWaitCancel()
-					if idleErr != nil {
-						if ctx.Err() != nil {
-							return false, ctx.Err()
-						}
-						slog.Warn("local_models.prefix_warmup_disk_idle_wait_timed_out",
-							"model", target.ModelID,
-							"pi_model", target.PiModel,
-							"effort", effort,
-							"pin", pin.Name,
-							"error", idleErr,
-						)
-						break
-					}
 				} else {
 					idleWaitCancel()
 				}

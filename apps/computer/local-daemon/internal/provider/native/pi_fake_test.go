@@ -40,7 +40,7 @@ func init() {
 	case "invoke-clamp":
 		os.Exit(piFakeInvokeClamp(os.Args[1:]))
 	case "prefix-warmup", "prefix-warmup-cancel", "prefix-warmup-length", "prefix-warmup-error",
-		"prefix-warmup-reasoning", "prefix-warmup-clamped", "prefix-warmup-bad-state", "prefix-warmup-non-reasoning":
+		"prefix-warmup-reasoning", "prefix-warmup-reasoning-with-off", "prefix-warmup-clamped", "prefix-warmup-bad-state", "prefix-warmup-non-reasoning":
 		os.Exit(piFakePrefixWarmup(mode, os.Args[1:]))
 	case "resident":
 		os.Exit(piResidentFake(os.Args[1:]))
@@ -827,7 +827,7 @@ func piFakePrefixWarmup(mode string, args []string) int {
 		_, _ = os.Stdout.Write(append(encoded, '\n'))
 	}
 	currentThinking := "off"
-	if mode == "prefix-warmup-reasoning" || mode == "prefix-warmup-clamped" {
+	if mode == "prefix-warmup-reasoning" || mode == "prefix-warmup-reasoning-with-off" || mode == "prefix-warmup-clamped" {
 		currentThinking = "low"
 	}
 	reader := bufio.NewReader(os.Stdin)
@@ -863,6 +863,17 @@ func piFakePrefixWarmup(mode string, args []string) int {
 				modelData["reasoning"] = true
 				modelData["thinkingLevelMap"] = map[string]any{
 					"off":     nil,
+					"minimal": nil,
+					"low":     "low",
+					"medium":  nil,
+					"high":    "high",
+					"xhigh":   "xhigh",
+					"max":     nil,
+				}
+			case "prefix-warmup-reasoning-with-off":
+				modelData["reasoning"] = true
+				modelData["thinkingLevelMap"] = map[string]any{
+					"off":     "none",
 					"minimal": nil,
 					"low":     "low",
 					"medium":  nil,

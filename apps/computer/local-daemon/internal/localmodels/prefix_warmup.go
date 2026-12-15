@@ -8,10 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +44,7 @@ func loopbackProbeClient(client *http.Client) *http.Client {
 	} else if tr, ok := cloned.Transport.(*http.Transport); ok {
 		trCopy := tr.Clone()
 		trCopy.Proxy = nil
+		trCopy.DisableKeepAlives = true
 		cloned.Transport = trCopy
 	}
 	return &cloned
@@ -171,7 +169,6 @@ type PrefixWarmupTarget struct {
 	EndpointAPIKey  string
 	Efforts         []string
 	DefaultEffort   string
-	WaitIdle        func(ctx context.Context) error
 	// BeginIdleStep waits (until waitCtx expires) until the model has no active
 	// user leases and atomically registers a preemption handle derived from
 	// stepParentCtx that is cancelled immediately if AcquireUse takes a lease
@@ -254,32 +251,6 @@ func (l *Library) takeIdlePreemptLocked(modelID string) []context.CancelFunc {
 	return cancels
 }
 
-func (l *Library) waitForModelIdle(ctx context.Context, modelID string) error {
-	for {
-		l.mu.Lock()
-		if l.closed {
-			l.mu.Unlock()
-			return context.Canceled
-		}
-		act := l.activity[modelID]
-		if act == nil || act.activeLeases == 0 {
-			l.mu.Unlock()
-			return ctx.Err()
-		}
-		ch := l.leaseChanged
-		if ch == nil {
-			ch = make(chan struct{})
-			l.leaseChanged = ch
-		}
-		l.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ch:
-		}
-	}
-}
-
 func (l *Library) beginIdleWarmupStep(stepParentCtx, waitCtx context.Context, modelID string) (context.Context, func() bool, func(), error) {
 	for {
 		l.mu.Lock()
@@ -343,79 +314,6 @@ func (l *Library) beginIdleWarmupStep(stepParentCtx, waitCtx context.Context, mo
 	}
 }
 
-func lookupWarmupDeployAPIKey(toolStateDir, modelID, baseURL string) string {
-	if toolStateDir == "" || strings.TrimSpace(baseURL) == "" {
-		return ""
-	}
-	modelsDir := filepath.Join(toolStateDir, "library", "models")
-	entries, err := os.ReadDir(modelsDir)
-	if err != nil {
-		return ""
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
-			names = append(names, entry.Name())
-		}
-	}
-	sort.Strings(names)
-
-	sanitizedTarget := sanitizeModelFilename(modelID)
-	var bestRecord *deployRecord
-	bestRank := 0
-	for _, name := range names {
-		path := filepath.Join(modelsDir, name)
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		raw, err := readBounded(path, maxDeployRecordBytes)
-		if err != nil {
-			continue
-		}
-		var rec deployRecord
-		if err := json.Unmarshal(raw, &rec); err != nil {
-			continue
-		}
-		if rec.Plan == nil || rec.Plan.Endpoint == nil || !sameEndpointRoot(rec.Plan.Endpoint.BaseURL, baseURL) {
-			continue
-		}
-		rank := 1
-		fileBase := strings.TrimSuffix(name, ".json")
-		switch {
-		case rec.ID != "" && rec.ID == modelID:
-			rank = 3
-		case fileBase == sanitizedTarget || (rec.ID != "" && sanitizeModelFilename(rec.ID) == sanitizedTarget):
-			rank = 2
-		}
-		if rank > bestRank {
-			bestRank = rank
-			copied := rec
-			bestRecord = &copied
-			if bestRank == 3 {
-				break
-			}
-		}
-	}
-	if bestRecord == nil || bestRecord.Plan == nil || bestRecord.Plan.Service == nil {
-		return ""
-	}
-	deployDir := strings.TrimSpace(bestRecord.Plan.Service.DeployDir)
-	if deployDir == "" {
-		return ""
-	}
-	keyPath := filepath.Join(deployDir, "api-key")
-	info, err := os.Lstat(keyPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	raw, err := readBounded(keyPath, maxDeployAPIKeyBytes)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(raw))
-}
-
 func resolveWarmupEndpointAPIKey(toolStateDir, modelID, baseURL, specBaseURL, specAPIKeyFile string) string {
 	if strings.TrimSpace(baseURL) == "" {
 		return ""
@@ -436,7 +334,7 @@ func resolveWarmupEndpointAPIKey(toolStateDir, modelID, baseURL, specBaseURL, sp
 			}
 		}
 	}
-	return lookupWarmupDeployAPIKey(toolStateDir, modelID, baseURL)
+	return readDeployRecordAPIKey(lookupDeployRecord(toolStateDir, modelID, baseURL, true))
 }
 
 // reconcilePrefixWarmups schedules one-shot background prefix warm-ups for
@@ -499,9 +397,6 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 			EndpointBaseURL: endpointURL,
 			Efforts:         efforts,
 			DefaultEffort:   defaultEffort,
-			WaitIdle: func(waitCtx context.Context) error {
-				return l.waitForModelIdle(waitCtx, modelID)
-			},
 			BeginIdleStep: func(stepParentCtx, waitCtx context.Context) (context.Context, func() bool, func(), error) {
 				return l.beginIdleWarmupStep(stepParentCtx, waitCtx, modelID)
 			},

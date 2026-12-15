@@ -318,18 +318,21 @@ func sanitizeModelFilename(id string) string {
 	return sanitizeModelIDRegexp.ReplaceAllString(id, "_")
 }
 
-// lookupDeployAuth inspects <LOCALMODELS_STATE>/library/models/*.json for the
-// deployed model's endpoint model ID and <deploy_dir>/api-key bearer token.
-// Missing records or api-key files return empty credentials gracefully.
-func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiKey string) {
-	requestModel = modelID
+// lookupDeployRecord scans <LOCALMODELS_STATE>/library/models/*.json and
+// returns the highest-ranked matching deploy record. When requireEndpointMatch
+// is true, only records whose endpoint shares the same loopback root as baseURL
+// are considered so credentials from another server are never returned.
+func lookupDeployRecord(toolStateDir, modelID, baseURL string, requireEndpointMatch bool) *deployRecord {
 	if toolStateDir == "" {
-		return requestModel, ""
+		return nil
+	}
+	if requireEndpointMatch && strings.TrimSpace(baseURL) == "" {
+		return nil
 	}
 	modelsDir := filepath.Join(toolStateDir, "library", "models")
 	entries, err := os.ReadDir(modelsDir)
 	if err != nil {
-		return requestModel, ""
+		return nil
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -358,6 +361,11 @@ func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiK
 		if err := json.Unmarshal(raw, &rec); err != nil {
 			continue
 		}
+		if requireEndpointMatch {
+			if rec.Plan == nil || rec.Plan.Endpoint == nil || !sameEndpointRoot(rec.Plan.Endpoint.BaseURL, baseURL) {
+				continue
+			}
+		}
 		rank := 0
 		fileBase := strings.TrimSuffix(name, ".json")
 		switch {
@@ -365,6 +373,8 @@ func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiK
 			rank = 3
 		case fileBase == sanitizedTarget || (rec.ID != "" && sanitizeModelFilename(rec.ID) == sanitizedTarget):
 			rank = 2
+		case requireEndpointMatch:
+			rank = 1
 		case normalizedTargetURL != "" && rec.Plan != nil && rec.Plan.Endpoint != nil &&
 			normalizeEndpointURL(rec.Plan.Endpoint.BaseURL) == normalizedTargetURL:
 			rank = 1
@@ -378,6 +388,26 @@ func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiK
 			}
 		}
 	}
+	return bestRecord
+}
+
+func readDeployRecordAPIKey(rec *deployRecord) string {
+	if rec == nil || rec.Plan == nil || rec.Plan.Service == nil {
+		return ""
+	}
+	deployDir := strings.TrimSpace(rec.Plan.Service.DeployDir)
+	if !isSafeAbsolutePath(deployDir) {
+		return ""
+	}
+	return readTelemetryAPIKey(filepath.Join(deployDir, "api-key"))
+}
+
+// lookupDeployAuth inspects <LOCALMODELS_STATE>/library/models/*.json for the
+// deployed model's endpoint model ID and <deploy_dir>/api-key bearer token.
+// Missing records or api-key files return empty credentials gracefully.
+func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiKey string) {
+	requestModel = modelID
+	bestRecord := lookupDeployRecord(toolStateDir, modelID, baseURL, false)
 	if bestRecord == nil || bestRecord.Plan == nil {
 		return requestModel, ""
 	}
@@ -386,17 +416,7 @@ func lookupDeployAuth(toolStateDir, modelID, baseURL string) (requestModel, apiK
 			requestModel = m
 		}
 	}
-	if bestRecord.Plan.Service != nil {
-		if deployDir := strings.TrimSpace(bestRecord.Plan.Service.DeployDir); deployDir != "" {
-			keyPath := filepath.Join(deployDir, "api-key")
-			if info, err := os.Lstat(keyPath); err == nil && info.Mode().IsRegular() {
-				if raw, err := readBounded(keyPath, maxDeployAPIKeyBytes); err == nil {
-					apiKey = strings.TrimSpace(string(raw))
-				}
-			}
-		}
-	}
-	return requestModel, apiKey
+	return requestModel, readDeployRecordAPIKey(bestRecord)
 }
 
 func normalizeEndpointURL(raw string) string {

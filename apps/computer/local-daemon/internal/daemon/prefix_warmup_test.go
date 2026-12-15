@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
@@ -606,9 +606,9 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 	}
 
 	// 1. effort_position == "start": default low warms into RAM first, then high & xhigh warm into SSD ("disk")
-	//    after WaitIdle, intersecting with target.Efforts so unused "none"/"medium" are skipped.
+	//    after BeginIdleStep, intersecting with target.Efforts so unused "none"/"medium" are skipped.
 	var calls []warmupCall
-	var waitIdleCalls atomic.Int32
+	var beginIdleCalls atomic.Int32
 	done, err := makeRunner(&calls, "").Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:         "qwen4",
 		PiModel:         "localmodels/qwen4",
@@ -617,9 +617,9 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 		EndpointAPIKey:  "secret-token",
 		Efforts:         []string{"low", "high", "xhigh", "high"},
 		DefaultEffort:   "low",
-		WaitIdle: func(context.Context) error {
-			waitIdleCalls.Add(1)
-			return nil
+		BeginIdleStep: func(parentCtx, _ context.Context) (context.Context, func() bool, func(), error) {
+			beginIdleCalls.Add(1)
+			return parentCtx, func() bool { return false }, func() {}, nil
 		},
 	})
 	if err != nil || !done {
@@ -631,8 +631,8 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 	if statusHits.Load() != 1 || propsHits.Load() != 0 {
 		t.Fatalf("probe hits status=%d props=%d, want 1/0", statusHits.Load(), propsHits.Load())
 	}
-	if waitIdleCalls.Load() != 4 {
-		t.Fatalf("WaitIdle calls = %d, want 4 (one per non-default disk pin)", waitIdleCalls.Load())
+	if beginIdleCalls.Load() != 4 {
+		t.Fatalf("BeginIdleStep calls = %d, want 4 (one per non-default disk pin)", beginIdleCalls.Load())
 	}
 	wantCalls := []warmupCall{
 		{effort: "low", pin: native.StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: "ram", Anchor: lingercontext.StaticPrefixEndMarker}},
@@ -711,7 +711,7 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 		t.Fatalf("legacy empty Warmup = (%t, %v, calls=%+v), want 2 RAM calls", done, err, calls)
 	}
 
-	// 6. WaitIdle cancellation interrupts background disk pins cleanly without blocking.
+	// 6. BeginIdleStep cancellation interrupts background disk pins cleanly without blocking.
 	statusMode.Store("start_in_status")
 	calls = nil
 	cancelCtx, cancel := context.WithCancel(t.Context())
@@ -722,18 +722,20 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 		EndpointBaseURL: polyServer.URL + "/v1",
 		Efforts:         []string{"low", "xhigh"},
 		DefaultEffort:   "low",
-		WaitIdle: func(ctx context.Context) error {
+		BeginIdleStep: func(_, waitCtx context.Context) (context.Context, func() bool, func(), error) {
 			cancel()
-			return ctx.Err()
+			return nil, nil, nil, waitCtx.Err()
 		},
 	})
 	if err == nil || done || len(calls) != 2 {
-		t.Fatalf("cancelled WaitIdle Warmup = (%t, %v, calls=%d), want (false, context.Canceled, 2)", done, err, len(calls))
+		t.Fatalf("cancelled BeginIdleStep Warmup = (%t, %v, calls=%d), want (false, context.Canceled, 2)", done, err, len(calls))
 	}
 
 	// 7. Mid-step lease preemption via BeginIdleStep retries cleanly while keeping MCP alive.
 	var mcpClosed atomic.Bool
 	var diskAttempts atomic.Int32
+	stepStarted := make(chan struct{})
+	var closeStepStarted sync.Once
 	calls = nil
 	runner7 := makeRunner(&calls, "")
 	runner7.WarmupMCPServers = func(context.Context) (json.RawMessage, func(), error) {
@@ -745,6 +747,7 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 		}
 		calls = append(calls, warmupCall{effort: effort, pin: pin})
 		if pin.Name == "linger-meta-xhigh" && diskAttempts.Add(1) == 1 {
+			closeStepStarted.Do(func() { close(stepStarted) })
 			<-stepCtx.Done()
 			return stepCtx.Err()
 		}
@@ -763,9 +766,12 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 			var preempted atomic.Bool
 			if preemptOnce.CompareAndSwap(false, true) {
 				go func() {
-					time.Sleep(15 * time.Millisecond)
-					preempted.Store(true)
-					stepCancel()
+					select {
+					case <-stepStarted:
+						preempted.Store(true)
+						stepCancel()
+					case <-stepCtx.Done():
+					}
 				}()
 			}
 			return stepCtx, preempted.Load, stepCancel, nil
