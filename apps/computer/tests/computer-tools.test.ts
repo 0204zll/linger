@@ -273,6 +273,206 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
   ]);
 });
 
+it.skipIf(process.platform === "win32")(
+  "routes Windows bash find commands to shell-text-hook with a find/path fast-path",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-find-hook-"));
+    try {
+      const hook = path.join(root, "daemon");
+      const logFile = path.join(root, "calls.jsonl");
+      const refusal =
+        "Searching / or /proc with find in Windows Git Bash traverses MSYS2 /proc/registry and can hang. Use find . or search an explicit workspace subdirectory.";
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+const fs = require("node:fs");
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const payload = JSON.parse(input);
+  fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv: process.argv.slice(2), payload }) + "\\n");
+  if (payload.tool_input.command.includes("$(pwd)/")) {
+    process.exit(0);
+  }
+  process.stderr.write(${JSON.stringify(refusal)} + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o700 },
+      );
+
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          options?: { platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const bash = (command: string) => ({
+        toolName: "bash",
+        input: { command },
+      });
+
+      // Unrelated commands and find without path separators skip the hook on Windows.
+      for (const skipped of [
+        "ls -la /",
+        "echo hello",
+        'find . -name "*.ts"',
+        "myfind /",
+      ]) {
+        expect(
+          await refuseRewrittenShellText(bash(skipped), hook, {
+            platform: "win32",
+          }),
+        ).toBeUndefined();
+      }
+
+      // Non-Windows platforms skip the Windows root-find hook fast-path.
+      for (const platform of ["darwin", "linux"]) {
+        expect(
+          await refuseRewrittenShellText(
+            bash('find / -name "CHANGELOG*"'),
+            hook,
+            { platform },
+          ),
+        ).toBeUndefined();
+      }
+
+      // Windows find invocations with path separators invoke shell-text-hook.
+      const blockedCmds = [
+        'find / -name "CHANGELOG*"',
+        String.raw`"C:\Program Files\Git\usr\bin\find.exe" -L / -maxdepth 6`,
+        "env -u FOO find /.",
+      ];
+      for (const command of blockedCmds) {
+        expect(
+          await refuseRewrittenShellText(bash(command), hook, {
+            platform: "win32",
+          }),
+        ).toEqual({ block: true, reason: refusal });
+      }
+
+      // Valid workspace command-substitution suffix passes when hook exits 0.
+      const allowedCmd = "find $(pwd)/ -maxdepth 2";
+      expect(
+        await refuseRewrittenShellText(bash(allowedCmd), hook, {
+          platform: "win32",
+        }),
+      ).toBeUndefined();
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(recorded).toEqual(
+        [...blockedCmds, allowedCmd].map((command) => ({
+          argv: ["shell-text-hook"],
+          payload: { tool_name: "bash", tool_input: { command } },
+        })),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "refuses Windows root find in pi.on('tool_call') before reviewToolCall and enablePipefail",
+  async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "linger-pi-win-find-order-"),
+    );
+    try {
+      const hook = path.join(root, "daemon.mjs");
+      const recorded = path.join(root, "commands.jsonl");
+      const refusal =
+        "Searching / or /proc with find in Windows Git Bash traverses MSYS2 /proc/registry and can hang. Use find . or search an explicit workspace subdirectory.";
+      const blockedCmd = "find -L / -iname CHANGELOG*";
+      const allowedCmd = "find $(pwd)/ -maxdepth 2";
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const { tool_input } = JSON.parse(input);
+  appendFileSync(${JSON.stringify(recorded)}, JSON.stringify(tool_input.command) + "\\n");
+  if (process.argv[2] !== "shell-text-hook" || tool_input.command !== ${JSON.stringify(blockedCmd)}) {
+    process.exit(0);
+  }
+  process.stderr.write(${JSON.stringify(refusal)} + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o700 },
+      );
+
+      const result = await run(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `
+      import assert from "node:assert/strict";
+      import managedExtension, { PIPEFAIL_PREFIX } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
+      let toolCall;
+      await managedExtension(
+        {
+          on: (event, handler) => {
+            if (event === "tool_call") toolCall = handler;
+          },
+        },
+        { platform: "win32" },
+      );
+      let uiCalls = 0;
+      const ui = {
+        input: async () => {
+          uiCalls += 1;
+          return JSON.stringify({ allow: true });
+        },
+      };
+
+      const blockedEvent = { toolName: "bash", input: { command: ${JSON.stringify(blockedCmd)} } };
+      const blocked = await toolCall(blockedEvent, { ui });
+      assert.deepEqual(blocked, { block: true, reason: ${JSON.stringify(refusal)} });
+      assert.equal(uiCalls, 0);
+      assert.equal(blockedEvent.input.command, ${JSON.stringify(blockedCmd)});
+
+      const allowedEvent = { toolName: "bash", input: { command: ${JSON.stringify(allowedCmd)} } };
+      const allowed = await toolCall(allowedEvent, { ui });
+      assert.equal(allowed, undefined);
+      assert.equal(uiCalls, 1);
+      assert.equal(allowedEvent.input.command, PIPEFAIL_PREFIX + ${JSON.stringify(allowedCmd)});
+      console.log("windows root find pre-review order verified");
+    `,
+        ],
+        {
+          timeout: 20_000,
+          env: {
+            ...process.env,
+            LINGER_PI_SHELL_TEXT_HOOK: hook,
+          },
+        },
+      );
+      expect(result.stdout).toContain(
+        "windows root find pre-review order verified",
+      );
+      const seen = (await readFile(recorded, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(seen).toEqual([blockedCmd, allowedCmd]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCONV", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const {
@@ -303,6 +503,7 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
             options: {
               onData: (data: Buffer) => void;
               env?: Record<string, string>;
+              timeout?: number;
             },
           ) => Promise<{ exitCode: number }>;
         };
@@ -341,16 +542,23 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     cwd: string;
     opts?: Record<string, unknown>;
   }> = [];
+  const metadata = {
+    name: "bash",
+    label: "Bash",
+    description: "Run a shell command",
+    parameters: { type: "object" },
+  };
   const stubOk = registerWindowsBashTool(fakePi, {
     platform: "win32",
     cwd: "C:\\workspace",
     shellPath: "  C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe  ",
     createToolDefinition: (cwd, opts) => {
       capturedCalls.push({ cwd, opts });
-      return { name: "bash", stub: true };
+      return metadata;
     },
   });
   expect(stubOk).toBe(true);
+  expect(registered[0]).toMatchObject(metadata);
   expect(capturedCalls).toHaveLength(1);
   expect(capturedCalls[0]?.cwd).toBe("C:\\workspace");
   expect(capturedCalls[0]?.opts?.shellPath).toBe(
@@ -403,14 +611,15 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     command: string;
     cwd: string;
     env?: Record<string, string>;
+    timeout?: number;
   }> = [];
   const ok = registerWindowsBashTool(fakePi, {
     platform: "win32",
     cwd: "C:\\workspace",
     shellPath: envBashPath,
     operations: {
-      exec: async (command, cwd, { onData, env }) => {
-        executed.push({ command, cwd, env });
+      exec: async (command, cwd, { onData, env, timeout }) => {
+        executed.push({ command, cwd, env, timeout });
         onData(Buffer.from("ok\n", "utf8"));
         return { exitCode: 0 };
       },
@@ -422,7 +631,7 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
   expect(tool?.name).toBe("bash");
   const execute = tool?.execute as (
     toolCallId: string,
-    params: { command: string },
+    params: { command: string; timeout?: number | null },
   ) => Promise<unknown>;
   await execute("call_1", {
     command: 'teamhub message send --content "/plan"',
@@ -438,6 +647,11 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     LC_ALL: WINDOWS_BASH_ENV.LC_ALL,
   });
   expect(executed[0]?.env?.LANG).toContain("UTF-8");
+
+  for (const timeout of [undefined, null, 240.5]) {
+    await execute("scoped-search", { command: "find .", timeout });
+  }
+  expect(executed.map((call) => call.timeout)).toEqual([120, 120, 120, 240.5]);
 });
 
 it("synchronizes managed MCP servers dynamically and reports structured verdicts", async () => {

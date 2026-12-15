@@ -600,6 +600,9 @@ func TestShellToolGuideAndWindowsStaticPrefixPlacement(t *testing.T) {
 			t.Errorf("piWindowsDualShellGuide missing %q", want)
 		}
 	}
+	if strings.Contains(piWindowsDualShellGuide, windowsGitBashFindGuide) {
+		t.Errorf("piWindowsDualShellGuide must not duplicate windowsGitBashFindGuide")
+	}
 	for _, want := range []string{
 		"runs PowerShell, not bash",
 		"$6.4M",
@@ -871,7 +874,7 @@ func TestWindowsHostEnvironmentGuideFollowsRuntimeShell(t *testing.T) {
 			t.Fatalf("Windows %s SystemPrompt unexpectedly got PowerShell WindowsHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
 		}
 	}
-	for _, want := range []string{"Bash on Windows", "command -v", "find -L", `NODE_PATH="$(pwd)/agent/node_modules"`} {
+	for _, want := range []string{"Bash on Windows", "command -v", "`find /`", "`find -L /`", "/proc/registry", "`find -L .`", `NODE_PATH="$(pwd)/agent/node_modules"`} {
 		if !strings.Contains(windowsBashHostEnvironmentGuide, want) {
 			t.Errorf("windowsBashHostEnvironmentGuide missing %q", want)
 		}
@@ -900,6 +903,14 @@ func TestWindowsHostEnvironmentGuideFollowsRuntimeShell(t *testing.T) {
 	piDirect := daemonStaticGuidesFor("trusted", "pi", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, false, true)
 	if !slices.Contains(piDirect, windowsBashHostEnvironmentGuide) {
 		t.Fatalf("daemonStaticGuidesFor(pi, windows, gitBash=true) = %v, want windowsBashHostEnvironmentGuide", piDirect)
+	}
+	piDualCLI := daemonStaticGuidesFor("trusted", "pi", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, true, true)
+	if count := strings.Count(strings.Join(piDualCLI, "\n\n"), windowsGitBashFindGuide); count != 1 {
+		t.Fatalf("windows Pi Git Bash guides emitted windowsGitBashFindGuide %d times, want 1", count)
+	}
+	claudeCLI := daemonStaticGuidesFor("trusted", "claude", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, true, true)
+	if count := strings.Count(strings.Join(claudeCLI, "\n\n"), windowsGitBashFindGuide); count != 1 {
+		t.Fatalf("windows Claude guides emitted windowsGitBashFindGuide %d times, want 1", count)
 	}
 	piDirectNoBash := daemonStaticGuidesFor("trusted", "pi", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, false, false)
 	if !slices.Contains(piDirectNoBash, WindowsHostEnvironmentGuide) {

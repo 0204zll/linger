@@ -825,7 +825,10 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 `$(...)`, and the positional parameters of a shell function pass.
 
 - Claude checks it in its tool policy, on both the PreToolUse hook and
-  `can_use_tool`.
+  `can_use_tool`. On Windows, Claude's tool policy also refuses Git Bash `find`
+  invocations targeting `/` or `/proc` (`permission.WindowsGitBashRootFind`)
+  before execution or permission review so they cannot hang in MSYS2's
+  `/proc/registry`.
 - Codex runs `linger-computer-daemon shell-text-hook` as a
   PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
   so it gets no hook.
@@ -842,13 +845,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   is available and the connected Agent Service advertises `windows_git_bash` in
   `runner.welcome.service_features`, Pi exposes both `bash` (with `pipefail`,
   explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`, `MSYS_NO_PATHCONV=1`,
-  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, and `teamhub` → `teamhub.exe`
-  dispatch) and `powershell` (overridden to set UTF-8 `$OutputEncoding` and
-  console encodings); on bash-less hosts or older Agent Services, Windows Pi
-  falls back to `powershell` only (skipping `pipefail`). Windows Pi also passes
-  `LINGER_PI_SHELL_TEXT_HOOK` so the extension invokes
-  `linger-computer-daemon shell-text-hook` for both `bash` and `powershell`
-  calls (`powershell` passes `tool_name: "powershell"` and `powershell_51` for
+  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, a 120-second default timeout,
+  and `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden to set
+  UTF-8 `$OutputEncoding` and console encodings); on bash-less hosts or older
+  Agent Services, Windows Pi falls back to `powershell` only (skipping
+  `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
+  extension invokes `linger-computer-daemon shell-text-hook` in
+  `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
+  (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/` or
+  `\`, refusing root/`/proc` `find` searches via
+  `permission.WindowsGitBashRootFind` so they never traverse MSYS2's
+  `/proc/registry`) and `powershell` calls (`powershell` passes
+  `tool_name: "powershell"` and `powershell_51` for
   `teamhub` commands containing `"`, `<<`, or `$`), refusing
   POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in
   `"$6.4M"`), and bash-escaped `\$` in double quotes, double-quoted

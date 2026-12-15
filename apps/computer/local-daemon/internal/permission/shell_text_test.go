@@ -141,3 +141,135 @@ func TestShellTextHookPowerShellAndPosixRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsGitBashRootFind(t *testing.T) {
+	positives := []string{
+		`find / -name "CHANGELOG*"`,
+		`find -L / -maxdepth 6 -type d -iname "replay-review"`,
+		`ls -la; find -L / -maxdepth 6 -iname "*foo*"`,
+		`"C:\Program Files\Git\usr\bin\find.exe" -L / -maxdepth 6 -iname CHANGELOG*`,
+		`find /proc/registry -maxdepth 2`,
+		`pwd && LC_ALL=C command find.exe -H . // -print`,
+		`false || exec "/usr/bin/find" -P "/proc"`,
+		`echo x | find -O0 ./src /proc/ -print`,
+		"pwd\nfind -O1 /",
+		`env LC_ALL=C find $(pwd) /`,
+		`(MODE='a b' exec find -D tree,stat -O2 -L . /)`,
+		`find -O3 -D tree -P ./safe '/'`,
+		`find '\' -print`,
+		`find \\ -print`,
+		"find \\\n  /",
+		"cat <<'EOF'\nfind .\nEOF\nfind /",
+		// Root-equivalent paths
+		`find /.`,
+		`find /./`,
+		`find /..`,
+		`find /../`,
+		`find ///proc/registry`,
+		`find /./proc/registry`,
+		`find /tmp/..`,
+		`find '\.' -maxdepth 1`,
+		// Compound commands and prefixes
+		`{ find /; }`,
+		`if true; then find /; fi`,
+		`for x in a; do find /; done`,
+		`! find /`,
+		`time find /`,
+		`command -- find /`,
+		`command -p find /`,
+		`exec -a f -- find /`,
+		`env -u FOO find /`,
+		`env -i -u FOO --chdir=/tmp BAR="$BAZ" find /`,
+		`env -C "$(pwd)" find /`,
+		`nohup -- find /`,
+		// Double-quoted command substitutions, backticks, and unquoted heredocs
+		`echo "$(find /)"`,
+		"echo `find /`",
+		"cat <<EOF\n$(find /)\nEOF",
+		// CRLF line endings
+		"find /\r\n",
+		"find /proc\r\n",
+		"cat <<'EOF' | wc -l\r\nhello\r\nEOF\r\nfind /",
+	}
+	for _, command := range positives {
+		if !WindowsGitBashRootFind(command) {
+			t.Errorf("WindowsGitBashRootFind(%q) = false, want true", command)
+		}
+	}
+
+	negatives := []string{
+		// Command-substitution and parameter-expansion suffixes
+		`find $(pwd)/ -maxdepth 2`,
+		`find $(git rev-parse --show-toplevel)/ -name "*.ts"`,
+		`find $(cygpath -u "$USERPROFILE")/ -maxdepth 2`,
+		`find $(pwd)/proc/foo -type f`,
+		`find "$PWD"/ -maxdepth 2`,
+		`find "${ROOT}/proc" -type f`,
+		`find "$(pwd)/" -maxdepth 2`,
+		// Scoped searches and unrelated commands
+		`find . -maxdepth 3 -name "*.py"`,
+		`find -L . -maxdepth 3 -iname "*replay*"`,
+		`find ./playground/task -type f`,
+		`find /c/Users/ASUS/project -maxdepth 2`,
+		`echo "find / -name foo"`,
+		`grep "find /" file.txt`,
+		`python -c "x.find('/')"`,
+		`find -name foo`,
+		`printf "%s" "x; find /"`,
+		"echo 'a\nfind /\nb'",
+		`echo $(pwd) find /`,
+		`command -v find /`,
+		`command -V find /`,
+		`find //server/share -type f`,
+		`find -D tree /process -path /proc/registry`,
+		`find . ! -path /proc`,
+		`find . \( -path / \)`,
+		`find . , -path /`,
+		`find . 2>/proc/registry # ; find /`,
+		"cat <<-'EOF'\n\tfind /\n\tEOF\nfind .",
+		"cat <<'EOF'\r\nfind /\r\nEOF\r\nfind .",
+		`find / "unterminated`,
+		"",
+	}
+	for _, command := range negatives {
+		if WindowsGitBashRootFind(command) {
+			t.Errorf("WindowsGitBashRootFind(%q) = true, want false", command)
+		}
+	}
+}
+
+func TestShellTextHookWindowsGitBashRootFind(t *testing.T) {
+	var stderr bytes.Buffer
+
+	for _, blocked := range []string{
+		`{"tool_name":"bash","tool_input":{"command":"find -L / -iname CHANGELOG*"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"env -u FOO find /."}}`,
+		`{"tool_input":{"command":"echo \"$(find ///proc/registry)\""}}`,
+		"{\"tool_name\":\"bash\",\"tool_input\":{\"command\":\"find /\\r\\n\"}}",
+	} {
+		stderr.Reset()
+		if code := shellTextHookForOS("windows", strings.NewReader(blocked), &stderr); code != 2 {
+			t.Errorf("windows shellTextHookForOS(%q) = %d, want 2", blocked, code)
+		}
+		if strings.TrimSpace(stderr.String()) != WindowsGitBashRootFindMessage {
+			t.Errorf("windows shellTextHookForOS(%q) stderr = %q, want %q", blocked, stderr.String(), WindowsGitBashRootFindMessage)
+		}
+	}
+
+	// Valid workspace searches, non-bash tools, and non-Windows hosts pass.
+	for _, tc := range []struct {
+		goos, input string
+	}{
+		{"windows", `{"tool_name":"bash","tool_input":{"command":"find $(pwd)/ -maxdepth 2"}}`},
+		{"windows", `{"tool_name":"bash","tool_input":{"command":"find . -maxdepth 3 -name \"*.ts\""}}`},
+		{"windows", `{"tool_name":"apply_patch","tool_input":{"command":"find /"}}`},
+		{"windows", `{"tool_name":"powershell","tool_input":{"command":"find /"}}`},
+		{"linux", `{"tool_name":"bash","tool_input":{"command":"find / -name foo"}}`},
+		{"darwin", `{"tool_name":"bash","tool_input":{"command":"find / -name foo"}}`},
+	} {
+		stderr.Reset()
+		if code := shellTextHookForOS(tc.goos, strings.NewReader(tc.input), &stderr); code != 0 || stderr.Len() != 0 {
+			t.Errorf("shellTextHookForOS(%q, %q) = %d with %q, want 0 and no output", tc.goos, tc.input, code, stderr.String())
+		}
+	}
+}

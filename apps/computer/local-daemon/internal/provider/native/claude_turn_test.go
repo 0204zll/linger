@@ -244,6 +244,58 @@ func TestClaudeReviewHookDecisions(t *testing.T) {
 	}
 }
 
+func TestClaudeToolPolicyGuardsWindowsGitBashRootFind(t *testing.T) {
+	winPolicy := claudePolicyFixture()
+	winPolicy.goos = "windows"
+	winPolicy.ReviewPermissions = true
+
+	for _, cmd := range []string{
+		`find / -name "CHANGELOG*"`,
+		`find /. -maxdepth 2`,
+		`env -u FOO find ///proc/registry`,
+		`echo "$(find /)"`,
+	} {
+		encodedCmd, _ := json.Marshal(cmd)
+		input := `{"command":` + string(encodedCmd) + `}`
+
+		canUse := `{"subtype":"can_use_tool","tool_name":"Bash","input":` + input + `,"tool_use_id":"tool-1"}`
+		payload, err := claudeAuthorizeInline(winPolicy, "req", json.RawMessage(canUse))
+		if err != nil {
+			t.Fatalf("can_use_tool %s: %v", cmd, err)
+		}
+		m := payload.(map[string]any)
+		if m["behavior"] != "deny" || m["message"] != permission.WindowsGitBashRootFindMessage {
+			t.Fatalf("can_use_tool %s = %#v, want deny with WindowsGitBashRootFindMessage", cmd, payload)
+		}
+
+		hook := `{"subtype":"hook_callback","callback_id":"hook_0","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":` + input + `}}`
+		payload, err = claudeAuthorizeInline(winPolicy, "req", json.RawMessage(hook))
+		if err != nil {
+			t.Fatalf("hook %s: %v", cmd, err)
+		}
+		output := payload.(map[string]any)["hookSpecificOutput"].(map[string]any)
+		if output["permissionDecision"] != "deny" || output["permissionDecisionReason"] != permission.WindowsGitBashRootFindMessage {
+			t.Fatalf("hook %s = %#v, want deny with WindowsGitBashRootFindMessage", cmd, output)
+		}
+	}
+
+	// Valid workspace-scoped finds pass on Windows, and root find passes on POSIX.
+	for _, cmd := range []string{
+		`find $(pwd)/ -maxdepth 2`,
+		`find . -maxdepth 3 -name "*.ts"`,
+	} {
+		if reason := winPolicy.denyReason("Bash", map[string]any{"command": cmd}, ""); reason != "" {
+			t.Fatalf("winPolicy.denyReason(%q) = %q, want empty", cmd, reason)
+		}
+	}
+
+	linuxPolicy := claudePolicyFixture()
+	linuxPolicy.goos = "linux"
+	if reason := linuxPolicy.denyReason("Bash", map[string]any{"command": "find / -name foo"}, ""); reason != "" {
+		t.Fatalf("linuxPolicy.denyReason(find /) = %q, want empty", reason)
+	}
+}
+
 // claudeReviewBridge is a permission requester that records requests.
 func claudeReviewBridge() (*HumanInteractionBridge, chan Event) {
 	requests := make(chan Event, 8)
