@@ -14,7 +14,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalSpeechModel,
+  TeamHubVoiceMediaPolicy,
+} from "@/features/teamhub/teamhub-types";
 import { voiceSettingsQueryKey } from "@/features/voice-settings/voice-settings-queries";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
@@ -475,6 +478,174 @@ describe("VoiceKeyDialog", () => {
     ).toHaveLength(2);
   });
 
+  function speechPickerView(
+    computerId: string,
+    senseState: TeamHubLocalSpeechModel["state"],
+    cohereState: TeamHubLocalSpeechModel["state"],
+  ) {
+    const base = {
+      active: false,
+      commercial_notice: null,
+      engine: "sherpa-onnx" as const,
+      gpu_supported: false,
+      license: "Apache-2.0",
+      license_url: "https://example.test/license",
+      ram_estimate_bytes: 1_288_490_188,
+      vram_estimate_bytes: 0,
+    };
+    return {
+      available: true,
+      computer: {
+        computer_id: computerId,
+        display_name: "Studio Mac",
+        status: "online" as const,
+      },
+      models: [
+        {
+          ...base,
+          id: "cohere-transcribe-2.0-nano",
+          name: "Cohere Transcribe 2 Nano",
+          disk_size_bytes: 459 * 1024 * 1024,
+          languages: ["en", "zh"],
+          language_count: 14,
+          quality_rating: "high-multilingual",
+          state: cohereState,
+          download:
+            cohereState === "downloading"
+              ? {
+                  bytes_per_second: 1024,
+                  done_bytes: 1024,
+                  total_bytes: 4096,
+                  step: "download",
+                }
+              : undefined,
+        },
+        {
+          ...base,
+          id: "sensevoice-small",
+          name: "SenseVoice Small (INT8)",
+          commercial_notice:
+            "Custom license (FunASR MODEL_LICENSE v1.1); user opt-in download only.",
+          disk_size_bytes: 248_512_512,
+          language_count: 5,
+          languages: ["zh", "en", "ja", "ko", "yue"],
+          license: "FunASR-MODEL-LICENSE-1.1",
+          license_url:
+            "https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/MODEL_LICENSE",
+          quality_rating: "fast-cjk",
+          state: senseState,
+        },
+        {
+          ...base,
+          id: "qwen3-asr-0.6b",
+          name: "Qwen3-ASR 0.6B",
+          disk_size_bytes: 941 * 1024 * 1024,
+          language_count: 30,
+          languages: ["auto"],
+          quality_rating: "high-multilingual",
+          state: "absent",
+        },
+      ] satisfies TeamHubLocalSpeechModel[],
+      viewer_is_owner: true,
+    };
+  }
+
+  it("keeps the first downloaded model in use even when Tiny sorts before Legacy", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+      () => speechPickerView(computerId, "idle", "idle"),
+    );
+    renderDialog(runtime, {
+      ...noKeys,
+      active_speech_provider: "local",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: true,
+    });
+    const legacy = await screen.findByRole("radio", { name: "Legacy" });
+    const tiny = screen.getByRole("radio", { name: "Tiny" });
+    expect(tiny).toAppearBefore(legacy);
+    expect(legacy).toHaveAttribute("aria-checked", "true");
+    expect(tiny).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("unlocks the remaining choices when another tab cancels a Legacy retry", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let cohereState: TeamHubLocalSpeechModel["state"] = "failed";
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => speechPickerView(computerId, "absent", cohereState),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          cohereState = "downloading";
+          return Response.json(
+            {
+              action: "download",
+              model_id: (body as { model_id: string }).model_id,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      );
+    renderWithRuntime(
+      runtime,
+      <>
+        <TeamHubEventSync />
+        <VoiceKeyDialog
+          onClose={vi.fn()}
+          onReady={vi.fn()}
+          providers={["soniox"]}
+          tenantId="tenant-1"
+          policy={{
+            ...noKeys,
+            active_speech_provider: "none",
+            local_speech_available: true,
+            local_speech_enabled: true,
+            local_speech_ready: false,
+          }}
+        />
+      </>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry Legacy" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("progressbar", { name: "Legacy download progress" }),
+      ).toHaveAttribute("aria-valuenow", "25"),
+    );
+    const tiny = screen.getByRole("button", { name: "Download Tiny" });
+    const accurate = screen.getByRole("button", { name: "Download Accurate" });
+    expect(tiny).toBeDisabled();
+    expect(accurate).toBeDisabled();
+    cohereState = "absent";
+    act(() => {
+      runtime.events.emitSignal({
+        hint: {
+          id: computerId,
+          resource: "local-speech",
+          tenant_id: "tenant-1",
+        },
+        type: "resource.invalidated",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("radio", { name: "Legacy" })).toBeNull(),
+    );
+    await waitFor(() => expect(tiny).toBeEnabled());
+    expect(accurate).toBeEnabled();
+  });
+
   it("offers the shared Local / Cloud switch with capability rows and direct 1-click download when local speech is available", async () => {
     const runtime = createTestTeamHubRuntime();
     const computerId = runtime.seed.localComputers[0]!.computer_id;
@@ -504,70 +675,7 @@ describe("VoiceKeyDialog", () => {
       .on(
         "GET",
         "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
-        () => ({
-          available: true,
-          computer: {
-            computer_id: computerId,
-            display_name: "Studio Mac",
-            status: "online" as const,
-          },
-          models: [
-            {
-              active: false,
-              commercial_notice:
-                "Custom license (FunASR MODEL_LICENSE v1.1); user opt-in download only.",
-              disk_size_bytes: 248_512_512,
-              engine: "sherpa-onnx" as const,
-              gpu_supported: false,
-              id: "sensevoice-small",
-              language_count: 5,
-              languages: ["zh", "en", "ja", "ko", "yue"],
-              license: "FunASR-MODEL-LICENSE-1.1",
-              license_url:
-                "https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/MODEL_LICENSE",
-              name: "SenseVoice Small (INT8)",
-              quality_rating: "fast-cjk" as const,
-              ram_estimate_bytes: 629_145_600,
-              state: modelState,
-              vram_estimate_bytes: 0,
-            },
-            {
-              active: false,
-              commercial_notice: null,
-              disk_size_bytes: 941 * 1024 * 1024,
-              engine: "sherpa-onnx" as const,
-              gpu_supported: false,
-              id: "qwen3-asr-0.6b",
-              language_count: 30,
-              languages: ["auto"],
-              license: "Apache-2.0",
-              license_url: "https://example.test/license",
-              name: "Qwen3-ASR 0.6B",
-              quality_rating: "high-multilingual" as const,
-              ram_estimate_bytes: 1_288_490_188,
-              state: "absent" as const,
-              vram_estimate_bytes: 0,
-            },
-            {
-              active: false,
-              commercial_notice: null,
-              disk_size_bytes: 459 * 1024 * 1024,
-              engine: "sherpa-onnx" as const,
-              gpu_supported: false,
-              id: "cohere-transcribe-2.0-nano",
-              language_count: 14,
-              languages: ["en", "zh"],
-              license: "Apache-2.0",
-              license_url: "https://example.test/license",
-              name: "Cohere Transcribe 2 Nano",
-              quality_rating: "high-multilingual" as const,
-              ram_estimate_bytes: 1_288_490_188,
-              state: "absent" as const,
-              vram_estimate_bytes: 0,
-            },
-          ],
-          viewer_is_owner: true,
-        }),
+        () => speechPickerView(computerId, modelState, "absent"),
       )
       .on(
         "POST",
