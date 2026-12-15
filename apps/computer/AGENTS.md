@@ -361,11 +361,13 @@
 
 ## Runtime And Safety
 
-- Antigravity auth-only checks stop after opening an authenticated ACP
+- Antigravity checks skip credential preparation when the discovery budget
+  has expired. Auth-only checks stop after opening an authenticated ACP
   session. Catalog discovery can retry once in the same process and accepts
-  late model options from either session within the probe deadline. An
-  explicit login requirement wins over cached or late options. Local failure
-  logs include the probe stage, elapsed time and effective budget.
+  late options from either session, including options received before a
+  transient retry error. An explicit login requirement takes precedence over
+  model options and cleanup errors. Local failure logs include the probe
+  stage, elapsed time and effective budget.
 - Antigravity background calls retire the process as soon as an oversized
   frame is detected, even without a newline. Output-limit logs identify the
   frame, stream or final result without logging reply content.

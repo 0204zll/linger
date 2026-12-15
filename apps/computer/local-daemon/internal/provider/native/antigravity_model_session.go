@@ -172,6 +172,9 @@ func (s *AntigravityModelSessions) Run(
 	call AntigravityModelCall,
 ) (AntigravityModelAnswer, error) {
 	sig := antigravityModelSessionSignature(runtime, call)
+	if runtime.Logger == nil {
+		runtime.Logger = slog.Default()
+	}
 	cfg := s.poolConfig()
 	entry, err := s.pool.acquire(
 		cfg,
@@ -189,14 +192,14 @@ func (s *AntigravityModelSessions) Run(
 	}
 
 	sess := entry.session
-	answer, totalInput, cancelTriggered, err := sess.runTurn(ctx, call)
+	answer, totalInput, cancelTriggered, err := sess.runTurn(ctx, call, runtime.Logger)
 	if err != nil && !cancelTriggered && !sess.apiKeyFallback && sess.turns == 0 &&
 		antigravitySessionNeedsAuth(err, sess.proc.stderr.sawAuthPrompt()) &&
 		ctx.Err() == nil && antigravityHasAPIKey(runtime.Environment) && sess.stop() {
 		if retrySess, retryStartErr := startAntigravityModelSession(ctx, runtime, call, true); retryStartErr == nil {
 			if s.pool.replace(entry, retrySess) {
 				sess = retrySess
-				answer, totalInput, cancelTriggered, err = sess.runTurn(ctx, call)
+				answer, totalInput, cancelTriggered, err = sess.runTurn(ctx, call, runtime.Logger)
 			} else {
 				retrySess.stop()
 				return AntigravityModelAnswer{}, context.Canceled
@@ -294,19 +297,15 @@ func startAntigravityModelSession(
 			return nil, fmt.Errorf("write Antigravity session schema: %w", err)
 		}
 	}
-	logger := runtime.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "stream-json", runtime.Model, call.Effort, schemaPath, apiKeyFallback)
-	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, childEnv), runtime.Dir, logger, args, nil)
+	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, childEnv), runtime.Dir, runtime.Logger, args, nil)
 	if err != nil {
 		_ = releaseResources()
 		_ = opTemp.Close()
 		return nil, err
 	}
 	proc.releaseTemp = releaseResources
-	proc.res.bind(sessionDir, Profile{Program: program, Env: childEnv, Logger: logger})
+	proc.res.bind(sessionDir, Profile{Program: program, Env: childEnv, Logger: runtime.Logger})
 	reportedModel := ""
 	if runtime.Model != "" && runtime.Model != antigravityDefaultModel {
 		reportedModel = runtime.Model
@@ -342,7 +341,7 @@ func (s *antigravityModelSession) stop() bool {
 	return s.stopConfirmed
 }
 
-func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityModelCall) (answer AntigravityModelAnswer, totalInput int64, cancelTriggered bool, err error) {
+func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityModelCall, logger *slog.Logger) (answer AntigravityModelAnswer, totalInput int64, cancelTriggered bool, err error) {
 	watcher := watchSessionCancel(ctx, func() {
 		s.stop()
 	})
@@ -367,7 +366,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 		return AntigravityModelAnswer{}, 0, watcher.disarm(), s.failureError(ctx, "", err)
 	}
 
-	turnStream := readAntigravityTurnStream(s.reader, call.MaxOutputChars, true, call.OnDelta, func() {
+	turnStream := readAntigravityTurnStream(s.reader, logger, call.MaxOutputChars, true, call.OnDelta, func() {
 		s.stop()
 	})
 	cancelTriggered = watcher.disarm()
@@ -416,7 +415,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	if extractErr != nil {
 		return answer, totalInput, false, &AntigravityModelFailureError{Message: extractErr.Error()}
 	}
-	if antigravityResultTooLarge(output, call.MaxOutputChars) {
+	if antigravityResultTooLarge(logger, output, call.MaxOutputChars) {
 		answer.Text = truncateBytes(output, antigravityModelPartialBytes)
 		return answer, totalInput, false, ErrAntigravityModelOutputLimit
 	}

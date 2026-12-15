@@ -33,8 +33,8 @@ func wrapAntigravityProbePrepareError(err error) error {
 	return fmt.Errorf("%w: %w", ErrAntigravityProbePrepare, err)
 }
 
-// AntigravityProbe is what one ACP session/new tells about the signed-in
-// account: whether a session opens and which models it offers.
+// AntigravityProbe reports authentication and model availability. An explicit
+// login requirement remains authoritative even when process cleanup fails.
 type AntigravityProbe struct {
 	// Stage identifies the last probe step for local failure diagnostics.
 	Stage                  string
@@ -118,6 +118,9 @@ func ProbeAntigravity(ctx context.Context, inv Invocation, tempBase string) (Ant
 // ProbeAntigravityWithOptions is ProbeAntigravity with explicit probe options.
 func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts AntigravityProbeOptions) (AntigravityProbe, error) {
 	result := AntigravityProbe{Stage: "prepare"}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	env := invocationEnvironment(inv)
 	if localworkspace.AntigravityUserAppDataDir(env) == "" {
 		return result, errors.New("Antigravity probe requires HOME")
@@ -127,9 +130,16 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 		return result, err
 	}
 	defer release()
-	observer := newAntigravityUsageObserver()
 	result.Stage = "start"
-	err = withACPProcess(ctx, inv, workDir, probeArgs, observer.handle, func(conn *acpConn) error {
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	observer := newAntigravityUsageObserver()
+	proc, err := startACP(inv, workDir, nil, observer.handle, probeArgs...)
+	if err != nil {
+		return result, err
+	}
+	exchange := func(conn *acpConn) error {
 		result.Stage = "initialize"
 		if _, err := acpInitialize(ctx, conn); err != nil {
 			return err
@@ -172,7 +182,15 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 				result.AuthenticationRequired = true
 				return nil
 			case retryErr != nil && !hasModels:
-				return retryErr
+				// Updates preceding the retry error have already been delivered.
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				updated, ok := observer.updatedSession(session)
+				if !ok {
+					return retryErr
+				}
+				session = updated
 			case !hasModels && !retryHasModels:
 				// Either session can publish its catalog while the retry is in flight.
 				result.Stage = "catalog_retry"
@@ -193,9 +211,13 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 			windowCancel()
 		}
 		result.Models = antigravityCatalog(session, windows)
-		result.Stage = "shutdown"
 		return nil
-	})
+	}
+	err = exchange(proc.conn)
+	if !proc.stop() && err == nil {
+		result.Stage = "shutdown"
+		err = errors.New("Antigravity probe process did not exit")
+	}
 	return result, err
 }
 
@@ -206,11 +228,11 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 // ErrAntigravityProbePrepare.
 func DiscoverAntigravityModels(ctx context.Context, inv Invocation, tempBase string) (ModelList, error) {
 	probe, err := ProbeAntigravity(ctx, inv, tempBase)
+	if probe.AuthenticationRequired {
+		return ModelList{}, errors.Join(errors.New("Antigravity sign-in is required to list models"), err)
+	}
 	if err != nil {
 		return ModelList{}, err
-	}
-	if probe.AuthenticationRequired {
-		return ModelList{}, errors.New("Antigravity sign-in is required to list models")
 	}
 	if len(probe.Models.Models) == 0 {
 		return ModelList{}, errors.New("Antigravity returned no selectable models")
@@ -317,26 +339,40 @@ func (o *antigravityUsageObserver) handle(frame acpFrame) {
 	}
 }
 
-func (o *antigravityUsageObserver) waitConfigOptions(ctx context.Context, sessions ...acpSession) acpSession {
+func (o *antigravityUsageObserver) updatedSession(session acpSession) (acpSession, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	state := o.sessions[session.SessionID]
+	if state == nil || len(state.configOptions) == 0 {
+		return session, false
+	}
+	session.ConfigOptions = state.configOptions
+	return session, true
+}
+
+func (o *antigravityUsageObserver) waitConfigOptions(ctx context.Context, primary acpSession, fallbacks ...acpSession) acpSession {
 	check := func() (acpSession, bool) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		for _, session := range sessions {
-			if state := o.sessions[session.SessionID]; state != nil && len(state.configOptions) > 0 {
-				session.ConfigOptions = state.configOptions
+		if session, ok := o.updatedSession(primary); ok {
+			return session, true
+		}
+		for _, fallback := range fallbacks {
+			if session, ok := o.updatedSession(fallback); ok {
 				return session, true
 			}
 		}
-		return sessions[0], false
+		return primary, false
+	}
+	if session, ok := check(); ok {
+		return session
 	}
 	timer := time.NewTimer(antigravityProbeCatalogWait)
 	defer timer.Stop()
 	for {
-		if session, ok := check(); ok {
-			return session
-		}
 		select {
 		case <-o.notifyCh:
+			if session, ok := check(); ok {
+				return session
+			}
 			continue
 		case <-timer.C:
 		case <-ctx.Done():
@@ -768,24 +804,6 @@ func antigravityCatalog(session acpSession, windows map[string]int) ModelList {
 // antigravityLevels are the product reasoning efforts Antigravity also
 // names, in ascending order.
 var antigravityLevels = []string{"none", "low", "medium", "high", "xhigh", "max"}
-
-// withACPProcess runs exchange against a fresh `agy acp` in dir, then
-// reaps the process tree. ctx bounds the exchange only.
-func withACPProcess(ctx context.Context, inv Invocation, dir string, extraArgs []string, handle func(acpFrame), exchange func(*acpConn) error) error {
-	// The preceding protocol handshake shares the discovery deadline.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	proc, err := startACP(inv, dir, nil, handle, extraArgs...)
-	if err != nil {
-		return err
-	}
-	exchangeErr := exchange(proc.conn)
-	if !proc.stop() && exchangeErr == nil {
-		exchangeErr = errors.New("Antigravity probe process did not exit")
-	}
-	return exchangeErr
-}
 
 // invocationEnvironment reads back the environment an Invocation carries.
 func invocationEnvironment(inv Invocation) map[string]string {

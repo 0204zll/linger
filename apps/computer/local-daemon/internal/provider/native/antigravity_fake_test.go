@@ -465,12 +465,12 @@ func (f *agyFakeProcess) handle(id json.RawMessage, method string, params map[st
 			sessionID = "fake-session"
 		}
 		if method == "session/new" {
-			if f.sessionSeq == 1 && f.mode == "retry-error" {
+			if f.sessionSeq == 1 && (f.mode == "late-catalog" || f.mode == "late-catalog-retry-error") {
+				f.update(sessionID, map[string]any{"sessionUpdate": "config_option_update", "configOptions": agyFakeSession(sessionID)["configOptions"]})
+			}
+			if f.sessionSeq == 1 && (f.mode == "retry-error" || f.mode == "late-catalog-retry-error") {
 				f.fail(id, -32603, "session retry failed")
 				return
-			}
-			if f.sessionSeq == 1 && f.mode == "late-catalog" {
-				f.update(sessionID, map[string]any{"sessionUpdate": "config_option_update", "configOptions": agyFakeSession(sessionID)["configOptions"]})
 			}
 			f.sessionSeq++
 			if f.sessionSeq > 1 {

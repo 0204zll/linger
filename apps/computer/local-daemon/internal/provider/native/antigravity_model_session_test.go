@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,7 +156,9 @@ func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testin
 	t.Run("max_output_chars_returns_output_limited", func(t *testing.T) {
 		sessions := &AntigravityModelSessions{}
 		defer sessions.Close()
+		var logs strings.Builder
 		rt := AntigravityModelRuntime{
+			Logger:      slog.New(slog.NewTextHandler(&logs, nil)),
 			Executable:  program,
 			Version:     "1.5.21",
 			Model:       "gemini-flash",
@@ -173,6 +176,9 @@ func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testin
 		})
 		if !errors.Is(err, ErrAntigravityModelOutputLimit) || ans.Text == "" {
 			t.Fatalf("got ans=%+v err=%v, want ErrAntigravityModelOutputLimit", ans, err)
+		}
+		if !strings.Contains(logs.String(), "stage=result") || strings.Contains(logs.String(), "aaaaa") {
+			t.Fatalf("unexpected session limit log: %s", logs.String())
 		}
 	})
 

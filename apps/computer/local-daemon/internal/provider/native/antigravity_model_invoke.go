@@ -303,25 +303,31 @@ func antigravityLooksLikeAuthPrompt(text string) bool {
 // the producer may keep the stream open indefinitely.
 func readAntigravityStreamLine(reader *bufio.Reader, limit int) (line []byte, oversized bool, err error) {
 	for {
-		chunk, readErr := reader.ReadSlice('\n')
-		if len(line)+len(chunk) > limit {
-			return nil, true, nil
-		}
-		line = append(line, chunk...)
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			if len(line) < limit {
+		if limit-len(line) >= reader.Size() {
+			chunk, readErr := reader.ReadSlice('\n')
+			line = append(line, chunk...)
+			if errors.Is(readErr, bufio.ErrBufferFull) {
 				continue
 			}
-			// Exactly at the cap, one more byte proves overflow.
-			_, readErr = reader.ReadByte()
-			if readErr == nil {
-				return nil, true, nil
+			err = readErr
+		} else {
+			// ReadSlice could wait for a full buffer past the first excess byte.
+			var b byte
+			b, err = reader.ReadByte()
+			if err == nil {
+				if len(line) >= limit {
+					return nil, true, nil
+				}
+				line = append(line, b)
+				if b != '\n' {
+					continue
+				}
 			}
 		}
-		if errors.Is(readErr, io.EOF) && len(line) > 0 {
-			readErr = nil
+		if errors.Is(err, io.EOF) && len(line) > 0 {
+			err = nil
 		}
-		return bytes.TrimRight(line, "\r\n"), false, readErr
+		return bytes.TrimRight(line, "\r\n"), false, err
 	}
 }
 
@@ -546,6 +552,7 @@ type antigravityTurnStream struct {
 
 func readAntigravityTurnStream(
 	reader *bufio.Reader,
+	logger *slog.Logger,
 	maxOutputChars int,
 	stopOnResult bool,
 	onDelta func(string),
@@ -558,7 +565,7 @@ func readAntigravityTurnStream(
 	for {
 		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
 		if oversized {
-			slog.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", antigravityModelMaxLineBytes)
+			logger.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", antigravityModelMaxLineBytes)
 			out.overflowed = true
 			onOverflow()
 			break
@@ -579,7 +586,7 @@ func readAntigravityTurnStream(
 						if delta := ev.StepUpdate.TextDelta; delta != "" {
 							size := tracker.buf.Len() + len(delta)
 							if tracker.observe(delta) {
-								slog.Warn("antigravity.output_limited", "stage", "stream", "bytes", size, "chars", tracker.runes,
+								logger.Warn("antigravity.output_limited", "stage", "stream", "bytes", size, "chars", tracker.runes,
 									"max_output_chars", maxOutputChars, "blank_limit_reached", tracker.blankStop)
 								out.overflowed = true
 								onOverflow()
@@ -603,11 +610,11 @@ func readAntigravityTurnStream(
 	return out
 }
 
-func antigravityResultTooLarge(output string, maxChars int) bool {
+func antigravityResultTooLarge(logger *slog.Logger, output string, maxChars int) bool {
 	if len(output) <= antigravityModelInvokeMaxBuffer && (maxChars <= 0 || utf8.RuneCountInString(output) <= maxChars) {
 		return false
 	}
-	slog.Warn("antigravity.output_limited", "stage", "result", "bytes", len(output),
+	logger.Warn("antigravity.output_limited", "stage", "result", "bytes", len(output),
 		"chars", utf8.RuneCountInString(output), "max_output_chars", maxChars)
 	return true
 }
@@ -743,7 +750,7 @@ func invokeAntigravityModelAttempt(
 	}()
 
 	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
-	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, opts.OnDelta, func() {
+	turnStream := readAntigravityTurnStream(reader, logger, opts.MaxOutputChars, false, opts.OnDelta, func() {
 		proc.stop()
 	})
 	if turnStream.model != "" {
@@ -831,7 +838,7 @@ func invokeAntigravityModelAttempt(
 		attachUsage(&out, finalResult.Usage)
 		return out, reportedModel, false, nil
 	}
-	if antigravityResultTooLarge(output, opts.MaxOutputChars) {
+	if antigravityResultTooLarge(logger, output, opts.MaxOutputChars) {
 		out := failed("output_limited", "Antigravity background reply exceeds output limit")
 		out.Output = truncateBytes(output, antigravityModelPartialBytes)
 		attachUsage(&out, finalResult.Usage)

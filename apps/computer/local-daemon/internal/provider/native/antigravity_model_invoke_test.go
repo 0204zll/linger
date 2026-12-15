@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,20 +36,46 @@ func seedFakeAntigravityHome(t *testing.T, base string) string {
 }
 
 func TestAntigravityStopsReadingOversizedLineBeforeNewline(t *testing.T) {
-	// The producer can keep writing this frame indefinitely. Reading on
-	// would delay the overflow callback that stops the process.
-	source := strings.NewReader(strings.Repeat("x", 128))
-	_, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(source, 16), 32)
-	if err != nil || !oversized || source.Len() == 0 {
-		t.Fatalf("oversized=%v unread=%d err=%v", oversized, source.Len(), err)
+	for _, limit := range []int{10, 30, 32} {
+		r, w := io.Pipe()
+		// Keep the producer open after the first excess byte.
+		timeout := time.AfterFunc(2*time.Second, func() { _ = w.CloseWithError(context.DeadlineExceeded) })
+		go func() {
+			_, _ = io.WriteString(w, strings.Repeat("x", limit+1))
+		}()
+		_, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(r, 16), limit)
+		stopped := timeout.Stop()
+		_ = r.Close()
+		_ = w.Close()
+		if !stopped || !oversized || err != nil {
+			t.Fatalf("limit %d: oversized=%v timeout=%v err=%v", limit, oversized, !stopped, err)
+		}
 	}
 }
 
 func TestAntigravityAcceptsFrameAtLimit(t *testing.T) {
-	for _, frame := range []string{strings.Repeat("x", 32), strings.Repeat("x", 31) + "\n"} {
-		line, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(strings.NewReader(frame), 16), 32)
-		if err != nil || oversized || string(line) != strings.TrimSuffix(frame, "\n") {
-			t.Fatalf("line=%q oversized=%v err=%v", line, oversized, err)
+	for _, limit := range []int{10, 30, 32} {
+		for _, frame := range []string{strings.Repeat("x", limit), strings.Repeat("x", limit-1) + "\n", strings.Repeat("x", limit) + "\n"} {
+			line, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(strings.NewReader(frame), 16), limit)
+			if err != nil || oversized != (len(frame) > limit) || (!oversized && string(line) != strings.TrimSuffix(frame, "\n")) {
+				t.Fatalf("limit=%d frame=%q line=%q oversized=%v err=%v", limit, frame, line, oversized, err)
+			}
+		}
+	}
+}
+
+func TestAntigravityOutputLimitLogs(t *testing.T) {
+	for _, tc := range []struct{ stage, wire, field string }{
+		{"frame", "private-reply" + strings.Repeat("x", antigravityModelMaxLineBytes), "max_bytes=4194304"},
+		{"stream", `{"event":"step_update","step_update":{"text_delta":"private-reply"}}`, "max_output_chars=4"},
+	} {
+		var logs strings.Builder
+		logger := slog.New(slog.NewTextHandler(&logs, nil))
+		stops := 0
+		out := readAntigravityTurnStream(bufio.NewReader(strings.NewReader(tc.wire)), logger, 4, false, nil, func() { stops++ })
+		if !out.overflowed || stops != 1 || !strings.Contains(logs.String(), "stage="+tc.stage) ||
+			!strings.Contains(logs.String(), tc.field) || strings.Contains(logs.String(), "private-reply") {
+			t.Fatalf("%s: overflow=%t stops=%d log=%s", tc.stage, out.overflowed, stops, logs.String())
 		}
 	}
 }

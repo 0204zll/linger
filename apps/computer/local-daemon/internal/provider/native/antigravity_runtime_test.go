@@ -2080,6 +2080,27 @@ func TestAntigravityProbeContextWindowsFromUsageUpdates(t *testing.T) {
 	})
 }
 
+func TestAntigravityProbeCatalogDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		stage   string
+		timeout time.Duration
+	}{
+		{"catalog", 750 * time.Millisecond},
+		{"catalog_retry", 1750 * time.Millisecond},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			shortenForTest(t, &antigravityProbeCatalogWait, time.Second)
+			h := newAgyHarness(t, "turn", map[string]string{agyFakeEmptySessionsEnv: "2"})
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			probe, err := ProbeAntigravity(ctx, h.inv, "")
+			if !errors.Is(err, context.DeadlineExceeded) || probe.Stage != tc.stage {
+				t.Fatalf("stage=%s err=%v", probe.Stage, err)
+			}
+		})
+	}
+}
+
 func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 	shortenForTest(t, &antigravityProbeCatalogWait, 150*time.Millisecond)
 	shortenForTest(t, &antigravityProbeUsageWait, 120*time.Millisecond)
@@ -2144,7 +2165,7 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 		}
 	})
 
-	for _, mode := range []string{"late-catalog", "retry-catalog"} {
+	for _, mode := range []string{"late-catalog", "retry-catalog", "late-catalog-retry-error"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newAgyHarness(t, mode, map[string]string{agyFakeEmptySessionsEnv: "2"})
 			probe, err := ProbeAntigravity(t.Context(), h.inv, "")
@@ -2178,18 +2199,29 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 	})
 
 	t.Run("retry_auth_required_propagates_authentication_required", func(t *testing.T) {
-		h := newAgyHarness(t, "signed-out-on-retry", map[string]string{
-			agyFakeEmptySessionsEnv: "1",
-		})
-		probe, err := ProbeAntigravity(t.Context(), h.inv, "")
-		if err != nil {
-			t.Fatal(err)
+		// A retry can require sign-in with or without a first-session catalog.
+		for _, delay := range []string{"", "0"} {
+			h := newAgyHarness(t, "signed-out-on-retry", map[string]string{
+				agyFakeEmptySessionsEnv:     "1",
+				agyFakeConfigUpdateDelayEnv: delay,
+			})
+			probe, err := ProbeAntigravity(t.Context(), h.inv, "")
+			if err != nil || !probe.AuthenticationRequired || len(probe.Models.Models) != 0 || len(h.requests(t)["session/new"]) != 2 {
+				t.Fatalf("delay=%q: probe=%+v err=%v, want sign-in on retry", delay, probe, err)
+			}
 		}
-		if !probe.AuthenticationRequired || len(probe.Models.Models) != 0 {
-			t.Fatalf("probe = %+v, want AuthenticationRequired=true with empty models", probe)
-		}
-		if got := len(h.requests(t)["session/new"]); got != 2 {
-			t.Fatalf("session/new count = %d, want 2 (initial empty + auth-required retry)", got)
+	})
+
+	t.Run("unconfirmed_shutdown_keeps_explicit_logout", func(t *testing.T) {
+		check := func(_ *exec.Cmd, budget time.Duration) bool { return budget != antigravityGroupWait }
+		previous := antigravityTreeCheck.Swap(&check)
+		t.Cleanup(func() { antigravityTreeCheck.Store(previous) })
+		for _, mode := range []string{"turn", "signed-out", "signed-out-on-retry"} {
+			h := newAgyHarness(t, mode, map[string]string{agyFakeEmptySessionsEnv: "1"})
+			probe, err := ProbeAntigravityWithOptions(t.Context(), h.inv, AntigravityProbeOptions{SkipModelCatalog: mode == "turn"})
+			if err == nil || probe.Stage != "shutdown" || probe.AuthenticationRequired != (mode != "turn") {
+				t.Fatalf("%s: probe=%+v err=%v", mode, probe, err)
+			}
 		}
 	})
 

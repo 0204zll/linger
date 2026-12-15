@@ -17,7 +17,6 @@ func probeAntigravityAuthentication(ctx context.Context, executable string, envi
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, boundedAuthTimeout(timeout))
 	defer cancel()
-	deadline, _ := ctx.Deadline()
 	probe, err := native.ProbeAntigravityWithOptions(
 		ctx,
 		native.NewInvocation(executable, nil).WithEnvironment(environment),
@@ -27,13 +26,25 @@ func probeAntigravityAuthentication(ctx context.Context, executable string, envi
 			SkipContextWindows: options.skipAntigravityContextWindows,
 		},
 	)
+	return antigravityProbeOutcome(ctx, started, probe, err, options.skipModelCatalog)
+}
+
+func antigravityProbeOutcome(ctx context.Context, started time.Time, probe native.AntigravityProbe, err error, skipModelCatalog bool) runtimeProbeOutcome {
 	logFailure := func(event string) {
+		deadline, _ := ctx.Deadline()
 		fields := []any{"runtime_type", "antigravity", "stage", probe.Stage,
 			"duration_ms", time.Since(started).Milliseconds(), "budget_ms", max(0, deadline.Sub(started).Milliseconds())}
 		if err != nil {
 			fields = append(fields, "error", redact.Text(err.Error()))
 		}
 		slog.Warn(event, fields...)
+	}
+	// A failed process cleanup cannot invalidate an explicit ACP sign-out.
+	if probe.AuthenticationRequired {
+		if err != nil {
+			logFailure("runner.runtime_auth.probe_failed")
+		}
+		return runtimeProbeOutcome{Status: "authentication_required", Code: "RUNTIME_AUTHENTICATION_REQUIRED", Message: "Open agy and sign in with Google, or set GEMINI_API_KEY, as the Computer user"}
 	}
 	if err != nil {
 		if errors.Is(err, native.ErrAntigravityProbePrepare) {
@@ -51,10 +62,10 @@ func probeAntigravityAuthentication(ctx context.Context, executable string, envi
 		}
 		return runtimeProbeOutcome{Status: "error", Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: message}
 	}
-	if probe.AuthenticationRequired {
-		return runtimeProbeOutcome{Status: "authentication_required", Code: "RUNTIME_AUTHENTICATION_REQUIRED", Message: "Open agy and sign in with Google, or set GEMINI_API_KEY, as the Computer user"}
+	if skipModelCatalog {
+		return runtimeProbeOutcome{Status: "ready"}
 	}
-	if !options.skipModelCatalog && len(probe.Models.Models) == 0 {
+	if len(probe.Models.Models) == 0 {
 		logFailure("runner.runtime_auth.empty_catalog")
 		return runtimeProbeOutcome{
 			Status:  "error",
