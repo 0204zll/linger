@@ -264,6 +264,66 @@ func TestConversationCacheExplicitLocations(t *testing.T) {
 	}
 }
 
+func TestConversationCacheSymlinkedAncestor(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(t.TempDir(), home); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	base := filepath.Join(home, "localmodels")
+	tool := &Tool{BaseDirectory: base, StateDirectory: filepath.Join(base, "state")}
+	deploy := filepath.Join(base, "deployments", "active")
+	external := filepath.Join(home, "custom")
+	record := makeDiskModelRecord(testModel, "loaded", testPiModel, "http://127.0.0.1:18100/v1", "served", deploy)
+	record["plan"].(map[string]any)["service"].(map[string]any)["conversation_cache_dir"] = external + string(filepath.Separator)
+	writeDiskModelRecord(t, tool.StateDirectory, sanitizeModelFilename(testModel)+".json", record)
+	lib := New(Options{Tool: tool})
+	defer lib.Close()
+	instance := &PiModelInstance{id: testModel}
+	for _, path := range []string{
+		filepath.Join(deploy, "slots", "sessions", "turn.bin"),
+		filepath.Join(base, "caches", "qwen3-4b", "conversation-cache", "turn.bcs"),
+		filepath.Join(external, "turn.bcs"),
+	} {
+		writeCacheFile(t, path, "x")
+		if !lib.HasConversationCache(t.Context(), instance) {
+			t.Errorf("missed cache beneath symlinked home: %s", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexed := filepath.Join(home, "other", "deployments", "active")
+	writeRuntimeIndex(t, tool.StateDirectory, map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{map[string]any{"id": "indexed", "api_key_file": filepath.Join(indexed, "api-key")}},
+	})
+	writeCacheFile(t, filepath.Join(indexed, "slots", "turn.bin"), "x")
+	if !lib.HasConversationCache(t.Context(), &PiModelInstance{id: "indexed"}) {
+		t.Fatal("missed runtime-index deployment beneath symlinked home")
+	}
+}
+
+func TestConversationCacheRejectsExplicitPinDirectories(t *testing.T) {
+	base := t.TempDir()
+	tool := &Tool{BaseDirectory: base, StateDirectory: filepath.Join(base, "state")}
+	deploy := filepath.Join(base, "deploy")
+	record := makeDiskModelRecord(testModel, "loaded", testPiModel, "http://127.0.0.1:18100/v1", "served", deploy)
+	service := record["plan"].(map[string]any)["service"].(map[string]any)
+	lib := New(Options{Tool: tool})
+	defer lib.Close()
+	instance := &PiModelInstance{id: testModel}
+	for _, pin := range []string{".pins", "pin-dir", "shared-prefix", "prefixes"} {
+		for _, dir := range []string{filepath.Join(deploy, pin, "custom"), filepath.Join(t.TempDir(), pin)} {
+			service["conversation_cache_dir"] = dir
+			writeDiskModelRecord(t, tool.StateDirectory, sanitizeModelFilename(testModel)+".json", record)
+			writeCacheFile(t, filepath.Join(dir, "turn.bcs"), "x")
+			if lib.HasConversationCache(t.Context(), instance) {
+				t.Errorf("counted a static pin at %s", dir)
+			}
+		}
+	}
+}
+
 func TestConversationCacheRejectsSymlinksAndTraversal(t *testing.T) {
 	root := t.TempDir()
 	deploy := filepath.Join(root, "deploy")
@@ -272,18 +332,27 @@ func TestConversationCacheRejectsSymlinksAndTraversal(t *testing.T) {
 	defer lib.Close()
 	instance := &PiModelInstance{id: testModel}
 	record := makeDiskModelRecord(testModel, "loaded", testPiModel, "http://127.0.0.1:18100/v1", "Qwen3-4B-Q4_K_M", deploy)
+	external := filepath.Join(t.TempDir(), "custom")
+	record["plan"].(map[string]any)["service"].(map[string]any)["conversation_cache_dir"] = external
 	writeDiskModelRecord(t, tool.StateDirectory, sanitizeModelFilename(testModel)+".json", record)
 	target := filepath.Join(root, "outside", "turn.bin")
 	writeCacheFile(t, target, "x")
 	writeCacheFile(t, filepath.Join(deploy, "strata-profile.json"), `{"conversation_cache_dir":"../outside"}`)
 	writeCacheFile(t, filepath.Join(root, "outside", "conv-a.bin"), "x")
+	writeCacheFile(t, filepath.Join(root, "outside", "conversation-cache", "turn.bcs"), "x")
 	writeCacheFile(t, filepath.Join(root, "outside", "plan.json"), `{"argv":["--cache-dir","custom"]}`)
 	writeCacheFile(t, filepath.Join(deploy, "custom", "state"), "x")
 	slots := filepath.Join(deploy, "slots")
 	if err := os.MkdirAll(slots, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "caches", "qwen3-4b-q4-k-m"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	for _, pair := range [][2]string{
+		{filepath.Dir(target), external},
+		{filepath.Dir(target), filepath.Join(root, "caches", "qwen3-4b")},
+		{filepath.Dir(target), filepath.Join(root, "caches", "qwen3-4b-q4-k-m", "conversation-cache")},
 		{target, filepath.Join(slots, "slot.bin")},
 		{filepath.Dir(target), filepath.Join(slots, "sessions")},
 		{filepath.Dir(target), filepath.Join(deploy, "splash-cache")},

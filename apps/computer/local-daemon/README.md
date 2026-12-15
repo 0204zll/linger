@@ -328,19 +328,24 @@ before a Run, the downloaded model that Run's Agent names.
   Run start as before.
 - Cold Pi resumes. The Daemon tracks sessions from their first successful
   turn start or completion on a loaded local library model. Restarting
-  the Daemon or reloading the model clears that knowledge. For an unknown
-  resumed session the start path adds bounded local directory and file reads
-  outside the admission lock, with no additional network requests. Any saved
-  PolyStrata, llama.cpp, or Splash conversation for that model skips rotation.
-  The Daemon also checks `caches/<id>-<quant>` when the model plan specifies
-  quantization. Static prompt pins do not count. With no cache, a validated
-  Pi session whose estimated prompt exceeds 6,144 tokens returns
-  `context_too_long` before Pi starts. The estimate includes system, base and
-  developer instructions, the incoming message, and Pi's active context after
-  edits, including the latest compaction summary and any turns it kept.
-  Unverifiable sessions follow normal Pi resume handling.
-  The Agent Service retries with recent messages in a fresh session. For
-  ten minutes the Daemon can match that previous session once and instruct
+  the Daemon or reloading the model clears that knowledge. A Task resuming
+  after a yield skips rotation because the Agent Service cannot retry it in
+  a fresh session. For other unknown sessions the Daemon checks for saved
+  PolyStrata, llama.cpp, or Splash conversations for that model, including
+  `caches/<id>-<quant>` when the plan specifies quantization. Any saved
+  conversation skips rotation. Configured roots can live under symlinked
+  directories. Symlinks and static prompt pins below those roots do not count.
+  With no cache, the Daemon counts Pi's effective system prompt once, including
+  the assembled instructions and, when applicable, the compact skill index
+  read from `.agents/skills`. Transcript system messages count only when that
+  prompt is empty. The estimate also includes the incoming message and Pi's
+  active context after edits, with the latest compaction summary, any turns
+  it kept, and 1,200 tokens per image. These local reads happen outside the
+  admission lock and add no network requests. Unverifiable sessions follow
+  normal Pi resume handling. If a validated prompt exceeds 6,144 tokens, the
+  Daemon returns `context_too_long` before Pi starts and the Agent Service
+  retries with recent messages in a fresh session. For ten minutes the
+  Daemon can match that previous session once and instruct
   Pi to check recent history and only the relevant tail of any exported
   transcript before acting. Other recovery hints stay unchanged.
 - Installer lock. A quit starts the installer's stop after the app is gone;

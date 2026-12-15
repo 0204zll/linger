@@ -39,9 +39,7 @@ func piResumeFixture(t *testing.T) (RunSpec, string, string) {
 
 func TestPiResumeTokensActiveBranchAndCompaction(t *testing.T) {
 	spec, file, header := piResumeFixture(t)
-	base, developer := "base", "12345"
-	spec.BaseInstructions, spec.DeveloperInstructions = &base, &developer
-	spec.SystemPrompt = strings.Repeat("s", 4*(6144-13))
+	spec.SystemPrompt = strings.Repeat("s", 4*(6144-10))
 	// The active compaction keeps m1. Ignore the earlier summary and the
 	// abandoned branch even though the last entry is metadata.
 	lines := fmt.Sprintf(`{"type":"message","id":"old","message":{"role":"user","content":"%s"}}
@@ -63,6 +61,65 @@ func TestPiResumeTokensActiveBranchAndCompaction(t *testing.T) {
 		if got, ok := EstimatePiResumeTokens(t.Context(), tc.prompt, spec); !ok || got != tc.want {
 			t.Errorf("estimate with prompt %q = %d, %v, want %d, true", tc.prompt, got, ok, tc.want)
 		}
+	}
+}
+
+func TestPiResumeTokensEffectiveSystemPrompt(t *testing.T) {
+	spec, file, header := piResumeFixture(t)
+	base, developer := "base", "developer"
+	spec.BaseInstructions, spec.DeveloperInstructions = &base, &developer
+	spec.SystemPrompt = base + "\n\n" + developer
+	lines := `{"type":"compaction","id":"c","summary":"kept","systemMessage":{"role":"system","content":"base"}}
+{"type":"message","id":"s","parentId":"c","message":{"role":"system","sections":{"developer":"developer"}}}`
+	if err := os.WriteFile(file, []byte(header+lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(spec.Dir, ".agents", "skills", "example")
+	if err := os.MkdirAll(skill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		window  int
+		disable bool
+	}{{0, false}, {32768, false}, {32768, true}, {16384, true}} {
+		spec.ContextWindow, spec.DisableMicroPrefix = tc.window, tc.disable
+		want := piTextTokens(piEffectiveSystemPrompt(spec)) + piTextTokens("kept") + piTextTokens("next")
+		if got, ok := EstimatePiResumeTokens(t.Context(), "next", spec); !ok || got != want {
+			t.Errorf("window %d, disable micro prefix %t: got %d, %v, want %d, true", tc.window, tc.disable, got, ok, want)
+		}
+	}
+	spec.SystemPrompt, spec.ContextWindow = "", 0
+	want := piTextTokens(base) + piTextTokens(developer) + piTextTokens("kept")
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != want {
+		t.Errorf("transcript system messages = %d, %v, want %d, true", got, ok, want)
+	}
+}
+
+func TestPiResumeTokensImages(t *testing.T) {
+	spec, file, header := piResumeFixture(t)
+	lines := `{"type":"message","id":"a","message":{"role":"user","content":[{"type":"image"},{"type":"image"}]}}
+{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"image"},{"type":"image"}]}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","content":[{"type":"image"},{"type":"image"}]}}`
+	if err := os.WriteFile(file, []byte(header+lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != 7200 {
+		t.Errorf("six images = %d, %v, want 7200, true", got, ok)
+	}
+}
+
+func TestPiResumeTokensLargeFinalLineWithoutNewline(t *testing.T) {
+	spec, file, header := piResumeFixture(t)
+	const size = 17 << 19 // 8.5 MiB
+	line := `{"type":"message","id":"a","message":{"role":"toolResult","content":"` + strings.Repeat("x", size) + `"}}`
+	if err := os.WriteFile(file, []byte(header+line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != size/4 {
+		t.Errorf("large tool result = %d, %v, want %d, true", got, ok, size/4)
 	}
 }
 

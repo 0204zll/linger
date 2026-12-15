@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 )
 
@@ -69,23 +68,28 @@ type cachePlan struct {
 }
 
 func modelCachePlan(stateDir, id string) cachePlan {
+	if !validCacheRoot(stateDir) {
+		return cachePlan{}
+	}
 	var record struct {
 		ID   string    `json:"id"`
 		Plan cachePlan `json:"plan"`
 	}
 	modelsDir := filepath.Join(stateDir, "library", "models")
-	if !readCacheJSON(modelsDir, sanitizeModelFilename(id)+".json", &record) || record.ID != id {
+	if !realCacheDirectory(modelsDir, stateDir) ||
+		!readCacheJSON(modelsDir, sanitizeModelFilename(id)+".json", &record) || record.ID != id {
 		record.Plan = cachePlan{}
 	}
-	if len(record.Plan.Service.DeployDir) <= maxCachePathBytes && isSafeAbsolutePath(record.Plan.Service.DeployDir) {
+	if validCacheRoot(record.Plan.Service.DeployDir) {
+		record.Plan.Service.DeployDir = filepath.Clean(record.Plan.Service.DeployDir)
 		return record.Plan
 	}
 	// The runtime index omits the full plan but locates the deployment's key.
 	record.Plan.Service.DeployDir = ""
-	if realCacheDirectory(stateDir) {
-		index, _ := readRuntimeIndex(stateDir)
-		if rec, found := matchDiskModelByID(index.models, id); found && filepath.Base(rec.APIKeyFile) == "api-key" {
-			record.Plan.Service.DeployDir = filepath.Dir(rec.APIKeyFile)
+	index, _ := readRuntimeIndex(stateDir)
+	if rec, found := matchDiskModelByID(index.models, id); found && filepath.Base(rec.APIKeyFile) == "api-key" {
+		if deploy := filepath.Dir(rec.APIKeyFile); validCacheRoot(deploy) {
+			record.Plan.Service.DeployDir = deploy
 		}
 	}
 	return record.Plan
@@ -101,12 +105,8 @@ const (
 var cacheNameSeparator = regexp.MustCompile(`[^a-z0-9.-]+`)
 
 func modelCacheRoots(base, id string, plan, installed cachePlan) []string {
-	deploy := plan.Service.DeployDir
-	roots := []string{deploy}
-	if filepath.Base(filepath.Dir(deploy)) == "deployments" {
-		base = filepath.Dir(filepath.Dir(deploy))
-	}
-	if isSafeAbsolutePath(base) {
+	roots := []string{plan.Service.DeployDir}
+	if validCacheRoot(base) {
 		// Model-scoped caches use the deployment slug without its port.
 		// The quant can be part of the library ID or stored separately in the plan.
 		catalogID, _, _ := strings.Cut(id, ":")
@@ -138,11 +138,16 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 	}
 	plan := modelCachePlan(tool.StateDirectory, instance.id)
 	deploy := plan.Service.DeployDir
+	base := tool.BaseDirectory
+	if filepath.Base(filepath.Dir(deploy)) == "deployments" {
+		base = filepath.Dir(filepath.Dir(deploy))
+	}
 	var installed cachePlan
 	if !readCacheJSON(deploy, "plan.json", &installed) {
 		installed = cachePlan{}
 	}
 
+	trustedRoots := []string{deploy, tool.StateDirectory, base, tool.BaseDirectory}
 	seen := make(map[[2]string]bool)
 	check := func(kind, path string) bool {
 		if path == "" || len(path) > maxCachePathBytes || len(seen) >= 32 || ctx.Err() != nil {
@@ -160,9 +165,9 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 			return false
 		}
 		seen[key] = true
-		return hasCacheFile(ctx, path, kind, kind == llamaCache)
+		return hasCacheFile(ctx, path, kind, kind == llamaCache, trustedRoots...)
 	}
-	for _, root := range modelCacheRoots(tool.BaseDirectory, instance.id, plan, installed) {
+	for _, root := range modelCacheRoots(base, instance.id, plan, installed) {
 		for _, kind := range []string{strataCache, llamaCache, splashCache} {
 			if root != "" && check(kind, filepath.Join(root, kind)) {
 				return true
@@ -224,36 +229,52 @@ func (cfg cacheSettings) hasCache(check func(kind, path string) bool) bool {
 }
 
 func readCacheJSON(dir, name string, dst any) bool {
-	if !realCacheDirectory(dir) {
+	if !validCacheRoot(dir) {
 		return false
 	}
 	raw, err := readRegularBounded(filepath.Join(dir, name), maxDeployRecordBytes)
 	return err == nil && json.Unmarshal(raw, dst) == nil
 }
 
-// Explicit cache paths may be outside the deployment. Reject links in their
-// parents too, including links into static prompt pin directories.
-func realCacheDirectory(dir string) bool {
-	if len(dir) > maxCachePathBytes || !isSafeAbsolutePath(dir) || filepath.Dir(dir) == dir {
+func validCacheRoot(dir string) bool {
+	if len(dir) > maxCachePathBytes || !isSafeAbsolutePath(dir) {
 		return false
 	}
-	for path := filepath.Clean(dir); path != filepath.Dir(path); path = filepath.Dir(path) {
-		if runtime.GOOS == "darwin" && (path == "/var" || path == "/tmp") {
-			break // macOS aliases for the system temporary directories
+	dir = filepath.Clean(dir)
+	return filepath.Dir(dir) != dir
+}
+
+// Configured roots may live beneath symlinked home or storage directories.
+// For an explicit cache outside those roots, only its parent is trusted.
+func realCacheDirectory(dir string, roots ...string) bool {
+	if !validCacheRoot(dir) {
+		return false
+	}
+	root, rel := filepath.Split(filepath.Clean(dir))
+	for _, candidate := range roots {
+		if !validCacheRoot(candidate) {
+			continue
 		}
-		switch strings.ToLower(filepath.Base(path)) {
+		if sub, err := filepath.Rel(candidate, dir); err == nil && sub != "." && filepath.IsLocal(sub) {
+			root, rel = candidate, sub
+			break
+		}
+	}
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		switch strings.ToLower(part) {
 		case ".pins", "pin-dir", "shared-prefix", "prefixes":
 			return false
 		}
-		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		root = filepath.Join(root, part)
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCacheFile(ctx context.Context, dir, kind string, allowSubdirs bool) bool {
-	if !realCacheDirectory(dir) {
+func hasCacheFile(ctx context.Context, dir, kind string, allowSubdirs bool, roots ...string) bool {
+	if !realCacheDirectory(dir, roots...) {
 		return false
 	}
 	file, err := openNoFollowReadOnly(dir)

@@ -210,16 +210,78 @@ func TestColdCacheRotationBeforePiAndFreshRetry(t *testing.T) {
 	}
 }
 
-func TestColdCacheSessionEligibility(t *testing.T) {
+func coldCacheResumeFixture(t *testing.T) (*Daemon, *coldCacheLibrary, provider.OperationSpec, string) {
+	t.Helper()
 	root, workspace := t.TempDir(), t.TempDir()
 	lib := &coldCacheLibrary{instance: &localmodels.PiModelInstance{}}
 	d := &Daemon{localModels: lib, executor: provider.Executor{RuntimeHomeRoot: root}}
 	spec := provider.OperationSpec{
 		OperationKind: "run.start", Provider: "pi", Model: localRunModel, WorkingDirectory: workspace,
 		TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "context-agent-1",
-		Prompt: "next", SystemPrompt: strings.Repeat("s", 4*(coldCacheRotatePromptTokens-2)), ResumeSessionID: "session-1",
+		Prompt: "next", ResumeSessionID: "session-1",
 	}
-	writeColdCacheSession(t, root, workspace, spec.ResumeSessionID)
+	return d, lib, spec, writeColdCacheSession(t, root, workspace, spec.ResumeSessionID)
+}
+
+func TestColdCacheShortResumeCountsSystemPromptOnce(t *testing.T) {
+	d, _, spec, file := coldCacheResumeFixture(t)
+	base, developer := strings.Repeat("abc ", 1500), strings.Repeat("dev ", 1600)
+	spec.BaseInstructions, spec.DeveloperInstructions = &base, &developer
+	spec.SystemPrompt = base + developer
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = fmt.Appendf(body, `{"type":"message","id":"b","parentId":"a","message":{"role":"system","content":%q}}`, spec.SystemPrompt)
+	if err := os.WriteFile(file, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != 3102 {
+		t.Fatalf("short resume = %d tokens, want 3100 plus one each for history and input", tokens)
+	}
+}
+
+func TestColdCacheResumeSkillIndex(t *testing.T) {
+	d, _, spec, _ := coldCacheResumeFixture(t)
+	spec.ContextWindow = 32768
+	spec.SystemPrompt = strings.Repeat("s", 4*(coldCacheRotatePromptTokens-2))
+	skill := filepath.Join(spec.WorkingDirectory, ".agents", "skills", "example")
+	if err := os.MkdirAll(skill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
+		t.Fatalf("32K prompt omitted the compact skill index: %d tokens", tokens)
+	}
+	d.executor.DisableMicroPrefix = true
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
+		t.Fatalf("32K prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+	}
+}
+
+func TestColdCacheResumeAfterYield(t *testing.T) {
+	d, lib, spec, _ := coldCacheResumeFixture(t)
+	spec.SystemPrompt = strings.Repeat("s", 4*coldCacheRotatePromptTokens)
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
+		t.Fatalf("ordinary cold resume = %d tokens, want rotation", tokens)
+	}
+	spec.ResumeAfterYield = true
+	mark, tokens := d.inspectPiSessionCache(t.Context(), spec)
+	if mark == nil || tokens != 0 || lib.checks != 1 {
+		t.Fatalf("yielded resume = %d tokens, %d disk checks, want no rotation or additional check", tokens, lib.checks)
+	}
+	mark("")
+	spec.ResumeAfterYield = false
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != 0 || lib.checks != 1 {
+		t.Fatal("successful yielded resume did not warm the session")
+	}
+}
+
+func TestColdCacheSessionEligibility(t *testing.T) {
+	d, lib, spec, _ := coldCacheResumeFixture(t)
+	spec.SystemPrompt = strings.Repeat("s", 4*(coldCacheRotatePromptTokens-2))
 	for _, tc := range []struct{ kind, provider, model string }{
 		{"run.start", "pi", "localmodels-byok/vendor/api"},
 		{"run.start", "pi", "localmodels-lib-unowned/cloud"},

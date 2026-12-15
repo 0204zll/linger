@@ -71,7 +71,7 @@ func (d *Daemon) inspectPiSessionCache(ctx context.Context, spec provider.Operat
 			}
 		}
 	}
-	if resume == "" || cached || library.HasConversationCache(ctx, instance) {
+	if resume == "" || spec.ResumeAfterYield || cached || library.HasConversationCache(ctx, instance) {
 		return markWarm, 0
 	}
 	home, err := localworkspace.RuntimeHomePath(d.executor.RuntimeHomeRoot, localworkspace.RuntimeHomeIdentity{
@@ -82,7 +82,7 @@ func (d *Daemon) inspectPiSessionCache(ctx context.Context, spec provider.Operat
 	}
 	tokens, valid := native.EstimatePiResumeTokens(ctx, spec.Prompt, native.RunSpec{
 		RuntimeHome: home, Dir: spec.WorkingDirectory, ResumeID: resume,
-		SystemPrompt: spec.SystemPrompt, BaseInstructions: spec.BaseInstructions, DeveloperInstructions: spec.DeveloperInstructions,
+		SystemPrompt: spec.SystemPrompt, ContextWindow: spec.ContextWindow, DisableMicroPrefix: d.executor.DisableMicroPrefix,
 	})
 	if !valid {
 		return markWarm, 0

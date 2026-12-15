@@ -46,15 +46,16 @@ func EstimatePiResumeTokens(ctx context.Context, prompt string, spec RunSpec) (i
 	if err != nil {
 		return 0, false
 	}
-	scanner := bufio.NewScanner(io.NewSectionReader(file, 0, info.Size()))
-	scanner.Buffer(make([]byte, 64<<10), 8<<20)
-	if !scanner.Scan() || !json.Valid(scanner.Bytes()) || !piSessionHeaderValid(bytes.NewReader(scanner.Bytes()), spec.ResumeID, dir) {
+	reader := bufio.NewReader(io.NewSectionReader(file, 0, info.Size()))
+	line, err := reader.ReadBytes('\n')
+	if !json.Valid(line) || !piSessionHeaderValid(bytes.NewReader(line), spec.ResumeID, dir) {
 		return 0, false
 	}
 	entries := make(map[string]*piSessionEntry)
 	leaf := ""
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	for err == nil {
+		line, err = reader.ReadBytes('\n')
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
@@ -66,7 +67,7 @@ func EstimatePiResumeTokens(ctx context.Context, prompt string, spec RunSpec) (i
 		entries[entry.ID] = &entry
 		leaf = entry.ID
 	}
-	if scanner.Err() != nil || ctx.Err() != nil {
+	if err != io.EOF || ctx.Err() != nil {
 		return 0, false
 	}
 	// Branches can share ancestors, but revisiting an ID in the same walk
@@ -91,17 +92,16 @@ func EstimatePiResumeTokens(ctx context.Context, prompt string, spec RunSpec) (i
 	}
 	slices.Reverse(path)
 
-	tokens := piTextTokens(spec.SystemPrompt) + piTextTokens(prompt)
-	for _, instructions := range []*string{spec.BaseInstructions, spec.DeveloperInstructions} {
-		if instructions != nil {
-			tokens += piTextTokens(*instructions)
-		}
-	}
+	effectiveSystem := piEffectiveSystemPrompt(spec)
+	tokens := piTextTokens(effectiveSystem) + piTextTokens(prompt)
 	for _, entry := range piBuildSessionProjection(path) {
 		if ctx.Err() != nil {
 			return 0, false
 		}
 		for _, msg := range entry.messages {
+			if msg.Role == "system" && effectiveSystem != "" {
+				continue
+			}
 			tokens += piResumeMessageTokens(msg)
 		}
 	}
@@ -138,6 +138,8 @@ func piResumeMessageTokens(msg piContextMsg) int {
 			switch block.Type {
 			case "text":
 				tokens += piTextTokens(block.Text)
+			case "image":
+				tokens += piEstimatedImageChars / 4
 			case "thinking":
 				tokens += piTextTokens(block.Thinking)
 			case "toolCall":
