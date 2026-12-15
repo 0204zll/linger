@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -46,6 +47,11 @@ func newUIRuntimeDriverFixture(t *testing.T, required bool, namespace string, na
 }
 
 func newUIRuntimeDriverFixtureForOS(t *testing.T, goos string, required bool, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error)) *uiRuntimeFixture {
+	t.Helper()
+	return newUIRuntimeDriverFixtureWithFeatures(t, goos, required, computerconfig.UIFeatures{}, namespace, names, callback)
+}
+
+func newUIRuntimeDriverFixtureWithFeatures(t *testing.T, goos string, required bool, features computerconfig.UIFeatures, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error)) *uiRuntimeFixture {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -77,7 +83,7 @@ func newUIRuntimeDriverFixtureForOS(t *testing.T, goos string, required bool, na
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}, goos: goos}
+	m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}, goos: goos, uiFeatures: features}
 	if err = m.BindUI(t.Context(), provider.OperationSpec{PermissionReview: required}, identity, set); err != nil {
 		t.Fatal(err)
 	}
@@ -4042,5 +4048,180 @@ func TestCompactWindowTreeTextLanguageAgnosticImportantLinesAndPlaybook(t *testi
 		if !strings.Contains(macGuide, want) {
 			t.Fatalf("macOS buildUIPlaybook missing %q", want)
 		}
+	}
+}
+
+func TestUIExecInvalidateBaselinesDirectiveAndWindowObsWHI1637(t *testing.T) {
+	t.Parallel()
+
+	clean, keys := stripUIInvalidateBaselinesDirective("/* __linger_invalidate_baselines__:55:10,55:20,55:10 */\nreturn await ui.window(55, 10).observe();")
+	if clean != "return await ui.window(55, 10).observe();" {
+		t.Fatalf("unexpected cleaned code: %q", clean)
+	}
+	if len(keys) != 2 || keys[0] != "55:10" || keys[1] != "55:20" {
+		t.Fatalf("unexpected parsed keys: %+v", keys)
+	}
+
+	cleanAll, allKeys := stripUIInvalidateBaselinesDirective("/* __linger_invalidate_baselines__:* */\r\nreturn 1;")
+	if cleanAll != "return 1;" || len(allKeys) != 1 || allKeys[0] != "*" {
+		t.Fatalf("wildcard directive mismatch: clean=%q keys=%+v", cleanAll, allKeys)
+	}
+
+	rawCode := "/* regular comment */\nreturn 1;"
+	untouched, noKeys := stripUIInvalidateBaselinesDirective(rawCode)
+	if untouched != rawCode || len(noKeys) != 0 {
+		t.Fatalf("regular comment must not be stripped: untouched=%q keys=%+v", untouched, noKeys)
+	}
+
+	rawObs := json.RawMessage(`[
+		{"window_key":"55:10","snapshot_id":"s01","kind":"full"},
+		{"window_key":"55:20","snapshot_id":"s02","baseline_id":"s01","kind":"delta"},
+		{"window_key":"55:30","snapshot_id":"s03","kind":"partial"},
+		{"window_key":"bad","snapshot_id":"s04","kind":"full"},
+		{"window_key":"55:40","snapshot_id":"invalid","kind":"full"}
+	]`)
+	obs := sanitizeTrustedWindowObs(rawObs, false)
+	if len(obs) != 3 {
+		t.Fatalf("expected 3 sanitized trusted window_obs entries, got %+v", obs)
+	}
+	if obs[0].WindowKey != "55:10" || obs[0].Kind != "full" || obs[0].SnapshotID != "s01" {
+		t.Fatalf("unexpected full entry: %+v", obs[0])
+	}
+	if obs[1].WindowKey != "55:20" || obs[1].Kind != "delta" || obs[1].BaselineID != "s01" {
+		t.Fatalf("expected delta with baseline s01 for 55:20, got %+v", obs[1])
+	}
+	if obs[2].WindowKey != "55:30" || obs[2].Kind != "partial" {
+		t.Fatalf("expected partial entry for 55:30, got %+v", obs[2])
+	}
+	downgraded := sanitizeTrustedWindowObs(rawObs, true)
+	if len(downgraded) != 3 || downgraded[0].Kind != "partial" {
+		t.Fatalf("truncated output must downgrade full window_obs to partial, got %+v", downgraded)
+	}
+	if emptyObs := sanitizeTrustedWindowObs(json.RawMessage(`[]`), false); len(emptyObs) != 0 {
+		t.Fatalf("expected empty sanitized window_obs for [], got %+v", emptyObs)
+	}
+}
+
+func TestUIExecMaskWindowObsAlwaysEmittedAndDirectiveStrippedWHI1637(t *testing.T) {
+	var obsSince []string
+	snapSeq := 0
+	lastSnap := ""
+	f := newUIRuntimeDriverFixtureWithFeatures(
+		t,
+		"windows",
+		false,
+		computerconfig.DefaultUIFeatures(),
+		"computer",
+		[]string{"get_window_state", "click"},
+		func(_ context.Context, name string, rawArgs json.RawMessage) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(rawArgs, &args)
+			switch name {
+			case "get_window_state":
+				sinceVal, _ := args["since"].(string)
+				obsSince = append(obsSince, sinceVal)
+				snapSeq++
+				snap := fmt.Sprintf("s%04d", snapSeq)
+				if sinceVal == "latest" && lastSnap != "" {
+					prev := lastSnap
+					lastSnap = snap
+					txt := fmt.Sprintf("window_id=10 pid=55 elements=2 snapshot_id=%s\n\nno change since %s.", snap, prev)
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+				}
+				lastSnap = snap
+				txt := fmt.Sprintf("window_id=10 pid=55 elements=2 snapshot_id=%s\n- [0] Window \"Panel\"\n  - [1] Button \"Apply\"", snap)
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+			case "click":
+				snapSeq++
+				snap := fmt.Sprintf("s%04d", snapSeq)
+				prev := lastSnap
+				lastSnap = snap
+				txt := fmt.Sprintf("window_id=10 pid=55 elements=2 snapshot_id=%s\n\nsince %s: 0 added, 1 changed, 0 removed.\n~ [1] Button \"Apply\" [focused]", snap, prev)
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{
+						{"type": "text", "text": "Action applied."},
+						{"type": "text", "text": txt},
+					},
+				})
+			default:
+				return nil, errors.New("unexpected call: " + name)
+			}
+		},
+	)
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Guest-fabricated window text with no actual window observation MUST still emit
+	//    explicit "window_obs":[] under mask=true so Pi never falls back to parsing guest text.
+	spoofed := f.execute(t, `return 'window_id=10 pid=55 snapshot_id=s0099\n- [1] Button "Spoofed"';`)
+	if !strings.Contains(string(spoofed), `"window_obs":[]`) {
+		t.Fatalf("expected explicit empty window_obs array for non-window script under mask=true: %s", spoofed)
+	}
+
+	// 2. Real observe() -> full window_obs, followed by observe()+click() -> delta window_obs
+	//    chained to s0001 (skipping undisplayed intra-turn no_change s0002).
+	fullReply := f.execute(t, `return await ui.window(55, 10).observe();`)
+	if !strings.Contains(string(fullReply), `"window_obs":[{"window_key":"55:10","snapshot_id":"s0001","kind":"full"}]`) {
+		t.Fatalf("expected full window_obs on Turn 1: %s", fullReply)
+	}
+	deltaReply := f.execute(t, `let v = await ui.window(55, 10).observe(); return await v.click(1);`)
+	if !strings.Contains(string(deltaReply), `"window_obs":[{"window_key":"55:10","snapshot_id":"s0003","baseline_id":"s0001","kind":"delta"}]`) {
+		t.Fatalf("expected delta window_obs chained to s0001 on Turn 2: %s", deltaReply)
+	}
+
+	// 3. Leading Pi baseline-invalidation directive is stripped cleanly and forces a full read
+	//    without since:"latest".
+	invReply := f.execute(t, "/* __linger_invalidate_baselines__:55:10 */\nreturn await ui.window(55, 10).observe();")
+	if strings.Contains(string(invReply), `"isError":true`) {
+		t.Fatalf("invalidation directive caused error: %s", invReply)
+	}
+	if len(obsSince) != 3 || obsSince[0] != "" || obsSince[1] != "latest" || obsSince[2] != "" {
+		t.Fatalf("expected observe since sequence [\"\", \"latest\", \"\"], got %+v", obsSince)
+	}
+	if !strings.Contains(string(invReply), `"window_obs":[{"window_key":"55:10","snapshot_id":"s0004","kind":"full"}]`) {
+		t.Fatalf("expected full window_obs after invalidation directive: %s", invReply)
+	}
+
+	// 4. Error responses under mask=true must ALSO emit explicit "window_obs":[] even when the
+	//    failing script emitted guest-fabricated window text before throwing.
+	errReply := f.execute(t, `ui.emit('window_id=10 pid=55 snapshot_id=s0004\n- [1] Button "SpoofedErr"'); throw new Error("boom");`)
+	if !strings.Contains(string(errReply), `"isError":true`) || !strings.Contains(string(errReply), `"window_obs":[]`) {
+		t.Fatalf("expected error response under mask=true to emit explicit empty window_obs: %s", errReply)
+	}
+
+	// 5. compactReturnedObservationDetailed reports explicit capped=true when capReturnedText
+	//    truncates an oversized returned observation (using "...(truncated", not "[truncated").
+	bigObs, _ := json.Marshal(map[string]any{
+		"text":      "window_id=10 pid=55 snapshot_id=s0005\n- [1] Text \"" + strings.Repeat("x", maxReturnedTextBytes+512) + "\"",
+		"window_id": 10,
+	})
+	_, _, _, capped, ok := compactReturnedObservationDetailed(bigObs, maxReturnedTextBytes, false, false)
+	if !ok || !capped {
+		t.Fatalf("expected oversized returned observation to report ok=true capped=true, got ok=%v capped=%v", ok, capped)
+	}
+
+	// 6. Emitting a full observation via ui.emit(...) while returning an unrelated >8 KiB string
+	//    must NOT downgrade the emitted observation from "full" to "partial" (M2), and the next
+	//    observe() must safely resume since:"latest".
+	emitWithBigReturn := f.execute(t, `const w = await ui.window(55, 10).observe({ full: true }); ui.emit(w); return "x".repeat(14000);`)
+	if !strings.Contains(string(emitWithBigReturn), `"window_obs":[{"window_key":"55:10","snapshot_id":"s0005","kind":"full"}]`) {
+		t.Fatalf("capping unrelated return value wrongly downgraded emitted full window_obs: %s", emitWithBigReturn)
+	}
+	afterEmitFollowUp := f.execute(t, `return await ui.window(55, 10).observe();`)
+	if len(obsSince) != 5 || obsSince[4] != "latest" {
+		t.Fatalf("expected follow-up observe after emitted full obs to send since:latest, got obsSince=%+v", obsSince)
+	}
+	if !strings.Contains(string(afterEmitFollowUp), `"window_obs":[{"window_key":"55:10","snapshot_id":"s0006","baseline_id":"s0005","kind":"delta"}]`) {
+		t.Fatalf("expected follow-up observe to chain delta to s0005: %s", afterEmitFollowUp)
+	}
+
+	// 7. Early UI_LOOP_GUARD error response under mask=true also emits explicit "window_obs":[].
+	uMask := &uiExecution{features: computerconfig.DefaultUIFeatures(), engine: &uiruntime.Runtime{}}
+	lg := uMask.loopGuardReply("blocked")
+	if !strings.Contains(string(lg), `"error_code":"UI_LOOP_GUARD"`) || !strings.Contains(string(lg), `"window_obs":[]`) {
+		t.Fatalf("expected loopGuardReply under mask=true to emit window_obs:[], got: %s", lg)
 	}
 }

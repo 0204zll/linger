@@ -149,6 +149,10 @@ type Result struct {
 	// Expectation carries bounded structured JSON details when a script fails an
 	// expect assertion.
 	Expectation json.RawMessage
+	// WindowObs carries runtime-verified window observation descriptors emitted
+	// by drain() when masking is active so Pi can track delta baselines without
+	// trusting arbitrary guest-constructed display text.
+	WindowObs json.RawMessage
 }
 
 // Runtime serializes executions within one caller-owned lifetime.
@@ -241,6 +245,13 @@ func (r *Runtime) enter() error {
 // an already-dispatched callback finishes under hardCtx before Exec returns.
 // hardCtx must be honored by Dispatch; Go cannot forcibly terminate a callback.
 func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (result Result, err error) {
+	return r.ExecWithInvalidatedWindows(hardCtx, schedulingCtx, code, nil)
+}
+
+// ExecWithInvalidatedWindows executes code like Exec, first invalidating any
+// cached delivered window baselines named in invalidateWindows (e.g. "pid:wid"
+// or "*") so the next observe() fetches a full tree instead of an orphaned diff.
+func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Context, code string, invalidateWindows []string) (result Result, err error) {
 	if hardCtx == nil || schedulingCtx == nil {
 		return result, errors.New("UI execution requires both contexts")
 	}
@@ -293,7 +304,11 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 	if err = executionCause(hard, schedulingCtx); err != nil {
 		return result, err
 	}
-	if err = c.send(hard, map[string]any{"type": "exec", "execution": execution, "code": code}, r.opts.Limits.MaxProtocolBytes); err != nil {
+	execMsg := map[string]any{"type": "exec", "execution": execution, "code": code}
+	if len(invalidateWindows) > 0 {
+		execMsg["invalidate_windows"] = invalidateWindows
+	}
+	if err = c.send(hard, execMsg, r.opts.Limits.MaxProtocolBytes); err != nil {
 		return result, err
 	}
 	var lastID uint64
@@ -393,6 +408,9 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 				return result, errors.New("UI output exceeds byte limit")
 			}
 			result.Value, result.Output = msg.Value, msg.Output
+			if isBoundedJSONArray(msg.WindowObs, maxExpectationDetailBytes) {
+				result.WindowObs = msg.WindowObs
+			}
 			return result, nil
 		default:
 			return result, errors.New("unexpected UI protocol message")
@@ -411,6 +429,23 @@ func isBoundedJSONObject(raw json.RawMessage, limit int) bool {
 		case ' ', '\t', '\r', '\n':
 			continue
 		case '{':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func isBoundedJSONArray(raw json.RawMessage, limit int) bool {
+	if len(raw) == 0 || len(raw) > limit || !json.Valid(raw) {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '[':
 			return true
 		default:
 			return false
@@ -590,6 +625,7 @@ type message struct {
 	Output      []json.RawMessage `json:"output"`
 	Error       string            `json:"error"`
 	Expectation json.RawMessage   `json:"expectation"`
+	WindowObs   json.RawMessage   `json:"window_obs"`
 	Settled     bool              `json:"settled"`
 }
 type child struct {

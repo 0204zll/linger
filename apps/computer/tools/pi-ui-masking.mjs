@@ -22,6 +22,42 @@ const UI_OBS_DEFAULT_MIN_CHARS = 400;
 const UI_OBS_DEFAULT_MIN_SAVINGS_TOKENS = 250;
 const UI_OBS_DEFAULT_MIN_EPOCH_COUNT = 3;
 const UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS = 2000;
+const UI_OBS_LOCAL_MAX_WATERMARK_TOKENS = 36_000;
+const UI_OBS_LOCAL_MAX_TARGET_TOKENS = 24_000;
+const UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS = 4_000;
+
+function isLocalManagedModel(model) {
+  const provider =
+    typeof model?.provider === "string"
+      ? model.provider.trim().toLowerCase()
+      : "";
+  const id = typeof model?.id === "string" ? model.id.trim().toLowerCase() : "";
+  // Cloud BYOK providers (OpenAI, Anthropic, etc.) are registered under
+  // "localmodels-byok" (or legacy "localmodels/localmodels-byok") and do not
+  // share the bounded local KV cache pool.
+  if (
+    provider === "localmodels-byok" ||
+    provider.startsWith("localmodels-byok-") ||
+    id === "localmodels-byok" ||
+    id.startsWith("localmodels-byok/") ||
+    id.endsWith("/localmodels-byok")
+  ) {
+    return false;
+  }
+  return (
+    provider === "localmodels" ||
+    provider.startsWith("localmodels-") ||
+    provider === "polystrata" ||
+    provider.startsWith("polystrata-") ||
+    provider === "strata" ||
+    provider.startsWith("strata-") ||
+    provider === "mlx" ||
+    provider.startsWith("mlx-") ||
+    provider === "llama.cpp" ||
+    provider === "llamacpp" ||
+    provider === "llama-cpp"
+  );
+}
 
 function mergeCurrentSystemMessage(messages) {
   const contentParts = [];
@@ -325,6 +361,155 @@ function collectObservedUiEntries(
   return { observations, turnToolTokens };
 }
 
+function isNaturallyRetainedEntry(entry, pendingEditedIds, minChars) {
+  return Boolean(
+    entry &&
+    !entry.masked &&
+    (entry.currentTurn ||
+      entry.hasUnknownActions ||
+      (entry.isError && entry.summaryParsed === false) ||
+      pendingEditedIds.has(entry.entryId) ||
+      (entry.charLen < minChars && entry.imageCount === 0)),
+  );
+}
+
+function collectRetainedDeltaChainIds(
+  observations,
+  keepTailStart,
+  pendingEditedIds,
+  minChars,
+) {
+  const retainedIndices = new Set();
+  for (let i = 0; i < observations.length; i += 1) {
+    const obs = observations[i];
+    if (!obs || obs.masked) {
+      continue;
+    }
+    if (
+      i >= keepTailStart ||
+      isNaturallyRetainedEntry(obs, pendingEditedIds, minChars)
+    ) {
+      retainedIndices.add(i);
+    }
+  }
+  const protectedIds = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const latestRetainedFullByWindow = new Map();
+    for (const idx of retainedIndices) {
+      const winList = Array.isArray(observations[idx]?.windowObs)
+        ? observations[idx].windowObs
+        : [];
+      for (const w of winList) {
+        if (w.kind === "full") {
+          const prev = latestRetainedFullByWindow.get(w.windowKey) ?? -1;
+          if (idx > prev) {
+            latestRetainedFullByWindow.set(w.windowKey, idx);
+          }
+        }
+      }
+    }
+    const orderedRetained = [...retainedIndices].sort((a, b) => b - a);
+    for (const idx of orderedRetained) {
+      const winList = Array.isArray(observations[idx]?.windowObs)
+        ? observations[idx].windowObs
+        : [];
+      for (const w of winList) {
+        if (w.kind !== "delta") {
+          continue;
+        }
+        const newerFullIdx = latestRetainedFullByWindow.get(w.windowKey) ?? -1;
+        if (newerFullIdx > idx) {
+          continue;
+        }
+        let neededSnapshotId = w.baselineId || null;
+        for (let j = idx - 1; j >= 0; j -= 1) {
+          const prevObs = observations[j];
+          const prevWins = Array.isArray(prevObs?.windowObs)
+            ? prevObs.windowObs
+            : [];
+          const match = prevWins.find((item) => item.windowKey === w.windowKey);
+          if (!match) {
+            continue;
+          }
+          if (neededSnapshotId && match.snapshotId !== neededSnapshotId) {
+            continue;
+          }
+          if (match.kind === "full") {
+            if (!prevObs.masked && !retainedIndices.has(j)) {
+              retainedIndices.add(j);
+              protectedIds.add(prevObs.entryId);
+              changed = true;
+            }
+            break;
+          }
+          if (match.kind === "delta") {
+            if (!prevObs.masked && !retainedIndices.has(j)) {
+              retainedIndices.add(j);
+              protectedIds.add(prevObs.entryId);
+              changed = true;
+            }
+            neededSnapshotId = match.baselineId || null;
+          }
+        }
+      }
+    }
+  }
+  return protectedIds;
+}
+
+function collectInvalidatedWindowsAfterMask(observations, editedIds) {
+  const lastIdxByWindow = new Map();
+  for (let i = 0; i < observations.length; i += 1) {
+    const winList = Array.isArray(observations[i]?.windowObs)
+      ? observations[i].windowObs
+      : [];
+    for (const w of winList) {
+      lastIdxByWindow.set(w.windowKey, i);
+    }
+  }
+  const invalidated = [];
+  for (const [windowKey, lastIdx] of lastIdxByWindow.entries()) {
+    let chainBroken = false;
+    let sawEditedInChain = false;
+    let foundFullAnchor = false;
+    let neededSnapshotId = null;
+    for (let j = lastIdx; j >= 0; j -= 1) {
+      const obs = observations[j];
+      const winList = Array.isArray(obs?.windowObs) ? obs.windowObs : [];
+      const match = winList.find((item) => item.windowKey === windowKey);
+      if (!match) {
+        continue;
+      }
+      if (
+        j < lastIdx &&
+        neededSnapshotId &&
+        match.snapshotId !== neededSnapshotId
+      ) {
+        continue;
+      }
+      if (editedIds.has(obs.entryId)) {
+        sawEditedInChain = true;
+      }
+      if (obs.masked || editedIds.has(obs.entryId)) {
+        chainBroken = true;
+      }
+      if (match.kind === "full") {
+        foundFullAnchor = true;
+        break;
+      }
+      if (match.kind === "delta") {
+        neededSnapshotId = match.baselineId || null;
+      }
+    }
+    if (sawEditedInChain && (chainBroken || !foundFullAnchor)) {
+      invalidated.push(windowKey);
+    }
+  }
+  return invalidated;
+}
+
 function selectMaskingCandidates(
   observations,
   pendingEditedIds,
@@ -335,9 +520,12 @@ function selectMaskingCandidates(
     projectedTokens,
     targetTokens,
     compactThreshold,
+    emergencyTokens = 0,
+    softCapOnly = false,
+    softCapMinSavingsTokens = 0,
   },
 ) {
-  const buildCandidates = (slice) => {
+  const buildCandidates = (slice, protectedIds) => {
     const selected = [];
     let totalSaved = 0;
     for (const entry of slice) {
@@ -347,6 +535,7 @@ function selectMaskingCandidates(
         entry.hasUnknownActions ||
         (entry.isError && entry.summaryParsed === false) ||
         pendingEditedIds.has(entry.entryId) ||
+        (protectedIds && protectedIds.has(entry.entryId)) ||
         (entry.charLen < minChars && entry.imageCount === 0)
       ) {
         continue;
@@ -362,33 +551,92 @@ function selectMaskingCandidates(
     }
     return { selected, totalSaved };
   };
+  const fitsCompactThreshold = (totalSaved) =>
+    baseProjectionTokens - totalSaved <= compactThreshold;
   const meetsTarget = (totalSaved) =>
     baseProjectionTokens - totalSaved <= targetTokens &&
     projectedTokens - totalSaved <= targetTokens;
 
+  const keepTwoStart = Math.max(0, observations.length - 2);
+  const keepTwoProtectedIds =
+    observations.length >= 3
+      ? collectRetainedDeltaChainIds(
+          observations,
+          keepTwoStart,
+          pendingEditedIds,
+          minChars,
+        )
+      : null;
   const keepTwo =
     observations.length >= 3
-      ? buildCandidates(observations.slice(0, -2))
+      ? buildCandidates(
+          observations.slice(0, keepTwoStart),
+          keepTwoProtectedIds,
+        )
       : { selected: [], totalSaved: 0 };
   if (
     keepTwo.selected.length > 0 &&
     keepTwo.totalSaved >= minSavingsTokens &&
+    fitsCompactThreshold(keepTwo.totalSaved) &&
     meetsTarget(keepTwo.totalSaved)
   ) {
     return keepTwo;
   }
-  const keepOne = buildCandidates(observations.slice(0, -1));
+
+  const keepOneStart = Math.max(0, observations.length - 1);
+  const keepOneProtectedIds = collectRetainedDeltaChainIds(
+    observations,
+    keepOneStart,
+    pendingEditedIds,
+    minChars,
+  );
+  const keepOneProtected = buildCandidates(
+    observations.slice(0, keepOneStart),
+    keepOneProtectedIds,
+  );
   if (
-    keepOne.selected.length === 0 ||
-    keepOne.totalSaved < minSavingsTokens ||
-    baseProjectionTokens - keepOne.totalSaved > compactThreshold
+    softCapOnly &&
+    keepTwo.selected.length > 0 &&
+    keepTwo.totalSaved >= Math.max(minSavingsTokens, softCapMinSavingsTokens) &&
+    fitsCompactThreshold(keepTwo.totalSaved) &&
+    !meetsTarget(keepOneProtected.totalSaved)
   ) {
-    return undefined;
+    return keepTwo;
   }
-  return keepOne;
+  if (
+    keepOneProtected.selected.length > 0 &&
+    keepOneProtected.totalSaved >= minSavingsTokens &&
+    fitsCompactThreshold(keepOneProtected.totalSaved)
+  ) {
+    return keepOneProtected;
+  }
+
+  if (
+    keepOneProtectedIds.size > 0 &&
+    (baseProjectionTokens > compactThreshold ||
+      (emergencyTokens > 0 && projectedTokens >= emergencyTokens))
+  ) {
+    const keepOneUnprotected = buildCandidates(
+      observations.slice(0, keepOneStart),
+      null,
+    );
+    if (
+      keepOneUnprotected.selected.length > 0 &&
+      keepOneUnprotected.totalSaved >= minSavingsTokens &&
+      fitsCompactThreshold(keepOneUnprotected.totalSaved)
+    ) {
+      return keepOneUnprotected;
+    }
+  }
+  return undefined;
 }
 
-function preserveLatestMaskedAppHint(chosen, observations, appHintsEnabled) {
+function preserveLatestMaskedAppHint(
+  chosen,
+  observations,
+  appHintsEnabled,
+  { baseProjectionTokens, compactThreshold } = {},
+) {
   if (!appHintsEnabled) {
     return;
   }
@@ -407,7 +655,19 @@ function preserveLatestMaskedAppHint(chosen, observations, appHintsEnabled) {
   );
   if (!keptHasSameHint) {
     const lastItem = chosen.selected[chosen.selected.length - 1];
-    lastItem.stub += `\nActive app hint: ${latestMaskedAppHint}`;
+    const nextStub = `${lastItem.stub}\nActive app hint: ${latestMaskedAppHint}`;
+    const extraTokens =
+      estimateContentTokens(nextStub) - estimateContentTokens(lastItem.stub);
+    if (
+      typeof baseProjectionTokens === "number" &&
+      typeof compactThreshold === "number" &&
+      baseProjectionTokens - (chosen.totalSaved - extraTokens) >
+        compactThreshold
+    ) {
+      return;
+    }
+    lastItem.stub = nextStub;
+    chosen.totalSaved -= extraTokens;
   }
 }
 
@@ -446,10 +706,80 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
   const minEpochSavingsTokens =
     nonNegativeSafeInt(opts.minEpochSavingsTokens) ??
     UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS;
+  const localMaxWatermarkTokens =
+    nonNegativeSafeInt(opts.localMaxWatermarkTokens) ??
+    UI_OBS_LOCAL_MAX_WATERMARK_TOKENS;
+  const localMaxTargetTokens =
+    nonNegativeSafeInt(opts.localMaxTargetTokens) ??
+    UI_OBS_LOCAL_MAX_TARGET_TOKENS;
+  const localMinEpochSavingsTokens = Math.max(
+    minEpochSavingsTokens,
+    nonNegativeSafeInt(opts.localMinEpochSavingsTokens) ??
+      UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS,
+  );
+  const invalidatedWindowKeys = new Set();
+  let invalidateAllWindows = false;
+  const inFlightInvalidations = new Map();
+
+  pi.on("session_compact", () => {
+    invalidateAllWindows = true;
+    invalidatedWindowKeys.clear();
+  });
+
+  const onUiExecToolCall = (event) => {
+    if (!isUiExecToolName(event?.toolName)) {
+      return undefined;
+    }
+    if (!invalidateAllWindows && invalidatedWindowKeys.size === 0) {
+      return undefined;
+    }
+    if (!isPlainRecord(event?.input) || typeof event.input.code !== "string") {
+      return undefined;
+    }
+    if (event.input.code.startsWith("/* __linger_invalidate_baselines__:")) {
+      return undefined;
+    }
+    const useWildcard = invalidateAllWindows || invalidatedWindowKeys.size > 32;
+    const keys = useWildcard ? ["*"] : [...invalidatedWindowKeys].sort();
+    const callKey =
+      typeof event.toolCallId === "string" && event.toolCallId.length > 0
+        ? event.toolCallId
+        : "__latest__";
+    inFlightInvalidations.set(callKey, {
+      all: useWildcard,
+      keys: new Set(useWildcard ? invalidatedWindowKeys : keys),
+    });
+    event.input.code = `/* __linger_invalidate_baselines__:${keys.join(",")} */\n${event.input.code}`;
+    return undefined;
+  };
+  if (isPlainRecord(opts.hookOut)) {
+    opts.hookOut.onToolCall = onUiExecToolCall;
+  } else {
+    pi.on("tool_call", onUiExecToolCall);
+  }
 
   pi.on("tool_result", (event) => {
     if (!isUiExecToolName(event?.toolName)) {
       return undefined;
+    }
+    const callKey =
+      typeof event?.toolCallId === "string" && event.toolCallId.length > 0
+        ? event.toolCallId
+        : "__latest__";
+    const inFlight =
+      inFlightInvalidations.get(callKey) ??
+      inFlightInvalidations.get("__latest__");
+    if (inFlight) {
+      inFlightInvalidations.delete(callKey);
+      inFlightInvalidations.delete("__latest__");
+      if (!event?.isError) {
+        if (inFlight.all) {
+          invalidateAllWindows = false;
+        }
+        for (const key of inFlight.keys) {
+          invalidatedWindowKeys.delete(key);
+        }
+      }
     }
     const summary = parseTrustedSummaryFromToolResultEvent(event);
     if (!summary) {
@@ -527,9 +857,23 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       deps.estimateTokens,
     );
 
-    const watermarkTokens = Math.floor(compactThreshold * watermarkRatio);
-    const targetTokens = Math.floor(compactThreshold * targetRatio);
+    const pctWatermarkTokens = Math.floor(compactThreshold * watermarkRatio);
+    const pctTargetTokens = Math.floor(compactThreshold * targetRatio);
     const emergencyTokens = Math.floor(compactThreshold * emergencyRatio);
+    const localSoftCapActive =
+      isLocalManagedModel(ctx?.model) &&
+      localMaxWatermarkTokens > 0 &&
+      pctWatermarkTokens > localMaxWatermarkTokens;
+    const watermarkTokens = localSoftCapActive
+      ? localMaxWatermarkTokens
+      : pctWatermarkTokens;
+    const targetTokens = localSoftCapActive
+      ? Math.min(
+          pctTargetTokens,
+          localMaxTargetTokens,
+          Math.floor(watermarkTokens * 0.8),
+        )
+      : pctTargetTokens;
     let projectedTokens;
     if (priorHadContextEdit) {
       projectedTokens = baseProjectionTokens;
@@ -546,6 +890,8 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
     if (projectedTokens < watermarkTokens || observations.length < 2) {
       return undefined;
     }
+    const softCapOnly =
+      localSoftCapActive && projectedTokens < pctWatermarkTokens;
 
     const chosen = selectMaskingCandidates(observations, pendingEditedIds, {
       minChars,
@@ -554,8 +900,14 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       projectedTokens,
       targetTokens,
       compactThreshold,
+      emergencyTokens,
+      softCapOnly,
+      softCapMinSavingsTokens: localMinEpochSavingsTokens,
     });
     if (!chosen) {
+      return undefined;
+    }
+    if (softCapOnly && chosen.totalSaved < localMinEpochSavingsTokens) {
       return undefined;
     }
     if (
@@ -570,6 +922,7 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       chosen,
       observations,
       activeUiFeatures.app_hints,
+      { baseProjectionTokens, compactThreshold },
     );
     const edits = chosen.selected.map((item) => ({
       type: "context_edit",
@@ -578,6 +931,13 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
         content: [{ type: "text", text: item.stub }],
       },
     }));
+    const editedIds = new Set(edits.map((e) => e.targetId));
+    for (const key of collectInvalidatedWindowsAfterMask(
+      observations,
+      editedIds,
+    )) {
+      invalidatedWindowKeys.add(key);
+    }
     return {
       entries: [...priorEntries, ...edits],
     };

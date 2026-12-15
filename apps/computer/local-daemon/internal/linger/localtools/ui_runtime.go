@@ -115,16 +115,17 @@ type uiExecution struct {
 	viewportDeliveredRects []image.Rectangle
 	// unknown keeps every unknown-outcome receipt for the Operation; a lost
 	// response or a reset must not hide which action may have applied.
-	unknown             []uiDispatchReceipt
-	lastResults         map[string]json.RawMessage
-	images              map[string]retainedImage
-	delivered           deliveredWindowFrame
-	imageBytes          int
-	zoomSourceBytes     int
-	zoomSourceOrder     []string
-	windowGeometries    map[string]windowGeometry
-	windowGeometryOrder []string
-	generation          uint64
+	unknown                     []uiDispatchReceipt
+	lastResults                 map[string]json.RawMessage
+	images                      map[string]retainedImage
+	delivered                   deliveredWindowFrame
+	pendingInvalidateAllWindows bool
+	imageBytes                  int
+	zoomSourceBytes             int
+	zoomSourceOrder             []string
+	windowGeometries            map[string]windowGeometry
+	windowGeometryOrder         []string
+	generation                  uint64
 	// Loop guard across ui_exec calls (intentionally NOT cleared by ui_reset).
 	lastFailCodeHash string
 	lastFailErrSig   string
@@ -223,11 +224,108 @@ func unifiedUIToolsForOS(goos string) []tool {
 }
 
 var (
-	leadingJSCommentsPattern = regexp.MustCompile(`^(?:\s*(?://[^\r\n\x{2028}\x{2029}]*|/\*[\s\S]*?\*/))+`)
-	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?$`)
-	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
-	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
+	leadingJSCommentsPattern       = regexp.MustCompile(`^(?:\s*(?://[^\r\n\x{2028}\x{2029}]*|/\*[\s\S]*?\*/))+`)
+	invalidateBaselinesDirectiveRe = regexp.MustCompile(`^/\*\s*__linger_invalidate_baselines__:([*0-9:,]+)\s*\*/\r?\n`)
+	invalidateWindowKeyRe          = regexp.MustCompile(`^\d+:\d+$`)
+	windowObsSnapshotIDRe          = regexp.MustCompile(`^s[0-9a-f]{1,32}$`)
+	pureUIHelpReturnPattern        = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?$`)
+	pureUIHelpAwaitPattern         = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
+	pureUIHelpBindingPattern       = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
 )
+
+type uiWindowObsMeta struct {
+	WindowKey  string `json:"window_key"`
+	SnapshotID string `json:"snapshot_id"`
+	BaselineID string `json:"baseline_id,omitempty"`
+	Kind       string `json:"kind"`
+}
+
+func stripUIInvalidateBaselinesDirective(code string) (string, []string) {
+	m := invalidateBaselinesDirectiveRe.FindStringSubmatchIndex(code)
+	if m == nil {
+		return code, nil
+	}
+	rawCSV := code[m[2]:m[3]]
+	clean := code[m[1]:]
+	seen := make(map[string]bool)
+	keys := make([]string, 0, 4)
+	for _, tok := range strings.Split(rawCSV, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if tok == "*" {
+			return clean, []string{"*"}
+		}
+		if !invalidateWindowKeyRe.MatchString(tok) || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		keys = append(keys, tok)
+		if len(keys) >= 32 {
+			break
+		}
+	}
+	return clean, keys
+}
+
+func sanitizeTrustedWindowObs(raw json.RawMessage, downgradeReturnedFullToPartial bool) []uiWindowObsMeta {
+	obs, _ := sanitizeTrustedWindowObsDetailed(raw, downgradeReturnedFullToPartial)
+	return obs
+}
+
+func sanitizeTrustedWindowObsDetailed(raw json.RawMessage, downgradeReturnedFullToPartial bool) ([]uiWindowObsMeta, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	type rawUIWindowObsMeta struct {
+		WindowKey  string `json:"window_key"`
+		SnapshotID string `json:"snapshot_id"`
+		BaselineID string `json:"baseline_id,omitempty"`
+		Kind       string `json:"kind"`
+		FromEmit   bool   `json:"from_emit,omitempty"`
+	}
+	var parsed []rawUIWindowObsMeta
+	if json.Unmarshal(raw, &parsed) != nil || len(parsed) == 0 {
+		return nil, false
+	}
+	byKey := make(map[string]int)
+	obs := make([]uiWindowObsMeta, 0, min(len(parsed), 8))
+	downgradedAny := false
+	for _, rawItem := range parsed {
+		if !invalidateWindowKeyRe.MatchString(rawItem.WindowKey) || !windowObsSnapshotIDRe.MatchString(rawItem.SnapshotID) {
+			continue
+		}
+		switch rawItem.Kind {
+		case "full", "delta", "partial":
+		default:
+			continue
+		}
+		item := uiWindowObsMeta{
+			WindowKey:  rawItem.WindowKey,
+			SnapshotID: rawItem.SnapshotID,
+			BaselineID: rawItem.BaselineID,
+			Kind:       rawItem.Kind,
+		}
+		if item.BaselineID != "" && !windowObsSnapshotIDRe.MatchString(item.BaselineID) {
+			item.BaselineID = ""
+		}
+		if item.Kind != "delta" {
+			item.BaselineID = ""
+		}
+		if downgradeReturnedFullToPartial && !rawItem.FromEmit && item.Kind == "full" {
+			item.Kind = "partial"
+			downgradedAny = true
+		}
+		if idx, exists := byKey[item.WindowKey]; exists {
+			obs[idx] = item
+		} else if len(obs) < 8 {
+			byKey[item.WindowKey] = len(obs)
+			obs = append(obs, item)
+		}
+	}
+	return obs, downgradedAny
+}
 
 func isPureUIHelpScript(code string) bool {
 	trimmed := strings.TrimSpace(leadingJSCommentsPattern.ReplaceAllString(code, ""))
@@ -335,6 +433,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.pendingAppHints = nil
 		u.saveReceipts.Reset()
 		u.ledger.Reset()
+		u.pendingInvalidateAllWindows = false
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
 	if name != "ui_exec" {
@@ -347,6 +446,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if err := decodeUI(args, &input); err != nil {
 		return nil, err
 	}
+	cleanCode, invalidateWindows := stripUIInvalidateBaselinesDirective(input.Code)
+	input.Code = cleanCode
 	if len(input.Code) == 0 || len(input.Code) > 65536 {
 		return nil, errors.New("UI code must contain 1 to 65536 bytes")
 	}
@@ -382,7 +483,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
 	u.syncImageGeneration(u.engine.Generation(), false)
-	result, err := u.engine.Exec(ctx, scheduling, input.Code)
+	if u.pendingInvalidateAllWindows {
+		invalidateWindows = []string{"*"}
+		u.pendingInvalidateAllWindows = false
+	}
+	result, err := u.engine.ExecWithInvalidatedWindows(ctx, scheduling, input.Code, invalidateWindows)
 	defer func() {
 		u.syncImageGeneration(u.engine.Generation(), !u.browserDispatched && u.viewportDelivered)
 	}()
@@ -542,8 +647,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	// Notes and emitted text do not stand in for a returned screenshot: when
 	// the script selected no image, the ones in its returned observation go.
-	if expand(result.Output) && !hasImage {
-		expand(u.returnedImages(result.Value))
+	expandOK := expand(result.Output)
+	if expandOK && !hasImage {
+		expandOK = expand(u.returnedImages(result.Value))
 	}
 	// A returned string or observation object reads poorly once escaped inside
 	// the summary JSON (and observation objects duplicate v.text inside content),
@@ -551,24 +657,28 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	// are stripped from the JSON value.
 	shown := summary
 	var value string
+	returnedTextCapped := false
 	if bytes.HasPrefix(result.Value, []byte(`"`)) && json.Unmarshal(result.Value, &value) == nil {
 		capped := capReturnedText(value, maxReturnedTextBytes)
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": capped})
 		content = append(content, plain)
 		if capped != value {
+			returnedTextCapped = true
 			summary["value"] = capped
 		}
 		shown = maps.Clone(summary)
 		shown["value"] = "returned text shown above"
-	} else if obsText, dedupVal, shownVal, ok := compactReturnedObservation(result.Value); ok {
+	} else if obsText, dedupVal, shownVal, capped, ok := compactReturnedObservationDetailed(result.Value, maxReturnedTextBytes, false, false); ok {
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
 		content = append(content, plain)
+		returnedTextCapped = capped
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
-	} else if obsText, dedupVal, shownVal, ok := compactReturnedSoftExpect(result.Value); ok {
+	} else if obsText, dedupVal, shownVal, capped, ok := compactReturnedSoftExpect(result.Value); ok {
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
 		content = append(content, plain)
+		returnedTextCapped = capped
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
@@ -579,6 +689,21 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			if shown != nil {
 				shown["ui_state_ledger"] = ledgerBlock
 			}
+		}
+		var windowObs []uiWindowObsMeta
+		var downgradedReturnObs bool
+		if err == nil && expandOK {
+			windowObs, downgradedReturnObs = sanitizeTrustedWindowObsDetailed(result.WindowObs, returnedTextCapped)
+		}
+		if windowObs == nil {
+			windowObs = []uiWindowObsMeta{}
+		}
+		if downgradedReturnObs {
+			u.pendingInvalidateAllWindows = true
+		}
+		summary["window_obs"] = windowObs
+		if shown != nil {
+			shown["window_obs"] = windowObs
 		}
 	}
 	encoded, _ := marshalJSONNoEscapeHTML(shown)
@@ -591,7 +716,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		reply["structuredContent"] = summary
 	}
 	encodedReply, encodeErr := marshalJSONNoEscapeHTML(reply)
-	if encodeErr == nil && err == nil {
+	if encodeErr == nil && err == nil && expandOK {
 		u.delivered = lastWindow
 		if deliveredViewport {
 			u.viewportDelivered = true
@@ -599,6 +724,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			u.viewportDeliveredRects = deliveredViewportRects
 		}
 	} else {
+		if u.features.Mask {
+			u.pendingInvalidateAllWindows = true
+		}
 		if u.browserDispatched {
 			u.viewportObservation = ""
 			u.viewportDelivered = false
@@ -635,23 +763,28 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 }
 
 func compactReturnedObservationWithCap(raw json.RawMessage, limit int, strictCap, redactSensitive bool) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
+	obsText, dedupVal, shownVal, _, ok = compactReturnedObservationDetailed(raw, limit, strictCap, redactSensitive)
+	return obsText, dedupVal, shownVal, ok
+}
+
+func compactReturnedObservationDetailed(raw json.RawMessage, limit int, strictCap, redactSensitive bool) (obsText string, dedupVal, shownVal json.RawMessage, capped, ok bool) {
 	if !bytes.HasPrefix(raw, []byte("{")) {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	rawText, hasText := obj["text"]
 	if !hasText || json.Unmarshal(rawText, &obsText) != nil || obsText == "" {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	rawContent, hasContent := obj["content"]
 	_, hasMeta := obj["_meta"]
 	_, hasWindow := obj["window_id"]
 	_, hasURL := obj["url"]
 	if !hasContent && !hasMeta && !hasWindow && !hasURL && len(obj) != 1 {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	forceFocused := redactSensitive && hasFocusedSensitiveDesktopRowText(obsText)
 	effectiveText := obsText
@@ -664,6 +797,7 @@ func compactReturnedObservationWithCap(raw json.RawMessage, limit int, strictCap
 	} else {
 		cappedText = capReturnedText(effectiveText, limit)
 	}
+	capped = cappedText != effectiveText
 	dedupObj := maps.Clone(obj)
 	if cappedText != obsText {
 		dedupObj["text"], _ = marshalJSONNoEscapeHTML(cappedText)
@@ -671,7 +805,7 @@ func compactReturnedObservationWithCap(raw json.RawMessage, limit int, strictCap
 	if hasContent {
 		var parts []json.RawMessage
 		if json.Unmarshal(rawContent, &parts) != nil {
-			return "", nil, nil, false
+			return "", nil, nil, false, false
 		}
 		kept := make([]json.RawMessage, 0, len(parts))
 		for _, part := range parts {
@@ -728,15 +862,15 @@ func compactReturnedObservationWithCap(raw json.RawMessage, limit int, strictCap
 	}
 	dedupEncoded, err := marshalJSONNoEscapeHTML(dedupObj)
 	if err != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	shownObj := maps.Clone(dedupObj)
 	shownObj["text"] = json.RawMessage(`"returned text shown above"`)
 	shownEncoded, err := marshalJSONNoEscapeHTML(shownObj)
 	if err != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
-	return cappedText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
+	return cappedText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), capped, true
 }
 
 func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
@@ -784,38 +918,38 @@ func normalizeBoundedExpectation(raw json.RawMessage) json.RawMessage {
 // compactReturnedSoftExpect detects a returned {ok, view, expected, ...} soft
 // expect result and applies the same 12 KiB output cap and text deduplication
 // to nested view.text that top-level returned views receive.
-func compactReturnedSoftExpect(raw json.RawMessage) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
+func compactReturnedSoftExpect(raw json.RawMessage) (obsText string, dedupVal, shownVal json.RawMessage, capped, ok bool) {
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	var okFlag bool
 	rawOK, hasOK := obj["ok"]
 	rawView, hasView := obj["view"]
 	_, hasExpected := obj["expected"]
 	if !hasOK || !hasView || !hasExpected || json.Unmarshal(rawOK, &okFlag) != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
-	viewText, dedupView, shownView, matched := compactReturnedObservationWithCap(rawView, maxReturnedTextBytes, true, !okFlag)
+	viewText, dedupView, shownView, viewCapped, matched := compactReturnedObservationDetailed(rawView, maxReturnedTextBytes, true, !okFlag)
 	if !matched {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	dedupObj := maps.Clone(obj)
 	dedupObj["view"] = dedupView
 	dedupEncoded, err := marshalJSONNoEscapeHTML(dedupObj)
 	if err != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
 	shownObj := maps.Clone(obj)
 	shownObj["view"] = shownView
 	shownEncoded, err := marshalJSONNoEscapeHTML(shownObj)
 	if err != nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, false
 	}
-	return viewText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
+	return viewText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), viewCapped, true
 }
 
 func isWindowTreeText(text string) bool {
@@ -1445,6 +1579,9 @@ func (u *uiExecution) loopGuardReply(message string) json.RawMessage {
 	}
 	if len(u.unknown) > 0 {
 		summary["unknown_actions"] = u.unknown
+	}
+	if u.features.Mask {
+		summary["window_obs"] = []uiWindowObsMeta{}
 	}
 	encoded, _ := json.Marshal(summary)
 	result, _ := json.Marshal(map[string]any{

@@ -87,10 +87,15 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 }
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
-const MAX_COMPACT_VIEW_ITEMS = limits?.features?.mask === true ? 120 : 250;
-const MAX_COMPACT_VIEW_BYTES = limits?.features?.mask === true ? 6000 : 8200;
+const UI_MASK_ENABLED = limits?.features?.mask === true;
+const MAX_COMPACT_VIEW_ITEMS = UI_MASK_ENABLED ? 120 : 250;
+const MAX_COMPACT_VIEW_BYTES = UI_MASK_ENABLED ? 6000 : 8200;
 const COMPACT_BYPASS_LINES = 120;
 const COMPACT_BYPASS_BYTES = 6144;
+const WINDOW_SLIM_MIN_BYTES = 1200;
+const WINDOW_SLIM_MIN_ITEMS = 16;
+const WINDOW_SLIM_MIN_SAVED_BYTES = 160;
+const MAX_CONSECUTIVE_WINDOW_DELTAS = 8;
 function wordSet(words) {
   return new Set(words.split(" "));
 }
@@ -121,6 +126,53 @@ const DESKTOP_DIALOG_CONTROL_IDS = new Set([
   "Search",
   "ShrinkToFit Text Field",
   "where popup",
+]);
+const DESKTOP_PRESERVED_CONTROL_IDS = new Set([
+  ...DESKTOP_DIALOG_CONTROL_IDS,
+  "FileNameControlHost",
+  "FileTypeControlHost",
+  "SaveDialogLabel",
+  "1",
+  "2",
+  "1001",
+]);
+const DESKTOP_EDITABLE_OR_VALUE_ROLES = new Set([
+  "textinput",
+  "combobox",
+  "slider",
+  "checkbox",
+  "tabradio",
+]);
+const DESKTOP_VALUE_KEEP_ROLE_COMPACT = new Set([
+  "titlebar",
+  "axtitlebar",
+  "spinbutton",
+  "progressbar",
+  "axcolorwell",
+  "axslider",
+  "slider",
+  "document",
+  "edit",
+  "combobox",
+  "axtextfield",
+  "axtextarea",
+  "axcombobox",
+  "axsearchfield",
+  "axsecuretextfield",
+]);
+const DESKTOP_NUMERIC_ID_STRIP_ROLES = new Set([
+  "listitem",
+  "dataitem",
+  "treeitem",
+  "tablerow",
+  "tablecell",
+  "tableitem",
+  "axrow",
+  "axcell",
+  "text",
+  "axstatictext",
+  "label",
+  "statictext",
 ]);
 const desktopWrapperRoles = wordSet(DESKTOP_WRAPPER_ROLES_WORDS);
 const desktopDialogRoles = wordSet(DESKTOP_DIALOG_ROLES_WORDS);
@@ -284,7 +336,7 @@ function redactCompactLineValue(line, valStart, valEnd) {
   );
   return out;
 }
-function selectCompactCandidates(candidates, totalItems, anyTruncated) {
+function selectCompactCandidatesDetailed(candidates, totalItems, anyTruncated) {
   const ranked = candidates
     .slice()
     .sort(
@@ -354,10 +406,15 @@ function selectCompactCandidates(candidates, totalItems, anyTruncated) {
       outLines.push(c.line);
     }
   }
-  if (shownItems < effectiveTotal || anyTruncated) {
+  const omitted = shownItems < effectiveTotal || anyTruncated;
+  if (omitted) {
     outLines.push(compactViewFooter(shownItems, effectiveTotal));
   }
-  return outLines;
+  return { outLines, shownItems, effectiveTotal, omitted };
+}
+function selectCompactCandidates(candidates, totalItems, anyTruncated) {
+  return selectCompactCandidatesDetailed(candidates, totalItems, anyTruncated)
+    .outLines;
 }
 function isWindowHeaderDelta(allLines, firstItemIdx) {
   const firstLine = (allLines[0] || "").trim();
@@ -389,6 +446,7 @@ const COMPACT_ATTR_KNOWN_KEYS = new Set([
   "checked",
   "expanded",
   "active",
+  "default",
   "bounds",
   "frame",
   "value",
@@ -408,6 +466,48 @@ const COMPACT_ATTR_KNOWN_FLAGS = new Set([
   "default",
   "AXDefaultButton",
 ]);
+function splitBracketAttrTokens(inner) {
+  const tokens = [];
+  let tokStart = -1;
+  let tQuotes = false;
+  let tEsc = false;
+  let tBrack = 0;
+  for (let j = 0; j <= inner.length; j++) {
+    const c = j < inner.length ? inner[j] : " ";
+    if (tEsc) {
+      tEsc = false;
+      continue;
+    }
+    if (tQuotes) {
+      if (c === "\\") tEsc = true;
+      else if (c === '"') tQuotes = false;
+      continue;
+    }
+    if (c === '"') {
+      if (tokStart < 0) tokStart = j;
+      tQuotes = true;
+      continue;
+    }
+    if (c === "[") {
+      if (tokStart < 0) tokStart = j;
+      tBrack++;
+      continue;
+    }
+    if (c === "]" && tBrack > 0) {
+      tBrack--;
+      continue;
+    }
+    if (tBrack === 0 && (c === " " || c === "\t")) {
+      if (tokStart >= 0) {
+        tokens.push(inner.slice(tokStart, j));
+        tokStart = -1;
+      }
+      continue;
+    }
+    if (tokStart < 0) tokStart = j;
+  }
+  return tokens;
+}
 function extractCompactAttrs(tail) {
   const out = {
     elemId: "",
@@ -471,45 +571,7 @@ function extractCompactAttrs(tail) {
       if (bracketDepth === 0 && blockStart >= 0) {
         const inner = tail.slice(blockStart + 1, i);
         blockStart = -1;
-        const tokens = [];
-        let tokStart = -1;
-        let tQuotes = false;
-        let tEsc = false;
-        let tBrack = 0;
-        for (let j = 0; j <= inner.length; j++) {
-          const c = j < inner.length ? inner[j] : " ";
-          if (tEsc) {
-            tEsc = false;
-            continue;
-          }
-          if (tQuotes) {
-            if (c === "\\") tEsc = true;
-            else if (c === '"') tQuotes = false;
-            continue;
-          }
-          if (c === '"') {
-            if (tokStart < 0) tokStart = j;
-            tQuotes = true;
-            continue;
-          }
-          if (c === "[") {
-            if (tokStart < 0) tokStart = j;
-            tBrack++;
-            continue;
-          }
-          if (c === "]" && tBrack > 0) {
-            tBrack--;
-            continue;
-          }
-          if (tBrack === 0 && (c === " " || c === "\t")) {
-            if (tokStart >= 0) {
-              tokens.push(inner.slice(tokStart, j));
-              tokStart = -1;
-            }
-            continue;
-          }
-          if (tokStart < 0) tokStart = j;
-        }
+        const tokens = splitBracketAttrTokens(inner);
         for (let k = 0; k < tokens.length; k++) {
           const tok = tokens[k];
           const lowTok = tok.toLowerCase();
@@ -596,18 +658,130 @@ const PURE_SENSITIVE_LABEL_RE =
 function isPureSensitiveLabelText(text) {
   return PURE_SENSITIVE_LABEL_RE.test(String(text || "").trim());
 }
+const UNNUMBERED_SUB_HEAD_RE =
+  /^(\s*-\s+[^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
 function redactUnnumberedSubLine(subLine) {
-  let out = String(subLine || "");
-  if (/=\s*(?:"(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.test(out)) {
-    return out.replace(
-      /=\s*(?:"(?:[^"\\]|\\.)*"|[^\s()[\]]+)/,
-      '= "[REDACTED]"',
+  const raw = String(subLine || "");
+  const hm = UNNUMBERED_SUB_HEAD_RE.exec(raw);
+  if (!hm) {
+    return raw.replace(
+      /\bvalue=(?:"(?:[^"\\]|\\.)*"|[^\s\]]+)/g,
+      'value="[REDACTED]"',
     );
   }
-  if (/"(?:[^"\\]|\\.)*"/.test(out)) {
-    return out.replace(/"(?:[^"\\]|\\.)*"/, '"[REDACTED]"');
+  const head = hm[1];
+  const tail = hm[2] || "";
+  const nameM = /^(\s+)("(?:[^"\\]|\\.)*")/.exec(tail);
+  const nameSpace = nameM ? nameM[1] : "";
+  const quotedName = nameM ? nameM[2] : "";
+  const afterName = nameM ? tail.slice(nameM[0].length) : tail;
+  const eqSpan = findWindowEqValueSpan(afterName);
+  let nextAfterName = afterName;
+  if (eqSpan) {
+    nextAfterName =
+      nextAfterName.slice(0, eqSpan.valStart) +
+      '"[REDACTED]"' +
+      nextAfterName.slice(eqSpan.valEnd);
   }
-  return out;
+  nextAfterName = nextAfterName.replace(
+    /\bvalue=(?:"(?:[^"\\]|\\.)*"|[^\s\]]+)/g,
+    'value="[REDACTED]"',
+  );
+  let nextQuotedName = quotedName;
+  if (
+    quotedName &&
+    ((!eqSpan && !/\bvalue=/.test(afterName)) ||
+      !isPureSensitiveLabelText(unquoteRowField(quotedName)))
+  ) {
+    nextQuotedName = '"[REDACTED]"';
+  }
+  return head + nameSpace + nextQuotedName + nextAfterName;
+}
+function redactSensitiveUnnumberedLinesInText(normalized, firstItemIdx) {
+  const lines = normalized.split("\n");
+  const itemLineRe =
+    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const unnumberedRoleRe =
+    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const stack = [];
+  let rootSensitive = false;
+  let changed = false;
+  for (let i = firstItemIdx; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const m = itemLineRe.exec(line);
+    if (m) {
+      const indent = m[1].length;
+      while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+        stack.pop();
+      }
+      const tail = m[4] || "";
+      const nameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(tail);
+      const quotedName = nameM ? nameM[1] : "";
+      const attrs = extractCompactAttrs(tail);
+      const directSens = isSensitiveField(
+        m[3].trim(),
+        unquoteRowField(quotedName),
+        attrs.elemId,
+        trimmed,
+      );
+      const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+      stack.push({
+        indent,
+        sensitive: directSens || Boolean(parent && parent.sensitive),
+        hasName: Boolean(quotedName),
+        childSensitive: false,
+      });
+      continue;
+    }
+    const um = unnumberedRoleRe.exec(line);
+    if (!um) continue;
+    const uIndent = um[1].length;
+    while (stack.length > 0 && stack[stack.length - 1].indent >= uIndent) {
+      stack.pop();
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+    const uTail = um[3] || "";
+    const uNameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+    const uAfterN = uNameM ? uTail.slice(uNameM[0].length) : uTail;
+    const uEq = findWindowEqValueSpan(uAfterN);
+    const uTxt = unquoteRowField(
+      (uNameM ? uNameM[1] : "") || (uEq ? uEq.rawVal : ""),
+    ).trim();
+    const uDirectSens = isSensitiveField(um[2], uTxt, trimmed);
+    if (uDirectSens) {
+      if (parent) parent.childSensitive = true;
+      else rootSensitive = true;
+    }
+    const inheritedSens = parent
+      ? Boolean(parent.sensitive || parent.childSensitive)
+      : rootSensitive;
+    const effectiveSens = uDirectSens || inheritedSens;
+    const parentHasName = Boolean(
+      parent && parent.sensitive && parent.hasName && !uDirectSens,
+    );
+    if (
+      effectiveSens &&
+      (parentHasName ||
+        Boolean(uEq) ||
+        /\bvalue=/.test(uAfterN) ||
+        !isPureSensitiveLabelText(uTxt))
+    ) {
+      const red = um[1] + redactUnnumberedSubLine(trimmed);
+      if (red !== line) {
+        lines[i] = red;
+        changed = true;
+      }
+    }
+    stack.push({
+      indent: uIndent,
+      sensitive: effectiveSens,
+      hasName: Boolean(uNameM),
+      childSensitive: false,
+    });
+  }
+  return { text: changed ? lines.join("\n") : normalized, changed };
 }
 const HOST_FINDER_VIEW_IDS = new Set([
   "IconView",
@@ -826,15 +1000,10 @@ function detectFlatTableColumnStride(
   priorHeaderCols,
 ) {
   const runLen = endIdx - startIdx;
-  if (runLen < 12) return 1;
-  if (
-    priorHeaderCols >= 2 &&
-    priorHeaderCols <= 12 &&
-    runLen % priorHeaderCols === 0 &&
-    runLen / priorHeaderCols >= 6
-  ) {
+  if (priorHeaderCols >= 2 && priorHeaderCols <= 12 && runLen >= 2) {
     return priorHeaderCols;
   }
+  if (runLen < 12) return 1;
   const sampleLen = Math.min(runLen, 48);
   const shapes = new Array(sampleLen);
   for (let i = 0; i < sampleLen; i++) {
@@ -993,15 +1162,743 @@ function foldDesktopEntryRuns(entries, denseMode) {
   }
   return { items: out, anyFolded };
 }
-function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
-  if (typeof rawText !== "string" || !rawText) return rawText;
+const WINDOW_WIRE_ITEM_HEAD_RE =
+  /^(\s*(?:[-+~]\s+)?\[\d+\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?))(.*)$/;
+const WINDOW_HEADER_WRAPPER_RE = /^-\s+([A-Za-z0-9_]+)\s*$/;
+function findWindowEqValueSpan(afterName) {
+  if (!afterName) return null;
+  let pos = 0;
+  const len = afterName.length;
+  while (pos < len) {
+    while (pos < len && (afterName[pos] === " " || afterName[pos] === "\t")) {
+      pos++;
+    }
+    if (pos < len && afterName[pos] === "(") {
+      let depth = 0;
+      let inQ = false;
+      let esc = false;
+      const startParen = pos;
+      while (pos < len) {
+        const ch = afterName[pos];
+        if (esc) {
+          esc = false;
+        } else if (inQ) {
+          if (ch === "\\") esc = true;
+          else if (ch === '"') inQ = false;
+        } else if (ch === '"') {
+          inQ = true;
+        } else if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          depth--;
+          if (depth === 0) {
+            pos++;
+            break;
+          }
+        }
+        pos++;
+      }
+      if (depth !== 0) {
+        pos = startParen;
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  const rest = afterName.slice(pos);
+  const m = /^(\s*=\s+)("(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.exec(rest);
+  if (!m) return null;
+  return {
+    valStart: pos + m[1].length,
+    valEnd: pos + m[0].length,
+    rawVal: m[2],
+  };
+}
+const NON_INTERACTIVE_WRAPPER_ACTIONS = new Set([
+  "raise",
+  "scroll",
+  "showmenu",
+]);
+function hasActionableWrapperAttr(tail) {
+  if (!tail || tail.indexOf("actions=") < 0) return false;
+  const m = /\bactions=\[([^\]]+)\]/i.exec(tail);
+  if (!m) return false;
+  const acts = m[1]
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return acts.some((a) => !NON_INTERACTIVE_WRAPPER_ACTIONS.has(a));
+}
+function isPrunableUnnamedWrapper(
+  roleCompact,
+  quotedName,
+  rawVal,
+  isStateful,
+  isDialogNode,
+  isPreservedControlId,
+  attrs,
+  tail,
+) {
+  if (
+    !desktopWrapperRoles.has(roleCompact) ||
+    isStateful ||
+    isDialogNode ||
+    isPreservedControlId
+  ) {
+    return false;
+  }
+  if (quotedName || rawVal) return false;
+  if (attrs && (attrs.disabled || attrs.attrValue)) return false;
+  if (hasActionableWrapperAttr(tail)) return false;
+  if (attrs && attrs.elemId && !/^_NS:\d+$/.test(attrs.elemId)) return false;
+  return true;
+}
+function collectSensitiveRowIdsFromTree(treeText) {
+  const sensitiveIds = new Set();
+  if (typeof treeText !== "string" || !treeText) return sensitiveIds;
+  const normalized =
+    treeText.indexOf("\r") >= 0 ? treeText.replace(/\r\n/g, "\n") : treeText;
+  const lines = normalized.split("\n");
+  const itemLineRe =
+    /^(\s*)(?:[-+~]\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const unnumberedRoleRe =
+    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const stack = [];
+  const rowGroups = new Map();
+  let nextRowGroupId = 1;
+  let recentHeaderCols = 0;
+  let flatCells = [];
+  const flushFlatCells = () => {
+    if (flatCells.length > 0) {
+      const stride = detectFlatTableColumnStride(
+        flatCells,
+        0,
+        flatCells.length,
+        recentHeaderCols,
+      );
+      if (stride >= 2) {
+        for (let pos = 0; pos < flatCells.length; pos += stride) {
+          const slice = flatCells.slice(
+            pos,
+            Math.min(pos + stride, flatCells.length),
+          );
+          if (slice.some((c) => c.sensitive)) {
+            for (const c of slice) sensitiveIds.add(c.itemNum);
+          }
+        }
+      }
+      flatCells = [];
+    }
+    recentHeaderCols = 0;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const m = itemLineRe.exec(line);
+    if (!m) {
+      const um = unnumberedRoleRe.exec(line);
+      if (um) {
+        const uIndent = um[1].length;
+        const uRoleCompact = um[2]
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_-]+/g, "");
+        if (
+          flatCells.length > 0 &&
+          uIndent > 0 &&
+          (uRoleCompact === "axstatictext" || uRoleCompact === "label")
+        ) {
+          if (isSensitiveField(um[2], um[3] || "", trimmed)) {
+            const curCell = flatCells[flatCells.length - 1];
+            curCell.sensitive = true;
+            sensitiveIds.add(curCell.itemNum);
+          }
+          continue;
+        }
+        flushFlatCells();
+        while (stack.length > 0 && stack[stack.length - 1].indent >= uIndent) {
+          stack.pop();
+        }
+        const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
+        if (desktopListRowRoles.has(uRoleCompact)) {
+          const rgId = nextRowGroupId++;
+          rowGroups.set(rgId, { ids: new Set(), sensitive: false });
+          stack.push({ indent: uIndent, rowGroupId: rgId });
+        } else if (uParent && uParent.rowGroupId > 0) {
+          if (isSensitiveField(um[2], um[3] || "", trimmed)) {
+            const grp = rowGroups.get(uParent.rowGroupId);
+            if (grp) grp.sensitive = true;
+          }
+        }
+      } else {
+        flushFlatCells();
+      }
+      continue;
+    }
+    const indent = m[1].length;
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+      stack.pop();
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+    const itemNum = m[2];
+    const role = m[3].trim();
+    const roleCompact = role.toLowerCase().replace(/[\s_-]+/g, "");
+    const tail = m[4] || "";
+    const nameMatch = /^\s+("(?:[^"\\]|\\.)*")/.exec(tail);
+    const quotedName = nameMatch ? nameMatch[1] : "";
+    const attrs = extractCompactAttrs(tail);
+    const isRow = desktopListRowRoles.has(roleCompact);
+    let rowGroupId = parent ? parent.rowGroupId : 0;
+    if (isRow && rowGroupId === 0) {
+      rowGroupId = nextRowGroupId++;
+      rowGroups.set(rowGroupId, { ids: new Set(), sensitive: false });
+    }
+    const directSensitive = isSensitiveField(
+      role,
+      unquoteRowField(quotedName),
+      attrs.elemId,
+      trimmed,
+    );
+    if (directSensitive) sensitiveIds.add(itemNum);
+    if (
+      indent === 0 &&
+      (roleCompact === "tablecolumnheader" || roleCompact === "columnheader")
+    ) {
+      if (flatCells.length > 0) flushFlatCells();
+      recentHeaderCols++;
+    } else if (indent === 0 && roleCompact === "tablecell") {
+      flatCells.push({
+        itemNum,
+        sensitive: directSensitive,
+        quotedName,
+        rawVal: "",
+      });
+    } else {
+      flushFlatCells();
+    }
+    if (rowGroupId > 0) {
+      const grp = rowGroups.get(rowGroupId);
+      if (grp) {
+        grp.ids.add(itemNum);
+        if (directSensitive) grp.sensitive = true;
+      }
+    }
+    stack.push({ indent, rowGroupId });
+  }
+  flushFlatCells();
+  for (const grp of rowGroups.values()) {
+    if (grp.sensitive) {
+      for (const id of grp.ids) sensitiveIds.add(id);
+    }
+  }
+  return sensitiveIds;
+}
+function slimWindowWireLine(
+  line,
+  roleCompactHint = "",
+  quotedNameHint = "",
+  canonHint = "",
+  isDialogControlHint = false,
+) {
+  if (!line || line.indexOf("[") < 0) return line;
+  const hm = WINDOW_WIRE_ITEM_HEAD_RE.exec(line);
+  if (!hm) return line;
+  const head = hm[1];
+  const roleCompact =
+    roleCompactHint ||
+    hm[2]
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "");
+  const canon = canonHint || canonicalWindowRole(hm[2]);
+  const tail = hm[3] || "";
+  if (!tail || tail.indexOf("[") < 0) return line;
+  const nameMatch = /^\s+("(?:[^"\\]|\\.)*")/.exec(tail);
+  const quotedName = quotedNameHint || (nameMatch ? nameMatch[1] : "");
+  const unquotedName = unquoteRowField(quotedName).trim();
+  const afterName = nameMatch ? tail.slice(nameMatch[0].length) : tail;
+  const eqSpan = findWindowEqValueSpan(afterName);
+  const nonEmptyEqVal = Boolean(
+    eqSpan && unquoteRowField(eqSpan.rawVal).trim(),
+  );
+  let descText = "";
+  const descMatch = /(?:^|\s)\(([^()\n]+)\)(?=\s|$)/.exec(afterName);
+  if (descMatch) descText = descMatch[1].trim();
+  const hasPrimaryLabel = Boolean(unquotedName || descText || nonEmptyEqVal);
+  const keepWrapperActions =
+    desktopWrapperRoles.has(roleCompact) &&
+    !hasPrimaryLabel &&
+    hasActionableWrapperAttr(tail);
+  const keepDupValue =
+    DESKTOP_EDITABLE_OR_VALUE_ROLES.has(canon) ||
+    DESKTOP_VALUE_KEEP_ROLE_COMPACT.has(roleCompact);
+
+  let out = head;
+  let copyFrom = 0;
+  let inQuotes = false;
+  let escaped = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let blockStart = -1;
+  for (let i = 0; i < tail.length; i++) {
+    const ch = tail[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (bracketDepth === 0) {
+      if (ch === "(") {
+        parenDepth++;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth > 0) parenDepth--;
+        continue;
+      }
+      if (parenDepth > 0) continue;
+    }
+    if (ch === "[") {
+      if (bracketDepth === 0) blockStart = i;
+      bracketDepth++;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth--;
+      if (bracketDepth === 0 && blockStart >= 0) {
+        const inner = tail.slice(blockStart + 1, i);
+        const trimmedInner = inner.trim();
+        let replacement;
+        if (!trimmedInner) {
+          replacement = "";
+        } else if (trimmedInner.startsWith("window ")) {
+          // Preserve macOS chrome safety annotations such as
+          // [window close button (AXCloseButton)].
+          replacement = tail.slice(blockStart, i + 1);
+        } else {
+          const tokens = splitBracketAttrTokens(inner);
+          const kept = [];
+          for (let k = 0; k < tokens.length; k++) {
+            const tok = tokens[k];
+            const lowTok = tok.toLowerCase();
+            if (lowTok.startsWith("actions=")) {
+              if (keepWrapperActions) kept.push(tok);
+              continue;
+            }
+            if (
+              lowTok === "disabled=false" ||
+              lowTok === "focused=false" ||
+              lowTok === "expanded=false" ||
+              lowTok === "active=false" ||
+              lowTok === "default=false"
+            ) {
+              continue;
+            }
+            if (tok.startsWith("id=")) {
+              const rawVal = tok.slice(3);
+              let fullTok = tok;
+              let idVal;
+              if (
+                rawVal.startsWith('"') &&
+                rawVal.endsWith('"') &&
+                rawVal.length >= 2
+              ) {
+                idVal = unquoteRowField(rawVal).trim();
+              } else {
+                const parts = [rawVal];
+                while (k + 1 < tokens.length) {
+                  const next = tokens[k + 1];
+                  const eq = next.indexOf("=");
+                  if (eq > 0 && COMPACT_ATTR_KNOWN_KEYS.has(next.slice(0, eq)))
+                    break;
+                  if (COMPACT_ATTR_KNOWN_FLAGS.has(next)) break;
+                  parts.push(next);
+                  k++;
+                }
+                idVal = parts.join(" ").trim();
+                fullTok = "id=" + idVal;
+              }
+              const mustKeepId =
+                isDialogControlHint ||
+                DESKTOP_PRESERVED_CONTROL_IDS.has(idVal) ||
+                !hasPrimaryLabel;
+              if (!mustKeepId) {
+                const isOpaqueNsId = /^_NS:\d+$/.test(idVal);
+                const isDupOfName =
+                  Boolean(unquotedName) &&
+                  idVal.toLowerCase() === unquotedName.toLowerCase();
+                const isLongAutoId = idVal.length > 24;
+                const isSystemPropId = idVal.startsWith("System.");
+                const isNumericItemId =
+                  DESKTOP_NUMERIC_ID_STRIP_ROLES.has(roleCompact) &&
+                  /^\d+$/.test(idVal);
+                if (
+                  isOpaqueNsId ||
+                  isDupOfName ||
+                  isLongAutoId ||
+                  isSystemPropId ||
+                  isNumericItemId
+                ) {
+                  continue;
+                }
+              }
+              kept.push(fullTok);
+              continue;
+            }
+            if (tok.startsWith("help=")) {
+              const helpVal = unquoteRowField(tok.slice(5)).trim();
+              if (
+                !helpVal ||
+                (unquotedName &&
+                  helpVal.toLowerCase() === unquotedName.toLowerCase()) ||
+                (descText && helpVal.toLowerCase() === descText.toLowerCase())
+              ) {
+                continue;
+              }
+              kept.push(tok);
+              continue;
+            }
+            if (tok.startsWith("value=")) {
+              if (!keepDupValue && unquotedName) {
+                const vVal = unquoteRowField(tok.slice(6)).trim();
+                if (vVal === unquotedName) {
+                  continue;
+                }
+              }
+              kept.push(tok);
+              continue;
+            }
+            kept.push(tok);
+          }
+          replacement = kept.length > 0 ? "[" + kept.join(" ") + "]" : "";
+        }
+        let segBefore = tail.slice(copyFrom, blockStart);
+        if (!replacement && segBefore.endsWith(" ")) {
+          segBefore = segBefore.slice(0, -1);
+        }
+        out += segBefore + replacement;
+        copyFrom = i + 1;
+        blockStart = -1;
+      }
+    }
+  }
+  out += tail.slice(copyFrom);
+  return out.trimEnd();
+}
+function slimWindowHeaderBlock(headerBlock) {
+  if (!headerBlock) return headerBlock;
+  const lines = headerBlock.split("\n");
+  if (lines.length <= 1) return headerBlock;
+  const out = [lines[0]];
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    if (/^element_token for row \[N\] = /i.test(trimmed)) continue;
+    const wm = WINDOW_HEADER_WRAPPER_RE.exec(trimmed);
+    if (wm && desktopWrapperRoles.has(wm[1].toLowerCase())) continue;
+    out.push(lines[i].trimEnd());
+  }
+  return out.join("\n");
+}
+const hostWindowFullTextCache = new Map();
+function extractHostWindowKey(firstLine) {
+  const m = /^window_id=(\d+)\s+pid=(\d+)\b/.exec(String(firstLine || ""));
+  return m ? `${m[2]}:${m[1]}` : "";
+}
+function rememberHostWindowFullText(windowKey, fullText) {
+  if (!windowKey || !fullText) return;
+  hostWindowFullTextCache.delete(windowKey);
+  hostWindowFullTextCache.set(windowKey, fullText);
+  if (hostWindowFullTextCache.size > 16) {
+    const oldest = hostWindowFullTextCache.keys().next().value;
+    if (oldest !== undefined) hostWindowFullTextCache.delete(oldest);
+  }
+}
+function mergeRawDeltaForHostCache(prevText, rawDiffText) {
+  if (!prevText || !rawDiffText) return "";
+  const normDiff =
+    rawDiffText.indexOf("\r") >= 0
+      ? rawDiffText.replace(/\r\n/g, "\n")
+      : rawDiffText;
+  const diffLines = normDiff.split("\n");
+  const headerLine = diffLines[0] || "";
+  if (/\bsince_status=reindexed\b/.test(headerLine)) return "";
+  const prevLines = (
+    prevText.indexOf("\r") >= 0 ? prevText.replace(/\r\n/g, "\n") : prevText
+  ).split("\n");
+  const rowHeadRe = /^(\s*)(?:([-+~])\s+)?\[(\d+)\]\*?\s+/;
+  const rows = new Map();
+  let lastEntry = null;
+  for (let i = 1; i < prevLines.length; i++) {
+    const ln = prevLines[i].trimEnd();
+    const m = rowHeadRe.exec(ln);
+    if (m) {
+      lastEntry = { id: Number(m[3]), indent: m[1].length, lines: [ln] };
+      rows.set(lastEntry.id, lastEntry);
+    } else if (
+      lastEntry &&
+      ln.trim() &&
+      ln.length - ln.trimStart().length > lastEntry.indent
+    ) {
+      lastEntry.lines.push(ln);
+    } else if (!ln.trim()) {
+      lastEntry = null;
+    }
+  }
+  let sawDeltaOp = false;
+  let activeDiff = null;
+  for (let i = 1; i < diffLines.length; i++) {
+    const ln = diffLines[i].trimEnd();
+    const rmRange = /^\s*-\s+\[(\d+)\.\.(\d+)\](?:\s|$)/.exec(ln);
+    if (rmRange) {
+      sawDeltaOp = true;
+      activeDiff = null;
+      const start = Number(rmRange[1]);
+      const end = Number(rmRange[2]);
+      if (end >= start && end - start <= 100000) {
+        for (let id = start; id <= end; id++) rows.delete(id);
+      }
+      continue;
+    }
+    const m = rowHeadRe.exec(ln);
+    if (m && m[2]) {
+      sawDeltaOp = true;
+      const op = m[2];
+      const id = Number(m[3]);
+      if (op === "-") {
+        rows.delete(id);
+        activeDiff = null;
+        continue;
+      }
+      const prev = rows.get(id);
+      const rawIndent = m[1].length;
+      const targetIndent =
+        rawIndent === 0 && prev && prev.indent > 0 ? prev.indent : rawIndent;
+      const pad =
+        targetIndent > rawIndent ? " ".repeat(targetIndent - rawIndent) : "";
+      const normalizedHead =
+        pad +
+        ln.replace(
+          /^(\s*)[+~]\s+/,
+          prev && /^\s*\[/.test(prev.lines[0]) ? "$1" : "$1- ",
+        );
+      activeDiff = {
+        id,
+        indent: targetIndent,
+        rawIndent,
+        pad,
+        lines: [normalizedHead],
+      };
+      rows.set(id, activeDiff);
+      continue;
+    }
+    if (activeDiff && ln.trim() && /^\s*-\s+/.test(ln)) {
+      activeDiff.lines.push(activeDiff.pad + ln);
+    } else if (!ln.trim()) {
+      activeDiff = null;
+    }
+  }
+  if (!sawDeltaOp) return prevText;
+  if (rows.size === 0) return "";
+  const ordered = Array.from(rows.values()).sort((a, b) => a.id - b.id);
+  const outLines = [headerLine];
+  for (const ent of ordered) {
+    for (const ln of ent.lines) outLines.push(ln);
+  }
+  return outLines.join("\n");
+}
+function slimWindowDiffText(rawText, prevFullText = "", nextFullText = "") {
+  if (!UI_MASK_ENABLED || typeof rawText !== "string" || !rawText) {
+    return rawText;
+  }
+  const normalized =
+    rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
+  if (!normalized.startsWith("window_id=")) return rawText;
+  const lines = normalized.split("\n");
+  if (lines.length <= 1) return rawText;
+  const hostWinKey = extractHostWindowKey(lines[0]);
+  const effectivePrev =
+    prevFullText ||
+    (hostWinKey ? hostWindowFullTextCache.get(hostWinKey) || "" : "");
+  const sensitiveIds = new Set();
+  if (effectivePrev) {
+    for (const id of collectSensitiveRowIdsFromTree(effectivePrev)) {
+      sensitiveIds.add(id);
+    }
+  }
+  if (nextFullText) {
+    rememberHostWindowFullText(hostWinKey, nextFullText);
+    for (const id of collectSensitiveRowIdsFromTree(nextFullText)) {
+      sensitiveIds.add(id);
+    }
+  }
+  const diffItemRe =
+    /^(\s*)([+~-])\s+\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const unnumberedDiffSubRe =
+    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const out = [lines[0].trimEnd()];
+  let changed = false;
+  let lastBlank = false;
+  let lastItemSensitive = false;
+  let lastItemHasQuotedName = false;
+  for (let i = 1; i < lines.length; i++) {
+    const rawLine = lines[i].trimEnd();
+    const trimmed = rawLine.trimStart();
+    if (!trimmed) {
+      if (out.length === 1 || lastBlank) {
+        changed = true;
+        continue;
+      }
+      lastBlank = true;
+      lastItemSensitive = false;
+      lastItemHasQuotedName = false;
+      out.push("");
+      continue;
+    }
+    if (/^element_token for row \[N\] = /i.test(trimmed)) {
+      changed = true;
+      continue;
+    }
+    lastBlank = false;
+    const dm = diffItemRe.exec(rawLine);
+    if (!dm) {
+      const um = unnumberedDiffSubRe.exec(rawLine);
+      if (um) {
+        const uTail = um[3] || "";
+        const uNameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+        const uAfterN = uNameM ? uTail.slice(uNameM[0].length) : uTail;
+        const uEq = findWindowEqValueSpan(uAfterN);
+        const uTxt = unquoteRowField(
+          (uNameM ? uNameM[1] : "") || (uEq ? uEq.rawVal : ""),
+        ).trim();
+        const uDirectSens = isSensitiveField(um[2], uTxt, trimmed);
+        if (uDirectSens) {
+          lastItemSensitive = true;
+        }
+        if (
+          lastItemSensitive &&
+          (lastItemHasQuotedName ||
+            Boolean(uEq) ||
+            /\bvalue=/.test(uAfterN) ||
+            !isPureSensitiveLabelText(uTxt))
+        ) {
+          const redSub = um[1] + redactUnnumberedSubLine(trimmed);
+          if (redSub !== rawLine) changed = true;
+          out.push(redSub);
+          continue;
+        }
+        out.push(rawLine);
+        continue;
+      }
+      lastItemSensitive = false;
+      lastItemHasQuotedName = false;
+      out.push(rawLine);
+      continue;
+    }
+    const op = dm[2];
+    const itemNum = dm[3];
+    const role = dm[4].trim();
+    const roleCompact = role.toLowerCase().replace(/[\s_-]+/g, "");
+    const tail = dm[5] || "";
+    const nameMatch = /^\s+("(?:[^"\\]|\\.)*")/.exec(tail);
+    const quotedName = nameMatch ? nameMatch[1] : "";
+    const afterName = nameMatch ? tail.slice(nameMatch[0].length) : tail;
+    const eqSpan = findWindowEqValueSpan(afterName);
+    const rawVal = eqSpan ? eqSpan.rawVal : "";
+    const attrs = extractCompactAttrs(tail);
+    const isStateful =
+      attrs.focused ||
+      attrs.selected ||
+      attrs.checked ||
+      attrs.expanded ||
+      attrs.active ||
+      attrs.isDefault;
+    const isDialogNode =
+      desktopDialogRoles.has(roleCompact) ||
+      rawLine.toLowerCase().includes("[modal]");
+    const isDialogControlId = Boolean(
+      attrs.elemId && DESKTOP_PRESERVED_CONTROL_IDS.has(attrs.elemId),
+    );
+    if (
+      op === "+" &&
+      isPrunableUnnamedWrapper(
+        roleCompact,
+        quotedName,
+        rawVal,
+        isStateful,
+        isDialogNode,
+        isDialogControlId,
+        attrs,
+        tail,
+      )
+    ) {
+      changed = true;
+      lastItemSensitive = false;
+      lastItemHasQuotedName = false;
+      continue;
+    }
+    let flatLine = trimmed;
+    const directSensitive = isSensitiveField(
+      role,
+      unquoteRowField(quotedName),
+      attrs.elemId,
+      flatLine,
+    );
+    const rowInheritedSensitive = sensitiveIds.has(itemNum);
+    const itemSensitive = directSensitive || rowInheritedSensitive;
+    lastItemSensitive = itemSensitive;
+    lastItemHasQuotedName = Boolean(quotedName);
+    if (itemSensitive) {
+      if (eqSpan || flatLine.includes("value=")) {
+        const afterNameStart = flatLine.length - afterName.length;
+        const valStart = eqSpan ? afterNameStart + eqSpan.valStart : -1;
+        const valEnd = eqSpan ? afterNameStart + eqSpan.valEnd : -1;
+        flatLine = redactCompactLineValue(flatLine, valStart, valEnd);
+      }
+      if (
+        quotedName &&
+        (rowInheritedSensitive || roleCompact === "tablecell") &&
+        (roleCompact === "tablecell" ||
+          !desktopListRowRoles.has(roleCompact)) &&
+        (!directSensitive ||
+          !isPureSensitiveLabelText(unquoteRowField(quotedName)))
+      ) {
+        flatLine = flatLine.replace(/"(?:[^"\\]|\\.)*"/, '"[REDACTED]"');
+      }
+    }
+    const slimmed = slimWindowWireLine(
+      flatLine,
+      roleCompact,
+      quotedName,
+      canonicalWindowRole(role),
+      isDialogControlId,
+    );
+    if (slimmed !== rawLine) changed = true;
+    out.push(slimmed);
+  }
+  if (!changed) return rawText;
+  return out.join("\n");
+}
+function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
+  if (typeof rawText !== "string" || !rawText) {
+    return { text: rawText, lossless: true, changed: false };
+  }
   const normalized =
     rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
   if (
     !normalized.startsWith("window_id=") &&
     !normalized.startsWith('Window "')
-  )
-    return rawText;
+  ) {
+    return { text: rawText, lossless: true, changed: false };
+  }
   const allLines = normalized.split("\n");
   let firstItemIdx = -1;
   let lastItemIdx = -1;
@@ -1021,21 +1918,76 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       totalItems++;
     }
   }
+  const hostWinKey = extractHostWindowKey(allLines[0]);
   if (!ignoreHeaderDelta && isWindowHeaderDelta(allLines, firstItemIdx)) {
-    return rawText;
+    const prevHostFull = hostWinKey
+      ? hostWindowFullTextCache.get(hostWinKey) || ""
+      : "";
+    const nextHostFull = prevHostFull
+      ? mergeRawDeltaForHostCache(prevHostFull, normalized)
+      : "";
+    if (hostWinKey && !nextHostFull && prevHostFull) {
+      hostWindowFullTextCache.delete(hostWinKey);
+    }
+    const slimmedDiff = slimWindowDiffText(rawText, prevHostFull, nextHostFull);
+    return {
+      text: slimmedDiff,
+      lossless: true,
+      changed: slimmedDiff !== rawText,
+    };
   }
-  if (firstItemIdx < 0) return rawText;
+  if (firstItemIdx < 0) {
+    if (
+      UI_MASK_ENABLED &&
+      (SENSITIVE_FIELD_WORD_RE.test(normalized) ||
+        /\baxsecuretextfield\b/i.test(normalized))
+    ) {
+      const unnumRed = redactSensitiveUnnumberedLinesInText(normalized, 1);
+      if (unnumRed.changed) {
+        return { text: unnumRed.text, lossless: true, changed: true };
+      }
+    }
+    return { text: rawText, lossless: true, changed: false };
+  }
+  if (hostWinKey) {
+    rememberHostWindowFullText(hostWinKey, normalized);
+  }
   const rawBytes = Buffer.byteLength(normalized, "utf8");
   const denseMode =
     nonEmptyBodyLines > COMPACT_BYPASS_LINES ||
     totalItems > MAX_COMPACT_VIEW_ITEMS ||
     rawBytes >= COMPACT_BYPASS_BYTES;
-  // Short windows with fewer items than the list-folding threshold always pass
-  // through verbatim without running the structural parser.
-  if (!denseMode && totalItems < LONG_LIST_FOLD_MIN) {
-    return rawText;
+  const slimMode =
+    UI_MASK_ENABLED &&
+    (denseMode ||
+      rawBytes >= WINDOW_SLIM_MIN_BYTES ||
+      totalItems >= WINDOW_SLIM_MIN_ITEMS);
+  const hasPotentialSensitive =
+    UI_MASK_ENABLED &&
+    (SENSITIVE_FIELD_WORD_RE.test(normalized) ||
+      /\baxsecuretextfield\b/i.test(normalized));
+  // Short windows with fewer items than the list-folding and slimming
+  // thresholds pass through verbatim unless sensitive redaction is needed.
+  if (
+    !denseMode &&
+    !slimMode &&
+    !hasPotentialSensitive &&
+    totalItems < LONG_LIST_FOLD_MIN
+  ) {
+    return { text: rawText, lossless: true, changed: false };
   }
-  const headerBlock = allLines.slice(0, firstItemIdx).join("\n");
+  const rawHeaderBlock = allLines.slice(0, firstItemIdx).join("\n");
+  let headerBlock = UI_MASK_ENABLED
+    ? slimWindowHeaderBlock(rawHeaderBlock)
+    : rawHeaderBlock;
+  let anyHeaderRedacted = false;
+  if (hasPotentialSensitive && firstItemIdx > 1) {
+    const hdrRed = redactSensitiveUnnumberedLinesInText(headerBlock, 1);
+    if (hdrRed.changed) {
+      headerBlock = hdrRed.text;
+      anyHeaderRedacted = true;
+    }
+  }
   const trailingBlock =
     lastItemIdx + 1 < allLines.length
       ? allLines.slice(lastItemIdx + 1).join("\n")
@@ -1044,6 +1996,7 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
   const stack = [];
   let nextContainerId = 1;
   let anyTruncated = false;
+  let anyDroppedUnnumbered = false;
   let windowEndIdx = -1;
   for (let i = firstItemIdx; i <= lastItemIdx; i++) {
     const line = allLines[i].trimEnd();
@@ -1121,16 +2074,15 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
             stack.pop();
           }
           const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
-          if (uParent && !uParent.structuralOnly && uParent.inListRow) {
-            const nameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
-            const afterNM = nameM ? uTail.slice(nameM[0].length) : uTail;
-            const valM = /^(\s+=\s+)("(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.exec(
-              afterNM,
-            );
-            const txtRaw = unquoteRowField(
-              (nameM ? nameM[1] : "") || (valM ? valM[2] : ""),
-            ).trim();
-            if (txtRaw && !isPurePunctuation(txtRaw)) {
+          const nameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+          const afterNM = nameM ? uTail.slice(nameM[0].length) : uTail;
+          const uEq = findWindowEqValueSpan(afterNM);
+          const uAttrVal = extractCompactAttrs(afterNM).attrValue;
+          const txtRaw = unquoteRowField(
+            (nameM ? nameM[1] : "") || (uEq ? uEq.rawVal : "") || uAttrVal,
+          ).trim();
+          if (txtRaw && !isPurePunctuation(txtRaw)) {
+            if (uParent && !uParent.structuralOnly && uParent.inListRow) {
               let subLine = trimmed;
               if (txtRaw.length > 160) {
                 const prev = truncateCompactPreview(txtRaw, 160);
@@ -1143,8 +2095,12 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
               uParent.unnumberedSubLines.push({
                 line: subLine,
                 text: txtRaw,
+                hasEqVal: Boolean(uEq),
+                hasAttrVal: /\bvalue=/.test(afterNM),
                 sensitive: isSensitiveField(um[2], txtRaw, subLine),
               });
+            } else {
+              anyDroppedUnnumbered = true;
             }
           }
         }
@@ -1164,10 +2120,8 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     const quotedName = nameMatch ? nameMatch[1] : "";
     const afterNameOffset = nameMatch ? nameMatch[0].length : 0;
     const afterName = tail.slice(afterNameOffset);
-    const valMatch = /^(\s+=\s+)("(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.exec(
-      afterName,
-    );
-    const rawVal = valMatch ? valMatch[2] : "";
+    const eqSpan = findWindowEqValueSpan(afterName);
+    const rawVal = eqSpan ? eqSpan.rawVal : "";
     const lowLine = line.toLowerCase();
     const attrs = extractCompactAttrs(tail);
     const elemId = attrs.elemId;
@@ -1178,7 +2132,7 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     const active = attrs.active;
     const isDefault = attrs.isDefault || roleCompact === "axdefaultbutton";
     const isDialogControlId = Boolean(
-      elemId && DESKTOP_DIALOG_CONTROL_IDS.has(elemId),
+      elemId && DESKTOP_PRESERVED_CONTROL_IDS.has(elemId),
     );
     if (parent && !parent.structuralOnly) parent.hasElementChild = true;
     const isDialogNode =
@@ -1211,6 +2165,8 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     }
     const rawTrimmed = trimmed.startsWith("- ") ? trimmed : "- " + trimmed;
     const headLenInTrimmed = rawTrimmed.length - tail.length + afterNameOffset;
+    const valSpanStart = eqSpan ? headLenInTrimmed + eqSpan.valStart : -1;
+    const valSpanEnd = eqSpan ? headLenInTrimmed + eqSpan.valEnd : -1;
     const sensitive = isSensitiveField(
       role,
       unquoteRowField(quotedName),
@@ -1225,6 +2181,7 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       role,
       roleCompact,
       elemId,
+      attrs,
       quotedName,
       nameSpanStart:
         rawTrimmed.length -
@@ -1232,8 +2189,9 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
         (nameMatch ? nameMatch[0].indexOf('"') : 0),
       nameSpanEnd: rawTrimmed.length - tail.length + afterNameOffset,
       rawVal,
-      valSpanStart: valMatch ? headLenInTrimmed + valMatch[1].length : -1,
-      valSpanEnd: valMatch ? headLenInTrimmed + valMatch[0].length : -1,
+      valSpanStart,
+      valSpanEnd,
+      tail,
       focused,
       selected,
       checked,
@@ -1262,6 +2220,7 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
   const effectiveWindowEnd = windowEndIdx >= 0 ? windowEndIdx : nodes.length;
   const footerThreshold = Math.max(effectiveWindowEnd - 18, 0);
   const surviving = [];
+  let anyRedacted = anyHeaderRedacted;
   for (let idx = 0; idx < nodes.length; idx++) {
     const n = nodes[idx];
     if (n.kind === "banner") {
@@ -1282,7 +2241,20 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       !n.isDialogNode &&
       !n.isDialogControlId
     ) {
-      if (!n.quotedName && !n.rawVal) continue;
+      if (
+        isPrunableUnnamedWrapper(
+          n.roleCompact,
+          n.quotedName,
+          n.rawVal,
+          isStateful,
+          n.isDialogNode,
+          n.isDialogControlId,
+          n.attrs,
+          n.tail,
+        )
+      ) {
+        continue;
+      }
       if (n.hasElementChild && n.quotedName.length > 80) continue;
     }
     if (canon === "statictext" && !isStateful) {
@@ -1291,11 +2263,13 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     }
     let renderedLine = n.rawTrimmed;
     if (n.sensitive) {
-      renderedLine = redactCompactLineValue(
+      const redacted = redactCompactLineValue(
         renderedLine,
         n.valSpanStart,
         n.valSpanEnd,
       );
+      if (redacted !== renderedLine) anyRedacted = true;
+      renderedLine = redacted;
     } else if (renderedLine.length > 220) {
       if (n.rawVal && n.valSpanStart >= 0 && n.valSpanEnd >= n.valSpanStart) {
         const valPreview = truncateCompactPreview(
@@ -1414,33 +2388,46 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
           ) {
             pinned = true;
           }
-          if (mNode.sensitive) rowSensitive = true;
+          if (
+            mNode.sensitive ||
+            (mNode.unnumberedSubLines &&
+              mNode.unnumberedSubLines.some((s) => s.sensitive))
+          ) {
+            rowSensitive = true;
+          }
         }
         if (rowSensitive) {
           for (const mNode of members) {
             mNode.rowSensitive = true;
             if (mNode.rawVal || mNode.renderedLine.includes("value=")) {
               const prefix = mNode.inDialog && !mNode.isDialogNode ? "  " : "";
-              mNode.renderedLine =
+              const redacted =
                 prefix +
                 redactCompactLineValue(
                   mNode.rawTrimmed,
                   mNode.valSpanStart,
                   mNode.valSpanEnd,
                 );
-            } else if (!mNode.sensitive && !mNode.isListRowRole) {
-              if (
-                mNode.unnumberedSubLines &&
-                mNode.unnumberedSubLines.length > 0
-              ) {
-                for (const sub of mNode.unnumberedSubLines)
-                  sub.sensitive = true;
-              } else if (mNode.renderedLine.includes('"')) {
-                mNode.renderedLine = mNode.renderedLine.replace(
-                  /"(?:[^"\\]|\\.)*"/,
-                  '"[REDACTED]"',
-                );
-              }
+              if (redacted !== mNode.renderedLine) anyRedacted = true;
+              mNode.renderedLine = redacted;
+            }
+            if (
+              mNode.unnumberedSubLines &&
+              mNode.unnumberedSubLines.length > 0
+            ) {
+              for (const sub of mNode.unnumberedSubLines) sub.sensitive = true;
+            }
+            if (
+              mNode.quotedName &&
+              (!mNode.sensitive ||
+                !isPureSensitiveLabelText(unquoteRowField(mNode.quotedName)))
+            ) {
+              const redacted = mNode.renderedLine.replace(
+                /"(?:[^"\\]|\\.)*"/,
+                '"[REDACTED]"',
+              );
+              if (redacted !== mNode.renderedLine) anyRedacted = true;
+              mNode.renderedLine = redacted;
             }
           }
         }
@@ -1500,24 +2487,34 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
           mNode.rowSensitive = true;
           if (mNode.rawVal || mNode.renderedLine.includes("value=")) {
             const prefix = mNode.inDialog && !mNode.isDialogNode ? "  " : "";
-            mNode.renderedLine =
+            const redacted =
               prefix +
               redactCompactLineValue(
                 mNode.rawTrimmed,
                 mNode.valSpanStart,
                 mNode.valSpanEnd,
               );
-          } else if (!mNode.sensitive && !mNode.isListRowRole) {
+            if (redacted !== mNode.renderedLine) anyRedacted = true;
+            mNode.renderedLine = redacted;
+          }
+          if (!mNode.isListRowRole) {
             if (
               mNode.unnumberedSubLines &&
               mNode.unnumberedSubLines.length > 0
             ) {
               for (const sub of mNode.unnumberedSubLines) sub.sensitive = true;
-            } else if (mNode.renderedLine.includes('"')) {
-              mNode.renderedLine = mNode.renderedLine.replace(
+            }
+            if (
+              mNode.quotedName &&
+              (!mNode.sensitive ||
+                !isPureSensitiveLabelText(unquoteRowField(mNode.quotedName)))
+            ) {
+              const redacted = mNode.renderedLine.replace(
                 /"(?:[^"\\]|\\.)*"/,
                 '"[REDACTED]"',
               );
+              if (redacted !== mNode.renderedLine) anyRedacted = true;
+              mNode.renderedLine = redacted;
             }
           }
         }
@@ -1583,8 +2580,18 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     entries,
     foldNonListSiblings,
   );
-  if (!denseMode && !anyFolded) {
-    return rawText;
+  if (
+    !denseMode &&
+    !anyFolded &&
+    !slimMode &&
+    !anyRedacted &&
+    !hasPotentialSensitive
+  ) {
+    return { text: rawText, lossless: true, changed: false };
+  }
+  let survivingItemCount = 0;
+  for (const s of surviving) {
+    if (s.kind === "item") survivingItemCount++;
   }
   const candidates = [];
   for (const item of foldedItems) {
@@ -1666,17 +2673,31 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
         bestTier = tier;
         bestSubTier = subTier;
       }
-      entryLines.push(n.renderedLine);
+      const finalLine = UI_MASK_ENABLED
+        ? slimWindowWireLine(
+            n.renderedLine,
+            n.roleCompact,
+            n.quotedName,
+            n.canon,
+            n.isDialogControlId,
+          )
+        : n.renderedLine;
+      entryLines.push(finalLine);
       if (n.unnumberedSubLines && n.unnumberedSubLines.length > 0) {
         const subIndent = n.inDialog && !n.isDialogNode ? "    " : "  ";
-        const parentSensitive = Boolean(n.sensitive || n.rowSensitive);
+        let blockSensitive = Boolean(n.sensitive || n.rowSensitive);
         for (const sub of n.unnumberedSubLines) {
+          if (sub.sensitive) blockSensitive = true;
           const mustRedact =
-            (parentSensitive || sub.sensitive) &&
-            (Boolean(n.quotedName) || !isPureSensitiveLabelText(sub.text));
+            blockSensitive &&
+            (Boolean(n.quotedName) ||
+              Boolean(sub.hasEqVal) ||
+              Boolean(sub.hasAttrVal) ||
+              !isPureSensitiveLabelText(sub.text));
           const lineText = mustRedact
             ? redactUnnumberedSubLine(sub.line)
             : sub.line;
+          if (lineText !== sub.line) anyRedacted = true;
           entryLines.push(subIndent + lineText);
         }
       }
@@ -1707,23 +2728,98 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       });
     }
   }
-  const outLines = selectCompactCandidates(
+  const selectionTotal = UI_MASK_ENABLED ? survivingItemCount : totalItems;
+  const selected = selectCompactCandidatesDetailed(
     candidates,
-    totalItems,
+    selectionTotal,
     anyTruncated || anyFolded,
   );
-  let rebuilt = headerBlock + "\n" + outLines.join("\n");
-  if (trailingBlock.trim()) rebuilt += "\n" + trailingBlock;
-  return rebuilt;
+  let finalTrailing = trailingBlock;
+  if (finalTrailing.trim()) {
+    const lastNode = nodes.length > 0 ? nodes[nodes.length - 1] : null;
+    const lastNodeIndent = lastNode ? lastNode.indent : -1;
+    let trailingSensitive = Boolean(
+      lastNode && (lastNode.sensitive || lastNode.rowSensitive),
+    );
+    const lastNodeHasName = Boolean(lastNode && lastNode.quotedName);
+    const tLines = finalTrailing.split("\n");
+    let tChanged = false;
+    for (let ti = 0; ti < tLines.length; ti++) {
+      const tTrim = tLines[ti].trimStart();
+      if (!tTrim) continue;
+      const um = unnumberedRoleRe.exec(tLines[ti]);
+      if (!um) continue;
+      const tIndent = um[1].length;
+      const isChildOfLast = lastNodeIndent >= 0 && tIndent > lastNodeIndent;
+      if (!isChildOfLast && ti === 0) {
+        trailingSensitive = false;
+      }
+      const uTail = um[3] || "";
+      const uNameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+      const uAfterN = uNameM ? uTail.slice(uNameM[0].length) : uTail;
+      const uEq = findWindowEqValueSpan(uAfterN);
+      const uTxt = unquoteRowField(
+        (uNameM ? uNameM[1] : "") || (uEq ? uEq.rawVal : ""),
+      ).trim();
+      const uSens = isSensitiveField(um[2], uTxt, tTrim);
+      if (uSens) trailingSensitive = true;
+      if (
+        trailingSensitive &&
+        ((isChildOfLast && lastNodeHasName) ||
+          Boolean(uEq) ||
+          /\bvalue=/.test(uAfterN) ||
+          !isPureSensitiveLabelText(uTxt))
+      ) {
+        const red = um[1] + redactUnnumberedSubLine(tTrim);
+        if (red !== tLines[ti]) {
+          tLines[ti] = red;
+          tChanged = true;
+          anyRedacted = true;
+        }
+      }
+    }
+    if (tChanged) finalTrailing = tLines.join("\n");
+  }
+  if (!denseMode && !anyFolded && !slimMode && !anyRedacted) {
+    if (hasPotentialSensitive) {
+      const fallbackRed = redactSensitiveUnnumberedLinesInText(normalized, 1);
+      if (fallbackRed.changed) {
+        return { text: fallbackRed.text, lossless: true, changed: true };
+      }
+    }
+    return { text: rawText, lossless: true, changed: false };
+  }
+  let rebuilt = headerBlock + "\n" + selected.outLines.join("\n");
+  if (finalTrailing.trim()) rebuilt += "\n" + finalTrailing;
+  const lossless =
+    !selected.omitted && !anyTruncated && !anyFolded && !anyDroppedUnnumbered;
+  if (!denseMode && !anyFolded && !anyRedacted && slimMode) {
+    const savedBytes = rawBytes - Buffer.byteLength(rebuilt, "utf8");
+    if (
+      savedBytes < WINDOW_SLIM_MIN_SAVED_BYTES &&
+      savedBytes * 10 < rawBytes
+    ) {
+      if (hasPotentialSensitive) {
+        const fallbackRed = redactSensitiveUnnumberedLinesInText(normalized, 1);
+        if (fallbackRed.changed) {
+          return { text: fallbackRed.text, lossless: true, changed: true };
+        }
+      }
+      return { text: rawText, lossless: true, changed: false };
+    }
+  }
+  return { text: rebuilt, lossless, changed: rebuilt !== rawText };
 }
 const bridgeBytecode =
-  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow, __hostParseWindowRows) => {
+  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow, __hostParseWindowRows, __hostSlimWindowDiff) => {
   'use strict';
   const stringify = globalThis.JSON.stringify, parse = globalThis.JSON.parse;
   const JSON = Object.freeze({ stringify, parse });
   const wmGet = Function.prototype.call.bind(WeakMap.prototype.get);
   const wmSet = Function.prototype.call.bind(WeakMap.prototype.set);
   const wmHas = Function.prototype.call.bind(WeakMap.prototype.has);
+  const wsHas = Function.prototype.call.bind(WeakSet.prototype.has);
+  const wsAdd = Function.prototype.call.bind(WeakSet.prototype.add);
   const defineProperty = Object.defineProperty;
   const hasOwn = Object.prototype.hasOwnProperty;
   const dateNow = Date.now;
@@ -1804,6 +2900,11 @@ const bridgeBytecode =
   };
   const platform = ${JSON.stringify(String(limits.platform || ""))};
   const uiFeatures = ${JSON.stringify(limits.features && typeof limits.features === "object" ? limits.features : {})};
+  const maxConsecutiveWindowDeltas = ${MAX_CONSECUTIVE_WINDOW_DELTAS};
+  const hostCompactWindowDetailed = (raw, ignoreDelta) => {
+    const res = parse(__hostCompactWindow(String(raw || ''), Boolean(ignoreDelta)));
+    return { text: res[0], lossless: res[1] === 1 };
+  };
   const isDarwin = platform === 'darwin';
   const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
@@ -1812,6 +2913,7 @@ const bridgeBytecode =
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
   const rawReplyCompact = new WeakMap();
+  const rawReplySkipCompact = new WeakSet();
   const rawReplyViewportScope = new WeakMap();
   const rawReplyViewportWire = new WeakMap();
   const viewWireText = new WeakMap();
@@ -1863,8 +2965,57 @@ const bridgeBytecode =
       return part;
     });
   };
+  const isSoftExpectEnvelope = val => Boolean(
+    val &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    typeof val.ok === 'boolean' &&
+    hasOwn.call(val, 'expected') &&
+    val.view &&
+    typeof val.view === 'object',
+  );
+  const extractEmittedDisplayTexts = (val, depth = 0) => {
+    if (depth > 1) return [];
+    if (typeof val === 'string') return val ? [val] : [];
+    if (!val || typeof val !== 'object') return [];
+    if (val.type === 'image') return [];
+    if (Array.isArray(val.content)) {
+      const out = [];
+      for (let i = 0; i < val.content.length; i++) {
+        const sub = extractEmittedDisplayTexts(val.content[i], depth + 1);
+        for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+      }
+      return out;
+    }
+    if (val.type === 'text' && typeof val.text === 'string' && val.text) {
+      return [val.text];
+    }
+    return [];
+  };
+  const extractReturnedDisplayTexts = val => {
+    if (typeof val === 'string') return val ? [val] : [];
+    if (!val || typeof val !== 'object' || Array.isArray(val) || val.type === 'image') return [];
+    if (isSoftExpectEnvelope(val)) {
+      return extractReturnedDisplayTexts(val.view);
+    }
+    if (
+      typeof val.text === 'string' &&
+      val.text &&
+      (Array.isArray(val.content) || hasOwn.call(val, '_meta') || hasOwn.call(val, 'window_id') || hasOwn.call(val, 'url') || objKeys(val).length === 1)
+    ) {
+      return [val.text];
+    }
+    if (Array.isArray(val.content)) {
+      return extractEmittedDisplayTexts(val, 0);
+    }
+    return [];
+  };
   const materializeWireView = val => {
     if (!val || typeof val !== 'object') return val;
+    if (uiFeatures.mask === true && isSoftExpectEnvelope(val)) {
+      const matView = materializeWireView(val.view);
+      return matView !== val.view ? { ...val, view: matView } : val;
+    }
     if (wmHas(viewWireText, val)) {
       const wireSpec = wmGet(viewWireText, val);
       const nextWireText = typeof wireSpec === 'string' ? wireSpec : wireSpec.text;
@@ -1901,6 +3052,21 @@ const bridgeBytecode =
         text: cw.text,
         ...(nextContent !== undefined ? { content: nextContent } : {}),
       };
+    }
+    if (uiFeatures.mask === true && wmHas(rawReplyCompact, val) && !wsHas(rawReplySkipCompact, val)) {
+      const info = wmGet(rawReplyCompact, val);
+      if (info && info.surface === 'window' && typeof info.partText === 'string' && Array.isArray(val.content)) {
+        const nextContent = replaceSingleContentTextPart(
+          val.content,
+          info.rawPartText || '',
+          info.partText,
+          typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
+        );
+        return {
+          ...val,
+          content: nextContent,
+        };
+      }
     }
     return val;
   };
@@ -2115,6 +3281,15 @@ const bridgeBytecode =
               });
             }
           } catch {}
+        }
+        if (
+          namespace === 'computer' &&
+          method === 'get_window_state' &&
+          value &&
+          typeof value === 'object' &&
+          (argumentsValue?.full_output === true || argumentsValue?.compact === false)
+        ) {
+          wsAdd(rawReplySkipCompact, value);
         }
         resolve(value);
       },
@@ -2476,7 +3651,7 @@ const bridgeBytecode =
     if (bracketDepth !== 0 || inQuotes || parenDepth !== 0 || blocks.length === 0) {
       return { elemId, focused, isDefault, disabled, checked, selected, attrValue };
     }
-    const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
+    const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
     const knownFlags = new Set(['focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'AXDefaultButton']);
     for (const inner of blocks) {
       // Split inner into top-level tokens respecting quoted strings and nested
@@ -2604,13 +3779,52 @@ const bridgeBytecode =
     }
     return rows;
   };
-  const parseWindowView = (cacheKey, result, text, isFullTreeRead = true) => {
+  const detectTruncatedOrOmittedTree = (result, rawText) => {
+    if (result?._meta?.truncated === true || result?.structuredContent?.truncated === true) {
+      return 'truncated window tree';
+    }
+    const metaOmitted = Number(result?._meta?.omitted ?? result?.structuredContent?.omitted ?? 0);
+    if (Number.isFinite(metaOmitted) && metaOmitted > 0) {
+      return 'incomplete window tree (' + metaOmitted + ' omitted)';
+    }
+    const parts = Array.isArray(result?.content) ? result.content : [];
+    for (const p of parts) {
+      if (!p || p.type !== 'text' || typeof p.text !== 'string') continue;
+      const t = p.text.trim();
+      if (t.startsWith('{') && t.endsWith('}')) {
+        try {
+          const parsedJson = parse(t);
+          if (parsedJson && typeof parsedJson === 'object') {
+            const jsonOmitted = Number(parsedJson.omitted ?? 0);
+            if (Number.isFinite(jsonOmitted) && jsonOmitted > 0) {
+              return 'incomplete window tree (' + jsonOmitted + ' omitted)';
+            }
+            if (parsedJson.truncated === true) {
+              return 'truncated window tree';
+            }
+          }
+        } catch {}
+      }
+    }
+    const norm = normalizeLF(rawText || '');
+    const omitMatch = /\\b(\\d+)\\s+(?:more\\s+)?(?:elements|controls)\\s+omitted\\b/i.exec(norm);
+    if (omitMatch && Number(omitMatch[1]) > 0) {
+      return 'incomplete window tree (' + omitMatch[1] + ' omitted)';
+    }
+    if (/\\bmore controls than one read covers\\b/i.test(norm)) {
+      return 'truncated window tree';
+    }
+    return '';
+  };
+  const parseWindowView = (cacheKey, result, text, isFullTreeRead = true, actionBaselineDeliveredSnapshotId = '', wantCompact = true) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
-    const headerSlice = text.length > 1024 ? text.slice(0, 1024) : text;
+    const rawHeaderWindow = text.length > 1024 ? text.slice(0, 1024) : text;
+    const firstRowOffset = rawHeaderWindow.search(/^\\s*(?:(?:[-+~]\\s+)?\\[\\d+\\]\\*?\\s+|-\\s+[A-Za-z])/m);
+    const headerSlice = firstRowOffset >= 0 ? rawHeaderWindow.slice(0, firstRowOffset) : rawHeaderWindow;
     const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(headerSlice);
     const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
     const sinceStatus = typeof sc?.since_status === 'string' ? sc.since_status : '';
-    const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(headerSlice);
+    const noChangeMatch = /(?:^|\\s)no change since\\s+(s[0-9a-f]+)\\b/m.exec(headerSlice);
     const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(headerSlice) || Boolean(noChangeMatch);
     const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(headerSlice) || (/^since\\s+s[0-9a-f]+:/m.test(headerSlice) && !isNoChange);
     const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(headerSlice) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(headerSlice);
@@ -2692,9 +3906,13 @@ const bridgeBytecode =
               entry.outsideRootWindow = true;
               if (entry.indent === 0) entry.indent = prevEntry.indent;
             } else if (entry.indent === 0 && prevEntry.indent > 0 && (entry.op === '~' || prevEntry.role === entry.role)) {
+              const pad = ' '.repeat(prevEntry.indent);
               entry.indent = prevEntry.indent;
               if (entry.rawLine) {
-                entry.rawLine = ' '.repeat(prevEntry.indent) + entry.rawLine.trimStart();
+                entry.rawLine = pad + entry.rawLine.trimStart();
+              }
+              if (Array.isArray(entry.subLines) && entry.subLines.length > 0) {
+                entry.subLines = entry.subLines.map(subLn => pad + subLn);
               }
             }
             const identityUnchanged =
@@ -2733,9 +3951,13 @@ const bridgeBytecode =
             if (withinKnownWindowRange || contiguousAfterInside) {
               const inferred = DIFF_CONTAINER_ROLES.has(prevSorted.role) ? prevSorted.indent + 2 : prevSorted.indent;
               if (inferred > 0) {
+                const pad = ' '.repeat(inferred);
                 ent.indent = inferred;
                 if (ent.rawLine) {
-                  ent.rawLine = ' '.repeat(inferred) + ent.rawLine.trimStart();
+                  ent.rawLine = pad + ent.rawLine.trimStart();
+                }
+                if (Array.isArray(ent.subLines) && ent.subLines.length > 0) {
+                  ent.subLines = ent.subLines.map(subLn => pad + subLn);
                 }
               }
             } else {
@@ -2757,7 +3979,7 @@ const bridgeBytecode =
     }
     const buildExpandedTree = (headerLine, cachedFullText, getRowsFn) => {
       if (typeof cachedFullText === 'string' && cachedFullText) {
-        const treeStart = cachedFullText.search(/^\\s*-\\s+\\[\\d+\\]/m);
+        const treeStart = cachedFullText.search(/^\\s*(?:-\\s+)?\\[\\d+\\]/m);
         if (treeStart >= 0) {
           const body = cachedFullText.slice(treeStart);
           return (headerLine ? headerLine + '\\n\\n' : '') + body;
@@ -2775,8 +3997,22 @@ const bridgeBytecode =
       if (!lines.length) return '';
       return (headerLine ? headerLine + '\\n\\n' : '') + lines.join('\\n');
     };
-    const baselineDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
-    const prevDelivered = Boolean(isNoChange && baselineDelivered);
+    const prevWasDelivered = Boolean(
+      prev &&
+      (prev.deliveredToModel === true ||
+        (actionBaselineDeliveredSnapshotId && prev.snapshotId === actionBaselineDeliveredSnapshotId)),
+    );
+    const baselineDelivered = Boolean(baselineMatches && prevWasDelivered);
+    const prevDeltaChainDepth = (prev && typeof prev.deltaChainDepth === 'number') ? prev.deltaChainDepth : 0;
+    const candidateDeltaDepth = prevDeltaChainDepth + 1;
+    const deltaBudgetExceeded = Boolean(
+      uiFeatures.mask === true &&
+      (isDiff || isNoChange) &&
+      !reindexed &&
+      baselineDelivered &&
+      candidateDeltaDepth >= maxConsecutiveWindowDeltas,
+    );
+    let prevDelivered = Boolean(isNoChange && baselineDelivered);
     let hasRows = false;
     let getRows;
     const unchangedFrom = new Set();
@@ -2784,8 +4020,18 @@ const bridgeBytecode =
     let nextFullText = '';
     const firstNl = text.indexOf('\\n');
     const nextHeaderLine = firstNl >= 0 ? text.slice(0, firstNl) : text;
+    const cleanFullHeaderLine = nextHeaderLine
+      .replace(/\\s+since(?:_status)?=\\S+/g, '')
+      .replace(/\\s+no change since\\s+s[0-9a-f]+\\b.*$/i, '')
+      .trimEnd();
     let compactExpandedText = '';
+    let compactExpandedLossless = true;
     let nextCompactAfterFirstLine = '';
+    let nextCompactLossless = true;
+    let wireDeltaText = '';
+    let useDiffOnWire = false;
+    let nextDeltaChainDepth = 0;
+    let noChangeKeyframeRefresh = false;
     if (isNoChange && baselineMatches) {
       hasRows = prev.hasRows;
       getRows = prev.getRows;
@@ -2795,19 +4041,37 @@ const bridgeBytecode =
         }
       }
       unchangedFrom.add(baselineId);
-      expandedText = buildExpandedTree(nextHeaderLine || prev.headerLine || '', prev.fullText, getRows);
+      const emitFullNoChange = !baselineDelivered || deltaBudgetExceeded || (uiFeatures.mask === true && !wantCompact);
+      const useCleanHeader = uiFeatures.mask === true && emitFullNoChange;
+      const expandedHeader = (useCleanHeader ? cleanFullHeaderLine : nextHeaderLine) || prev.headerLine || '';
+      expandedText = buildExpandedTree(expandedHeader, prev.fullText, getRows);
       nextFullText = expandedText;
       if (expandedText) {
         if (prev.compactAfterFirstLine) {
-          compactExpandedText = (nextHeaderLine || prev.headerLine || '') + '\\n' + prev.compactAfterFirstLine;
+          compactExpandedText = expandedHeader + '\\n' + prev.compactAfterFirstLine;
           nextCompactAfterFirstLine = prev.compactAfterFirstLine;
+          compactExpandedLossless = prev.compactLossless !== false;
+          nextCompactLossless = compactExpandedLossless;
         } else {
-          const cand = __hostCompactWindow(expandedText, true);
-          if (cand !== expandedText) {
-            compactExpandedText = cand;
-            nextCompactAfterFirstLine = extractAfterFirstLine(cand);
+          const candInfo = hostCompactWindowDetailed(expandedText, true);
+          if (candInfo.text !== expandedText) {
+            compactExpandedText = candInfo.text;
+            compactExpandedLossless = candInfo.lossless;
+            nextCompactLossless = candInfo.lossless;
+            nextCompactAfterFirstLine = extractAfterFirstLine(candInfo.text);
           }
         }
+      }
+      if (baselineDelivered && !emitFullNoChange) {
+        wireDeltaText = uiFeatures.mask === true ? __hostSlimWindowDiff(text, prev.fullText || '', nextFullText || '') : text;
+        nextDeltaChainDepth = prevDeltaChainDepth;
+      } else if (baselineDelivered && emitFullNoChange) {
+        prevDelivered = false;
+        wireDeltaText = '';
+        noChangeKeyframeRefresh = true;
+        nextDeltaChainDepth = 0;
+      } else {
+        nextDeltaChainDepth = 0;
       }
     } else if (!isDiff && !reindexed) {
       // Defer parsing thousands of rows until an action resolves a target on this view.
@@ -2820,7 +4084,9 @@ const bridgeBytecode =
       if (isFullTreeRead && hasRows) {
         nextFullText = text;
         if (result && typeof result === 'object' && wmHas(rawReplyCompact, result)) {
-          nextCompactAfterFirstLine = extractAfterFirstLine(wmGet(rawReplyCompact, result).partText);
+          const compactInfo = wmGet(rawReplyCompact, result);
+          nextCompactAfterFirstLine = extractAfterFirstLine(compactInfo.partText);
+          nextCompactLossless = Boolean(compactInfo.lossless);
         }
       }
     } else {
@@ -2830,43 +4096,166 @@ const bridgeBytecode =
       parseRowsInto(mergedRows, text, true, true);
       hasRows = mergedRows.size > 0;
       getRows = () => mergedRows;
+      if (isDiff && !reindexed && baselineMatches && isFullTreeRead && !hasRows && uiFeatures.mask === true && !baselineDelivered) {
+        windowRowCaches.delete(cacheKey);
+        const empty = new Map();
+        return { snapshotId, hasRows: false, getRows: () => empty, rows: empty, baselineMismatch: true, unchangedFrom: new Set() };
+      }
+      if (isDiff && !reindexed && baselineMatches && isFullTreeRead && !hasRows && uiFeatures.mask === true) {
+        wireDeltaText = __hostSlimWindowDiff(text, prev.fullText || '', '');
+        prevDelivered = true;
+      }
       if (isDiff && !reindexed && baselineMatches && isFullTreeRead && hasRows) {
-        nextFullText = buildExpandedTree(nextHeaderLine, '', getRows);
-        if (!baselineDelivered) {
+        if (uiFeatures.mask === true) {
+          nextFullText = buildExpandedTree(cleanFullHeaderLine || nextHeaderLine, '', getRows);
+          const candInfo = hostCompactWindowDetailed(nextFullText, true);
+          if (candInfo.text !== nextFullText) {
+            nextCompactAfterFirstLine = extractAfterFirstLine(candInfo.text);
+            nextCompactLossless = candInfo.lossless;
+          }
+          const slimDiff = __hostSlimWindowDiff(text, prev.fullText || '', nextFullText || '');
+          const diffFitsCap = slimDiff.length <= maxReturnedText && utf8ByteLength(slimDiff) <= maxReturnedText;
+          const fullWireCand = candInfo.text || nextFullText;
+          const diffSmallerThanFull = !(
+            slimDiff.length > 1200 &&
+            fullWireCand &&
+            slimDiff.length >= fullWireCand.length
+          );
+          useDiffOnWire = Boolean(
+            baselineDelivered &&
+            wantCompact &&
+            !deltaBudgetExceeded &&
+            diffFitsCap &&
+            diffSmallerThanFull,
+          );
           expandedText = nextFullText;
-        }
-        const cand = __hostCompactWindow(nextFullText, true);
-        if (cand !== nextFullText) {
-          nextCompactAfterFirstLine = extractAfterFirstLine(cand);
-          if (expandedText) compactExpandedText = cand;
+          if (useDiffOnWire) {
+            prevDelivered = true;
+            wireDeltaText = slimDiff;
+            nextDeltaChainDepth = prevDeltaChainDepth;
+          } else {
+            prevDelivered = false;
+            wireDeltaText = '';
+            nextDeltaChainDepth = 0;
+            if (candInfo.text !== nextFullText) {
+              compactExpandedText = candInfo.text;
+              compactExpandedLossless = candInfo.lossless;
+            }
+          }
+        } else {
+          nextFullText = buildExpandedTree(nextHeaderLine, '', getRows);
+          if (!baselineDelivered) {
+            expandedText = nextFullText;
+          }
+          const candInfo = hostCompactWindowDetailed(nextFullText, true);
+          if (candInfo.text !== nextFullText) {
+            nextCompactAfterFirstLine = extractAfterFirstLine(candInfo.text);
+            nextCompactLossless = candInfo.lossless;
+            if (expandedText) {
+              compactExpandedText = candInfo.text;
+              compactExpandedLossless = candInfo.lossless;
+            }
+          }
         }
       }
     }
+    const ownTruncatedReason = detectTruncatedOrOmittedTree(result, text);
+    const inheritedTruncatedReason =
+      ((isDiff || isNoChange) && baselineMatches && prev && (prev.driverTruncatedReason || (prev.driverTruncated ? 'incomplete window tree (truncated baseline)' : ''))) || '';
+    const mergedTruncatedReason =
+      !isNoChange && nextFullText && nextFullText !== text ? detectTruncatedOrOmittedTree(result, nextFullText) : '';
+    const driverTruncatedReason = ownTruncatedReason || inheritedTruncatedReason || mergedTruncatedReason;
+    const driverTruncated = Boolean(driverTruncatedReason);
     if (!isFullTreeRead || !hasRows || reindexed) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
       const isFullRead = !(isDiff || isNoChange);
-      // Keep expandedUndelivered scoped to isNoChange so a diff over an
-      // undelivered baseline still performs one clean full read on the next
-      // turn rather than chaining auto-diffs (see TestWindowCacheDeliveryOffscreenEvictionAndInputArgs).
-      const expandedUndelivered = Boolean(isNoChange && !baselineDelivered && expandedText);
-      const deliveredCandidateText = expandedUndelivered ? expandedText : text;
+      // Under legacy mask=false keep expandedUndelivered scoped to isNoChange so
+      // a diff over an undelivered baseline performs one clean full read on the
+      // next turn (see TestWindowCacheDeliveryOffscreenEvictionAndInputArgs).
+      // Under mask=true, delivering a lossless expanded keyframe on wire
+      // completes the model's state so the next turn can safely resume since:"latest".
+      const expandedUndelivered = Boolean((isNoChange || uiFeatures.mask === true) && !baselineDelivered && expandedText);
+      const keyframeRefresh = Boolean(
+        ((isDiff && baselineDelivered && !useDiffOnWire) || noChangeKeyframeRefresh) && expandedText,
+      );
+      const deliveredCandidateText = useDiffOnWire
+        ? (wireDeltaText || text)
+        : (isNoChange && baselineDelivered && !noChangeKeyframeRefresh)
+          ? (wireDeltaText || text)
+          : ((expandedUndelivered || keyframeRefresh) ? expandedText : text);
       const fitsModelTextCap = deliveredCandidateText.length <= maxReturnedText && utf8ByteLength(deliveredCandidateText) <= maxReturnedText;
-      const canDeliverComplete = Boolean((isFullRead || baselineDelivered || expandedUndelivered) && fitsModelTextCap);
-      const deliveryText = canDeliverComplete ? deliveredCandidateText : '';
-      const deliveredToModel = Boolean(isNoChange && baselineDelivered);
+      const compactWireCandidate =
+        !useDiffOnWire && !(isNoChange && baselineDelivered && !noChangeKeyframeRefresh)
+          ? (compactExpandedText || (isFullRead && result && typeof result === 'object' && wmHas(rawReplyCompact, result) ? wmGet(rawReplyCompact, result).partText : ''))
+          : '';
+      const compactWireLossless =
+        !useDiffOnWire && !(isNoChange && baselineDelivered && !noChangeKeyframeRefresh)
+          ? (compactExpandedText
+              ? compactExpandedLossless
+              : (isFullRead && result && typeof result === 'object' && wmHas(rawReplyCompact, result)
+                  ? Boolean(wmGet(rawReplyCompact, result).lossless)
+                  : false))
+          : false;
+      const compactFitsModelCap = Boolean(
+        uiFeatures.mask === true &&
+        compactWireCandidate &&
+        compactWireLossless &&
+        !driverTruncated &&
+        compactWireCandidate.length <= maxReturnedText &&
+        utf8ByteLength(compactWireCandidate) <= maxReturnedText,
+      );
+      const fullDeliveryCandidate =
+        useDiffOnWire && !driverTruncated && nextFullText && nextFullText.length <= maxReturnedText && utf8ByteLength(nextFullText) <= maxReturnedText
+          ? nextFullText
+          : '';
+      const canDeliverRaw = Boolean(!driverTruncated && (isFullRead || baselineDelivered || expandedUndelivered || keyframeRefresh) && fitsModelTextCap);
+      const canDeliverCompact = Boolean((isFullRead || baselineDelivered || expandedUndelivered || keyframeRefresh) && compactFitsModelCap);
+      const canDeliverComplete = canDeliverRaw || canDeliverCompact;
+      const deliveryText = canDeliverRaw ? deliveredCandidateText : '';
+      const compactDeliveryText = canDeliverCompact ? compactWireCandidate : '';
+      const isWireDeltaEntry = Boolean(useDiffOnWire || (isNoChange && baselineDelivered && !noChangeKeyframeRefresh));
+      const wireKind = isWireDeltaEntry ? 'delta' : (canDeliverComplete ? 'full' : 'partial');
+      const obsMatchText = compactWireCandidate || deliveredCandidateText || '';
+      const deliveredToModel = Boolean(
+        isNoChange &&
+        baselineDelivered &&
+        !driverTruncated &&
+        !noChangeKeyframeRefresh &&
+        !actionBaselineDeliveredSnapshotId,
+      );
+      const inheritedVisibleSnap =
+        (isDiff || isNoChange) && baselineMatches && prev && prev.modelVisibleSnapshotId
+          ? prev.modelVisibleSnapshotId
+          : '';
+      const effectiveBaselineId = isWireDeltaEntry
+        ? (inheritedVisibleSnap || baselineId || '')
+        : '';
       windowRowCaches.set(cacheKey, {
+        windowKey: cacheKey,
         snapshotId,
+        modelVisibleSnapshotId: deliveredToModel ? (inheritedVisibleSnap || baselineId || '') : '',
+        baselineId: effectiveBaselineId,
+        wireKind,
+        obsMatchText,
+        driverTruncated,
+        driverTruncatedReason,
         hasRows,
         getRows,
         get rows() { return getRows(); },
         deliveredToModel,
         canDeliverComplete,
         deliveryText,
+        compactDeliveryText,
+        fullDeliveryText: fullDeliveryCandidate,
+        deltaChainDepth: nextDeltaChainDepth,
         unchangedFrom: new Set(unchangedFrom),
         fullText: nextFullText,
-        headerLine: nextHeaderLine,
+        headerLine: (uiFeatures.mask === true && (isDiff || noChangeKeyframeRefresh || (isNoChange && !baselineDelivered)))
+          ? (cleanFullHeaderLine || nextHeaderLine)
+          : nextHeaderLine,
         compactAfterFirstLine: nextCompactAfterFirstLine,
+        compactLossless: nextCompactLossless,
       });
     }
     return {
@@ -2876,9 +4265,14 @@ const bridgeBytecode =
       get rows() { return getRows(); },
       baselineMismatch: false,
       reindexed,
+      isNoChange,
+      driverTruncated,
+      driverTruncatedReason,
       unchangedFrom,
       expandedText,
       compactExpandedText,
+      compactExpandedLossless,
+      wireDeltaText,
       fullText: nextFullText,
       priorDelivered: prevDelivered,
     };
@@ -4163,43 +5557,6 @@ const bridgeBytecode =
             if (val && extractOrigin(val)) return val;
           }
         }
-      }
-      return '';
-    };
-    const detectTruncatedOrOmittedTree = (result, rawText) => {
-      if (result?._meta?.truncated === true || result?.structuredContent?.truncated === true) {
-        return 'truncated window tree';
-      }
-      const metaOmitted = Number(result?._meta?.omitted ?? result?.structuredContent?.omitted ?? 0);
-      if (Number.isFinite(metaOmitted) && metaOmitted > 0) {
-        return 'incomplete window tree (' + metaOmitted + ' omitted)';
-      }
-      const parts = Array.isArray(result?.content) ? result.content : [];
-      for (const p of parts) {
-        if (!p || p.type !== 'text' || typeof p.text !== 'string') continue;
-        const t = p.text.trim();
-        if (t.startsWith('{') && t.endsWith('}')) {
-          try {
-            const parsedJson = parse(t);
-            if (parsedJson && typeof parsedJson === 'object') {
-              const jsonOmitted = Number(parsedJson.omitted ?? 0);
-              if (Number.isFinite(jsonOmitted) && jsonOmitted > 0) {
-                return 'incomplete window tree (' + jsonOmitted + ' omitted)';
-              }
-              if (parsedJson.truncated === true) {
-                return 'truncated window tree';
-              }
-            }
-          } catch {}
-        }
-      }
-      const norm = normalizeLF(rawText || '');
-      const omitMatch = /\\b(\\d+)\\s+(?:more\\s+)?(?:elements|controls)\\s+omitted\\b/i.exec(norm);
-      if (omitMatch && Number(omitMatch[1]) > 0) {
-        return 'incomplete window tree (' + omitMatch[1] + ' omitted)';
-      }
-      if (/\\bmore controls than one read covers\\b/i.test(norm)) {
-        return 'truncated window tree';
       }
       return '';
     };
@@ -6175,6 +7532,16 @@ const bridgeBytecode =
         const entry = windowRowCaches.get(cacheKey);
         if (entry) entry.deliveredToModel = false;
       };
+      const consumeDeliveredSnapshotId = () => {
+        const entry = windowRowCaches.get(cacheKey);
+        if (!entry) return '';
+        const deliveredSnap =
+          uiFeatures.mask === true && entry.deliveredToModel === true && entry.snapshotId
+            ? entry.snapshotId
+            : '';
+        entry.deliveredToModel = false;
+        return deliveredSnap;
+      };
       const parseLinuxNativeView = (linuxText) => ({
         snapshotId: 'linux',
         rows: parseLinuxNativeRows(linuxText),
@@ -6185,7 +7552,7 @@ const bridgeBytecode =
         priorDelivered: false,
         linuxNative: true,
       });
-      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false, wantCompact = true) => {
+      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false, wantCompact = true, actionBaselineDeliveredSnapshotId = '') => {
         const parts = Array.isArray(result.content) ? result.content : [];
         let stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
@@ -6202,7 +7569,7 @@ const bridgeBytecode =
           }
           return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false }, wantCompact, !isFullTreeRead);
         }
-        const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
+        const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead, actionBaselineDeliveredSnapshotId, wantCompact);
         if (parsed.baselineMismatch || (fallbackOnReindexed && parsed.reindexed)) {
           const priorImages = parts.filter(part => part && part.type === 'image');
           const priorNotes = parts
@@ -6234,7 +7601,7 @@ const bridgeBytecode =
             mergedResult._meta = {...result._meta, ...(mergedResult._meta && typeof mergedResult._meta === 'object' ? mergedResult._meta : {})};
           }
           const fullState = mergedResult.content.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false };
+          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true, '', wantCompact) : { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false };
           if (isActionResult || mergedResult?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, mergedResult, fullParsed.snapshotId);
           }
@@ -6247,7 +7614,7 @@ const bridgeBytecode =
       };
       const dispatchWindowCall = async (method, buildArgs, wantCompact = true) => {
         const args = buildArgs();
-        invalidateDeliveredCache();
+        const prevDeliveredSnapId = consumeDeliveredSnapshotId();
         const pending = c[method](args);
         const nextRevision = revisions.computer;
         let res;
@@ -6259,7 +7626,7 @@ const bridgeBytecode =
             return textOf(fresh);
           });
         }
-        return hydrateView(res, nextRevision, null, true, true, false, wantCompact);
+        return hydrateView(res, nextRevision, null, true, true, false, wantCompact, prevDeliveredSnapId);
       };
       const assertBoundWindowTarget = obj => {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
@@ -6319,6 +7686,7 @@ const bridgeBytecode =
           extra.include_accessibility_tree === false;
         const cached = windowRowCaches.get(cacheKey);
         const canAutoDiff = !forceFull &&
+          (uiFeatures.mask !== true || wantCompact) &&
           extra.since === undefined &&
           !isFiltered &&
           Boolean(cached && cached.deliveredToModel === true && cached.hasRows);
@@ -6522,7 +7890,7 @@ const bridgeBytecode =
         };
         const sendKey = async (method, buildArgs) => {
           const args = buildArgs();
-          invalidateDeliveredCache();
+          const prevDeliveredSnapId = consumeDeliveredSnapshotId();
           let outcome;
           try {
             outcome = await callKeyWithSheetFallback(method, args);
@@ -6532,7 +7900,7 @@ const bridgeBytecode =
               return textOf(fresh);
             });
           }
-          return hydrateView(outcome.res, outcome.revision, null, true, true, false, wantCompact);
+          return hydrateView(outcome.res, outcome.revision, null, true, true, false, wantCompact, prevDeliveredSnapId);
         };
         const runRepeatedKey = async (method, args, repeatCount) => {
           if (repeatCount <= 1) return sendKey(method, () => args);
@@ -7106,7 +8474,7 @@ const bridgeBytecode =
           if (revisions.computer !== expectedRev) {
             throw new Error('Window observation expired; observe again');
           }
-          invalidateDeliveredCache();
+          const prevDeliveredSnapId = consumeDeliveredSnapshotId();
           const pending = c[method](args);
           const nextRev = revisions.computer;
           let res;
@@ -7124,7 +8492,7 @@ const bridgeBytecode =
           if (targetWid !== window_id) {
             return { raw: res, revision: nextRev };
           }
-          return hydrateView(res, nextRev, null, true, true, false, wantCompact);
+          return hydrateView(res, nextRev, null, true, true, false, wantCompact, prevDeliveredSnapId);
         };
         const observeCheckedWindow = async (targetWid, expectedRev, obsOpts) => {
           if (revisions.computer !== expectedRev) {
@@ -7927,10 +9295,10 @@ const bridgeBytecode =
             } catch {
               canPreserveClipboard = false;
             }
-            invalidateDeliveredCache();
+            const prevDeliveredSnapId = consumeDeliveredSnapshotId();
             if (!canPreserveClipboard) {
               const typedOutcome = await callKeyWithSheetFallback('type_text', {pid, window_id, text: payload});
-              return hydrateView(typedOutcome.res, typedOutcome.revision, null, true, true, false, wantCompact);
+              return hydrateView(typedOutcome.res, typedOutcome.revision, null, true, true, false, wantCompact, prevDeliveredSnapId);
             }
             let pastedOutcome;
             let restoreCalls = 0;
@@ -7952,7 +9320,7 @@ const bridgeBytecode =
             const effectiveRev = revisions.computer === pastedOutcome.revision + restoreCalls
               ? revisions.computer
               : pastedOutcome.revision;
-            return hydrateView(pastedOutcome.res, effectiveRev, null, true, true, false, wantCompact);
+            return hydrateView(pastedOutcome.res, effectiveRev, null, true, true, false, wantCompact, prevDeliveredSnapId);
           },
           press: (keyOrObj, ...rest) => {
             if (
@@ -8090,7 +9458,12 @@ const bridgeBytecode =
           partial: isPartial,
           partialReason,
           get truncatedReason() {
-            if (cachedTruncatedReason === undefined) cachedTruncatedReason = detectTruncatedOrOmittedTree(result, winFullText);
+            if (cachedTruncatedReason === undefined) {
+              cachedTruncatedReason =
+                parsed.driverTruncatedReason ||
+                detectTruncatedOrOmittedTree(result, winFullText) ||
+                (parsed.driverTruncated ? 'incomplete window tree (truncated baseline)' : '');
+            }
             return cachedTruncatedReason;
           },
           getRevision: () => activeRevision,
@@ -8100,24 +9473,41 @@ const bridgeBytecode =
           },
           liveTitle: typeof result?.structuredContent?.title === 'string' ? result.structuredContent.title.trim() : '',
         }));
-        if (text !== wireText && parsed.priorDelivered === true) {
-          wmSet(viewWireText, viewObj, { text: wireText, partText: state ? state.text : wireText, rawPartText: state ? state.text : '' });
-        } else if (wantCompact) {
-          if (!parsed.expandedText && wmHas(rawReplyCompact, result)) {
-            const info = wmGet(rawReplyCompact, result);
-            wmSet(viewCompactWire, viewObj, {
-              text: info.partText + notesSuffix,
-              partText: info.partText,
-              rawPartIndex: typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
-              rawPartText: info.rawPartText || '',
-            });
-          } else if (parsed.expandedText && parsed.compactExpandedText) {
-            wmSet(viewCompactWire, viewObj, {
-              text: parsed.compactExpandedText + notesSuffix,
-              partText: parsed.compactExpandedText,
+        if ((parsed.priorDelivered === true && (uiFeatures.mask !== true || wantCompact)) || (uiFeatures.mask === true && !parsed.hasRows && parsed.wireDeltaText)) {
+          const deltaPart = parsed.wireDeltaText || (state ? state.text : wireText);
+          const deltaText = state ? (deltaPart + notesSuffix) : deltaPart;
+          if (deltaText !== text || (state && deltaPart !== state.text)) {
+            wmSet(viewWireText, viewObj, {
+              text: deltaText,
+              partText: deltaPart,
+              rawPartIndex: stateIndex,
               rawPartText: state ? state.text : '',
             });
           }
+        } else if (wantCompact && !parsed.expandedText && wmHas(rawReplyCompact, result)) {
+          const info = wmGet(rawReplyCompact, result);
+          wmSet(viewCompactWire, viewObj, {
+            text: info.partText + notesSuffix,
+            partText: info.partText,
+            rawPartIndex: typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
+            rawPartText: info.rawPartText || '',
+            lossless: Boolean(info.lossless),
+          });
+        } else if (wantCompact && parsed.expandedText && parsed.compactExpandedText) {
+          wmSet(viewCompactWire, viewObj, {
+            text: parsed.compactExpandedText + notesSuffix,
+            partText: parsed.compactExpandedText,
+            rawPartIndex: stateIndex,
+            rawPartText: state ? state.text : '',
+            lossless: Boolean(parsed.compactExpandedLossless),
+          });
+        } else if (uiFeatures.mask === true && parsed.expandedText && state && parsed.expandedText !== state.text) {
+          wmSet(viewWireText, viewObj, {
+            text: parsed.expandedText + notesSuffix,
+            partText: parsed.expandedText,
+            rawPartIndex: stateIndex,
+            rawPartText: state.text,
+          });
         }
         return viewObj;
       };
@@ -9748,7 +11138,11 @@ const bridgeBytecode =
     },
     emit(value) {
       if (owner !== epoch || !active || completed) throw new Error('UI execution is not active');
-      const isPreCompacted = Boolean(value && typeof value === 'object' && wmHas(viewCompactWire, value));
+      const compactTarget = isSoftExpectEnvelope(value) ? value.view : value;
+      const emitCompactInfo = compactTarget && typeof compactTarget === 'object' && wmHas(viewCompactWire, compactTarget)
+        ? wmGet(viewCompactWire, compactTarget)
+        : null;
+      const isPreCompacted = Boolean(emitCompactInfo && (!emitCompactInfo.lossless || uiFeatures.mask !== true));
       const materialized = materializeWireView(value);
       const copy = clone(materialized);
       const serialized = stringify(copy);
@@ -9762,7 +11156,10 @@ const bridgeBytecode =
       if (emittedDisplayBytes <= maxReturnedText) {
         const itemDisplayBytes = estimateExpandedDisplayBytes(copy, serialized, size, 0);
         if (!isPreCompacted && emittedDisplayBytes + itemDisplayBytes <= maxReturnedText) {
-          arrayPush.call(uncompactedOutputSlots, serialized);
+          const displayed = extractEmittedDisplayTexts(copy);
+          for (let i = 0; i < displayed.length; i++) {
+            arrayPush.call(uncompactedOutputSlots, displayed[i]);
+          }
         }
         emittedDisplayBytes += itemDisplayBytes;
       }
@@ -9791,6 +11188,35 @@ const bridgeBytecode =
   Object.defineProperty(globalThis, '__uiBridge', { value: Object.freeze({
     restoreHumanSession(text) {
       try { humanPageSession = parse(text); } catch { humanPageSession = null; }
+    },
+    invalidateWindows(text) {
+      let keys;
+      try { keys = parse(text); } catch { keys = ['*']; }
+      if (!Array.isArray(keys)) return;
+      const invalidateEntry = entry => {
+        entry.deliveredToModel = false;
+        entry.modelVisibleSnapshotId = '';
+        entry.deltaChainDepth = 0;
+        if (entry.wireKind === 'delta') {
+          entry.deliveryText = '';
+          entry.compactDeliveryText = '';
+          entry.baselineId = '';
+          entry.wireKind = entry.fullDeliveryText ? 'full' : 'partial';
+          entry.canDeliverComplete = Boolean(entry.fullDeliveryText);
+        }
+      };
+      if (keys.includes('*')) {
+        for (const entry of windowRowCaches.values()) {
+          invalidateEntry(entry);
+        }
+        return;
+      }
+      for (let i = 0; i < keys.length; i++) {
+        const entry = windowRowCaches.get(String(keys[i]));
+        if (entry) {
+          invalidateEntry(entry);
+        }
+      }
     },
     start(fn) {
       if (active || pending.size) throw new Error('UI runtime is busy');
@@ -9869,27 +11295,114 @@ const bridgeBytecode =
         } else if (resolvedFinal === undefined && outputs.length === 0 && lastHelpValue !== undefined) {
           resolvedFinal = lastHelpValue;
         }
-        const finalWasPreCompacted = Boolean(resolvedFinal && typeof resolvedFinal === 'object' && wmHas(viewCompactWire, resolvedFinal));
+        const finalTarget = isSoftExpectEnvelope(resolvedFinal) ? resolvedFinal.view : resolvedFinal;
+        const finalCompactInfo = finalTarget && typeof finalTarget === 'object' && wmHas(viewCompactWire, finalTarget)
+          ? wmGet(viewCompactWire, finalTarget)
+          : null;
+        const finalWasPreCompacted = Boolean(finalCompactInfo && (!finalCompactInfo.lossless || uiFeatures.mask !== true));
         resolvedFinal = materializeWireView(resolvedFinal);
         const value = clone(resolvedFinal);
         const serializedValue = stringify(value);
         if (outputSize + serializedValue.length > maxOutput || outputSize + utf8ByteLength(serializedValue) > maxOutput) {
           throw new Error('UI output exceeds byte limit');
         }
+        const returnedTextTarget = isSoftExpectEnvelope(value) ? value.view : value;
         const valueFitsModelCap =
           !finalWasPreCompacted &&
           (typeof value !== 'string' || (value.length <= maxReturnedText && utf8ByteLength(value) <= maxReturnedText)) &&
-          !(value && typeof value === 'object' && typeof value.text === 'string' && (value.text.length > maxReturnedText || utf8ByteLength(value.text) > maxReturnedText));
-        const uncompactedSerializedOutputs = uncompactedOutputSlots.length > 0 ? uncompactedOutputSlots.join('\\n') : '';
+          !(returnedTextTarget && typeof returnedTextTarget === 'object' && typeof returnedTextTarget.text === 'string' && (returnedTextTarget.text.length > maxReturnedText || utf8ByteLength(returnedTextTarget.text) > maxReturnedText));
+        const displayedReturnTexts = valueFitsModelCap ? extractReturnedDisplayTexts(value) : [];
+        const allDisplayedTexts = extractReturnedDisplayTexts(value);
+        const matchesEmitted = candidate => {
+          if (!candidate) return false;
+          for (let i = 0; i < uncompactedOutputSlots.length; i++) {
+            if (uncompactedOutputSlots[i].includes(candidate)) return true;
+          }
+          return false;
+        };
+        const matchesReturned = candidate => {
+          if (!candidate) return false;
+          for (let i = 0; i < displayedReturnTexts.length; i++) {
+            if (displayedReturnTexts[i].includes(candidate)) return true;
+          }
+          return false;
+        };
+        const matchDeliveryChannel = (candA, candB) => {
+          if (matchesEmitted(candA) || matchesEmitted(candB)) return 'emit';
+          if (matchesReturned(candA) || matchesReturned(candB)) return 'return';
+          return '';
+        };
+        const matchesAnyDisplayed = candidate => {
+          if (!candidate) return false;
+          for (let i = 0; i < allDisplayedTexts.length; i++) {
+            if (allDisplayedTexts[i].includes(candidate)) return true;
+          }
+          for (let i = 0; i < outputs.length; i++) {
+            const emitted = extractEmittedDisplayTexts(outputs[i], 0);
+            for (let j = 0; j < emitted.length; j++) {
+              if (emitted[j].includes(candidate)) return true;
+            }
+          }
+          return false;
+        };
+        const deliveredWindowObs = [];
         for (const entry of windowRowCaches.values()) {
-          if (!entry.snapshotId || !entry.canDeliverComplete || !entry.deliveryText) continue;
-          const encodedBody = stringify(entry.deliveryText).slice(1, -1);
-          if (!encodedBody) continue;
+          if (!entry.snapshotId) continue;
+          if (entry.canDeliverComplete) {
+            const primaryChannel = matchDeliveryChannel(entry.deliveryText, entry.compactDeliveryText);
+            if (primaryChannel) {
+              if (uiFeatures.mask === true) {
+                if (deliveredWindowObs.length >= 8) continue;
+                entry.deliveredToModel = true;
+                entry.modelVisibleSnapshotId = entry.snapshotId;
+                entry.deltaChainDepth = entry.wireKind === 'delta' ? ((entry.deltaChainDepth || 0) + 1) : 0;
+                if (entry.windowKey) {
+                  deliveredWindowObs.push({
+                    window_key: entry.windowKey,
+                    snapshot_id: entry.snapshotId,
+                    ...(entry.wireKind === 'delta' && entry.baselineId ? { baseline_id: entry.baselineId } : {}),
+                    kind: entry.wireKind,
+                    ...(primaryChannel === 'emit' ? { from_emit: true } : {}),
+                  });
+                }
+              } else {
+                entry.deliveredToModel = true;
+              }
+              continue;
+            }
+            const fullChannel = matchDeliveryChannel(entry.fullDeliveryText, '');
+            if (fullChannel) {
+              if (uiFeatures.mask === true) {
+                if (deliveredWindowObs.length >= 8) continue;
+                entry.deliveredToModel = true;
+                entry.modelVisibleSnapshotId = entry.snapshotId;
+                entry.deltaChainDepth = 0;
+                if (entry.windowKey) {
+                  deliveredWindowObs.push({
+                    window_key: entry.windowKey,
+                    snapshot_id: entry.snapshotId,
+                    kind: 'full',
+                    ...(fullChannel === 'emit' ? { from_emit: true } : {}),
+                  });
+                }
+              } else {
+                entry.deliveredToModel = true;
+              }
+              continue;
+            }
+          }
           if (
-            (valueFitsModelCap && serializedValue.includes(encodedBody)) ||
-            (uncompactedSerializedOutputs && uncompactedSerializedOutputs.includes(encodedBody))
+            uiFeatures.mask === true &&
+            deliveredWindowObs.length < 8 &&
+            entry.windowKey &&
+            entry.obsMatchText &&
+            matchesAnyDisplayed(entry.obsMatchText)
           ) {
-            entry.deliveredToModel = true;
+            deliveredWindowObs.push({
+              window_key: entry.windowKey,
+              snapshot_id: entry.snapshotId,
+              kind: 'partial',
+            });
           }
         }
         lastHelpValue = undefined;
@@ -9901,6 +11414,7 @@ const bridgeBytecode =
           value,
           output: outputs,
           human_session: humanPageSession,
+          ...(uiFeatures.mask === true ? { window_obs: deliveredWindowObs } : {}),
         });
       }
       if (queue.length) return safeJsonStringify(arrayShift.call(queue));
@@ -9913,6 +11427,7 @@ let persistedHumanSession = null;
 
 async function initGuest(preserveSession = false) {
   clearSleepTimer();
+  hostWindowFullTextCache.clear();
   sleepCount = 0;
   sleepTotalMs = 0;
   if (!preserveSession) {
@@ -9942,15 +11457,32 @@ async function initGuest(preserveSession = false) {
     );
     using hostCompactWinFn = guest.newFunction(
       "__hostCompactWindow",
-      (rawHandle, ignoreDeltaHandle) =>
+      (rawHandle, ignoreDeltaHandle) => {
+        const res = formatCompactWindowTreeDetailed(
+          rawHandle.toString(),
+          Boolean(
+            ignoreDeltaHandle &&
+            !ignoreDeltaHandle.isUndefined &&
+            ignoreDeltaHandle.toString() === "true",
+          ),
+        );
+        return guest.newString(
+          JSON.stringify([res.text, res.lossless ? 1 : 0]),
+        );
+      },
+    );
+    using hostSlimDiffFn = guest.newFunction(
+      "__hostSlimWindowDiff",
+      (rawHandle, prevFullHandle, nextFullHandle) =>
         guest.newString(
-          formatCompactWindowTree(
+          slimWindowDiffText(
             rawHandle.toString(),
-            Boolean(
-              ignoreDeltaHandle &&
-              !ignoreDeltaHandle.isUndefined &&
-              ignoreDeltaHandle.toString() === "true",
-            ),
+            prevFullHandle && !prevFullHandle.isUndefined
+              ? prevFullHandle.toString()
+              : "",
+            nextFullHandle && !nextFullHandle.isUndefined
+              ? nextFullHandle.toString()
+              : "",
           ),
         ),
     );
@@ -9979,6 +11511,7 @@ async function initGuest(preserveSession = false) {
       hostUtf8Fn,
       hostCompactWinFn,
       hostParseRowsFn,
+      hostSlimDiffFn,
     );
     void bootResult;
     guest.executePendingJobs();
@@ -10410,13 +11943,14 @@ function computeReplyCompactInfo(value) {
   );
   if (winIdx >= 0) {
     const rawPart = parts[winIdx].text;
-    const compacted = formatCompactWindowTree(rawPart, false);
-    if (compacted !== rawPart) {
+    const detailed = formatCompactWindowTreeDetailed(rawPart, false);
+    if (detailed.changed) {
       return {
         surface: "window",
-        text: compacted,
-        partText: compacted,
+        text: detailed.text,
+        partText: detailed.text,
         rawPartIndex: winIdx,
+        lossless: detailed.lossless,
       };
     }
     return null;
@@ -10799,6 +12333,16 @@ async function receive(message) {
       !Number.isSafeInteger(message.execution)
     )
       throw new Error("Invalid UI execution");
+    if (
+      Array.isArray(message.invalidate_windows) &&
+      message.invalidate_windows.length > 0
+    ) {
+      evaluate(
+        "__uiBridge.invalidateWindows(" +
+          JSON.stringify(JSON.stringify(message.invalidate_windows)) +
+          ")",
+      );
+    }
     const wrappedSource =
       '__uiBridge.start(async function(ui) {\n"use strict";\n' +
       message.code +

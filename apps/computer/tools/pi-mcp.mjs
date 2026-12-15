@@ -605,8 +605,14 @@ function isPureUiHelpCall(input) {
   );
 }
 
+const UI_INVALIDATE_BASELINES_PREFIX_RE =
+  /^\/\*\s*__linger_invalidate_baselines__:[*0-9:,]+\s*\*\/\r?\n/u;
+
 function uiExecCodeSignature(input) {
-  const code = typeof input?.code === "string" ? input.code.trim() : "";
+  const code =
+    typeof input?.code === "string"
+      ? input.code.replace(UI_INVALIDATE_BASELINES_PREFIX_RE, "").trim()
+      : "";
   return `mcp__computer__ui_exec:code:${code}`;
 }
 
@@ -3307,11 +3313,12 @@ export default async function managedExtension(
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
   registerCompactionGuard(pi);
+  const uiMaskHooks = {};
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
   } else {
     registerIncompleteResponseGuard(pi);
-    registerUiObservationMasking(pi);
+    registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
   const failureLoop = createFailureLoopTracker();
@@ -3335,6 +3342,7 @@ export default async function managedExtension(
       (await reviewToolCall(event, ctx.ui, ctx.signal));
     if (blocked) return blocked;
     enablePipefail(event);
+    uiMaskHooks.onToolCall?.(event);
     return undefined;
   });
   pi.on("tool_result", (event) => failureLoop.onToolResult(event));

@@ -1372,9 +1372,13 @@ no verified overlay/floating panel sits above the target window. `observe({scree
 both the accessibility tree and screenshot; once a complete unfiltered window
 tree has been delivered to the model, subsequent unfiltered `observe()` calls
 automatically pass `since: "latest"` across turns (pass `{full: true}` to force
-a full tree). Returning an
-observation object (`return v;`) emits `v.text` verbatim ahead of the summary
-JSON and strips duplicate text copies from `value.content`. Call
+a full tree read, or `{full: true, compact: false}` / `v.full()` for an
+uncompacted full tree). Under the default `mask`
+feature, returning an observation object (`return v;`) or single-action result
+emits a slimmed keyframe or incremental wire delta ahead of the summary JSON
+(refreshing a full keyframe on the 8th consecutive delta/no-change — after 7
+delivered deltas — or after baseline masking) while keeping the full merged tree in guest `v.text` and
+stripping duplicate text copies from `value.content`. Call
 `view.click(role, name)` on that observation and use its returned view for
 the next step. A newer driver call in the same namespace expires the previous
 observation. In a browser, `view.fill(fields)` resolves

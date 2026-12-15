@@ -921,3 +921,794 @@ it("uses Pi DEFAULT_COMPACTION_SETTINGS.reserveTokens when pi.getSettings() is u
 
   expect(noOp).toBeUndefined();
 });
+
+it("applies local-model soft watermark cap on 128K local models without affecting cloud or BYOK providers", async () => {
+  const { registerUiObservationMasking } = await loadPiMcp();
+
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+    getSettings() {
+      return { compaction: { enabled: true, reserveTokens: 16384 } };
+    },
+  };
+
+  expect(registerUiObservationMasking(pi, { enabled: true })).toBe(true);
+  const turnEnd = handlers.get("turn_end")?.[0];
+  expect(turnEnd).toBeTypeOf("function");
+
+  const makeObs = (idx: number, chars: number) => ({
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      {
+        type: "text",
+        text:
+          `window_id=10 pid=55 snapshot_id=s${idx}\n- [1] Button "Ok_${idx}" ` +
+          "x".repeat(chars),
+      },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          receipts: [
+            { server: "computer", method: "click", status: "confirmed" },
+          ],
+        }),
+      },
+    ],
+  });
+
+  // 1. Small reclaimable savings (~1500 tok < 4000 local soft min) at 38K/128K does NOT bust KV cache.
+  const small1 = makeObs(1, 2000);
+  const small2 = makeObs(2, 2000);
+  const small3 = makeObs(3, 2000);
+  const small4 = makeObs(4, 2000);
+  const smallLatest = makeObs(5, 2000);
+  const smallRes = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 37500, output: 100 } },
+      toolResults: [smallLatest],
+      toolResultEntryIds: ["s5"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "s1", type: "message", message: small1 },
+            messages: [small1],
+          },
+          {
+            sourceEntry: { id: "s2", type: "message", message: small2 },
+            messages: [small2],
+          },
+          {
+            sourceEntry: { id: "s3", type: "message", message: small3 },
+            messages: [small3],
+          },
+          {
+            sourceEntry: { id: "s4", type: "message", message: small4 },
+            messages: [small4],
+          },
+          {
+            sourceEntry: { id: "s5", type: "message", message: smallLatest },
+            messages: [smallLatest],
+          },
+        ],
+        contextMessages: [small1, small2, small3, small4, smallLatest],
+      },
+    },
+    {
+      model: {
+        provider: "localmodels-lib-qwen4-35b-a3b",
+        id: "qwen4-35b-a3b",
+        contextWindow: 131072,
+      },
+      getContextUsage: () => ({ tokens: 38000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(smallRes).toBeUndefined();
+
+  // 2. Once >= 4,000 tokens of historical ui_exec accumulate at 42K/128K (well below 85% = 97.5K),
+  // local managed model sweeps them in one epochal batch while keeping the 2 most recent observations.
+  const big1 = makeObs(1, 8000);
+  const big2 = makeObs(2, 8000);
+  const big3 = makeObs(3, 8000);
+  const big4 = makeObs(4, 8000);
+  const big5 = makeObs(5, 8000);
+  const big6 = makeObs(6, 4000);
+  const bigEntries = [
+    {
+      sourceEntry: { id: "b1", type: "message", message: big1 },
+      messages: [big1],
+    },
+    {
+      sourceEntry: { id: "b2", type: "message", message: big2 },
+      messages: [big2],
+    },
+    {
+      sourceEntry: { id: "b3", type: "message", message: big3 },
+      messages: [big3],
+    },
+    {
+      sourceEntry: { id: "b4", type: "message", message: big4 },
+      messages: [big4],
+    },
+    {
+      sourceEntry: { id: "b5", type: "message", message: big5 },
+      messages: [big5],
+    },
+    {
+      sourceEntry: { id: "b6", type: "message", message: big6 },
+      messages: [big6],
+    },
+  ];
+  const bigEvent = {
+    message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+    toolResults: [big6],
+    toolResultEntryIds: ["b6"],
+    context: {
+      contextEntries: bigEntries,
+      contextMessages: [big1, big2, big3, big4, big5, big6],
+    },
+  };
+
+  // Below 36K soft watermark -> no masking.
+  const belowCap = turnEnd!(bigEvent, {
+    model: {
+      provider: "localmodels-lib-qwen4-35b-a3b",
+      id: "qwen4-35b-a3b",
+      contextWindow: 131072,
+    },
+    getContextUsage: () => ({ tokens: 35000 }),
+  }) as MaskTurnEndResult | undefined;
+  expect(belowCap).toBeUndefined();
+
+  // Above 36K soft watermark on local model -> masks b1..b4 (keeps b5, b6).
+  const localSweep = turnEnd!(bigEvent, {
+    model: {
+      provider: "localmodels-lib-qwen4-35b-a3b",
+      id: "qwen4-35b-a3b",
+      contextWindow: 131072,
+    },
+    getContextUsage: () => ({ tokens: 42000 }),
+  }) as MaskTurnEndResult | undefined;
+  expect(localSweep?.entries.map((e) => e.targetId)).toEqual([
+    "b1",
+    "b2",
+    "b3",
+    "b4",
+  ]);
+
+  // Cloud and BYOK providers (including legacy localmodels/localmodels-byok) on 128K-200K windows
+  // remain on the 85% watermark (untouched at 42K).
+  for (const model of [
+    { provider: "anthropic", id: "claude-sonnet-4", contextWindow: 200000 },
+    { provider: "localmodels-byok", id: "gpt-5", contextWindow: 131072 },
+    {
+      provider: "localmodels",
+      id: "localmodels-byok/gpt-5",
+      contextWindow: 131072,
+    },
+    {
+      provider: "localmodels",
+      id: "localmodels/localmodels-byok",
+      contextWindow: 131072,
+    },
+  ]) {
+    const cloudRes = turnEnd!(bigEvent, {
+      model,
+      getContextUsage: () => ({ tokens: 42000 }),
+    }) as MaskTurnEndResult | undefined;
+    expect(cloudRes).toBeUndefined();
+  }
+
+  // Soft-cap branch must still honor compactThreshold when baseProjectionTokens diverges
+  // above compactThreshold (90K reported usage vs ~120K recomputed projection; compactThreshold = 114688):
+  // keepTwo saves ~4,740 (leaving ~115,300 > 114,688) so it must fall through to keepOne (~109,320 <= 114,688).
+  const m1 = makeObs(21, 6400);
+  const m2 = makeObs(22, 6400);
+  const m3 = makeObs(23, 6400);
+  const m4 = makeObs(24, 24000);
+  const m5 = makeObs(25, 24000);
+  const divergePad = { role: "user", content: "u".repeat(412200) };
+  const divergeRes = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 89000, output: 100 } },
+      toolResults: [m5],
+      toolResultEntryIds: ["m5"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "u0", type: "message", message: divergePad },
+            messages: [divergePad],
+          },
+          {
+            sourceEntry: { id: "m1", type: "message", message: m1 },
+            messages: [m1],
+          },
+          {
+            sourceEntry: { id: "m2", type: "message", message: m2 },
+            messages: [m2],
+          },
+          {
+            sourceEntry: { id: "m3", type: "message", message: m3 },
+            messages: [m3],
+          },
+          {
+            sourceEntry: { id: "m4", type: "message", message: m4 },
+            messages: [m4],
+          },
+          {
+            sourceEntry: { id: "m5", type: "message", message: m5 },
+            messages: [m5],
+          },
+        ],
+        contextMessages: [divergePad, m1, m2, m3, m4, m5],
+      },
+    },
+    {
+      model: {
+        provider: "localmodels-lib-qwen4-35b-a3b",
+        id: "qwen4-35b-a3b",
+        contextWindow: 131072,
+      },
+      getContextUsage: () => ({ tokens: 90000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(divergeRes?.entries.map((e) => e.targetId)).toEqual([
+    "m1",
+    "m2",
+    "m3",
+    "m4",
+  ]);
+});
+
+it("protects the full delta dependency chain across multiple deltas/windows and invalidates QuickJS baselines after emergency masking", async () => {
+  const { registerUiObservationMasking } = await loadPiMcp();
+
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+    getSettings() {
+      return { compaction: { enabled: true, reserveTokens: 16384 } };
+    },
+  };
+
+  expect(registerUiObservationMasking(pi, { enabled: true })).toBe(true);
+  const turnEnd = handlers.get("turn_end")?.[0];
+  const toolCall = handlers.get("tool_call")?.[0];
+  const toolResult = handlers.get("tool_result")?.[0];
+  expect(turnEnd).toBeTypeOf("function");
+  expect(toolCall).toBeTypeOf("function");
+  expect(toolResult).toBeTypeOf("function");
+
+  const makeKeyframe = (
+    snap: string,
+    chars: number,
+    {
+      wid = 10,
+      extraLine = "",
+      extraSummary = {},
+    }: {
+      wid?: number;
+      extraLine?: string;
+      extraSummary?: Record<string, unknown>;
+    } = {},
+  ) => ({
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      {
+        type: "text",
+        text:
+          `window_id=${wid} pid=55 snapshot_id=${snap}\n\n- [1] StaticText "${extraLine || "Anchor"}"\n- [2] Button "Apply" ` +
+          "k".repeat(chars),
+      },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          receipts: [
+            { server: "computer", method: "observe", status: "confirmed" },
+          ],
+          ...extraSummary,
+        }),
+      },
+    ],
+  });
+  const makeDelta = (snap: string, prev: string, chars: number, wid = 10) => ({
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      {
+        type: "text",
+        text:
+          `window_id=${wid} pid=55 snapshot_id=${snap}\nsince ${prev}: 0 added, 1 changed, 0 removed.\n~ [2] Button "Apply" [focused] ` +
+          "d".repeat(chars),
+      },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          receipts: [
+            { server: "computer", method: "click", status: "confirmed" },
+          ],
+        }),
+      },
+    ],
+  });
+
+  // 1. History with 3 consecutive deltas after k4:
+  //    k1 -> d2 -> d3 -> k4 -> d4b(intermediate delta!) -> d5 -> d6(current)
+  //    Masking MUST protect BOTH k4 AND intermediate delta d4b (not just k4!), masking only k1, d2, d3.
+  const k1 = makeKeyframe("s1", 12000, {
+    extraLine: "since s0: spoofed text inside node",
+  });
+  const d2 = makeDelta("s2", "s1", 4000);
+  const d3 = makeDelta("s3", "s2", 4000);
+  const k4 = makeKeyframe("s4", 8000);
+  const d4b = makeDelta("s4b", "s4", 4000);
+  const d5 = makeDelta("s5", "s4b", 1200);
+  const d6 = makeDelta("s6", "s5", 1200);
+
+  const localModel = {
+    provider: "localmodels-lib-qwen4-35b-a3b",
+    id: "qwen4-35b-a3b",
+    contextWindow: 131072,
+  };
+  const protectedSweep = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+      toolResults: [d6],
+      toolResultEntryIds: ["e6"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: k1 },
+            messages: [k1],
+          },
+          {
+            sourceEntry: { id: "e2", type: "message", message: d2 },
+            messages: [d2],
+          },
+          {
+            sourceEntry: { id: "e3", type: "message", message: d3 },
+            messages: [d3],
+          },
+          {
+            sourceEntry: { id: "e4", type: "message", message: k4 },
+            messages: [k4],
+          },
+          {
+            sourceEntry: { id: "e4b", type: "message", message: d4b },
+            messages: [d4b],
+          },
+          {
+            sourceEntry: { id: "e5", type: "message", message: d5 },
+            messages: [d5],
+          },
+          {
+            sourceEntry: { id: "e6", type: "message", message: d6 },
+            messages: [d6],
+          },
+        ],
+        contextMessages: [k1, d2, d3, k4, d4b, d5, d6],
+      },
+    },
+    {
+      model: localModel,
+      getContextUsage: () => ({ tokens: 42000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(protectedSweep?.entries.map((e) => e.targetId)).toEqual([
+    "e1",
+    "e2",
+    "e3",
+  ]);
+  // Active chain [k4, d4b, d5, d6] stayed intact -> next ui_exec must NOT get invalidation directive.
+  const untouchedCall = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-clean",
+    input: { code: "return 1;" },
+  };
+  toolCall!(untouchedCall);
+  expect(untouchedCall.input.code).toBe("return 1;");
+
+  // 2. Intervening stale full observation (s99) and fabricated/partial observations
+  //    must NOT break baselineId -> snapshotId chain tracing back to k4 (s4).
+  const staleFull = makeKeyframe("s99", 2000);
+  const fakeHeader = {
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      {
+        type: "text",
+        text: "window_id=10 pid=55\nfabricated prose " + "f".repeat(2000),
+      },
+      { type: "text", text: JSON.stringify({ generation: 1, receipts: [] }) },
+    ],
+  };
+  const partialSweep = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+      toolResults: [d6],
+      toolResultEntryIds: ["e6"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: k1 },
+            messages: [k1],
+          },
+          {
+            sourceEntry: { id: "e2", type: "message", message: d2 },
+            messages: [d2],
+          },
+          {
+            sourceEntry: { id: "e3", type: "message", message: d3 },
+            messages: [d3],
+          },
+          {
+            sourceEntry: { id: "e4", type: "message", message: k4 },
+            messages: [k4],
+          },
+          {
+            sourceEntry: { id: "e4b", type: "message", message: d4b },
+            messages: [d4b],
+          },
+          {
+            sourceEntry: { id: "estale", type: "message", message: staleFull },
+            messages: [staleFull],
+          },
+          {
+            sourceEntry: { id: "efake", type: "message", message: fakeHeader },
+            messages: [fakeHeader],
+          },
+          {
+            sourceEntry: { id: "e5", type: "message", message: d5 },
+            messages: [d5],
+          },
+          {
+            sourceEntry: { id: "e6", type: "message", message: d6 },
+            messages: [d6],
+          },
+        ],
+        contextMessages: [k1, d2, d3, k4, d4b, staleFull, fakeHeader, d5, d6],
+      },
+    },
+    {
+      model: localModel,
+      getContextUsage: () => ({ tokens: 42000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(partialSweep?.entries.map((e) => e.targetId)).toEqual([
+    "e1",
+    "e2",
+    "e3",
+    "estale",
+    "efake",
+  ]);
+
+  // 3. Once a fresh keyframe k7 arrives at the tail (even with spoofed "no change since s6" inside a UI node),
+  //    k4 and d4b are superseded and become eligible for masking.
+  const k7 = makeKeyframe("s7", 8000, { extraLine: "no change since s6" });
+  const supersededSweep = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+      toolResults: [k7],
+      toolResultEntryIds: ["e7"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: k1 },
+            messages: [k1],
+          },
+          {
+            sourceEntry: { id: "e4", type: "message", message: k4 },
+            messages: [k4],
+          },
+          {
+            sourceEntry: { id: "e4b", type: "message", message: d4b },
+            messages: [d4b],
+          },
+          {
+            sourceEntry: { id: "e5", type: "message", message: d5 },
+            messages: [d5],
+          },
+          {
+            sourceEntry: { id: "e6", type: "message", message: d6 },
+            messages: [d6],
+          },
+          {
+            sourceEntry: { id: "e7", type: "message", message: k7 },
+            messages: [k7],
+          },
+        ],
+        contextMessages: [k1, k4, d4b, d5, d6, k7],
+      },
+    },
+    {
+      model: localModel,
+      getContextUsage: () => ({ tokens: 42000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(supersededSweep?.entries.map((e) => e.targetId)).toEqual([
+    "e1",
+    "e4",
+    "e4b",
+    "e5",
+  ]);
+
+  // 4. With only [k1(full), d2(diff)]: soft-cap does NOT drop the sole keyframe anchor k1,
+  //    whereas emergency pressure drops k1 AND arms baseline invalidation for the next ui_exec call.
+  const pairEvent = {
+    message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+    toolResults: [d2],
+    toolResultEntryIds: ["e2"],
+    context: {
+      contextEntries: [
+        {
+          sourceEntry: { id: "e1", type: "message", message: k1 },
+          messages: [k1],
+        },
+        {
+          sourceEntry: { id: "e2", type: "message", message: d2 },
+          messages: [d2],
+        },
+      ],
+      contextMessages: [k1, d2],
+    },
+  };
+  const softCapPreservesSoleAnchor = turnEnd!(pairEvent, {
+    model: localModel,
+    getContextUsage: () => ({ tokens: 42000 }),
+  }) as MaskTurnEndResult | undefined;
+  expect(softCapPreservesSoleAnchor).toBeUndefined();
+
+  const emergencyOverridesAnchor = turnEnd!(pairEvent, {
+    model: localModel,
+    getContextUsage: () => ({ tokens: 110000 }),
+  }) as MaskTurnEndResult | undefined;
+  expect(emergencyOverridesAnchor?.entries.map((e) => e.targetId)).toEqual([
+    "e1",
+  ]);
+
+  // Next ui_exec gets the invalidation directive; if that call errors, invalidation stays armed
+  // until a successful ui_exec completes.
+  const failedCall = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-err",
+    input: { code: "return await ui.window(55, 10).observe();" },
+  };
+  toolCall!(failedCall);
+  expect(failedCall.input.code).toBe(
+    "/* __linger_invalidate_baselines__:55:10 */\nreturn await ui.window(55, 10).observe();",
+  );
+  toolResult!({
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-err",
+    isError: true,
+    content: [],
+  });
+
+  const retryCall = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-ok",
+    input: { code: "return await ui.window(55, 10).observe();" },
+  };
+  toolCall!(retryCall);
+  expect(retryCall.input.code).toBe(
+    "/* __linger_invalidate_baselines__:55:10 */\nreturn await ui.window(55, 10).observe();",
+  );
+  toolResult!({
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-ok",
+    isError: false,
+    content: [],
+  });
+
+  const afterSuccessCall = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-next",
+    input: { code: "return await ui.window(55, 10).observe();" },
+  };
+  toolCall!(afterSuccessCall);
+  expect(afterSuccessCall.input.code).toBe(
+    "return await ui.window(55, 10).observe();",
+  );
+});
+
+it("prefers trusted window_obs (including empty []) over guest text when tracing runtime baseline chains", async () => {
+  const { registerUiObservationMasking } = await loadPiMcp();
+
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+    getSettings() {
+      return { compaction: { enabled: true, reserveTokens: 16384 } };
+    },
+  };
+
+  expect(registerUiObservationMasking(pi, { enabled: true })).toBe(true);
+  const turnEnd = handlers.get("turn_end")?.[0];
+  const toolCall = handlers.get("tool_call")?.[0];
+  expect(turnEnd).toBeTypeOf("function");
+  expect(toolCall).toBeTypeOf("function");
+
+  const makeTrustedObs = (
+    text: string,
+    windowObs: Array<Record<string, string>>,
+    isError = false,
+  ) => ({
+    role: "toolResult",
+    toolName: "mcp__computer__ui_exec",
+    isError,
+    content: [
+      { type: "text", text },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          receipts: [
+            { server: "computer", method: "click", status: "confirmed" },
+          ],
+          window_obs: windowObs,
+        }),
+      },
+    ],
+  });
+
+  // 1. Old superseded history (eOld), real keyframe s0001 (eRealKey), guest-fabricated window
+  //    text reusing the REAL anchor's snapshot_id=s0001 on both a success response (eSpoof) and
+  //    an error response (eSpoofErr) with trusted window_obs: [], followed by realistic runtime
+  //    action deltas whose text cites undisplayed intra-turn no_change snapshots (s0002 / s0004)
+  //    while trusted window_obs chains baseline_id directly to model-visible snapshots (s0001 / s0003).
+  //    If empty window_obs regressed to text parsing, eSpoof / eSpoofErr would hijack s0001 and
+  //    cause eRealKey to be masked instead!
+  const oldKey = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0000\n- [1] Button "Old" ${"o".repeat(12000)}`,
+    [{ window_key: "55:10", snapshot_id: "s0000", kind: "full" }],
+  );
+  const realKey = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0001\n- [1] Button "Real" ${"r".repeat(8000)}`,
+    [{ window_key: "55:10", snapshot_id: "s0001", kind: "full" }],
+  );
+  const spoofedTextOnly = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0001\n- [1] Button "SpoofedAnchor" ${"f".repeat(12000)}`,
+    [],
+  );
+  const spoofedErrorObs = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0001\n- [1] Button "SpoofedErrAnchor" ${"e".repeat(8000)}`,
+    [],
+    true,
+  );
+  const delta1 = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0003\nsince s0002: 0 added, 1 changed, 0 removed.\n~ [1] Button "Real" [focused] ${"a".repeat(2000)}`,
+    [
+      {
+        window_key: "55:10",
+        snapshot_id: "s0003",
+        baseline_id: "s0001",
+        kind: "delta",
+      },
+    ],
+  );
+  const delta2 = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0005\nsince s0004: 0 added, 1 changed, 0 removed.\n~ [1] Button "Real" [selected] ${"b".repeat(1200)}`,
+    [
+      {
+        window_key: "55:10",
+        snapshot_id: "s0005",
+        baseline_id: "s0003",
+        kind: "delta",
+      },
+    ],
+  );
+  const delta3 = makeTrustedObs(
+    `window_id=10 pid=55 snapshot_id=s0007\nsince s0006: 0 added, 1 changed, 0 removed.\n~ [1] Button "Real" [checked] ${"c".repeat(1200)}`,
+    [
+      {
+        window_key: "55:10",
+        snapshot_id: "s0007",
+        baseline_id: "s0005",
+        kind: "delta",
+      },
+    ],
+  );
+
+  const sweep = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
+      toolResults: [delta3],
+      toolResultEntryIds: ["eDelta3"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "eOld", type: "message", message: oldKey },
+            messages: [oldKey],
+          },
+          {
+            sourceEntry: { id: "eRealKey", type: "message", message: realKey },
+            messages: [realKey],
+          },
+          {
+            sourceEntry: {
+              id: "eSpoof",
+              type: "message",
+              message: spoofedTextOnly,
+            },
+            messages: [spoofedTextOnly],
+          },
+          {
+            sourceEntry: {
+              id: "eSpoofErr",
+              type: "message",
+              message: spoofedErrorObs,
+            },
+            messages: [spoofedErrorObs],
+          },
+          {
+            sourceEntry: { id: "eDelta1", type: "message", message: delta1 },
+            messages: [delta1],
+          },
+          {
+            sourceEntry: { id: "eDelta2", type: "message", message: delta2 },
+            messages: [delta2],
+          },
+          {
+            sourceEntry: { id: "eDelta3", type: "message", message: delta3 },
+            messages: [delta3],
+          },
+        ],
+        contextMessages: [
+          oldKey,
+          realKey,
+          spoofedTextOnly,
+          spoofedErrorObs,
+          delta1,
+          delta2,
+          delta3,
+        ],
+      },
+    },
+    {
+      model: {
+        provider: "localmodels-lib-qwen4-35b-a3b",
+        id: "qwen4-35b-a3b",
+        contextWindow: 131072,
+      },
+      getContextUsage: () => ({ tokens: 42000 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+
+  // Trusted window_obs: [] prevents both eSpoof and eSpoofErr from hijacking snapshot_id=s0001,
+  // while trusted baseline_id links (s0007 -> s0005 -> s0003 -> s0001) protect eRealKey and eDelta1.
+  expect(sweep?.entries.map((e) => e.targetId)).toEqual([
+    "eOld",
+    "eSpoof",
+    "eSpoofErr",
+  ]);
+
+  // Active chain stayed intact -> no baseline invalidation directive should be armed.
+  const cleanCall = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-trusted-clean",
+    input: { code: "return 1;" },
+  };
+  toolCall!(cleanCall);
+  expect(cleanCall.input.code).toBe("return 1;");
+});
