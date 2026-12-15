@@ -614,8 +614,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   the running context and Room in `ListBrowserTakeoverRuns` on every call.
   The optional same-host Daemon socket only carries transient commands and
   bounded responses. Never persist requests, frames, or leases in a command
-  ledger, log, or Room. The Mobile Gateway checks pending requests even
-  when the job queue is disabled. `internal/mobilepush` rechecks each
+  ledger, log, or Room. The Mobile Gateway listens on the private socket
+  even when the job queue is disabled. A new request wakes the listener.
+  Recheck at delivery deadlines and after one minute of silence. `internal/mobilepush` rechecks each
   phone's grant, decision preference and presence until it sends a
   content-free verification alert or the request ends. A desktop left
   open defers the alert for at most 30 seconds. Notification handles

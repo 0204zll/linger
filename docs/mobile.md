@@ -213,14 +213,21 @@ environment.
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
 origin, reason, expiry, status and optional Task ID. The Computer owner must
-still participate in the Room. A Task accepts its work Room or its origin
-Room. The owner must participate in the work Room in either case. The query
+be an active member and participate in the Room. A Thread checks the
+parent Room membership and retains the Thread as the destination. A Task
+accepts its work Room or its origin Room. The owner must also be an active
+participant in the work Room in either case. The query
 excludes cancelled, retired and finished Runs. The request is transient and
 does not create a Message or persistent Decision.
 
-The Mobile Gateway polls the authenticated private socket every two seconds,
-even without a job queue. `GET /browser-takeover/pending` returns only the
-pending request and Run IDs, or an empty object. Before each send, TeamHub
+The Mobile Gateway keeps one authenticated long poll on the private socket,
+even without a job queue. `GET /browser-takeover/wait` includes the previous
+opaque request ID in `X-Previous-Takeover` when available. A new or released
+request wakes the listener immediately. After one minute it receives a
+fresh snapshot even without a change. A delivery deadline can interrupt
+the wait. `GET /browser-takeover/pending` returns the pending request and
+Run IDs or an empty object without waiting. Older Daemons support only
+this snapshot. Before each send, TeamHub
 verifies that the same request is pending and that this phone can assist
 the active Run. A late push grant can still receive the alert. The decision
 preference covers approvals and web verification. Unless the phone opts
@@ -253,7 +260,9 @@ phone can use it to show the keyboard. It never sends it in commands.
 
 Each input consumes the frame version once. Coordinates are normalized
 to the page viewport. The phone reads a new frame after input, including
-after a missing receipt. It never replays input. The request can wait up
+after a missing receipt. It never replays input. A route change cancels
+undispatched work. A command already sent to the tab can finish within
+eight seconds or the remaining request lifetime, whichever is shorter. The request can wait up
 to 12 hours while the original operation remains active. A `release`,
 five minutes without page input or 15 seconds without contact allows
 a new claim. Frame reads count as contact but never extend

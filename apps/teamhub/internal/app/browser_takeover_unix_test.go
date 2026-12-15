@@ -36,7 +36,7 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	checked := make(chan struct{}, 1)
+	listening := make(chan struct{}, 1)
 	var notice atomic.Value
 	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
 	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,11 +44,12 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == "/browser-takeover/wait" && r.Method == http.MethodGet {
+			listening <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
 		if r.URL.Path == "/browser-takeover/pending" && r.Method == http.MethodGet {
-			select {
-			case checked <- struct{}{}:
-			default:
-			}
 			_ = json.NewEncoder(w).Encode(notice.Load())
 			return
 		}
@@ -118,18 +119,16 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 		}
 		return nil
 	}
-	a.pollTakeoverNotice(alert)
-	a.pollTakeoverNotice(alert)
+	a.deliverTakeoverNotice(pendingTakeover(t.Context(), cfg), alert)
 	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
-	a.pollTakeoverNotice(alert)
+	a.deliverTakeoverNotice(pendingTakeover(t.Context(), cfg), alert)
 	notice.Store(takeoverNotice{ID: "second", RunID: "run"})
-	a.pollTakeoverNotice(alert)
+	a.deliverTakeoverNotice(pendingTakeover(t.Context(), cfg), alert)
 	if len(checks) != 3 || checks[0] != "first" || checks[1] != "first" || checks[2] != "second" {
 		t.Fatal("missing check for a late phone or a new request")
 	}
-	t.Run("gateway polls without job queue", func(t *testing.T) {
+	t.Run("gateway listens without job queue", func(t *testing.T) {
 		notice.Store(takeoverNotice{})
-		<-checked
 		mobile := cfg
 		mobile.RelayLinksOff = true
 		mobile.PushServiceURL = "https://relay.invalid"
@@ -144,9 +143,9 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			t.Fatal(err)
 		}
 		select {
-		case <-checked:
+		case <-listening:
 		case <-time.After(6 * time.Second):
-			t.Fatal("no pending check from Gateway")
+			t.Fatal("Gateway did not open the notification stream")
 		}
 	})
 	req.ID = ""

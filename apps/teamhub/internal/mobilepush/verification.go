@@ -14,7 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
-// VerificationAlerts belongs to one serial Gateway poller. The Daemon keeps
+// VerificationAlerts belongs to one serial Gateway listener. The Daemon keeps
 // one page at a time, including while control is briefly held and released.
 type VerificationAlerts struct {
 	worker     *Worker
@@ -42,6 +42,22 @@ func (v *VerificationAlerts) retry(phoneID string) {
 // VerificationAlerts shares the sender but needs no published Room message.
 func (w *Worker) VerificationAlerts(serviceURL string, onPhone func(phoneID, roomID string) bool) *VerificationAlerts {
 	return &VerificationAlerts{worker: w, serviceURL: strings.TrimRight(serviceURL, "/"), onPhone: onPhone}
+}
+
+// NextCheck lets a pending delivery wake the listener before the next
+// fallback snapshot. Grants and presence are rechecked before every send.
+func (v *VerificationAlerts) NextCheck() time.Time {
+	now := v.worker.now()
+	var next time.Time
+	if grace := v.firstSeen.Add(ReplyDelay); grace.After(now) {
+		next = grace
+	}
+	for _, attempt := range v.attempts {
+		if attempt.retryAt.After(now) && (next.IsZero() || attempt.retryAt.Before(next)) {
+			next = attempt.retryAt
+		}
+	}
+	return next
 }
 
 // BrowserTakeover checks late grants and changing presence while the request

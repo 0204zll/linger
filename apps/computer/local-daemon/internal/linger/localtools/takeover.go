@@ -41,6 +41,7 @@ type takeoverBridge struct {
 	secret  string
 	mu      sync.Mutex
 	current *handoff
+	pending chan struct{}
 }
 
 type takeoverRun struct {
@@ -201,6 +202,7 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	h := &handoff{desktop: op.manager.lane(desktopLane), ctx: wait, run: run, id: rand.Text(), origin: p.origin, kind: check.Kind, status: "pending", expires: expires, done: make(chan struct{}), page: p}
 	b.mu.Lock()
 	b.current = h
+	b.notifyPending()
 	b.mu.Unlock()
 	release()
 	b.await(op.ctx, h, op.nativeBrowser.done)
@@ -255,7 +257,12 @@ func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDon
 				lastBeat = now
 			}
 			b.mu.Lock()
-			h.releaseInactive(now)
+			if h.status == "controlled" {
+				h.releaseInactive(now)
+				if h.status == "pending" {
+					b.notifyPending()
+				}
+			}
 			b.mu.Unlock()
 		}
 	}
@@ -279,6 +286,41 @@ func (h *handoff) releaseInactive(now time.Time) {
 	}
 }
 
+// Called with mu held. A single broadcast wakes all current waiters,
+// including a Gateway reconnecting during an earlier wait.
+func (b *takeoverBridge) notifyPending() {
+	if b.pending != nil {
+		close(b.pending)
+		b.pending = nil
+	}
+}
+
+func (b *takeoverBridge) pendingID() string {
+	h := b.current
+	if h == nil || h.status != "pending" || h.ctx.Err() != nil || !time.Now().Before(h.expires) {
+		return ""
+	}
+	return h.id
+}
+
+func (b *takeoverBridge) waitPending(ctx context.Context, previous string) {
+	b.mu.Lock()
+	if id := b.pendingID(); id != "" && id != previous {
+		b.mu.Unlock()
+		return
+	}
+	if b.pending == nil {
+		b.pending = make(chan struct{})
+	}
+	pending := b.pending
+	b.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-pending:
+	case <-time.After(time.Minute):
+	}
+}
+
 // Only TeamHub knows which active runs this phone may operate. Never use
 // coordinates, a URL or a browser identifier supplied by the client to route.
 func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -287,13 +329,19 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if r.Method == http.MethodGet && r.URL.Path == "/browser-takeover/pending" {
+	if r.Method == http.MethodGet && (r.URL.Path == "/browser-takeover/pending" || r.URL.Path == "/browser-takeover/wait") {
+		if r.URL.Path == "/browser-takeover/wait" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(70 * time.Second))
+			b.waitPending(r.Context(), r.Header.Get("X-Previous-Takeover"))
+			if r.Context().Err() != nil {
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		b.mu.Lock()
-		h := b.current
 		notice := map[string]string{}
-		if h != nil && h.ctx.Err() == nil && time.Now().Before(h.expires) && h.status == "pending" {
-			notice["id"], notice["runId"] = h.id, h.run.RunID
+		if id := b.pendingID(); id != "" {
+			notice["id"], notice["runId"] = id, b.current.run.RunID
 		}
 		b.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(notice)
@@ -325,7 +373,12 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 			task := run.TaskID
 			run.TaskID = ""
 			if run == h.run {
-				return h.apply(ctx, req, task)
+				wasControlled := h.status == "controlled"
+				result, code := h.apply(ctx, req, task)
+				if wasControlled && h.status == "pending" {
+					b.notifyPending()
+				}
+				return result, code
 			}
 		}
 	}
@@ -355,9 +408,14 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	if ctx.Err() != nil {
 		return nil, 409
 	}
-	work, cancel := context.WithDeadline(ctx, h.expires)
-	stop := context.AfterFunc(h.ctx, cancel)
-	defer func() { stop(); cancel() }()
+	// Once dispatched, finish against the original tab even if the phone
+	// switches routes. A lost HTTP receipt must never cause a replay.
+	deadline := now.Add(8 * time.Second)
+	if h.expires.Before(deadline) {
+		deadline = h.expires
+	}
+	work, cancel := context.WithDeadline(h.ctx, deadline)
+	defer cancel()
 	if c.Action == "claim" {
 		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
 			return nil, 409

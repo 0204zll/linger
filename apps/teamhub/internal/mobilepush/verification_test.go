@@ -21,6 +21,9 @@ func TestVerificationPresenceAndPreferences(t *testing.T) {
 	w := &Worker{now: func() time.Time { return now }, present: func(string, string) bool { return desktop }}
 	alerts := w.VerificationAlerts(phone.PushServiceUrl+"/", func(string, string) bool { return mobile })
 	alerts.firstSeen = now
+	if !alerts.NextCheck().Equal(now.Add(ReplyDelay)) {
+		t.Fatal("desktop presence must not delay the alert until the fallback")
+	}
 	check := func(want bool) {
 		t.Helper()
 		if alerts.ready(phone, "room") != want {
@@ -32,6 +35,9 @@ func TestVerificationPresenceAndPreferences(t *testing.T) {
 	check(true)
 	desktop = true
 	now = now.Add(ReplyDelay)
+	if !alerts.NextCheck().IsZero() {
+		t.Fatal("expired grace kept listener awake")
+	}
 	check(true)
 	mobile = true
 	check(false)

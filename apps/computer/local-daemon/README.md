@@ -1939,7 +1939,10 @@ temporarily resizes the same tab to a portrait viewport and emulates page
 focus so background tabs report editor changes. Wide dialogs use a desktop
 layout. Release clears both overrides. Five minutes without
 page input or 15 seconds without contact releases control, leaving the
-request available.
+request available. An authenticated long poll wakes the Gateway on a
+new or released request. A dropped phone connection cannot cancel a
+command already dispatched to the tab. The command still obeys the
+operation lifetime, the request expiry and an eight-second limit.
 
 Each frame includes an opaque `focus` token for the active editable input,
 textarea or contenteditable element. An empty string means no editor has

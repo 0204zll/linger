@@ -123,7 +123,7 @@ func callTakeover(ctx context.Context, cfg config.MobileConfig, req takeoverRequ
 	if req.Command == nil {
 		result = &httpapi.BrowserTakeoverState{}
 	}
-	status := takeoverExchange(ctx, cfg, http.MethodPost, "/browser-takeover", bytes.NewReader(payload), result)
+	status := takeoverExchange(ctx, cfg, http.MethodPost, "/browser-takeover", bytes.NewReader(payload), result, "")
 	if status != http.StatusOK {
 		return nil, status
 	}
@@ -132,15 +132,22 @@ func callTakeover(ctx context.Context, cfg config.MobileConfig, req takeoverRequ
 
 // Use one round trip per command. Redirects and transport retries could
 // disclose a credential or repeat a command whose acknowledgement was lost.
-func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any) int {
+func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any, previous string) int {
 	if len(cfg.BrowserTakeoverSecret) < 32 || !privateTakeoverSocket(cfg.BrowserTakeoverSocket) {
 		return http.StatusServiceUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	timeout := 8 * time.Second
+	if path == takeoverWaitPath {
+		timeout += time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, method, "http://computer.invalid"+path, body)
 	if err != nil {
 		return http.StatusServiceUnavailable
+	}
+	if previous != "" {
+		request.Header.Set("X-Previous-Takeover", previous)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)

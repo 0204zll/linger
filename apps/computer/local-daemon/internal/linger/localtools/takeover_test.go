@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -203,4 +204,93 @@ func TestTakeoverHeartbeatKeepsOneJSONResponse(t *testing.T) {
 	if json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Result != "returned" {
 		t.Fatal("heartbeat changed the response")
 	}
+}
+
+type disconnectingPage struct {
+	*handoffFixture
+	disconnect context.CancelFunc
+}
+
+func (p *disconnectingPage) frame(ctx context.Context) (takeoverFrame, error) {
+	p.disconnect()
+	if ctx.Err() != nil {
+		return takeoverFrame{}, errTakeoverPageLost
+	}
+	return p.handoffFixture.frame(ctx)
+}
+
+func TestTakeoverSurvivesRouteChangeDuringFrame(t *testing.T) {
+	b, page, r := testHandoff(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := b.current
+	h.page = &disconnectingPage{page, cancel}
+	if _, code := b.handle(ctx, r); code != 200 {
+		t.Fatal("claim failed")
+	}
+	r.Command = &takeoverCommand{Action: "frame", Lease: h.lease}
+	if _, code := b.handle(ctx, r); code != 200 || h.status != "controlled" {
+		t.Fatal("disconnect destroyed the tab")
+	}
+	if _, code := b.handle(ctx, r); code != 409 {
+		t.Fatal("dispatched after disconnect")
+	}
+	h.last = time.Now().Add(-phoneConnectionLimit)
+	r.SessionID = "lan"
+	r.Command = &takeoverCommand{Action: "claim"}
+	if _, code := b.handle(t.Context(), r); code != 200 || h.session != "lan" {
+		t.Fatal("reclaim failed")
+	}
+}
+
+func TestTakeoverNoticeWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _, r := testHandoff(t)
+		h := b.current
+		h.expires = time.Now().Add(time.Hour)
+		b.current = nil
+		wait := func(previous string) <-chan string {
+			result := make(chan string, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/browser-takeover/wait", nil)
+				req.Header.Set("Authorization", "Bearer "+b.secret)
+				req.Header.Set("X-Previous-Takeover", previous)
+				rec := httptest.NewRecorder()
+				b.ServeHTTP(rec, req)
+				result <- rec.Body.String()
+			}()
+			synctest.Wait()
+			if len(result) != 0 {
+				t.Fatal("listener did not block")
+			}
+			return result
+		}
+		first := wait("")
+		b.mu.Lock()
+		b.current = h
+		b.notifyPending()
+		b.mu.Unlock()
+		check := func(ch <-chan string) {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case body := <-ch:
+				var notice map[string]string
+				if json.Unmarshal([]byte(body), &notice) != nil || len(notice) != 2 || notice["id"] != h.id || notice["runId"] != h.run.RunID {
+					t.Fatal("invalid pending notice")
+				}
+			default:
+				t.Fatal("listener missed a notification")
+			}
+		}
+		check(first)
+		next := wait(h.id)
+		_, _ = b.handle(t.Context(), r)
+		r.Command = &takeoverCommand{Action: "release", Lease: h.lease}
+		_, _ = b.handle(t.Context(), r)
+		check(next)
+		fallback := wait(h.id)
+		time.Sleep(time.Minute)
+		check(fallback)
+	})
 }
