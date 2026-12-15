@@ -4225,3 +4225,99 @@ func TestUIExecMaskWindowObsAlwaysEmittedAndDirectiveStrippedWHI1637(t *testing.
 		t.Fatalf("expected loopGuardReply under mask=true to emit window_obs:[], got: %s", lg)
 	}
 }
+
+func TestWindowObsDeltaTruncationAndLoopDirectiveStrip(t *testing.T) {
+	// 1. stripUIInvalidateBaselinesDirective strips stacked and malformed leading directives cleanly.
+	clean1, keys1 := stripUIInvalidateBaselinesDirective("/* __linger_invalidate_baselines__:bad */\n/* __linger_invalidate_baselines__:55:10,55:20 */\nreturn 1;")
+	if clean1 != "return 1;" || len(keys1) != 2 || keys1[0] != "55:10" || keys1[1] != "55:20" {
+		t.Fatalf("expected stacked directive strip to yield clean code and [55:10 55:20], got clean=%q keys=%v", clean1, keys1)
+	}
+	clean2, keys2 := stripUIInvalidateBaselinesDirective("/* __linger_invalidate_baselines__:0:0 */\n/* __linger_invalidate_baselines__:* */\nreturn 2;")
+	if clean2 != "return 2;" || len(keys2) != 1 || keys2[0] != "*" {
+		t.Fatalf("expected wildcard directive to dominate stacked prefixes, got clean=%q keys=%v", clean2, keys2)
+	}
+	clean3, keys3 := stripUIInvalidateBaselinesDirective("/* __linger_invalidate_baselines__:malformed */return 3;")
+	if clean3 != "return 3;" || len(keys3) != 0 {
+		t.Fatalf("expected malformed directive without newline to be stripped with no keys, got clean=%q keys=%v", clean3, keys3)
+	}
+
+	// 2. sanitizeTrustedWindowObsDetailed downgrades returned delta observations (clearing BaselineID)
+	//    while preserving emitted delta observations.
+	rawObs := json.RawMessage(`[
+		{"window_key":"55:10","snapshot_id":"s0002","baseline_id":"s0001","kind":"delta"},
+		{"window_key":"55:20","snapshot_id":"s0004","baseline_id":"s0003","kind":"delta","from_emit":true}
+	]`)
+	sanitized, downgraded := sanitizeTrustedWindowObsDetailed(rawObs, true)
+	if !downgraded || len(sanitized) != 2 {
+		t.Fatalf("expected returned delta to be downgraded, got downgraded=%v obs=%+v", downgraded, sanitized)
+	}
+	if sanitized[0].Kind != "partial" || sanitized[0].BaselineID != "" {
+		t.Fatalf("expected returned delta downgraded to partial with empty baseline_id, got %+v", sanitized[0])
+	}
+	if sanitized[1].Kind != "delta" || sanitized[1].BaselineID != "s0003" {
+		t.Fatalf("expected emitted delta to remain intact, got %+v", sanitized[1])
+	}
+
+	// 3. End-to-end: soft-expect returning a delta view whose Go-side redaction expands past
+	//    maxReturnedTextBytes must downgrade window_obs to partial and invalidate the next turn.
+	var obsSince []string
+	snapSeq := 0
+	f := newUIRuntimeDriverFixtureWithFeatures(
+		t,
+		"windows",
+		false,
+		computerconfig.DefaultUIFeatures(),
+		"computer",
+		[]string{"get_window_state", "click"},
+		func(_ context.Context, name string, rawArgs json.RawMessage) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(rawArgs, &args)
+			snapSeq++
+			snap := fmt.Sprintf("sd%03d", snapSeq)
+			prev := fmt.Sprintf("sd%03d", snapSeq-1)
+			switch name {
+			case "get_window_state":
+				sinceVal, _ := args["since"].(string)
+				obsSince = append(obsSince, sinceVal)
+				if sinceVal == "latest" {
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=10 pid=55 snapshot_id=%s\n\nno change since %s.", snap, prev)}}})
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=10 pid=55 snapshot_id=%s\n- [1] Button \"Go\"\n- [2] AXTextField \"Password\" = \"a\"", snap)}}})
+			case "click":
+				// Keep the window delta itself compact so QuickJS emits kind:"delta", while an
+				// accompanying note pushes the combined returned observation text past
+				// maxReturnedTextBytes so Go's capReturnedText truncates the returned delta.
+				delta := fmt.Sprintf("window_id=10 pid=55 snapshot_id=%s\n\nsince %s: 0 added, 1 changed, 0 removed.\n~ [1] Button \"Go\" [focused]", snap, prev)
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{
+						{"type": "text", "text": delta},
+						{"type": "text", "text": "Action note: " + strings.Repeat("n", maxReturnedTextBytes)},
+					},
+				})
+			default:
+				return nil, errors.New("unexpected call: " + name)
+			}
+		},
+	)
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	_ = f.execute(t, `return await ui.window(55, 10).observe();`)
+	cappedDelta := f.execute(t, `
+let v = await ui.window(55, 10).observe();
+return await v.click(1);
+`)
+	if !strings.Contains(string(cappedDelta), `"kind":"partial"`) {
+		t.Fatalf("expected truncated returned delta to downgrade window_obs to partial, got: %s", cappedDelta)
+	}
+	if strings.Contains(string(cappedDelta), `"baseline_id"`) {
+		t.Fatalf("downgraded partial window_obs must omit baseline_id, got: %s", cappedDelta)
+	}
+	_ = f.execute(t, `return await ui.window(55, 10).observe();`)
+	if len(obsSince) != 3 || obsSince[0] != "" || obsSince[1] != "latest" || obsSince[2] != "" {
+		t.Fatalf("truncated returned delta must invalidate baseline for next observe, got obsSince=%+v", obsSince)
+	}
+}

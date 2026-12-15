@@ -14150,3 +14150,189 @@ return parts.join("\n---\n");
 		t.Fatalf("saved delta after invalidation falsely re-promoted since:latest: %+v", invSavedSince)
 	}
 }
+
+func TestWindowReviewRegressionsRedactionSlimmingAndNoChange(t *testing.T) {
+	// 1. Filtered raw get_window_state reads must not overwrite hostWindowFullTextCache,
+	//    and newly added flat diff rows must infer container indent so sensitive sibling
+	//    cells are redacted without over-redacting subsequent rows.
+	rawCallCount := 0
+	rRed := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"darwin",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "get_window_state" {
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			rawCallCount++
+			switch rawCallCount {
+			case 1:
+				tree := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=s0001",
+					`- [1] AXWindow "Credentials"`,
+					`  - [2] AXTable`,
+					`    - [10] AXRow`,
+					`      - [11] AXCell "API Key"`,
+					`      - [12] AXCell "old-secret-111"`,
+					`    - [13] AXRow`,
+					`      - [14] AXCell "Owner"`,
+					`      - [15] AXCell "Bob"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			case 2:
+				// Filtered read omits the sensitive row; must not poison the full-tree host cache.
+				if args["query"] != "Owner" {
+					t.Fatalf("expected filtered query read on call 2, got %s", c.Arguments)
+				}
+				tree := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=s0002",
+					`- [1] AXWindow "Credentials"`,
+					`  - [14] AXCell "Owner"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			case 3:
+				// Raw diff against s0001 updates [12] and appends a brand-new flat sensitive row [20..22]
+				// plus a non-sensitive row [23..25].
+				diff := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=s0003 since=s0001 since_status=diff",
+					`~ [12] AXCell "rotated-secret-999"`,
+					`+ [20] AXRow`,
+					`+ [21] AXCell "API Key"`,
+					`+ [22] AXCell "sk-live-secret-new"`,
+					`+ [23] AXRow`,
+					`+ [24] AXCell "Display Name"`,
+					`+ [25] AXCell "Alice"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			default:
+				return nil, fmt.Errorf("unexpected get_window_state call %d", rawCallCount)
+			}
+		},
+		Limits{},
+	)
+	rawDiffRes := execute(t, rRed, `
+await ui.computer.get_window_state({ pid: 55, window_id: 10 });
+await ui.computer.get_window_state({ pid: 55, window_id: 10, query: "Owner" });
+return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "s0001" });
+`)
+	rawDiffOut := string(rawDiffRes.Value)
+	if strings.Contains(rawDiffOut, "rotated-secret-999") {
+		t.Fatalf("filtered read overwrote host full-text cache and leaked updated secret cell: %s", rawDiffOut)
+	}
+	if strings.Contains(rawDiffOut, "sk-live-secret-new") {
+		t.Fatalf("newly added flat diff sensitive row leaked secret cell: %s", rawDiffOut)
+	}
+	if !strings.Contains(rawDiffOut, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in slimmed raw diff: %s", rawDiffOut)
+	}
+	if !strings.Contains(rawDiffOut, "API Key") || !strings.Contains(rawDiffOut, "Alice") {
+		t.Fatalf("expected label and non-sensitive sibling row to stay visible: %s", rawDiffOut)
+	}
+
+	// 2. Medium windows must not silently drop >80-char named Group/Pane banners or drop
+	//    unnumbered Windows Text/Heading lines while still reporting lossless=true.
+	var mediumSince []string
+	mediumSeq := 0
+	rMed := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"windows",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			sinceVal, _ := args["since"].(string)
+			mediumSince = append(mediumSince, sinceVal)
+			mediumSeq++
+			wid := int(args["window_id"].(float64))
+			snap := fmt.Sprintf("sa%03d", mediumSeq)
+			if wid == 71 {
+				// Window 71: medium window with a >80-char named Group wrapping a Dismiss button.
+				lines := []string{
+					fmt.Sprintf("window_id=71 pid=42 elements=20 snapshot_id=%s", snap),
+					"element_token for row [N] = " + snap + ":N",
+					`- [1] Window "Billing" [actions=[raise]]`,
+					`  - [2] Group "Alert: payment method expires tomorrow and scheduled background sync will pause until updated" [actions=[focus]]`,
+					`    - [3] Button "Dismiss" [actions=[invoke]]`,
+				}
+				for i := 4; i <= 20; i++ {
+					lines = append(lines, fmt.Sprintf(`  - [%d] Button "Action %d" [id=AutoGen_%08d actions=[invoke,focus]]`, i, i, i))
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
+			}
+			// Window 72: medium window with unnumbered Windows Text/Heading lines outside a list row.
+			lines := []string{
+				fmt.Sprintf("window_id=72 pid=42 elements=20 snapshot_id=%s", snap),
+				"element_token for row [N] = " + snap + ":N",
+				`- [1] Window "Diagnostics" [actions=[raise]]`,
+				`  - Heading "Storage Alert"`,
+				`  - Text "Disk usage exceeded 95 percent on primary volume"`,
+			}
+			for i := 2; i <= 20; i++ {
+				lines = append(lines, fmt.Sprintf(`  - [%d] Button "Check %d" [id=AutoGen_%08d actions=[invoke,focus]]`, i, i, i))
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
+		},
+		Limits{},
+	)
+	bannerRes := execute(t, rMed, `return await ui.window(42, 71).observe();`)
+	if !strings.Contains(string(bannerRes.Value), "payment method expires tomorrow") {
+		t.Fatalf("medium window slimMode dropped >80-char named Group banner: %s", bannerRes.Value)
+	}
+	unnumRes := execute(t, rMed, `return await ui.window(42, 72).observe();`)
+	if strings.Contains(string(unnumRes.WindowObs), `"kind":"full"`) {
+		t.Fatalf("medium window with dropped unnumbered Text/Heading must not promote lossless full window_obs: %s", unnumRes.WindowObs)
+	}
+	_ = execute(t, rMed, `return await ui.window(42, 72).observe();`)
+	if len(mediumSince) != 3 || mediumSince[2] != "" {
+		t.Fatalf("lossy unnumbered drop must not arm since:latest on follow-up observe, got mediumSince=%+v", mediumSince)
+	}
+
+	// 3. Returning v.text on a no_change observation (including after a single action that
+	//    returns no_change) emits kind:"full" window_obs and keeps deliveredToModel=true.
+	var ncSince []string
+	ncSeq := 0
+	rNoChange := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"windows",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			ncSeq++
+			snap := fmt.Sprintf("sb%03d", ncSeq)
+			prev := fmt.Sprintf("sb%03d", ncSeq-1)
+			switch c.Method {
+			case "get_window_state":
+				sinceVal, _ := args["since"].(string)
+				ncSince = append(ncSince, sinceVal)
+				if sinceVal == "latest" {
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=80 pid=42 snapshot_id=%s since=%s since_status=no_change\n\nno change since %s.", snap, prev, prev)}}})
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=80 pid=42 snapshot_id=%s\n- [1] Button \"Refresh\"\n- [2] column header \"Price\"", snap)}}})
+			case "click":
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=80 pid=42 snapshot_id=%s since=%s since_status=no_change\n\nno change since %s.", snap, prev, prev)}}})
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		},
+		Limits{},
+	)
+	_ = execute(t, rNoChange, `return await ui.window(42, 80).observe();`)
+	ncTextRes := execute(t, rNoChange, `
+let v = await ui.window(42, 80).observe();
+v = await v.click("column header", "Price");
+return v.text;
+`)
+	if !strings.Contains(string(ncTextRes.WindowObs), `"window_key":"42:80"`) || !strings.Contains(string(ncTextRes.WindowObs), `"kind":"full"`) {
+		t.Fatalf("returning v.text after single-action no_change must emit full window_obs, got %s", ncTextRes.WindowObs)
+	}
+	if strings.Contains(string(ncTextRes.Value), "since_status=no_change") {
+		t.Fatalf("returned v.text full keyframe must use clean header line, got %s", ncTextRes.Value)
+	}
+	_ = execute(t, rNoChange, `return await ui.window(42, 80).observe();`)
+	if len(ncSince) != 3 || ncSince[0] != "" || ncSince[1] != "latest" || ncSince[2] != "latest" {
+		t.Fatalf("returning v.text on single-action no_change failed to preserve deliveredToModel, ncSince=%+v", ncSince)
+	}
+}

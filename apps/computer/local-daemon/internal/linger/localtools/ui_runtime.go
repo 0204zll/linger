@@ -225,7 +225,7 @@ func unifiedUIToolsForOS(goos string) []tool {
 
 var (
 	leadingJSCommentsPattern       = regexp.MustCompile(`^(?:\s*(?://[^\r\n\x{2028}\x{2029}]*|/\*[\s\S]*?\*/))+`)
-	invalidateBaselinesDirectiveRe = regexp.MustCompile(`^/\*\s*__linger_invalidate_baselines__:([*0-9:,]+)\s*\*/\r?\n`)
+	invalidateBaselinesDirectiveRe = regexp.MustCompile(`(?s)^[ \t]*/\*\s*__linger_invalidate_baselines__:(.*?)\*/[ \t]*(?:\r?\n)?`)
 	invalidateWindowKeyRe          = regexp.MustCompile(`^\d+:\d+$`)
 	windowObsSnapshotIDRe          = regexp.MustCompile(`^s[0-9a-f]{1,32}$`)
 	pureUIHelpReturnPattern        = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?$`)
@@ -241,30 +241,43 @@ type uiWindowObsMeta struct {
 }
 
 func stripUIInvalidateBaselinesDirective(code string) (string, []string) {
-	m := invalidateBaselinesDirectiveRe.FindStringSubmatchIndex(code)
-	if m == nil {
-		return code, nil
-	}
-	rawCSV := code[m[2]:m[3]]
-	clean := code[m[1]:]
+	clean := code
 	seen := make(map[string]bool)
 	keys := make([]string, 0, 4)
-	for _, tok := range strings.Split(rawCSV, ",") {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			continue
-		}
-		if tok == "*" {
-			return clean, []string{"*"}
-		}
-		if !invalidateWindowKeyRe.MatchString(tok) || seen[tok] {
-			continue
-		}
-		seen[tok] = true
-		keys = append(keys, tok)
-		if len(keys) >= 32 {
+	wildcard := false
+	for {
+		m := invalidateBaselinesDirectiveRe.FindStringSubmatchIndex(clean)
+		if m == nil {
 			break
 		}
+		rawCSV := clean[m[2]:m[3]]
+		clean = clean[m[1]:]
+		if wildcard {
+			continue
+		}
+		for _, tok := range strings.Split(rawCSV, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if tok == "*" {
+				wildcard = true
+				break
+			}
+			if !invalidateWindowKeyRe.MatchString(tok) || seen[tok] {
+				continue
+			}
+			seen[tok] = true
+			if len(keys) < 32 {
+				keys = append(keys, tok)
+			}
+		}
+	}
+	if wildcard {
+		return clean, []string{"*"}
+	}
+	if len(keys) == 0 {
+		return clean, nil
 	}
 	return clean, keys
 }
@@ -313,8 +326,9 @@ func sanitizeTrustedWindowObsDetailed(raw json.RawMessage, downgradeReturnedFull
 		if item.Kind != "delta" {
 			item.BaselineID = ""
 		}
-		if downgradeReturnedFullToPartial && !rawItem.FromEmit && item.Kind == "full" {
+		if downgradeReturnedFullToPartial && !rawItem.FromEmit && (item.Kind == "full" || item.Kind == "delta") {
 			item.Kind = "partial"
+			item.BaselineID = ""
 			downgradedAny = true
 		}
 		if idx, exists := byKey[item.WindowKey]; exists {

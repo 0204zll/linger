@@ -7,12 +7,14 @@ import {
   estimateContentTokens,
   extractUiExecObservationMeta,
   finiteNonNegative,
+  isLocalManagedModel,
   isPlainRecord,
   isUiExecToolName,
   nonNegativeSafeInt,
   normalizeAllowlistedUiSummary,
   parseTrustedSummaryFromToolResultEvent,
   positiveInt,
+  stripLeadingUiInvalidateBaselinesDirectives,
 } from "./pi-ui-obs-meta.mjs";
 
 const UI_OBS_DEFAULT_WATERMARK_RATIO = 0.85;
@@ -25,39 +27,6 @@ const UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS = 2000;
 const UI_OBS_LOCAL_MAX_WATERMARK_TOKENS = 36_000;
 const UI_OBS_LOCAL_MAX_TARGET_TOKENS = 24_000;
 const UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS = 4_000;
-
-function isLocalManagedModel(model) {
-  const provider =
-    typeof model?.provider === "string"
-      ? model.provider.trim().toLowerCase()
-      : "";
-  const id = typeof model?.id === "string" ? model.id.trim().toLowerCase() : "";
-  // Cloud BYOK providers (OpenAI, Anthropic, etc.) are registered under
-  // "localmodels-byok" (or legacy "localmodels/localmodels-byok") and do not
-  // share the bounded local KV cache pool.
-  if (
-    provider === "localmodels-byok" ||
-    provider.startsWith("localmodels-byok-") ||
-    id === "localmodels-byok" ||
-    id.startsWith("localmodels-byok/") ||
-    id.endsWith("/localmodels-byok")
-  ) {
-    return false;
-  }
-  return (
-    provider === "localmodels" ||
-    provider.startsWith("localmodels-") ||
-    provider === "polystrata" ||
-    provider.startsWith("polystrata-") ||
-    provider === "strata" ||
-    provider.startsWith("strata-") ||
-    provider === "mlx" ||
-    provider.startsWith("mlx-") ||
-    provider === "llama.cpp" ||
-    provider === "llamacpp" ||
-    provider === "llama-cpp"
-  );
-}
 
 function mergeCurrentSystemMessage(messages) {
   const contentParts = [];
@@ -730,13 +699,18 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
     if (!isUiExecToolName(event?.toolName)) {
       return undefined;
     }
-    if (!invalidateAllWindows && invalidatedWindowKeys.size === 0) {
-      return undefined;
-    }
     if (!isPlainRecord(event?.input) || typeof event.input.code !== "string") {
       return undefined;
     }
-    if (event.input.code.startsWith("/* __linger_invalidate_baselines__:")) {
+    // Strip any model-supplied or malformed leading directive comments before
+    // deciding whether to prepend Pi's authoritative invalidation directive.
+    const cleanCode = stripLeadingUiInvalidateBaselinesDirectives(
+      event.input.code,
+    );
+    if (cleanCode !== event.input.code) {
+      event.input.code = cleanCode;
+    }
+    if (!invalidateAllWindows && invalidatedWindowKeys.size === 0) {
       return undefined;
     }
     const useWildcard = invalidateAllWindows || invalidatedWindowKeys.size > 32;
@@ -749,7 +723,7 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       all: useWildcard,
       keys: new Set(useWildcard ? invalidatedWindowKeys : keys),
     });
-    event.input.code = `/* __linger_invalidate_baselines__:${keys.join(",")} */\n${event.input.code}`;
+    event.input.code = `/* __linger_invalidate_baselines__:${keys.join(",")} */\n${cleanCode}`;
     return undefined;
   };
   if (isPlainRecord(opts.hookOut)) {

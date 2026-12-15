@@ -7,6 +7,7 @@ import {
   extractUiExecObservationMeta,
   isPlainRecord,
   positiveInt,
+  stripLeadingUiInvalidateBaselinesDirectives,
 } from "./pi-ui-obs-meta.mjs";
 import { buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl } from "./pi-ui-compaction.mjs";
 import { registerUiObservationMasking as registerUiObservationMaskingImpl } from "./pi-ui-masking.mjs";
@@ -605,13 +606,10 @@ function isPureUiHelpCall(input) {
   );
 }
 
-const UI_INVALIDATE_BASELINES_PREFIX_RE =
-  /^\/\*\s*__linger_invalidate_baselines__:[*0-9:,]+\s*\*\/\r?\n/u;
-
 function uiExecCodeSignature(input) {
   const code =
     typeof input?.code === "string"
-      ? input.code.replace(UI_INVALIDATE_BASELINES_PREFIX_RE, "").trim()
+      ? stripLeadingUiInvalidateBaselinesDirectives(input.code).trim()
       : "";
   return `mcp__computer__ui_exec:code:${code}`;
 }

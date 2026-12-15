@@ -63,6 +63,49 @@ export function isUiExecToolName(toolName) {
   return toolName === "mcp__computer__ui_exec" || toolName === "ui_exec";
 }
 
+const UI_INVALIDATE_BASELINES_LEADING_DIRECTIVES_RE =
+  /^(?:[ \t]*\/\*\s*__linger_invalidate_baselines__:[\s\S]*?\*\/[ \t]*(?:\r?\n)?)+/u;
+
+export function stripLeadingUiInvalidateBaselinesDirectives(code) {
+  if (typeof code !== "string" || code.length === 0) {
+    return "";
+  }
+  return code.replace(UI_INVALIDATE_BASELINES_LEADING_DIRECTIVES_RE, "");
+}
+
+export function isLocalManagedModel(model) {
+  const provider =
+    typeof model?.provider === "string"
+      ? model.provider.trim().toLowerCase()
+      : "";
+  const id = typeof model?.id === "string" ? model.id.trim().toLowerCase() : "";
+  // Cloud BYOK providers (OpenAI, Anthropic, etc.) are registered under
+  // "localmodels-byok" (or legacy "localmodels/localmodels-byok") and neither
+  // share the bounded local KV cache pool nor accept local reasoning budgets.
+  if (
+    provider === "localmodels-byok" ||
+    provider.startsWith("localmodels-byok-") ||
+    id === "localmodels-byok" ||
+    id.startsWith("localmodels-byok/") ||
+    id.endsWith("/localmodels-byok")
+  ) {
+    return false;
+  }
+  return (
+    provider === "localmodels" ||
+    provider.startsWith("localmodels-") ||
+    provider === "polystrata" ||
+    provider.startsWith("polystrata-") ||
+    provider === "strata" ||
+    provider.startsWith("strata-") ||
+    provider === "mlx" ||
+    provider.startsWith("mlx-") ||
+    provider === "llama.cpp" ||
+    provider === "llamacpp" ||
+    provider === "llama-cpp"
+  );
+}
+
 export function estimateContentCharsAndImages(content) {
   if (typeof content === "string") {
     return { charLen: content.length, imageCount: 0, textBlocks: [content] };

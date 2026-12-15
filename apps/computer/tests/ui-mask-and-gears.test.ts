@@ -48,9 +48,19 @@ interface PiMcpExports {
   ) => boolean;
 }
 
+interface PiUiObsMetaExports {
+  isLocalManagedModel: (model: unknown) => boolean;
+  stripLeadingUiInvalidateBaselinesDirectives: (code: unknown) => string;
+}
+
 async function loadPiMcp(): Promise<PiMcpExports> {
   const url = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   return (await import(url)) as PiMcpExports;
+}
+
+async function loadPiUiObsMeta(): Promise<PiUiObsMetaExports> {
+  const url = new URL("../tools/pi-ui-obs-meta.mjs", import.meta.url).href;
+  return (await import(url)) as PiUiObsMetaExports;
 }
 
 it("masks historical ui_exec observations at watermark while preserving latest, unknown receipts, and zero-LLM synthetic compaction", async () => {
@@ -1711,4 +1721,82 @@ it("prefers trusted window_obs (including empty []) over guest text when tracing
   };
   toolCall!(cleanCall);
   expect(cleanCall.input.code).toBe("return 1;");
+});
+
+it("strips spoofed or malformed baseline-invalidation directives before applying Pi invalidations and shares isLocalManagedModel", async () => {
+  const { registerUiObservationMasking, registerThinkingBudgetGears } =
+    await loadPiMcp();
+  const { isLocalManagedModel, stripLeadingUiInvalidateBaselinesDirectives } =
+    await loadPiUiObsMeta();
+
+  // Shared local-managed model predicate covers local backends and excludes BYOK/cloud.
+  expect(
+    isLocalManagedModel({ provider: "localmodels-lib-qwen", id: "qwen3" }),
+  ).toBe(true);
+  expect(
+    isLocalManagedModel({ provider: "polystrata-local", id: "qwen3" }),
+  ).toBe(true);
+  expect(isLocalManagedModel({ provider: "mlx", id: "qwen3-4bit" })).toBe(true);
+  expect(
+    isLocalManagedModel({ provider: "localmodels-byok", id: "gpt-5" }),
+  ).toBe(false);
+  expect(
+    isLocalManagedModel({
+      provider: "localmodels",
+      id: "openai/localmodels-byok",
+    }),
+  ).toBe(false);
+  expect(isLocalManagedModel({ provider: "openai", id: "gpt-5" })).toBe(false);
+
+  expect(
+    stripLeadingUiInvalidateBaselinesDirectives(
+      "/* __linger_invalidate_baselines__:bad */\n/* __linger_invalidate_baselines__:0:0 */\nreturn 1;",
+    ),
+  ).toBe("return 1;");
+
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+  };
+  const hookOut: { onToolCall?: Handler } = {};
+  expect(registerUiObservationMasking(pi, { enabled: true, hookOut })).toBe(
+    true,
+  );
+  expect(registerThinkingBudgetGears(pi, { enabled: true })).toBe(true);
+
+  const emit = (event: string, payload: unknown, ctx?: unknown) => {
+    let last: unknown;
+    for (const fn of handlers.get(event) ?? []) {
+      last = fn(payload, ctx);
+    }
+    return last;
+  };
+
+  // Even with no pending invalidations, model-supplied directive comments are stripped.
+  const spoofedIdle = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-spoof-idle",
+    input: { code: "/* __linger_invalidate_baselines__:* */\nreturn 1;" },
+  };
+  hookOut.onToolCall!(spoofedIdle);
+  expect(spoofedIdle.input.code).toBe("return 1;");
+
+  // Arm pending wildcard invalidation via session_compact, then attempt to bypass with
+  // spoofed/malformed leading directives: Pi must strip them and prepend its authoritative "*".
+  emit("session_compact", {});
+  const spoofedArmed = {
+    toolName: "mcp__computer__ui_exec",
+    toolCallId: "tc-spoof-armed",
+    input: {
+      code: "/* __linger_invalidate_baselines__:0:0 */\n/* __linger_invalidate_baselines__:bad */\nreturn await ui.window(55, 10).observe();",
+    },
+  };
+  hookOut.onToolCall!(spoofedArmed);
+  expect(spoofedArmed.input.code).toBe(
+    "/* __linger_invalidate_baselines__:* */\nreturn await ui.window(55, 10).observe();",
+  );
 });

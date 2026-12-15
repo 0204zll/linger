@@ -33,6 +33,7 @@ let guest = null;
 const drain = compiler.compile("__uiBridge.drain()");
 let execution = 0,
   waiting = 0,
+  waitingCall = null,
   sleepTimer = null,
   sleepCount = 0,
   sleepTotalMs = 0,
@@ -658,8 +659,26 @@ const PURE_SENSITIVE_LABEL_RE =
 function isPureSensitiveLabelText(text) {
   return PURE_SENSITIVE_LABEL_RE.test(String(text || "").trim());
 }
-const UNNUMBERED_SUB_HEAD_RE =
-  /^(\s*-\s+[^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+const DESKTOP_ROLE_TOKEN_SRC =
+  '[^\\s"=([\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\\s+header|header))?';
+const UNNUMBERED_SUB_HEAD_RE = new RegExp(
+  `^(\\s*-\\s+${DESKTOP_ROLE_TOKEN_SRC})(.*)$`,
+);
+const HOST_ITEM_LINE_RE = new RegExp(
+  `^(\\s*)(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+(${DESKTOP_ROLE_TOKEN_SRC})(.*)$`,
+);
+const HOST_ANY_ITEM_LINE_RE = new RegExp(
+  `^(\\s*)(?:[-+~]\\s+)?\\[(\\d+)\\]\\*?\\s+(${DESKTOP_ROLE_TOKEN_SRC})(.*)$`,
+);
+const HOST_DIFF_ITEM_RE = new RegExp(
+  `^(\\s*)([+~-])\\s+\\[(\\d+)\\]\\*?\\s+(${DESKTOP_ROLE_TOKEN_SRC})(.*)$`,
+);
+const HOST_UNNUMBERED_ROLE_RE = new RegExp(
+  `^(\\s*)-\\s+(${DESKTOP_ROLE_TOKEN_SRC})(.*)$`,
+);
+const HOST_PARSE_WINDOW_ITEM_RE = new RegExp(
+  `^(\\s*)(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+(${DESKTOP_ROLE_TOKEN_SRC})(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()[\\]]+))?(?=\\s|$)`,
+);
 function redactUnnumberedSubLine(subLine) {
   const raw = String(subLine || "");
   const hm = UNNUMBERED_SUB_HEAD_RE.exec(raw);
@@ -699,10 +718,8 @@ function redactUnnumberedSubLine(subLine) {
 }
 function redactSensitiveUnnumberedLinesInText(normalized, firstItemIdx) {
   const lines = normalized.split("\n");
-  const itemLineRe =
-    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
-  const unnumberedRoleRe =
-    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const itemLineRe = HOST_ITEM_LINE_RE;
+  const unnumberedRoleRe = HOST_UNNUMBERED_ROLE_RE;
   const stack = [];
   let rootSensitive = false;
   let changed = false;
@@ -804,9 +821,8 @@ const HOST_ROW_CONTAINER_ROLES = new Set([
   "DataItem",
   "TreeItem",
 ]);
-function hostParseWindowRows(sourceText, isDiffView, includeRawLine) {
-  const windowItemRegex =
-    /^(\s*)(?:([-+~])\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|row))?)(?:\s+("(?:[^"\\]|\\.)*"))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(?:\s+\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(?=\s|$)/;
+function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
+  const windowItemRegex = HOST_PARSE_WINDOW_ITEM_RE;
   const unnumberedTextRe =
     /^(\s*)-\s+AXStaticText(?:\s+("(?:[^"\\]|\\.)*"))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(.*)$/;
   const rows = [];
@@ -974,7 +990,12 @@ function hostParseWindowRows(sourceText, isDiffView, includeRawLine) {
       }
     }
   }
-  return JSON.stringify([rows, removedRanges, removedIds]);
+  return [rows, removedRanges, removedIds];
+}
+function hostParseWindowRows(sourceText, isDiffView, includeRawLine) {
+  return JSON.stringify(
+    hostParseWindowRowsData(sourceText, isDiffView, includeRawLine),
+  );
 }
 function classifyLinuxCellShape(node) {
   const txt = unquoteRowField(node.quotedName || node.rawVal || "").trim();
@@ -1260,10 +1281,8 @@ function collectSensitiveRowIdsFromTree(treeText) {
   const normalized =
     treeText.indexOf("\r") >= 0 ? treeText.replace(/\r\n/g, "\n") : treeText;
   const lines = normalized.split("\n");
-  const itemLineRe =
-    /^(\s*)(?:[-+~]\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
-  const unnumberedRoleRe =
-    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const itemLineRe = HOST_ANY_ITEM_LINE_RE;
+  const unnumberedRoleRe = HOST_UNNUMBERED_ROLE_RE;
   const stack = [];
   const rowGroups = new Map();
   let nextRowGroupId = 1;
@@ -1608,114 +1627,279 @@ function slimWindowHeaderBlock(headerBlock) {
   }
   return out.join("\n");
 }
+const HOST_DIFF_CONTAINER_ROLES = new Set([
+  "AXWindow",
+  "AXList",
+  "AXOutline",
+  "AXTable",
+  "AXBrowser",
+  "AXRow",
+  "AXCell",
+  "AXGroup",
+  "AXScrollArea",
+  "AXSplitGroup",
+  "AXSheet",
+  "AXDialog",
+  "AXToolbar",
+  "Window",
+  "List",
+  "Table",
+  "Tree",
+  "DataItem",
+  "ListItem",
+  "TreeItem",
+]);
 const hostWindowFullTextCache = new Map();
 function extractHostWindowKey(firstLine) {
   const m = /^window_id=(\d+)\s+pid=(\d+)\b/.exec(String(firstLine || ""));
   return m ? `${m[2]}:${m[1]}` : "";
 }
+function extractHostSnapshotId(headerText) {
+  const m = /\bsnapshot_id=(s[0-9a-f]+)\b/.exec(String(headerText || ""));
+  return m ? m[1] : "";
+}
+function extractHostSinceId(rawText) {
+  const slice =
+    typeof rawText === "string"
+      ? rawText.length > 1024
+        ? rawText.slice(0, 1024)
+        : rawText
+      : "";
+  const m =
+    /^since\s+(s[0-9a-f]+):/m.exec(slice) ||
+    /\bsince=(s[0-9a-f]+)\b/.exec(slice) ||
+    /(?:^|\s)no change since\s+(s[0-9a-f]+)\b/im.exec(slice);
+  return m ? m[1] : "";
+}
 function rememberHostWindowFullText(windowKey, fullText) {
   if (!windowKey || !fullText) return;
+  const firstNl = fullText.indexOf("\n");
+  const firstLine = firstNl >= 0 ? fullText.slice(0, firstNl) : fullText;
+  const snapshotId = extractHostSnapshotId(firstLine);
   hostWindowFullTextCache.delete(windowKey);
-  hostWindowFullTextCache.set(windowKey, fullText);
+  hostWindowFullTextCache.set(windowKey, { snapshotId, text: fullText });
   if (hostWindowFullTextCache.size > 16) {
     const oldest = hostWindowFullTextCache.keys().next().value;
     if (oldest !== undefined) hostWindowFullTextCache.delete(oldest);
   }
 }
-function mergeRawDeltaForHostCache(prevText, rawDiffText) {
-  if (!prevText || !rawDiffText) return "";
+function getHostWindowFullText(windowKey, expectedSinceId = "") {
+  if (!windowKey) return "";
+  const cached = hostWindowFullTextCache.get(windowKey);
+  if (!cached || !cached.text) return "";
+  if (
+    expectedSinceId &&
+    cached.snapshotId &&
+    cached.snapshotId !== expectedSinceId
+  ) {
+    return "";
+  }
+  return cached.text;
+}
+function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
+  if (!rawDiffText) return { mergedFull: "", scanText: "" };
   const normDiff =
     rawDiffText.indexOf("\r") >= 0
       ? rawDiffText.replace(/\r\n/g, "\n")
       : rawDiffText;
-  const diffLines = normDiff.split("\n");
-  const headerLine = diffLines[0] || "";
-  if (/\bsince_status=reindexed\b/.test(headerLine)) return "";
-  const prevLines = (
-    prevText.indexOf("\r") >= 0 ? prevText.replace(/\r\n/g, "\n") : prevText
-  ).split("\n");
-  const rowHeadRe = /^(\s*)(?:([-+~])\s+)?\[(\d+)\]\*?\s+/;
-  const rows = new Map();
-  let lastEntry = null;
-  for (let i = 1; i < prevLines.length; i++) {
-    const ln = prevLines[i].trimEnd();
-    const m = rowHeadRe.exec(ln);
-    if (m) {
-      lastEntry = { id: Number(m[3]), indent: m[1].length, lines: [ln] };
-      rows.set(lastEntry.id, lastEntry);
-    } else if (
-      lastEntry &&
-      ln.trim() &&
-      ln.length - ln.trimStart().length > lastEntry.indent
-    ) {
-      lastEntry.lines.push(ln);
-    } else if (!ln.trim()) {
-      lastEntry = null;
-    }
+  const firstNl = normDiff.indexOf("\n");
+  const headerLine = firstNl >= 0 ? normDiff.slice(0, firstNl) : normDiff;
+  if (/\bsince_status=reindexed\b/.test(headerLine)) {
+    return { mergedFull: "", scanText: "" };
   }
-  let sawDeltaOp = false;
-  let activeDiff = null;
-  for (let i = 1; i < diffLines.length; i++) {
-    const ln = diffLines[i].trimEnd();
-    const rmRange = /^\s*-\s+\[(\d+)\.\.(\d+)\](?:\s|$)/.exec(ln);
-    if (rmRange) {
-      sawDeltaOp = true;
-      activeDiff = null;
-      const start = Number(rmRange[1]);
-      const end = Number(rmRange[2]);
-      if (end >= start && end - start <= 100000) {
-        for (let id = start; id <= end; id++) rows.delete(id);
+  const hasPrev = typeof prevText === "string" && prevText.length > 0;
+  const rowMap = new Map();
+  let rootWindowId = null;
+  let firstOutsideId = null;
+  let lastInsideId = null;
+  if (hasPrev) {
+    const prevParsed = hostParseWindowRowsData(prevText, false, true);
+    for (const t of prevParsed[0]) {
+      const id = Number(t[0]);
+      const role = t[3];
+      const outsideRootWindow = (t[9] & 64) !== 0;
+      if (
+        rootWindowId === null &&
+        (role === "AXWindow" || role === "Window") &&
+        !outsideRootWindow
+      ) {
+        rootWindowId = id;
       }
-      continue;
-    }
-    const m = rowHeadRe.exec(ln);
-    if (m && m[2]) {
-      sawDeltaOp = true;
-      const op = m[2];
-      const id = Number(m[3]);
-      if (op === "-") {
-        rows.delete(id);
-        activeDiff = null;
-        continue;
+      if (outsideRootWindow) {
+        if (firstOutsideId === null || id < firstOutsideId) firstOutsideId = id;
+      } else if (lastInsideId === null || id > lastInsideId) {
+        lastInsideId = id;
       }
-      const prev = rows.get(id);
-      const rawIndent = m[1].length;
-      const targetIndent =
-        rawIndent === 0 && prev && prev.indent > 0 ? prev.indent : rawIndent;
-      const pad =
-        targetIndent > rawIndent ? " ".repeat(targetIndent - rawIndent) : "";
-      const normalizedHead =
-        pad +
-        ln.replace(
-          /^(\s*)[+~]\s+/,
-          prev && /^\s*\[/.test(prev.lines[0]) ? "$1" : "$1- ",
-        );
-      activeDiff = {
+      rowMap.set(id, {
         id,
-        indent: targetIndent,
-        rawIndent,
-        pad,
-        lines: [normalizedHead],
-      };
-      rows.set(id, activeDiff);
-      continue;
-    }
-    if (activeDiff && ln.trim() && /^\s*-\s+/.test(ln)) {
-      activeDiff.lines.push(activeDiff.pad + ln);
-    } else if (!ln.trim()) {
-      activeDiff = null;
+        indent: t[2],
+        role,
+        outsideRootWindow,
+        rawLine: t[12] || "",
+        subLines: Array.isArray(t[11]) ? t[11].slice() : null,
+      });
     }
   }
-  if (!sawDeltaOp) return prevText;
-  if (rows.size === 0) return "";
-  const ordered = Array.from(rows.values()).sort((a, b) => a.id - b.id);
+  const diffParsed = hostParseWindowRowsData(normDiff, true, true);
+  const diffRows = diffParsed[0];
+  const removedRanges = diffParsed[1];
+  const removedIds = diffParsed[2];
+  let sawDeltaOp = removedRanges.length > 0 || removedIds.length > 0;
+  if (hasPrev) {
+    for (const rng of removedRanges) {
+      for (let id = rng[0]; id <= rng[1]; id++) rowMap.delete(id);
+    }
+    for (const remId of removedIds) {
+      rowMap.delete(Number(remId));
+    }
+  }
+  const prevById = hasPrev ? new Map(rowMap) : null;
+  const zeroIndentAdded = new Set();
+  for (const t of diffRows) {
+    const op = t[1];
+    if (op !== "+" && op !== "~") continue;
+    sawDeltaOp = true;
+    const id = Number(t[0]);
+    const role = t[3];
+    let indent = t[2];
+    let outsideRootWindow = (t[9] & 64) !== 0;
+    let rawLine = t[12] || "";
+    let subLines = Array.isArray(t[11]) ? t[11].slice() : null;
+    if (
+      role === "AXMenuBar" ||
+      role === "MenuBar" ||
+      ((role === "AXWindow" || role === "Window") &&
+        rootWindowId !== null &&
+        id > rootWindowId)
+    ) {
+      outsideRootWindow = true;
+    }
+    const prevEntry = prevById ? prevById.get(id) : null;
+    if (prevEntry) {
+      if (prevEntry.outsideRootWindow) {
+        outsideRootWindow = true;
+        if (indent === 0) indent = prevEntry.indent;
+      } else if (
+        indent === 0 &&
+        prevEntry.indent > 0 &&
+        (op === "~" || prevEntry.role === role)
+      ) {
+        const pad = " ".repeat(prevEntry.indent);
+        indent = prevEntry.indent;
+        if (rawLine) rawLine = pad + rawLine.trimStart();
+        if (subLines && subLines.length > 0) {
+          subLines = subLines.map((subLn) => pad + subLn);
+        }
+      }
+      if (op === "~" && !subLines && prevEntry.subLines) {
+        subLines = prevEntry.subLines.slice();
+      }
+    }
+    if (!outsideRootWindow && firstOutsideId !== null && id >= firstOutsideId) {
+      outsideRootWindow = true;
+    }
+    if (
+      !outsideRootWindow &&
+      indent === 0 &&
+      role !== "AXWindow" &&
+      role !== "Window" &&
+      role !== "AXMenuBar" &&
+      role !== "MenuBar"
+    ) {
+      zeroIndentAdded.add(id);
+    }
+    rowMap.set(id, {
+      id,
+      indent,
+      role,
+      outsideRootWindow,
+      rawLine,
+      subLines,
+    });
+  }
+  if (!sawDeltaOp) {
+    if (!hasPrev) return { mergedFull: "", scanText: "" };
+    const prevNorm =
+      prevText.indexOf("\r") >= 0 ? prevText.replace(/\r\n/g, "\n") : prevText;
+    const prevFirstNl = prevNorm.indexOf("\n");
+    const updatedPrev =
+      prevFirstNl >= 0 ? headerLine + prevNorm.slice(prevFirstNl) : headerLine;
+    return { mergedFull: updatedPrev, scanText: updatedPrev };
+  }
+  if (rowMap.size === 0) return { mergedFull: "", scanText: "" };
+  const ordered = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
+  let prevSorted = null;
+  let prevRowIndent = -1;
+  for (const ent of ordered) {
+    if (
+      hasPrev &&
+      (ent.outsideRootWindow ||
+        (firstOutsideId !== null && ent.id >= firstOutsideId) ||
+        (prevSorted && prevSorted.outsideRootWindow))
+    ) {
+      ent.outsideRootWindow = true;
+    } else if (zeroIndentAdded.has(ent.id) && ent.indent === 0) {
+      let inferred = 0;
+      if (HOST_ROW_CONTAINER_ROLES.has(ent.role)) {
+        if (prevRowIndent >= 0) {
+          inferred = prevRowIndent;
+        } else if (
+          prevSorted &&
+          HOST_DIFF_CONTAINER_ROLES.has(prevSorted.role) &&
+          !HOST_ROW_CONTAINER_ROLES.has(prevSorted.role) &&
+          prevSorted.role !== "AXCell" &&
+          prevSorted.role !== "Cell"
+        ) {
+          inferred = prevSorted.indent + 2;
+        } else if (prevSorted) {
+          inferred = prevSorted.indent;
+        }
+      } else if (prevSorted) {
+        if (HOST_DIFF_CONTAINER_ROLES.has(prevSorted.role)) {
+          if (
+            ent.role === prevSorted.role &&
+            (ent.role === "AXCell" ||
+              ent.role === "Cell" ||
+              ent.role === "TableCell")
+          ) {
+            inferred = prevSorted.indent;
+          } else {
+            inferred = prevSorted.indent + 2;
+          }
+        } else {
+          inferred = prevSorted.indent;
+        }
+      }
+      if (inferred > 0) {
+        const pad = " ".repeat(inferred);
+        ent.indent = inferred;
+        if (ent.rawLine) ent.rawLine = pad + ent.rawLine.trimStart();
+        if (ent.subLines && ent.subLines.length > 0) {
+          ent.subLines = ent.subLines.map((subLn) => pad + subLn);
+        }
+      }
+    }
+    if (HOST_ROW_CONTAINER_ROLES.has(ent.role)) {
+      prevRowIndent = ent.indent;
+    }
+    prevSorted = ent;
+  }
   const outLines = [headerLine];
   for (const ent of ordered) {
-    for (const ln of ent.lines) outLines.push(ln);
+    if (ent.rawLine) outLines.push(ent.rawLine);
+    if (ent.subLines) {
+      for (const ln of ent.subLines) outLines.push(ln);
+    }
   }
-  return outLines.join("\n");
+  const outText = outLines.join("\n");
+  return { mergedFull: hasPrev ? outText : "", scanText: outText };
 }
-function slimWindowDiffText(rawText, prevFullText = "", nextFullText = "") {
+function slimWindowDiffText(
+  rawText,
+  prevFullText = "",
+  nextFullText = "",
+  allowHostCacheWrite = true,
+) {
   if (!UI_MASK_ENABLED || typeof rawText !== "string" || !rawText) {
     return rawText;
   }
@@ -1725,9 +1909,10 @@ function slimWindowDiffText(rawText, prevFullText = "", nextFullText = "") {
   const lines = normalized.split("\n");
   if (lines.length <= 1) return rawText;
   const hostWinKey = extractHostWindowKey(lines[0]);
+  const sinceId = extractHostSinceId(normalized);
   const effectivePrev =
     prevFullText ||
-    (hostWinKey ? hostWindowFullTextCache.get(hostWinKey) || "" : "");
+    (hostWinKey ? getHostWindowFullText(hostWinKey, sinceId) : "");
   const sensitiveIds = new Set();
   if (effectivePrev) {
     for (const id of collectSensitiveRowIdsFromTree(effectivePrev)) {
@@ -1735,15 +1920,27 @@ function slimWindowDiffText(rawText, prevFullText = "", nextFullText = "") {
     }
   }
   if (nextFullText) {
-    rememberHostWindowFullText(hostWinKey, nextFullText);
+    if (allowHostCacheWrite) {
+      rememberHostWindowFullText(hostWinKey, nextFullText);
+    }
     for (const id of collectSensitiveRowIdsFromTree(nextFullText)) {
       sensitiveIds.add(id);
     }
   }
-  const diffItemRe =
-    /^(\s*)([+~-])\s+\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
-  const unnumberedDiffSubRe =
-    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  // Always infer container hierarchy on the incoming diff itself so newly added
+  // flat sensitive rows (e.g., + [20] AXRow / + [21] AXCell "API Key" /
+  // + [22] AXCell "<secret>") are redacted even on a cold cache or ID gap.
+  const diffOnlyScan = mergeHostWindowRowsForSensitiveScan(
+    "",
+    normalized,
+  ).scanText;
+  if (diffOnlyScan) {
+    for (const id of collectSensitiveRowIdsFromTree(diffOnlyScan)) {
+      sensitiveIds.add(id);
+    }
+  }
+  const diffItemRe = HOST_DIFF_ITEM_RE;
+  const unnumberedDiffSubRe = HOST_UNNUMBERED_ROLE_RE;
   const out = [lines[0].trimEnd()];
   let changed = false;
   let lastBlank = false;
@@ -1887,7 +2084,11 @@ function slimWindowDiffText(rawText, prevFullText = "", nextFullText = "") {
   if (!changed) return rawText;
   return out.join("\n");
 }
-function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
+function formatCompactWindowTreeDetailed(
+  rawText,
+  ignoreHeaderDelta = false,
+  allowHostCacheWrite = true,
+) {
   if (typeof rawText !== "string" || !rawText) {
     return { text: rawText, lossless: true, changed: false };
   }
@@ -1904,10 +2105,8 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
   let lastItemIdx = -1;
   let nonEmptyBodyLines = 0;
   let totalItems = 0;
-  const itemLineRe =
-    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
-  const unnumberedRoleRe =
-    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const itemLineRe = HOST_ITEM_LINE_RE;
+  const unnumberedRoleRe = HOST_UNNUMBERED_ROLE_RE;
   for (let i = 1; i < allLines.length; i++) {
     const trimmed = allLines[i].trim();
     if (!trimmed) continue;
@@ -1920,16 +2119,23 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
   }
   const hostWinKey = extractHostWindowKey(allLines[0]);
   if (!ignoreHeaderDelta && isWindowHeaderDelta(allLines, firstItemIdx)) {
+    const sinceId = extractHostSinceId(normalized);
     const prevHostFull = hostWinKey
-      ? hostWindowFullTextCache.get(hostWinKey) || ""
+      ? getHostWindowFullText(hostWinKey, sinceId)
       : "";
-    const nextHostFull = prevHostFull
-      ? mergeRawDeltaForHostCache(prevHostFull, normalized)
-      : "";
-    if (hostWinKey && !nextHostFull && prevHostFull) {
+    const merged = mergeHostWindowRowsForSensitiveScan(
+      prevHostFull,
+      normalized,
+    );
+    if (allowHostCacheWrite && hostWinKey && !merged.mergedFull) {
       hostWindowFullTextCache.delete(hostWinKey);
     }
-    const slimmedDiff = slimWindowDiffText(rawText, prevHostFull, nextHostFull);
+    const slimmedDiff = slimWindowDiffText(
+      rawText,
+      prevHostFull,
+      merged.mergedFull,
+      allowHostCacheWrite,
+    );
     return {
       text: slimmedDiff,
       lossless: true,
@@ -1949,7 +2155,7 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
     }
     return { text: rawText, lossless: true, changed: false };
   }
-  if (hostWinKey) {
+  if (allowHostCacheWrite && hostWinKey) {
     rememberHostWindowFullText(hostWinKey, normalized);
   }
   const rawBytes = Buffer.byteLength(normalized, "utf8");
@@ -2032,11 +2238,26 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
         const uIsDialogNode =
           desktopDialogRoles.has(uRoleCompact) ||
           uTail.toLowerCase().includes("[modal]");
+        const uNameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+        const uAfterNM = uNameM ? uTail.slice(uNameM[0].length) : uTail;
+        const uEq = findWindowEqValueSpan(uAfterNM);
+        const uAttrs = extractCompactAttrs(uAfterNM);
+        const uTxtRaw = unquoteRowField(
+          (uNameM ? uNameM[1] : "") ||
+            (uEq ? uEq.rawVal : "") ||
+            uAttrs.attrValue,
+        ).trim();
+        const uHasVisibleContent = Boolean(
+          uTxtRaw && !isPurePunctuation(uTxtRaw),
+        );
         if (
           uIsListContainer ||
           uIsDialogNode ||
           desktopListRowRoles.has(uRoleCompact)
         ) {
+          if (uHasVisibleContent) {
+            anyDroppedUnnumbered = true;
+          }
           while (
             stack.length > 0 &&
             stack[stack.length - 1].indent >= uIndent
@@ -2065,7 +2286,9 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
           });
         } else if (
           uRoleCompact === "axstatictext" ||
-          uRoleCompact === "label"
+          uRoleCompact === "label" ||
+          uRoleCompact === "text" ||
+          uRoleCompact === "statictext"
         ) {
           while (
             stack.length > 0 &&
@@ -2074,18 +2297,11 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
             stack.pop();
           }
           const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
-          const nameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
-          const afterNM = nameM ? uTail.slice(nameM[0].length) : uTail;
-          const uEq = findWindowEqValueSpan(afterNM);
-          const uAttrVal = extractCompactAttrs(afterNM).attrValue;
-          const txtRaw = unquoteRowField(
-            (nameM ? nameM[1] : "") || (uEq ? uEq.rawVal : "") || uAttrVal,
-          ).trim();
-          if (txtRaw && !isPurePunctuation(txtRaw)) {
+          if (uHasVisibleContent) {
             if (uParent && !uParent.structuralOnly && uParent.inListRow) {
               let subLine = trimmed;
-              if (txtRaw.length > 160) {
-                const prev = truncateCompactPreview(txtRaw, 160);
+              if (uTxtRaw.length > 160) {
+                const prev = truncateCompactPreview(uTxtRaw, 160);
                 if (prev.truncated) {
                   anyTruncated = true;
                   subLine = `- ${um[2].trim()} = ${JSON.stringify(prev.text)}`;
@@ -2094,16 +2310,20 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
               if (!uParent.unnumberedSubLines) uParent.unnumberedSubLines = [];
               uParent.unnumberedSubLines.push({
                 line: subLine,
-                text: txtRaw,
+                text: uTxtRaw,
                 hasEqVal: Boolean(uEq),
-                hasAttrVal: /\bvalue=/.test(afterNM),
-                sensitive: isSensitiveField(um[2], txtRaw, subLine),
+                hasAttrVal: /\bvalue=/.test(uAfterNM),
+                sensitive: isSensitiveField(um[2], uTxtRaw, subLine),
               });
             } else {
               anyDroppedUnnumbered = true;
             }
           }
+        } else if (uHasVisibleContent) {
+          anyDroppedUnnumbered = true;
         }
+      } else {
+        anyDroppedUnnumbered = true;
       }
       continue;
     }
@@ -2255,7 +2475,10 @@ function formatCompactWindowTreeDetailed(rawText, ignoreHeaderDelta = false) {
       ) {
         continue;
       }
-      if (n.hasElementChild && n.quotedName.length > 80) continue;
+      if (denseMode && n.hasElementChild && n.quotedName.length > 80) {
+        anyTruncated = true;
+        continue;
+      }
     }
     if (canon === "statictext" && !isStateful) {
       const txt = unquoteRowField(n.quotedName || n.rawVal || "");
@@ -4042,7 +4265,7 @@ const bridgeBytecode =
       }
       unchangedFrom.add(baselineId);
       const emitFullNoChange = !baselineDelivered || deltaBudgetExceeded || (uiFeatures.mask === true && !wantCompact);
-      const useCleanHeader = uiFeatures.mask === true && emitFullNoChange;
+      const useCleanHeader = uiFeatures.mask === true;
       const expandedHeader = (useCleanHeader ? cleanFullHeaderLine : nextHeaderLine) || prev.headerLine || '';
       expandedText = buildExpandedTree(expandedHeader, prev.fullText, getRows);
       nextFullText = expandedText;
@@ -4205,8 +4428,9 @@ const bridgeBytecode =
         compactWireCandidate.length <= maxReturnedText &&
         utf8ByteLength(compactWireCandidate) <= maxReturnedText,
       );
+      const isWireDeltaEntry = Boolean(useDiffOnWire || (isNoChange && baselineDelivered && !noChangeKeyframeRefresh));
       const fullDeliveryCandidate =
-        useDiffOnWire && !driverTruncated && nextFullText && nextFullText.length <= maxReturnedText && utf8ByteLength(nextFullText) <= maxReturnedText
+        isWireDeltaEntry && !driverTruncated && nextFullText && nextFullText.length <= maxReturnedText && utf8ByteLength(nextFullText) <= maxReturnedText
           ? nextFullText
           : '';
       const canDeliverRaw = Boolean(!driverTruncated && (isFullRead || baselineDelivered || expandedUndelivered || keyframeRefresh) && fitsModelTextCap);
@@ -4214,7 +4438,6 @@ const bridgeBytecode =
       const canDeliverComplete = canDeliverRaw || canDeliverCompact;
       const deliveryText = canDeliverRaw ? deliveredCandidateText : '';
       const compactDeliveryText = canDeliverCompact ? compactWireCandidate : '';
-      const isWireDeltaEntry = Boolean(useDiffOnWire || (isNoChange && baselineDelivered && !noChangeKeyframeRefresh));
       const wireKind = isWireDeltaEntry ? 'delta' : (canDeliverComplete ? 'full' : 'partial');
       const obsMatchText = compactWireCandidate || deliveredCandidateText || '';
       const deliveredToModel = Boolean(
@@ -11427,6 +11650,7 @@ let persistedHumanSession = null;
 
 async function initGuest(preserveSession = false) {
   clearSleepTimer();
+  waitingCall = null;
   hostWindowFullTextCache.clear();
   sleepCount = 0;
   sleepTotalMs = 0;
@@ -11929,7 +12153,26 @@ function stripSnapshotAndPageFromPart(rawPartText) {
   const kept = lines.filter((l) => !/\[ref=[a-zA-Z0-9_-]+\]/.test(l));
   return kept.join("\n").trim();
 }
-function computeReplyCompactInfo(value) {
+function isFilteredWindowReadCall(call) {
+  if (
+    !call ||
+    call.namespace !== "computer" ||
+    call.method !== "get_window_state"
+  ) {
+    return false;
+  }
+  const args = call.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return false;
+  }
+  return (
+    args.query !== undefined ||
+    args.max_depth !== undefined ||
+    args.max_elements !== undefined ||
+    args.include_accessibility_tree === false
+  );
+}
+function computeReplyCompactInfo(value, allowHostCacheWrite = true) {
   if (!value || typeof value !== "object" || !Array.isArray(value.content)) {
     return null;
   }
@@ -11943,7 +12186,11 @@ function computeReplyCompactInfo(value) {
   );
   if (winIdx >= 0) {
     const rawPart = parts[winIdx].text;
-    const detailed = formatCompactWindowTreeDetailed(rawPart, false);
+    const detailed = formatCompactWindowTreeDetailed(
+      rawPart,
+      false,
+      allowHostCacheWrite,
+    );
     if (detailed.changed) {
       return {
         surface: "window",
@@ -12103,7 +12350,7 @@ function formatErrorSnapshotForAutoContext(rawSnapshot) {
   const tail = normalized.slice(snap.bodyEnd);
   return header + dialogLines.concat(otherLines).join("\n") + tail;
 }
-function prepareHostReplyForBridge(message) {
+function prepareHostReplyForBridge(message, pendingCall = null) {
   if (typeof message.error === "string") {
     if (typeof message.error_snapshot === "string" && message.error_snapshot) {
       const compacted = formatErrorSnapshotForAutoContext(
@@ -12118,6 +12365,7 @@ function prepareHostReplyForBridge(message) {
   if (!message.value || typeof message.value !== "object") {
     return message;
   }
+  const allowHostCacheWrite = !isFilteredWindowReadCall(pendingCall);
   const rawMeta = message.value._meta;
   const rawVp =
     rawMeta && typeof rawMeta === "object" ? rawMeta.viewportScope : null;
@@ -12131,7 +12379,10 @@ function prepareHostReplyForBridge(message) {
       delete restMeta.frameURLs;
       cleanMsg = { ...message, value: { ...message.value, _meta: restMeta } };
     }
-    const compactInfo = computeReplyCompactInfo(cleanMsg.value);
+    const compactInfo = computeReplyCompactInfo(
+      cleanMsg.value,
+      allowHostCacheWrite,
+    );
     return compactInfo ? { ...cleanMsg, compact_info: compactInfo } : cleanMsg;
   }
   const restMeta = { ...rawMeta };
@@ -12242,7 +12493,7 @@ function prepareHostReplyForBridge(message) {
   }
   const compactInfo = viewportWireInfo
     ? null
-    : computeReplyCompactInfo(cleanedValue);
+    : computeReplyCompactInfo(cleanedValue, allowHostCacheWrite);
   return {
     ...message,
     value: cleanedValue,
@@ -12299,9 +12550,12 @@ function pump() {
     }, delay);
     return;
   }
-  if (message.type === "call") waiting = message.id;
-  else if (message.type === "done") {
+  if (message.type === "call") {
+    waiting = message.id;
+    waitingCall = message;
+  } else if (message.type === "done") {
     active = false;
+    waitingCall = null;
     if ("human_session" in message) {
       persistedHumanSession = message.human_session || null;
       delete message.human_session;
@@ -12396,7 +12650,9 @@ async function receive(message) {
     )
       throw new Error("Invalid UI reply");
     waiting = 0;
-    const bridgeReply = prepareHostReplyForBridge(message);
+    const pendingCall = waitingCall;
+    waitingCall = null;
+    const bridgeReply = prepareHostReplyForBridge(message, pendingCall);
     const serializedReply = JSON.stringify(bridgeReply);
     deadline = performance.now() + limits.pumpMs;
     try {

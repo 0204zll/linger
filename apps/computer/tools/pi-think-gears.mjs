@@ -4,29 +4,13 @@
 import {
   estimateContentCharsAndImages,
   extractUiExecObservationMeta,
+  isLocalManagedModel,
   isPlainRecord,
   isUiExecToolName,
   positiveInt,
 } from "./pi-ui-obs-meta.mjs";
 
 export const THINKING_GEAR_REACTION_TOKENS = 96;
-
-function isLocalReasoningModel(model) {
-  const provider = typeof model?.provider === "string" ? model.provider : "";
-  const id = typeof model?.id === "string" ? model.id : "";
-  // Cloud BYOK providers (OpenAI, Anthropic, etc.) are registered under
-  // "localmodels-byok" (or legacy "localmodels/localmodels-byok") and reject
-  // unknown top-level reasoning_budget with HTTP 400.
-  if (
-    provider === "localmodels-byok" ||
-    provider.startsWith("localmodels-byok-") ||
-    id === "localmodels-byok" ||
-    id.startsWith("localmodels-byok/")
-  ) {
-    return false;
-  }
-  return provider === "localmodels" || provider.startsWith("localmodels-");
-}
 
 function uiResultNeedsPlanningGear(event) {
   if (!event || !isUiExecToolName(event.toolName)) {
@@ -148,7 +132,7 @@ export function registerThinkingBudgetGears(pi, opts = {}, deps = {}) {
     if (!model?.reasoning) {
       return undefined;
     }
-    if (!forceLocal && !isLocalReasoningModel(model)) {
+    if (!forceLocal && !isLocalManagedModel(model)) {
       return undefined;
     }
     const modelKey = `${String(model.provider ?? "")}/${String(model.id ?? "")}`;
