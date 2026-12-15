@@ -74,8 +74,21 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 				t.Fatalf("seed pre-00908 custom relay nodes: %v", err)
 			}
 
+			if _, err := db.ExecContext(ctx, `
+				INSERT INTO accounts(id, password_hash, email) VALUES ('owner', 'unused', 'owner@example.com');
+				INSERT INTO auth_sessions(id, account_id, token_hash, expires_at)
+				VALUES ('device', 'owner', sha256('session'), now()+interval '1 day');
+				INSERT INTO paired_phones(id, account_id, public_key, name, platform, confirmation_code, approved_at, session_id)
+				VALUES ('phone', 'owner', sha256('key'), 'Phone', 'ios', '123456', now(), 'device')`); err != nil {
+				t.Fatal(err)
+			}
 			if err := migrations.UpFrom(ctx, databaseURL, directory); err != nil {
 				t.Fatal(err)
+			}
+			var approved bool
+			if err := db.QueryRowContext(ctx, `UPDATE paired_phones SET session_id=NULL
+				WHERE id='phone' AND session_id='device' RETURNING approved_at IS NOT NULL`).Scan(&approved); err != nil || !approved {
+				t.Fatalf("detach upgraded phone Session: approved=%v err=%v", approved, err)
 			}
 			var domainPublicOnly, lanPublicOnly bool
 			if err := db.QueryRowContext(ctx, `SELECT public_only FROM mobile_relay_nodes WHERE id = 'relay_legacy_domain'`).Scan(&domainPublicOnly); err != nil || !domainPublicOnly {

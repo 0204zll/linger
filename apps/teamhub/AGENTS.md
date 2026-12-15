@@ -621,9 +621,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `Gateway.SetRelays`; unchanged links stay up. `TEAMHUB_MOBILE_RELAY_URL` set
   empty keeps no Relay link. docs/mobile.md and docs/adr/0005 describe the
   protocol.
-- Session retention skips every Session referenced by `paired_phones.session_id`,
-  including a removed phone's revoked Session. When a phone reconnects and
-  rotates its Session, the next sweep can delete the old one.
+- Session retention detaches expired or revoked device Sessions before deleting
+  unreferenced Sessions. It skips locked phones until a later sweep. Approval and
+  removal belong to the phone key. Only approved, non-removed phones can obtain
+  a replacement Session on resume.
 - Permission cards store the owner selected from the Computer's status before
   creation. Embedded Computer Use cards target Linger. Cards settle on grants
   for their stored subject. The request response returns the permission groups

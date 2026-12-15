@@ -1,6 +1,12 @@
--- Retention deletes at most row_limit rows of one table past their retention
--- period, selected by primary key. Business content (Messages,
+-- Retention changes at most row_limit rows per batch. Business content (Messages,
 -- Room Events, Documents, Wiki, recordings) is never deleted by age.
+
+-- name: DetachExpiredPhoneSessions :execrows
+-- Resume and removal lock the phone first. Leave busy phones for a later sweep.
+UPDATE paired_phones SET session_id=NULL WHERE session_id IN (
+  SELECT p.session_id FROM paired_phones p JOIN auth_sessions s ON s.id=p.session_id
+  WHERE s.expires_at<now() OR s.revoked_at IS NOT NULL
+  LIMIT sqlc.arg(row_limit)::int FOR UPDATE OF p SKIP LOCKED);
 
 -- name: DeleteExpiredAuthSessions :execrows
 DELETE FROM auth_sessions WHERE id IN (

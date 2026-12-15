@@ -132,9 +132,9 @@ func confirmationCode() string {
 }
 
 // Resume authenticates a paired phone by its static key. An approved phone
-// gets a live device Session, replacing one that expired, is about to, or was
-// revoked by a password change. A pending phone gets its confirmation code
-// again until the pending lifetime ends. A removed phone stays removed.
+// gets a live device Session even if retention reclaimed its last one.
+// A pending phone gets its confirmation code again until the pending
+// lifetime ends. A removed phone stays removed.
 func (s *Service) Resume(ctx context.Context, publicKey []byte) (mobilegateway.Phone, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -143,6 +143,11 @@ func (s *Service) Resume(ctx context.Context, publicKey []byte) (mobilegateway.P
 	defer tx.Rollback(ctx)
 	q := store.New(tx)
 	row, err := q.GetPairedPhoneByKey(ctx, publicKey)
+	if err == nil && row.SessionID.Valid && !row.SessionExpiresAt.Valid {
+		// A concurrent resume can commit a new Session while we wait for the
+		// phone lock. The join still sees the old snapshot. Reread under the lock.
+		row, err = q.GetPairedPhoneByKey(ctx, publicKey)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mobilegateway.Phone{}, mobilegateway.ErrUnknownPhone
 	}
@@ -165,9 +170,11 @@ func (s *Service) Resume(ctx context.Context, publicKey []byte) (mobilegateway.P
 		return mobilegateway.Phone{ID: row.ID, Pending: true, ConfirmationCode: row.ConfirmationCode}, nil
 	}
 	digest := row.SessionTokenHash
-	if row.SessionRevokedAt.Valid || time.Until(row.SessionExpiresAt.Time) < sessionRefresh {
-		if err := q.RevokePhoneSession(ctx, store.RevokePhoneSessionParams{ID: row.SessionID.String, Reason: "phone_rotated"}); err != nil {
-			return mobilegateway.Phone{}, fmt.Errorf("retire device session: %w", err)
+	if !row.SessionID.Valid || row.SessionRevokedAt.Valid || time.Until(row.SessionExpiresAt.Time) < sessionRefresh {
+		if row.SessionID.Valid {
+			if err := q.RevokePhoneSession(ctx, store.RevokePhoneSessionParams{ID: row.SessionID.String, Reason: "phone_rotated"}); err != nil {
+				return mobilegateway.Phone{}, fmt.Errorf("retire device session: %w", err)
+			}
 		}
 		var sessionID string
 		sessionID, digest, err = createSession(ctx, q, row.AccountID)

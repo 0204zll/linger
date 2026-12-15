@@ -32,11 +32,13 @@ Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
   computer and keeps in the platform keychain
   (`AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, so locked-screen recording can
   reconnect). TeamHub stores its public key on the Paired Phone row.
-- **Device Session.** An approved Paired Phone owns one TeamHub Session row
+- **Device Session.** An approved Paired Phone uses a TeamHub Session row
   whose token hash is random: no cookie can present it. The Gateway attaches
   it in process to every request it dispatches for that phone, so VoiceSession
   ownership and event-stream revalidation work as for a browser and survive
-  reconnects. The Gateway replaces the Session when less than 14 days of its
+  reconnects. Retention can clear an expired or revoked Session without
+  changing the pairing. On resume the Gateway creates a missing Session for
+  an approved phone, or replaces the Session when less than 14 days of its
   90 remain or a password change revoked it; a password change does not
   unpair phones, because the phone key, not the password, is their
   credential. Removing the phone revokes the Session and closes its live

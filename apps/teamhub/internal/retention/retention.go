@@ -12,12 +12,11 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
-// BatchSize bounds one DELETE. A rule repeats until a batch comes back short,
+// BatchSize bounds one statement. A rule repeats until a batch comes back short,
 // so one hourly run clears a backlog in bounded transactions.
 const BatchSize = 1000
 
-// Rule deletes at most limit rows of Table past their retention period and
-// reports how many it deleted.
+// Rule removes expired rows or references from Table and reports the number affected.
 type Rule struct {
 	Table  string
 	Delete func(queries *store.Queries, ctx context.Context, limit int32) (int64, error)
@@ -26,6 +25,7 @@ type Rule struct {
 // Core is the retention table of the features every process runs; an
 // optional feature adds its own rules when it registers.
 var Core = []Rule{
+	{"paired_phones", (*store.Queries).DetachExpiredPhoneSessions},
 	{"auth_sessions", (*store.Queries).DeleteExpiredAuthSessions},
 	{"document_events", (*store.Queries).DeleteExpiredDocumentEvents},
 	{"routine_event_deliveries", (*store.Queries).DeleteExpiredRoutineEventDeliveries},

@@ -10,7 +10,6 @@ import (
 )
 
 const deleteExpiredAuthSessions = `-- name: DeleteExpiredAuthSessions :execrows
-
 DELETE FROM auth_sessions WHERE id IN (
   SELECT s.id FROM auth_sessions s
   WHERE (s.expires_at<now() OR s.revoked_at IS NOT NULL)
@@ -18,9 +17,6 @@ DELETE FROM auth_sessions WHERE id IN (
   LIMIT $1::int)
 `
 
-// Retention deletes at most row_limit rows of one table past their retention
-// period, selected by primary key. Business content (Messages,
-// Room Events, Documents, Wiki, recordings) is never deleted by age.
 func (q *Queries) DeleteExpiredAuthSessions(ctx context.Context, rowLimit int32) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredAuthSessions, rowLimit)
 	if err != nil {
@@ -147,6 +143,25 @@ WHERE (capture_session_id, event_id) IN (
 // recovers; recovering ones keep them for a retry.
 func (q *Queries) DeleteSettledVoiceTranscriptUncertainties(ctx context.Context, rowLimit int32) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSettledVoiceTranscriptUncertainties, rowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const detachExpiredPhoneSessions = `-- name: DetachExpiredPhoneSessions :execrows
+
+UPDATE paired_phones SET session_id=NULL WHERE session_id IN (
+  SELECT p.session_id FROM paired_phones p JOIN auth_sessions s ON s.id=p.session_id
+  WHERE s.expires_at<now() OR s.revoked_at IS NOT NULL
+  LIMIT $1::int FOR UPDATE OF p SKIP LOCKED)
+`
+
+// Retention changes at most row_limit rows per batch. Business content (Messages,
+// Room Events, Documents, Wiki, recordings) is never deleted by age.
+// Resume and removal lock the phone first. Leave busy phones for a later sweep.
+func (q *Queries) DetachExpiredPhoneSessions(ctx context.Context, rowLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, detachExpiredPhoneSessions, rowLimit)
 	if err != nil {
 		return 0, err
 	}

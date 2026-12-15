@@ -19,6 +19,7 @@ import (
 	"github.com/flynn/noise"
 	"github.com/gorilla/websocket"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/retention"
 )
 
 // mobilePhone is a test phone speaking the Mobile App session protocol of
@@ -402,11 +403,45 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 		t.Fatalf("mobile.push jobs = %d", jobs)
 	}
 
-	// A paired phone resumes on its key alone.
-	resumed := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{"type": "resume"})
-	if resumed.hello["type"] != "welcome" || resumed.hello["phone_id"] != phoneID {
-		t.Fatalf("resume = %v", resumed.hello)
+	sweep := func() {
+		t.Helper()
+		if err := retention.Sweep(t.Context(), env.pool, retention.Core); err != nil {
+			t.Fatal(err)
+		}
 	}
+	resume := func() *mobilePhone {
+		t.Helper()
+		p := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{"type": "resume"})
+		if p.hello["type"] != "welcome" || p.hello["phone_id"] != phoneID {
+			t.Fatalf("resume = %v", p.hello)
+		}
+		if status, body, _ := p.do(http.MethodGet, "/v0/me", nil); status != 200 || !strings.Contains(string(body), "alice@example.com") {
+			t.Fatalf("resumed phone /v0/me = %d %s", status, body)
+		}
+		return p
+	}
+
+	// A brief disconnect must preserve the Session that owns the phone's work.
+	var original string
+	if err := env.pool.QueryRow(t.Context(), "SELECT session_id FROM paired_phones WHERE id=$1", phoneID).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	_ = phone.conn.Close()
+	sweep()
+	resumed := resume()
+	_ = resumed.conn.Close()
+	tag, err := env.pool.Exec(t.Context(), `UPDATE auth_sessions SET created_at=now()-interval '91 days', expires_at=now()-interval '1 day'
+		WHERE id=$1 AND id=(SELECT session_id FROM paired_phones WHERE id=$2)`, original, phoneID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expected the original Session after reconnect: %v %v", tag, err)
+	}
+
+	// The same key must work even after retention reclaimed the expired Session.
+	sweep()
+	if countRows(t, env, "SELECT count(*) FROM auth_sessions WHERE id=$1", original) != 0 {
+		t.Fatal("expired phone Session survived retention")
+	}
+	resumed = resume()
 
 	if status, _, body := env.request(alice, http.MethodDelete, "/v0/me/phones/"+phoneID, nil, ""); status != http.StatusNoContent {
 		t.Fatalf("remove = %d %s", status, body)
@@ -424,6 +459,7 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	if revoked != 1 {
 		t.Fatalf("revoked device sessions = %d", revoked)
 	}
+	sweep()
 	again := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{"type": "resume"})
 	if again.hello["code"] != "PHONE_REMOVED" {
 		t.Fatalf("removed phone resume = %v", again.hello)

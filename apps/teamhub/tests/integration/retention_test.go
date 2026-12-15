@@ -1,6 +1,9 @@
 package integration_test
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -9,8 +12,70 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/app"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/retention"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 )
+
+func TestRetentionSkipsLockedPhones(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newPersistentSessionEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO auth_sessions(id,account_id,token_hash,expires_at,revoked_at,revoked_reason)
+		SELECT 'old-'||i,'account_alice',sha256(convert_to('old-'||i,'UTF8')),now()+interval '1 day',now(),'password_reset'
+		FROM generate_series(0,$1::int) i`, retention.BatchSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO paired_phones(id,account_id,public_key,name,platform,confirmation_code,approved_at,session_id)
+		SELECT id,account_id,token_hash,'Phone','ios','123456',now(),id FROM auth_sessions WHERE id LIKE 'old-%'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold a resume just before commit. Retention must still drain the other batches.
+	tx, err := env.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `INSERT INTO auth_sessions(id,account_id,token_hash,expires_at)
+		VALUES ('fresh','account_alice',sha256('fresh'),now()+interval '90 days');
+		UPDATE paired_phones SET session_id='fresh' WHERE id='old-0'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := retention.Sweep(ctx, env.pool, retention.Core); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, env, "SELECT count(*) FROM auth_sessions WHERE id LIKE 'old-%'") != 1 {
+		t.Fatal("retention should leave only the locked phone's Session")
+	}
+
+	// A second resume started before commit must reuse the winning Session.
+	done := make(chan error, 1)
+	go func() {
+		key := sha256.Sum256([]byte("old-0"))
+		phone, err := pairedphone.New(env.pool).Resume(ctx, key[:])
+		want := sha256.Sum256([]byte("fresh"))
+		if err == nil && !bytes.Equal(phone.SessionDigest, want[:]) {
+			t.Error("concurrent resume replaced the newly issued Session")
+		}
+		done <- err
+	}()
+	waitForBlockedQuery(t, env, "GetPairedPhoneByKey")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := retention.Sweep(ctx, env.pool, retention.Core); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, env, "SELECT count(*) FROM auth_sessions WHERE id LIKE 'old-%'") != 0 {
+		t.Fatal("old Session survived the next sweep")
+	}
+}
 
 func TestRetentionDeletesExpiredRows(t *testing.T) {
 	allowParallelIntegrationTest(t)
@@ -157,11 +222,13 @@ func TestRetentionDeletesExpiredRows(t *testing.T) {
 		args []any
 		want int
 	}{
-		{"unreferenced expired and revoked Sessions", `SELECT count(*) FROM auth_sessions WHERE id IN ($1,$2,$3)`,
-			[]any{"retention-expired-" + suffix, "retention-revoked-" + suffix, "phone-rotated-" + suffix}, 0},
-		{"Sessions still referenced by paired or removed phones", `SELECT count(*) FROM paired_phones p
-			JOIN auth_sessions s ON s.id=p.session_id WHERE s.id IN ($1,$2)`,
-			[]any{"phone-expired-" + suffix, "phone-removed-" + suffix}, 2},
+		{"expired and revoked Sessions", `SELECT count(*) FROM auth_sessions WHERE id IN ($1,$2,$3,$4,$5)`,
+			[]any{"retention-expired-" + suffix, "retention-revoked-" + suffix, "phone-rotated-" + suffix,
+				"phone-expired-" + suffix, "phone-removed-" + suffix}, 0},
+		{"phone approvals and removals survive Session cleanup", `SELECT count(*) FROM paired_phones
+			WHERE session_id IS NULL AND approved_at IS NOT NULL
+			AND ((id=$1 AND removed_at IS NULL) OR (id=$2 AND removed_at IS NOT NULL))`,
+			[]any{"device-phone-expired-" + suffix, "device-phone-removed-" + suffix}, 2},
 		{"finished one-shot Routine", `SELECT count(*) FROM room_reminders WHERE id=$1`,
 			[]any{"retention-once-done-" + suffix}, 0},
 		{"recent one-shot and disabled daily Routines", `SELECT count(*) FROM room_reminders WHERE id IN ($1,$2)`,
