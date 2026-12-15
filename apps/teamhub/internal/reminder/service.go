@@ -109,7 +109,7 @@ func (s *Service) Create(ctx context.Context, caller Caller, roomID, key string,
 	if err != nil {
 		return Result{}, err
 	}
-	cadence, err := validateCadence(input.Cadence)
+	cadence, err := validateCadenceInput(input.Cadence)
 	if err != nil {
 		return Result{}, err
 	}
@@ -182,7 +182,7 @@ func (s *Service) Update(ctx context.Context, caller Caller, routineID, key stri
 		}
 	}
 	if input.Cadence != nil {
-		if cadence, err = validateCadence(*input.Cadence); err != nil {
+		if cadence, err = validateCadenceInput(*input.Cadence); err != nil {
 			return Result{}, err
 		}
 	}

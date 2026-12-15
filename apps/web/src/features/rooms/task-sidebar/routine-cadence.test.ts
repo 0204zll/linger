@@ -9,6 +9,30 @@ import {
   formatWhen,
 } from "./routine-cadence";
 
+describe("editing a legacy Routine timezone", () => {
+  it.each(["Local", "localtime", " LOCALTIME "])(
+    "submits the browser zone instead of %s",
+    (timezone) => {
+      const routine = {
+        instruction: "Check",
+        cadence: { kind: "daily", timezone, hour: 9, minute: 15 },
+      } as Parameters<typeof draftFromRoutine>[0];
+      const cadence = cadenceFromDraft(draftFromRoutine(routine));
+      expect(cadence.timezone).toBe(emptyRoutineDraft().timezone);
+      expect(cadence.hour).toBe(9);
+      expect(cadence.minute).toBe(15);
+    },
+  );
+
+  it("keeps an explicit timezone", () => {
+    const routine = {
+      instruction: "Check",
+      cadence: { kind: "daily", timezone: "Asia/Tokyo", hour: 9, minute: 15 },
+    } as Parameters<typeof draftFromRoutine>[0];
+    expect(draftFromRoutine(routine).timezone).toBe("Asia/Tokyo");
+  });
+});
+
 describe("once Routine cadence", () => {
   it("displays dates in English while using the local time", () => {
     const date = new Date(2026, 10, 1, 9, 0);

@@ -65,7 +65,8 @@ export function draftFromRoutine(
     time: `${hour}:${minute}`,
     weekdays: routine.cadence.weekdays ?? ["monday"],
     timezone:
-      routine.cadence.kind === "every_n_hours"
+      routine.cadence.kind === "every_n_hours" ||
+      /^local(time)?$/i.test(routine.cadence.timezone.trim())
         ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
         : routine.cadence.timezone,
     intervalHours: routine.cadence.interval_hours ?? 1,

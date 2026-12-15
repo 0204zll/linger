@@ -44,6 +44,16 @@ const (
 	intervalMinuteStep = 10
 )
 
+// Reject host-dependent zone aliases on input. Existing Routines can still
+// advance until their cadence is edited with an explicit timezone.
+func validateCadenceInput(cadence Cadence) (Cadence, error) {
+	zone := strings.TrimSpace(cadence.Timezone)
+	if zone == "Local" || strings.EqualFold(zone, "localtime") {
+		return Cadence{}, fmt.Errorf("%w: timezone", ErrInvalid)
+	}
+	return validateCadence(cadence)
+}
+
 func validateCadence(cadence Cadence) (Cadence, error) {
 	timezone := strings.TrimSpace(cadence.Timezone)
 	if timezone == "" {
@@ -112,7 +122,7 @@ func ParseSchedule(schedule Schedule) (Cadence, error) {
 		if kind == "weekly" {
 			cadence.Weekdays = schedule.Weekdays
 		}
-		return validateCadence(cadence)
+		return validateCadenceInput(cadence)
 	case "every_n_minutes":
 		if strings.TrimSpace(schedule.Time) != "" || strings.TrimSpace(schedule.Timezone) != "" || schedule.Weekdays != nil || schedule.RunAt != nil || schedule.IntervalHours != nil {
 			return Cadence{}, ErrInvalid
@@ -121,7 +131,7 @@ func ParseSchedule(schedule Schedule) (Cadence, error) {
 			return Cadence{}, ErrIntervalInvalid
 		}
 		minutes := *schedule.IntervalMinutes
-		return validateCadence(Cadence{Kind: kind, Timezone: "UTC", IntervalMinutes: &minutes})
+		return validateCadenceInput(Cadence{Kind: kind, Timezone: "UTC", IntervalMinutes: &minutes})
 	case "every_n_hours":
 		if strings.TrimSpace(schedule.Time) != "" || strings.TrimSpace(schedule.Timezone) != "" || schedule.Weekdays != nil || schedule.RunAt != nil || schedule.IntervalMinutes != nil {
 			return Cadence{}, ErrInvalid
@@ -130,7 +140,7 @@ func ParseSchedule(schedule Schedule) (Cadence, error) {
 			return Cadence{}, ErrIntervalInvalid
 		}
 		minutes := *schedule.IntervalHours * 60
-		return validateCadence(Cadence{Kind: "every_n_minutes", Timezone: "UTC", IntervalMinutes: &minutes})
+		return validateCadenceInput(Cadence{Kind: "every_n_minutes", Timezone: "UTC", IntervalMinutes: &minutes})
 	case "once":
 		if strings.TrimSpace(schedule.Time) != "" || schedule.Weekdays != nil ||
 			schedule.IntervalMinutes != nil || schedule.IntervalHours != nil || schedule.RunAt == nil {
@@ -140,7 +150,7 @@ func ParseSchedule(schedule Schedule) (Cadence, error) {
 		if timezone == "" {
 			timezone = "UTC"
 		}
-		return validateCadence(Cadence{Kind: kind, Timezone: timezone, RunAt: schedule.RunAt})
+		return validateCadenceInput(Cadence{Kind: kind, Timezone: timezone, RunAt: schedule.RunAt})
 	default:
 		return Cadence{}, ErrInvalid
 	}

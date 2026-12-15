@@ -252,3 +252,33 @@ func TestParseScheduleAcceptsHourlyAliasForCompatibility(t *testing.T) {
 		t.Fatalf("every_n_minutes with interval_hours err=%v want ErrInvalid", err)
 	}
 }
+
+func TestScheduleRejectsHostLocalTimezone(t *testing.T) {
+	for _, input := range []Schedule{
+		{Kind: "daily", Time: "09:00", Timezone: "Local"},
+		{Kind: "daily", Time: "09:00", Timezone: "localtime"},
+		{Kind: "daily", Time: "09:00", Timezone: " LOCALTIME "},
+		{Kind: "weekly", Time: "09:00", Weekdays: []string{"monday"}, Timezone: " Local "},
+	} {
+		if _, err := ParseSchedule(input); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s accepted host timezone %q: err=%v", input.Kind, input.Timezone, err)
+		}
+	}
+	for _, zone := range []string{"UTC", "Asia/Tokyo"} {
+		if _, err := ParseSchedule(Schedule{Kind: "daily", Time: "09:00", Timezone: zone}); err != nil {
+			t.Errorf("timezone %q rejected: %v", zone, err)
+		}
+	}
+}
+
+func TestHostLocalCadenceIsRejectedOnlyOnInput(t *testing.T) {
+	hour, minute := 9, 0
+	legacy := Cadence{Kind: "daily", Timezone: "Local", Hour: &hour, Minute: &minute}
+	if _, err := validateCadenceInput(legacy); !errors.Is(err, ErrInvalid) {
+		t.Errorf("host-local routine input error = %v", err)
+	}
+	now := time.Date(2026, time.June, 15, 8, 0, 0, 0, time.Local)
+	if next, err := nextRunAt(legacy, now); err != nil || !next.After(now) {
+		t.Fatalf("stored cadence did not advance: next=%v err=%v", next, err)
+	}
+}
