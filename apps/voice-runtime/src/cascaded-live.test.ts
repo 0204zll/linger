@@ -1561,6 +1561,70 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it("keeps Kokoro sentence endings ahead of a comma in the next sentence", () => {
+    const first = "This opening has enough words to stand on its own.";
+    for (const sentence of [
+      " and we can pick up right where you left off.",
+      "\u6771\u4eac".repeat(6) + "\u3002",
+    ]) {
+      for (const streamed of [false, true]) {
+        const chunker = createCascadedClauseChunker(1, "kokoro-v1.0-int8");
+        const input = first + sentence + " I'm good, all caught up on my end.";
+        const parts = (streamed ? [...input] : [input]).flatMap((s) =>
+          chunker.push(s),
+        );
+        expect([...parts, ...chunker.flush()].map((p) => p.text)).toEqual([
+          first,
+          sentence.trim(),
+          "I'm good, all caught up on my end.",
+        ]);
+      }
+    }
+  });
+
+  it("keeps filenames, initials and titles intact at early speech boundaries", () => {
+    const first = "This opening has enough words to stand on its own.";
+    for (const [engine, input, phrase] of [
+      [
+        "kokoro-v1.0-int8",
+        first +
+          " For further details you should refer to results.pdf in your inbox.",
+        "results.pdf",
+      ],
+      [
+        "kokoro-v1.0-int8",
+        first +
+          " For further details you should refer to the U.S. Department of Transportation website.",
+        "U.S. Department",
+      ],
+      [
+        "moss-tts-nano-100m",
+        "I'll introduce you to our local expert Dr. Green who can walk you through the whole process in detail at the first appointment tomorrow morning.",
+        "Dr. Green",
+      ],
+    ] as const) {
+      for (const streamed of [false, true]) {
+        const chunker = createCascadedClauseChunker(1, engine);
+        const parts = (streamed ? [...input] : [input]).flatMap((s) =>
+          chunker.push(s),
+        );
+        expect(
+          [...parts, ...chunker.flush()].some((p) => p.text.includes(phrase)),
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("starts complete MOSS openings with contractions", () => {
+    for (const apostrophe of ["'", "\u2019"]) {
+      const opening = "I" + apostrophe + "ll walk you through the details.";
+      const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+      expect(chunker.push(opening)).toEqual([]);
+      const parts = chunker.push(" " + "word ".repeat(18));
+      expect(parts.map((p) => p.text)).toEqual([opening]);
+    }
+  });
+
   it("starts a complete MOSS opening while a long next sentence is still streaming", () => {
     const opening = "\u3072\u3068\u3064\u305a\u3064\u6570\u3048\u3002";
     const continuation = "\u3042\u3001".repeat(18) + "\u3044\u3002";

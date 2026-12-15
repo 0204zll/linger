@@ -7,6 +7,7 @@ import {
   weightedSpeechLength,
 } from "./tts-text.js";
 
+const wordSegmenter = new Intl.Segmenter("und", { granularity: "word" });
 const HAS_SPEAKABLE_CHAR_RE = /[\p{L}\p{N}]/u;
 
 // Delimiters inside a silent span are not speech boundaries. Leave each
@@ -116,7 +117,10 @@ export class IncrementalTtsChunker {
       options.laterClauseMinWeight ?? LATER_CLAUSE_MIN_WEIGHT;
     this.#laterMaxWeight =
       options.laterClauseMaxWeight ?? LATER_CLAUSE_MAX_WEIGHT;
-    this.#laterCommaMinWeight = options.laterClauseCommaMinWeight ?? Infinity;
+    this.#laterCommaMinWeight = Math.max(
+      this.#laterMinWeight,
+      options.laterClauseCommaMinWeight ?? Infinity,
+    );
     this.#laterUnspacedTargetWeight =
       options.laterUnspacedTargetWeight ?? Infinity;
     this.#firstCommaMinWeight =
@@ -254,15 +258,21 @@ export class IncrementalTtsChunker {
       weight += codePointSpeechWeight(code);
 
       if (TERMINAL_PUNCT.has(ch)) {
-        // Avoid splitting decimal numbers like "3.14" on a period.
-        if (
-          ch === "." &&
-          i > 0 &&
-          /\d/u.test(buffer[i - 1]!) &&
-          (nextIdx >= buffer.length || /\d/u.test(buffer[nextIdx]!))
-        ) {
-          i = nextIdx;
-          continue;
+        // Wait for lookahead on continuations: a trailing dot may still
+        // belong to a decimal, a file name or an initial in the next delta.
+        if (ch === "." && i > 0) {
+          const prev = buffer[i - 1]!;
+          const next = buffer[nextIdx];
+          if (
+            (next === undefined && (!isFirst || /\d/u.test(prev))) ||
+            (/[a-z0-9]/iu.test(prev) && /[a-z0-9]/iu.test(next ?? "")) ||
+            /\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof)$/u.test(
+              buffer.slice(Math.max(0, i - 5), i),
+            )
+          ) {
+            i = nextIdx;
+            continue;
+          }
         }
         // Keep consecutive terminal punctuation ("?!", "!?", "...", and fullwidth equivalents) together.
         let endIdx = nextIdx;
@@ -353,9 +363,8 @@ function unspacedWordEnd(buffer: string, target: number): number {
     end += ch.length;
   }
   if (total < target + FIRST_CLAUSE_MIN_WEIGHT) return -1;
-  const words = new Intl.Segmenter("und", { granularity: "word" });
   let weight = 0;
-  for (const part of words.segment(run.slice(0, end))) {
+  for (const part of wordSegmenter.segment(run.slice(0, end))) {
     weight += weightedSpeechLength(part.segment);
     if (total - weight < FIRST_CLAUSE_MIN_WEIGHT) break;
     if (weight >= target) {
@@ -376,7 +385,7 @@ function isPlainOpening(buffer: string, end: number): boolean {
     !(isUnspacedScriptCodePoint(next) && HAS_SPEAKABLE_CHAR_RE.test(char))
   )
     return false;
-  return /^[\p{L}\p{M}\p{N}\s.,!?:;\u3001\u3002\uff0c\uff01\uff1f\uff1a\uff1b]+$/u.test(
+  return /^[\p{L}\p{M}\p{N}\s.,!?:;'\u2019\u3001\u3002\uff0c\uff01\uff1f\uff1a\uff1b]+$/u.test(
     buffer.slice(0, end),
   );
 }
