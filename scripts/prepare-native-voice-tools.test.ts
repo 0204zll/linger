@@ -61,6 +61,7 @@ describe("native voice tools publisher", () => {
       new Set(["noise", "setts"]),
     );
     expect(missingComponents({ encoders })).toContain("decoders:opus");
+    expect(missingComponents({ encoders })).toContain("muxers:segment");
     expect(missingComponents({ encoders })).not.toContain("encoders:aac");
   });
   it("tells a signed Mach-O from an unsigned one", () => {

@@ -113,7 +113,7 @@ export const FFMPEG_CONFIGURE = Object.freeze([
 export const FFMPEG_NEEDS = Object.freeze({
   encoders: ["aac", "pcm_s16le"],
   decoders: ["aac", "mp3", "opus", "pcm_s16le", "vorbis", "flac"],
-  muxers: ["hls", "mpegts", "mp4", "s16le"],
+  muxers: ["hls", "segment", "mpegts", "mp4", "s16le"],
   demuxers: ["s16le", "mpegts", "mov", "hls", "wav", "ogg", "matroska"],
   bsfs: ["noise", "setts", "aac_adtstoasc"],
 });

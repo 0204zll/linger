@@ -45,7 +45,8 @@ export async function runCaptureRecorder(
     track = undefined;
     recorder.setTrack(undefined);
   });
-  await ctx.connect(undefined, AutoSubscribe.AUDIO_ONLY);
+  // As in the ASR worker, subscribe on join in microphone-only Recording Rooms.
+  await ctx.connect(undefined, AutoSubscribe.SUBSCRIBE_ALL);
   recorder.followMetadata(ctx.room.metadata);
   let lastPublisherAt = Date.now();
   const idleTimer = setInterval(() => {

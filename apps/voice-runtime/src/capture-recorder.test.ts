@@ -17,6 +17,7 @@ import {
   frameFitsClock,
   parseRecordingDirective,
   playlistDurationMs,
+  recordingSampleRate,
   silenceSamplesNeeded,
   uploadableSegments,
 } from "./capture-recorder.js";
@@ -24,9 +25,12 @@ import {
 initializeLogger({ pretty: false, level: "silent" });
 
 const prefix = "voice-staging/capture_session_abc/epoch-0";
-const directive = (stagingPrefix = prefix) =>
+const directive = (stagingPrefix = prefix, segmentSeconds = 1) =>
   JSON.stringify({
-    recording: { staging_prefix: stagingPrefix, segment_seconds: 1 },
+    recording: {
+      staging_prefix: stagingPrefix,
+      segment_seconds: segmentSeconds,
+    },
   });
 
 describe("parseRecordingDirective", () => {
@@ -73,24 +77,23 @@ describe("wall-clock pacing", () => {
 });
 
 describe("uploadableSegments", () => {
-  it("returns only the contiguous complete segments after the cursor", () => {
-    const files = [
-      "epoch-0.m3u8",
-      "epoch-0_00002.ts",
-      "epoch-0_00000.ts",
-      "epoch-0_00001.ts.tmp",
-      "epoch-0_00003.ts",
-    ];
-    expect(uploadableSegments(files, 0).map((item) => item.index)).toEqual([0]);
-    expect(
-      uploadableSegments([...files, "epoch-0_00001.ts"], 0).map(
-        (item) => item.index,
-      ),
-    ).toEqual([0, 1, 2, 3]);
-    expect(uploadableSegments(files, 2).map((item) => item.index)).toEqual([
-      2, 3,
+  it("uploads only closed segments after the cursor", () => {
+    const playlist =
+      "#EXTM3U\r\n#EXTINF:0.21,\r\nepoch-0_00000.ts\r\n#EXTINF:2,\r\nepoch-0_00001.ts\r\n";
+    expect(uploadableSegments(playlist, "epoch-0", 1)).toEqual([
+      "epoch-0_00001.ts",
     ]);
+    expect(uploadableSegments(playlist, "epoch-0", 2)).toEqual([]);
   });
+
+  it.each(["epoch-0_00002.ts", "epoch-1_00001.ts", "../epoch-0_00001.ts"])(
+    "rejects an unexpected segment %s before publishing the playlist",
+    (name) => {
+      expect(() =>
+        uploadableSegments(`epoch-0_00000.ts\n${name}\n`, "epoch-0", 1),
+      ).toThrow("recorder_unsealed");
+    },
+  );
 });
 
 describe("playlistDurationMs", () => {
@@ -154,6 +157,58 @@ const until = async (condition: () => boolean, timeoutMs = 10_000) => {
 };
 
 describe.skipIf(!ffmpegAvailable)("CaptureRecorder with ffmpeg", () => {
+  it("confirms a short first segment and keeps the requested cadence afterwards", async () => {
+    const teamhub = new FakeTeamHub();
+    const recorder = new CaptureRecorder({ client: teamhub.client() });
+    try {
+      recorder.followMetadata(directive(prefix, 2));
+      await until(() => teamhub.reports.length > 0);
+      const first = teamhub.reports[0]!;
+      expect(first.state).toBe("active");
+      expect(first.archived_through_ms).toBeGreaterThan(0);
+      expect(first.archived_through_ms).toBeLessThan(500);
+      expect(teamhub.segmentKeys()).toEqual([`${prefix}_00000.ts`]);
+      expect(playlistDurationMs(teamhub.lastPlaylist())).toBe(
+        first.archived_through_ms,
+      );
+      await until(() => teamhub.reports.length > 1);
+      const second = teamhub.reports[1]!;
+      expect(second.state).toBe("active");
+      expect(
+        second.archived_through_ms - first.archived_through_ms,
+      ).toBeCloseTo(2_000, -2);
+      recorder.followMetadata("{}");
+      await until(() => teamhub.reports.at(-1)?.state === "available");
+      expect(teamhub.lastPlaylist()).toContain("#EXT-X-ENDLIST");
+      // TeamHub reads the uploaded transport streams in sequence.
+      const segments = teamhub.puts
+        .filter(({ key }) => key.endsWith(".ts"))
+        .map(({ bytes }) => bytes);
+      const pcm = execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-f",
+          "mpegts",
+          "-i",
+          "pipe:0",
+          "-f",
+          "s16le",
+          "pipe:1",
+        ],
+        { input: Buffer.concat(segments) },
+      );
+      const decodedMs = (pcm.length / 2 / recordingSampleRate) * 1_000;
+      expect(decodedMs).toBeCloseTo(
+        playlistDurationMs(teamhub.lastPlaylist()),
+        -2,
+      );
+    } finally {
+      await recorder.close();
+    }
+  }, 30_000);
+
   it("records the named epoch and seals it when the directive ends", async () => {
     const teamhub = new FakeTeamHub();
     const recorder = new CaptureRecorder({ client: teamhub.client() });

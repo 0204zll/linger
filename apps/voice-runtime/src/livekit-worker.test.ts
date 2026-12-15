@@ -1,4 +1,4 @@
-import type { JobContext } from "@livekit/agents";
+import { AutoSubscribe, type JobContext } from "@livekit/agents";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ASREvent, ASRStream } from "./asr.js";
@@ -21,6 +21,7 @@ import {
   voiceSessionFromRoom,
   voiceTrackFailureCode,
 } from "./livekit-worker.js";
+import { runCaptureRecorder } from "./recorder-agent.js";
 import { VoiceFailure } from "./voice-failure.js";
 import { TeamHubVoiceRuntimeError } from "@linger/wire-contracts/teamhub-internal/client";
 
@@ -468,35 +469,50 @@ describe("VoiceTrackWorker identities", () => {
     ).rejects.toThrow("TeamHub unavailable");
   });
 
-  it("returns after connecting so the SDK can own the job lifetime", async () => {
-    let shutdownCallback: (() => Promise<void>) | undefined;
-    const context = {
-      addShutdownCallback: vi.fn((callback: () => Promise<void>) => {
-        shutdownCallback = callback;
-      }),
-      connect: vi.fn(async () => undefined),
-      job: {
-        metadata: JSON.stringify({
-          voice_session_created_at: "2026-09-03T12:00:00Z",
+  it.each([
+    ["asr", "hardware_control", AutoSubscribe.SUBSCRIBE_ALL],
+    ["recorder", "hardware_control", AutoSubscribe.SUBSCRIBE_ALL],
+    ["asr", "chat_dictation", AutoSubscribe.AUDIO_ONLY],
+  ] as const)(
+    "connects %s for %s and returns control to the SDK",
+    async (role, purpose, subscription) => {
+      let shutdownCallback: (() => Promise<void>) | undefined;
+      const context = {
+        addShutdownCallback: vi.fn((callback: () => Promise<void>) => {
+          shutdownCallback = callback;
         }),
-        room: { name: "voice-voice_session_123" },
-      },
-      room: { on: vi.fn() },
-    } as unknown as JobContext;
-    const worker = new VoiceTrackWorker({} as never, {} as never);
+        connect: vi.fn(async () => undefined),
+        job: {
+          metadata: JSON.stringify({
+            voice_purpose: purpose,
+            voice_session_created_at: "2026-09-03T12:00:00Z",
+          }),
+          room: { name: "voice-voice_session_123" },
+        },
+        room: { on: vi.fn() },
+      } as unknown as JobContext;
+      const job =
+        role === "recorder"
+          ? runCaptureRecorder(context, {} as never)
+          : new VoiceTrackWorker({} as never, {} as never).run(context);
 
-    await expect(
-      Promise.race([
-        worker.run(context),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("entrypoint did not return")), 20),
-        ),
-      ]),
-    ).resolves.toBeUndefined();
-    expect(context.connect).toHaveBeenCalledOnce();
-    expect(shutdownCallback).toBeTypeOf("function");
-    await shutdownCallback?.();
-  });
+      await expect(
+        Promise.race([
+          job,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("entrypoint did not return")),
+              20,
+            ),
+          ),
+        ]),
+      ).resolves.toBeUndefined();
+      expect(context.connect).toHaveBeenCalledOnce();
+      expect(context.connect).toHaveBeenCalledWith(undefined, subscription);
+      expect(shutdownCallback).toBeTypeOf("function");
+      await shutdownCallback?.();
+    },
+  );
 
   it("reports publisher absence only for a newer generation beyond the tolerance", () => {
     const ended = { generation: 1, inputEndedMs: 10_000 };

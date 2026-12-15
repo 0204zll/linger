@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,13 +19,14 @@ const samplesPerMs = recordingSampleRate / 1_000;
 // publisher becomes silence, and audio arriving far ahead of the clock is dropped.
 const maximumLagMs = 200;
 const maximumLeadMs = 500;
+const firstSegmentSeconds = 0.2;
+const startupPollIntervalMs = 100;
 const pollIntervalMs = 500;
 const uploadRetryDelaysMs = [250, 500, 1_000, 2_000, 4_000] as const;
 const sealTimeoutMs = 30_000;
 const maximumPendingSamples = recordingSampleRate * 5;
 
 const prefixPattern = /^voice-staging\/[A-Za-z0-9_-]+\/epoch-[0-9]+$/;
-const segmentPattern = /^epoch-[0-9]+_([0-9]{5,})\.ts$/;
 
 export interface RecordingDirective {
   stagingPrefix: string;
@@ -79,20 +80,23 @@ export function frameFitsClock(
   );
 }
 
-/** Complete segment files from the next expected index, contiguous only. */
-export function uploadableSegments(files: string[], nextIndex: number) {
-  const indexed = files
-    .map((name) => ({ name, match: segmentPattern.exec(name) }))
-    .filter((item) => item.match)
-    .map((item) => ({ name: item.name, index: Number(item.match![1]) }))
-    .filter((item) => item.index >= nextIndex)
-    .sort((left, right) => left.index - right.index);
-  const contiguous: Array<{ name: string; index: number }> = [];
-  for (const item of indexed) {
-    if (item.index !== nextIndex + contiguous.length) break;
-    contiguous.push(item);
-  }
-  return contiguous;
+/** The segment muxer lists closed files only. Its next .ts file is already open. */
+export function uploadableSegments(
+  playlist: string,
+  base: string,
+  nextIndex: number,
+) {
+  const names = playlist
+    .split(/\r?\n/)
+    .filter((line) => line && !line.startsWith("#"));
+  if (
+    names.length < nextIndex ||
+    names.some(
+      (name, index) => name !== `${base}_${String(index).padStart(5, "0")}.ts`,
+    )
+  )
+    throw new RecordingClosedError("recorder_unsealed");
+  return names.slice(nextIndex);
 }
 
 /** Archived duration named by an HLS playlist. */
@@ -177,20 +181,20 @@ class EpochRecording {
         "-b:a",
         "96k",
         "-f",
-        "hls",
-        "-hls_time",
-        String(this.directive.segmentSeconds),
-        "-hls_list_size",
-        "0",
-        "-hls_playlist_type",
-        "event",
-        "-hls_segment_type",
+        "segment",
+        "-segment_format",
         "mpegts",
-        "-hls_flags",
-        "temp_file",
-        "-hls_segment_filename",
-        join(this.directory, `${this.base}_%05d.ts`),
+        "-segment_time",
+        String(this.directive.segmentSeconds),
+        // TeamHub waits for the first archived segment. Shift every cut by
+        // the same amount so only the first segment is short.
+        "-segment_time_delta",
+        String(this.directive.segmentSeconds - firstSegmentSeconds),
+        "-segment_list_type",
+        "m3u8",
+        "-segment_list",
         join(this.directory, `${this.base}.m3u8`),
+        join(this.directory, `${this.base}_%05d.ts`),
       ],
       { stdio: ["pipe", "ignore", "pipe"] },
     ) as unknown as ChildProcessWithoutNullStreams;
@@ -293,7 +297,9 @@ class EpochRecording {
 
   private async poll() {
     while (!this.stopping && !this.failure) {
-      await this.deps.wait(pollIntervalMs);
+      await this.deps.wait(
+        this.reportedActive ? pollIntervalMs : startupPollIntervalMs,
+      );
       try {
         await this.uploadReady(false);
       } catch (error) {
@@ -313,17 +319,14 @@ class EpochRecording {
       "utf8",
     ).catch(() => undefined);
     if (!playlist) return;
-    const ready = uploadableSegments(
-      await readdir(this.directory),
-      this.nextIndex,
-    );
-    for (const segment of ready) {
+    const ready = uploadableSegments(playlist, this.base, this.nextIndex);
+    for (const name of ready) {
       await this.put(
-        `${this.keyRoot}/${segment.name}`,
-        await readFile(join(this.directory, segment.name)),
+        `${this.keyRoot}/${name}`,
+        await readFile(join(this.directory, name)),
       );
-      await rm(join(this.directory, segment.name), { force: true });
-      this.nextIndex = segment.index + 1;
+      await rm(join(this.directory, name), { force: true });
+      this.nextIndex += 1;
     }
     if (ready.length === 0 && !final) return;
     if (this.nextIndex === 0) return;

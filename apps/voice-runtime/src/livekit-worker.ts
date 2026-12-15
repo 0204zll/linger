@@ -134,8 +134,8 @@ export class VoiceTrackWorker {
     this.sessionCreatedAtMs = voiceSessionCreatedAtFromMetadata(
       ctx.job.metadata,
     );
-    this.dictation =
-      voicePurposeFromMetadata(ctx.job.metadata) === "chat_dictation";
+    const purpose = voicePurposeFromMetadata(ctx.job.metadata);
+    this.dictation = purpose === "chat_dictation";
     if (this.dictation)
       ctx.room.on(
         RoomEvent.DataReceived,
@@ -311,7 +311,14 @@ export class VoiceTrackWorker {
         this.currentTrack = undefined;
       }
     });
-    await ctx.connect(undefined, AutoSubscribe.AUDIO_ONLY);
+    // Recording Rooms grant only microphone publishing. Subscribe on join
+    // so the SDK does not negotiate the microphone after connecting.
+    await ctx.connect(
+      undefined,
+      purpose === "hardware_control"
+        ? AutoSubscribe.SUBSCRIBE_ALL
+        : AutoSubscribe.AUDIO_ONLY,
+    );
     if (this.dictation && this.dictationTts) {
       // Pre-publish the reply track on room join so the first reply plays
       // without waiting for track negotiation.
