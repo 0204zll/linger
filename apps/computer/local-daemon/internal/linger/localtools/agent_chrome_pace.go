@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -257,7 +258,7 @@ func checkAgentBrowserURL(address string, allowDeepLink bool) error {
 	if !blocked {
 		return nil
 	}
-	return fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked in the anti-bot browser; open %s://%s/ and navigate through the site's live search box and links instead (pass allow_deep_link: true only for an explicit user-supplied URL): %w", trimmed, parsed.Scheme, parsed.Host, errNotSent)
+	return uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked in the anti-bot browser; open %s://%s/ and navigate through the site's live search box and links instead (pass allow_deep_link: true only for an explicit user-supplied URL): %w", trimmed, parsed.Scheme, parsed.Host, errNotSent), "COMPUTER_DEEPLINK_BLOCKED")
 }
 
 // checkAgentBrowserLaunchArgs validates launch_app arguments when agent_browser
@@ -383,7 +384,7 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	left := min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
 	if left < max(reserve, 1) {
 		m.paceMu.Unlock()
-		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
+		return 0, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent), "COMPUTER_INPUT_BUDGET")
 	}
 	cutoff := now.Add(-agentChromeBurstWindow)
 	m.paceWindow = slices.DeleteFunc(m.paceWindow, func(ts time.Time) bool { return ts.Before(cutoff) })
@@ -418,7 +419,7 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	}
 	left = min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
 	if left < max(reserve, 1) {
-		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
+		return 0, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent), "COMPUTER_INPUT_BUDGET")
 	}
 	if reserve > 0 {
 		record.Inputs += reserve

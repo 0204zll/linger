@@ -69,6 +69,8 @@ type Desktop struct {
 	BundleID    string          `json:"bundle_id,omitempty"`
 	WindowTitle string          `json:"window_title,omitempty"`
 	Targets     []DesktopTarget `json:"targets,omitempty"`
+	// DenyCode attaches an optional structured error code to a host-local refusal.
+	DenyCode string `json:"-"`
 	// DenyReason is a host-local refusal (for example a mixed-app batch) that
 	// Reviewer returns directly without sending to TeamHub.
 	DenyReason string `json:"-"`
@@ -108,6 +110,7 @@ const (
 // Runtime model whenever the call does not run.
 type Verdict struct {
 	Decision      Decision `json:"decision"`
+	Code          string   `json:"-"`
 	ApprovalScope string   `json:"approval_scope,omitempty"`
 	Message       string   `json:"message"`
 	InteractionID string   `json:"interaction_id,omitempty"`

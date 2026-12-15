@@ -134,7 +134,7 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 			perAppComputerGate = true
 			computerTarget = r.ResolveComputerTarget(ctx, request.Action.Tool, request.Action.Input)
 			if computerTarget != nil && computerTarget.DenyReason != "" {
-				return Verdict{Decision: Deny, Message: computerTarget.DenyReason}
+				return Verdict{Decision: Deny, Code: computerTarget.DenyCode, Message: computerTarget.DenyReason}
 			}
 			if computerTarget != nil && strings.TrimSpace(computerTarget.BundleID) != "" {
 				if IsProtectedMacApp(computerTarget.BundleID) {

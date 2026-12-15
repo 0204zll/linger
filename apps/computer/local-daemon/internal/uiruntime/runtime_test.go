@@ -5703,6 +5703,144 @@ func TestMacOpenAndSaveSheetDiffReindexSpoofingAndMultiAttrFocused(t *testing.T)
 	}
 }
 
+func TestHumanPageWindowsBackgroundInputAndScroll(t *testing.T) {
+	var writes, scrolls []string
+	r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		if err := json.Unmarshal(c.Arguments, &args); err != nil {
+			return nil, err
+		}
+		tree := `- [1] Edit "Search" = "abc"
+- [2] Edit "Unreadable"
+- [3] Edit "Password" = "hidden"
+- [4] Document "Editor"
+- [5] Edit = "abc123"
+- AXRow
+  - StaticText "Password"
+  - [6] Edit = "rowSecret"`
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"pid":800,"window_id":88}}`), nil
+		case "get_window_state":
+		case "set_value":
+			writes = append(writes, fmt.Sprintf("set:%s:%s", args["element_token"], args["value"]))
+		case "type_text":
+			writes = append(writes, fmt.Sprintf("type:%s:%s", args["element_token"], args["text"]))
+		case "scroll":
+			scrolls = append(scrolls, fmt.Sprintf("%s:%v:%v", args["direction"], args["amount"], args["element_token"]))
+			switch len(scrolls) {
+			case 1:
+				tree = `- [1] Pane "Sidebar"
+- [2] Pane "actions=[scroll]"
+- [3] Document "Unavailable" [disabled]`
+			case 2:
+				tree = `- [1] ToolBar
+  - [2] Pane [actions=[scroll]]
+- [3] Pane [actions=[press,scroll]]`
+			case 3:
+				tree = `- [1] Pane [actions=[scroll]]
+- [2] Pane [actions=[scroll]]`
+			case 5:
+				return nil, WithErrorCode(errors.New("scroll refused"), "COMPUTER_BACKGROUND_UNAVAILABLE")
+			}
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=88 pid=800 snapshot_id=sa1\n" + tree}}})
+	}, Limits{})
+	out := execute(t, r, `
+let v = await ui.humanPage("https://example.com/");
+const errors = [];
+for (const target of [2, 3, 5, 6, 99]) {
+  try { await v.type(target, "private", {append: true}); }
+  catch (e) { errors.push(e.message); }
+}
+v = await v.type({role: "Edit", name: "Search", text: "d", append: true});
+v = await v.type(["Edit", "Search"], "e", {append: true});
+v = await v.type("sa1:1", "f", {append: true});
+v = await v.type("Edit", "Search", "g", {append: true});
+v = await v.setValue({role: "Edit", name: "Search", text: "h", append: true});
+v = await v.type(4, "rich");
+v = await v.scroll({direction: "left", amount: 3, element_token: "sa1:1"});
+v = await v.scroll("right", 4);
+v = await v.scroll("up", 6);
+v = await v.scroll("down", 7);
+try { await v.scroll("down", 2); } catch (e) { errors.push(e.__errorCode); }
+return errors;`)
+	if strings.Count(string(out.Value), "COMPUTER_APPEND_UNAVAILABLE") != 5 || strings.Contains(string(out.Value), "private") || strings.Contains(string(out.Value), "abc123") || strings.Contains(string(out.Value), "rowSecret") || !strings.Contains(string(out.Value), "COMPUTER_BACKGROUND_UNAVAILABLE") {
+		t.Fatalf("unexpected refusal results %s", out.Value)
+	}
+	if got := strings.Join(writes, ","); got != "set:sa1:1:abcd,set:sa1:1:abce,set:sa1:1:abcf,set:sa1:1:abcg,set:sa1:1:h,type:sa1:4:rich" {
+		t.Fatalf("unexpected writes %s", got)
+	}
+	if got := strings.Join(scrolls, ","); got != "left:3:sa1:1,right:4:<nil>,up:6:sa1:3,down:7:<nil>,down:2:sa1:4" {
+		t.Fatalf("unexpected scrolls %s", got)
+	}
+}
+
+func TestHumanPageWindowsPreSubmitReadback(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, submitVal, value, fullOverride, failure string
+		reindexed                                             bool
+	}{
+		{"stale", `["Edit","Search"]`, "jepa", ` = "abc"`, "", "did not match", false},
+		{"unreadable", "1", "jepa", "", "", "could not be verified", false},
+		{"empty", `"sa1:1"`, "jepa", ` = ""`, "", "remained empty", false},
+		{"reindexed mismatch", `"sa1:1"`, "jepa", ` = "abc"`, "", "did not match", true},
+		{"reindexed reordered index", `1`, "jepa", ` = "abc"`, "snapshot_id=sa3\n- [1] Edit \"Other\" = \"jepa\"\n- [2] Button \"Go\"\n- [3] Edit \"Search\" = \"abc\"", "did not match", true},
+		{"empty clear missing target", `1`, "", "", "snapshot_id=sa2\n- [2] Button \"Go\"", "could not be verified", false},
+		{"reindexed match", `{role:"Edit",name:"Search"}`, "jepa", ` = " jepa "`, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, clicks := 0, 0
+			r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+				tree := "snapshot_id=sa2\n- [1] Edit \"Search\"" + tc.value + "\n- [2] Button \"Go\""
+				if !tc.reindexed && tc.fullOverride != "" {
+					tree = tc.fullOverride
+				}
+				switch c.Method {
+				case "launch_app":
+					return json.RawMessage(`{"structuredContent":{"pid":800,"window_id":88}}`), nil
+				case "get_window_state":
+					reads++
+					if reads == 1 {
+						tree = "snapshot_id=sa1\n- [1] Edit \"Search\" = \"abc\"\n- [2] Button \"Go\""
+					} else if strings.Contains(string(c.Arguments), `"since"`) {
+						return nil, fmt.Errorf("expected full read, got %s", c.Arguments)
+					} else if tc.fullOverride != "" {
+						tree = tc.fullOverride
+					}
+				case "set_value":
+					if !strings.Contains(string(c.Arguments), fmt.Sprintf(`"value":%q`, tc.submitVal)) {
+						return nil, fmt.Errorf("expected replacement, got %s", c.Arguments)
+					}
+					if tc.reindexed {
+						tree = "snapshot_id=sab since=sa1 since_status=reindexed\n+ [1] Edit \"Other\" = \"jepa\"\n+ [2] Button \"Go\""
+					}
+				case "click":
+					clicks++
+				default:
+					return nil, fmt.Errorf("unexpected method %s", c.Method)
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=88 pid=800 " + tree}}})
+			}, Limits{})
+			_, err := r.Exec(t.Context(), t.Context(), fmt.Sprintf(`
+const v = await ui.humanPage("https://example.com/");
+return await v.fillAndSubmit(%s, %q, ["Button", "Go"]);`, tc.target, tc.submitVal))
+			if tc.failure == "" {
+				if err != nil || clicks != 1 {
+					t.Fatalf("verified submit clicks=%d err=%v", clicks, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "Pre-submit check failed") || !strings.Contains(err.Error(), tc.failure) || clicks != 0 {
+				t.Fatalf("unverified submit clicks=%d err=%v", clicks, err)
+			}
+			if (tc.reindexed && reads != 2) || (!tc.reindexed && reads != 1) {
+				t.Fatalf("unexpected reads %d", reads)
+			}
+		})
+	}
+}
+
 func TestHumanPageCrossOSAndEverydayChromeAutoLower(t *testing.T) {
 	// 1. macOS everyday_chrome: launches once per origin, reuses across turns
 	//    without state.pid/window_id, routes type/setValue directly through set_value
@@ -5754,7 +5892,7 @@ func TestHumanPageCrossOSAndEverydayChromeAutoLower(t *testing.T) {
 			return json.RawMessage(`{"structuredContent":{"browser":"Google Chrome","pid":500,"windows":[{"window_id":77,"title":"Reddit","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
 		case "get_window_state":
 			if macWindowNotFound {
-				return nil, errors.New("COMPUTER_WINDOW_NOT_FOUND: window 77 no longer exists")
+				return nil, WithErrorCode(errors.New("COMPUTER_WINDOW_NOT_FOUND: window 77 no longer exists"), "COMPUTER_WINDOW_NOT_FOUND")
 			}
 			if macTransientErr {
 				return nil, errors.New("COMPUTER_WINDOW_OFF_SPACE: on another desktop")
@@ -5765,7 +5903,7 @@ func TestHumanPageCrossOSAndEverydayChromeAutoLower(t *testing.T) {
 			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": makeTree(fmt.Sprintf("s%x", len(macCalls)))}}})
 		case "set_value":
 			if macFailSecret {
-				return nil, errors.New("COMPUTER_INPUT_BUDGET: driver rejected secret SUPER_SECRET_42")
+				return nil, WithErrorCode(errors.New("driver rejected secret SUPER_SECRET_42"), "COMPUTER_INPUT_BUDGET")
 			}
 			if val, ok := args["value"].(string); ok {
 				macSearchVal = val
@@ -5923,7 +6061,7 @@ return await v.type("AXTextField", "Password", "SUPER_SECRET_42");
 		t.Fatalf("expected explicit Reset to clear humanPageSession, got %v", err)
 	}
 
-	// 2. Windows background UIA: direct type/click (no run_script), PageDown scroll, reportBlocker.
+	// 2. Windows background UIA: background replacement, native scroll, reportBlocker.
 	var winCalls []string
 	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
 		winCalls = append(winCalls, c.Method+":"+string(c.Arguments))
@@ -5932,11 +6070,11 @@ return await v.type("AXTextField", "Password", "SUPER_SECRET_42");
 			return json.RawMessage(`{"structuredContent":{"browser":"Chrome","pid":800,"windows":[{"window_id":88,"title":"Shop","on_screen":true}],"channel":"isolated","isolated_profile":true}}`), nil
 		case "get_window_state":
 			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa1\n- [1] Edit \"Search\"\n- [2] Button \"Go\""}]}`), nil
-		case "type_text":
+		case "set_value":
 			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa2\n- [1] Edit \"Search\" = \"kettle\"\n- [2] Button \"Go\""}]}`), nil
 		case "click":
-			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa3\n- [1] Text \"Found 3 kettles\""}]}`), nil
-		case "press_key":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa3\n- [1] Text \"Found 3 kettles\"\n- [2] Pane \"Sidebar\"\n- [3] Document \"Results\""}]}`), nil
+		case "scroll":
 			return json.RawMessage(`{"content":[{"type":"text","text":"paged"}]}`), nil
 		case "report_blocker":
 			return json.RawMessage(`{"content":[{"type":"text","text":"blocked"}]}`), nil
@@ -5948,7 +6086,7 @@ return await v.type("AXTextField", "Password", "SUPER_SECRET_42");
 let v = await ui.humanPage("https://shop.example.com/");
 v = await v.type("Edit", "Search", "kettle");
 v = await v.click("Button", "Go");
-v = await v.scroll({direction: "down", element_token: "   "});
+v = await v.scroll({direction: "down", amount: 7, element_token: "   "});
 await v.reportBlocker("rate_limited");
 return v.text;
 `)
@@ -5956,7 +6094,9 @@ return v.text;
 		t.Fatalf("unexpected Windows humanPage result: %s", winOut.Value)
 	}
 	joinedWin := strings.Join(winCalls, "\n")
-	if strings.Contains(joinedWin, "run_script:") || !strings.Contains(joinedWin, `press_key:{"pid":800,"window_id":88,"key":"pagedown"}`) || !strings.Contains(joinedWin, `report_blocker:{"kind":"rate_limited","url":"https://shop.example.com/"}`) {
+	if strings.Contains(joinedWin, "run_script:") || strings.Contains(joinedWin, "press_key:") || strings.Contains(joinedWin, "type_text:") ||
+		!strings.Contains(joinedWin, `set_value:{"pid":800,"window_id":88,"element_token":"sa1:1","value":"kettle"}`) ||
+		!strings.Contains(joinedWin, `scroll:{"pid":800,"window_id":88,"direction":"down","amount":7,"element_token":"sa3:3"}`) || !strings.Contains(joinedWin, `report_blocker:{"kind":"rate_limited","url":"https://shop.example.com/"}`) {
 		t.Fatalf("unexpected Windows humanPage calls:\n%s", joinedWin)
 	}
 
@@ -7379,7 +7519,7 @@ func TestHumanPageDeepLinkGuardAndDirectPathAdvisoryNote(t *testing.T) {
 			}
 			_ = json.Unmarshal(c.Arguments, &args)
 			if !args.AllowDeepLink && len(args.URLs) == 1 && strings.Contains(args.URLs[0], "/search") {
-				return nil, fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked", args.URLs[0])
+				return nil, WithErrorCode(fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked", args.URLs[0]), "COMPUTER_DEEPLINK_BLOCKED")
 			}
 			launchCalls = append(launchCalls, string(c.Arguments))
 			return json.RawMessage(`{"content":[{"type":"text","text":"Opened browser"}],"structuredContent":{"pid":555,"windows":[{"window_id":42,"title":"Page","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
@@ -14726,5 +14866,228 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 	}
 	if !strings.Contains(string(reidxTurn3.Value), "PublicUser") {
 		t.Fatalf("trailing reindexed: diff reused stale sensitive cache and falsely redacted PublicUser: %s", reidxTurn3.Value)
+	}
+}
+
+func TestHumanPageSessionSurvivesChildReap(t *testing.T) {
+	const open = `await ui.humanPage("https://example.com/");`
+	const resume = `await ui.humanPage();`
+	const reopen = `await ui.humanPage("https://other.example.com/", { reopen: true });`
+	for _, tc := range []struct {
+		name    string
+		block   string
+		code    string
+		recover bool
+	}{
+		{"initial observation", "get_window_state", open, true},
+		{"replacement launch", "launch_app", reopen, false},
+		{"expired lease", "get_window_state", resume, false},
+		{"explicit reset", "inspect", `await ui.computer.inspect({});`, false},
+		{"rollback", "get_window_state", resume, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var features map[string]bool
+			if tc.name == "rollback" {
+				features = map[string]bool{"human_page_bg": false}
+			}
+			var scheduling context.Context
+			var launches, reads, validations int
+			var blocked, typed, paged bool
+			r := nodeRuntimeWithOptions(t, "windows", features, func(ctx context.Context, call Call) (json.RawMessage, error) {
+				if call.Method == "launch_app" {
+					launches++
+				}
+				if scheduling != nil && !blocked && call.Method == tc.block {
+					blocked = true
+					select {
+					case <-scheduling.Done():
+						return nil, scheduling.Err()
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				switch call.Method {
+				case "launch_app":
+					return json.RawMessage(`{"structuredContent":{"pid":910,"window_id":77,"channel":"isolated","isolated_profile":true}}`), nil
+				case "get_window_state":
+					reads++
+					var args map[string]any
+					if err := json.Unmarshal(call.Arguments, &args); err != nil {
+						t.Fatal(err)
+					}
+					if _, diff := args["since"]; diff || args["pid"] != float64(910) || args["window_id"] != float64(77) {
+						t.Fatalf("unexpected observation %s", call.Arguments)
+					}
+				case "type_text":
+					typed = true
+				case "press_key":
+					paged = strings.Contains(string(call.Arguments), `"key":"pagedown"`)
+				default:
+					return nil, fmt.Errorf("unexpected method %s", call.Method)
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=910 snapshot_id=sa1\n- [1] Edit \"Search\""}]}`), nil
+			}, Limits{})
+			r.opts.ValidateHumanSession = func(_ context.Context, s HumanSession) bool {
+				validations++
+				if s.PID != 910 || s.WindowID != 77 || s.Channel != "isolated" || !s.Isolated || s.URL != "https://example.com/" {
+					t.Fatalf("bad session %+v", s)
+				}
+				return tc.recover
+			}
+			if tc.code != open {
+				execute(t, r, open)
+			}
+			if tc.name == "explicit reset" {
+				if err := r.Reset(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "rollback" {
+				execute(t, r, `const v = await ui.humanPage(); const w = await v.type("Edit","Search","kettle"); await w.scroll("down");`)
+				if !typed || !paged {
+					t.Fatalf("legacy type=%v pagedown=%v", typed, paged)
+				}
+			}
+			var cancel context.CancelFunc
+			scheduling, cancel = context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			result, err := r.Exec(t.Context(), scheduling, tc.code)
+			if !blocked || !errors.Is(err, context.DeadlineExceeded) || result.Generation == r.Generation() || r.child != nil {
+				t.Fatalf("expected timeout and reap, blocked=%v err=%v", blocked, err)
+			}
+			before := reads
+			_, err = r.Exec(t.Context(), t.Context(), resume)
+			if tc.recover {
+				if err != nil || reads != before+1 {
+					t.Fatalf("recovery reads=%d err=%v", reads-before, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "No active humanPage session") || reads != before {
+				t.Fatalf("unexpected recovery reads=%d err=%v", reads-before, err)
+			}
+			wantLaunches := 1
+			if tc.code == reopen {
+				wantLaunches++
+			}
+			wantValidations := 0
+			if tc.recover || tc.name == "expired lease" {
+				wantValidations++
+			}
+			if launches != wantLaunches || validations != wantValidations {
+				t.Fatalf("launches=%d validations=%d", launches, validations)
+			}
+		})
+	}
+}
+
+func TestHumanSessionFrameValidation(t *testing.T) {
+	valid := HumanSession{Origin: "https://example.com", URL: "https://example.com/path", PID: 1, WindowID: 2}
+	for _, change := range []func(*HumanSession){
+		func(s *HumanSession) { s.PID = 0 },
+		func(s *HumanSession) { s.WindowID = 0 },
+		func(s *HumanSession) { s.LinuxActive = true; s.WindowID = -1 },
+		func(s *HumanSession) { s.Origin = "http://example.com" },
+		func(s *HumanSession) { s.URL = "file:///tmp/page" },
+		func(s *HumanSession) { s.Channel = strings.Repeat("x", 65) },
+		func(s *HumanSession) { s.URL += strings.Repeat("x", 4096) },
+	} {
+		bad := valid
+		change(&bad)
+		raw, err := json.Marshal(bad)
+		if err != nil || decodeHumanSession(raw) != nil {
+			t.Fatalf("invalid frame accepted or marshal failed: %v", err)
+		}
+	}
+	if decodeHumanSession(json.RawMessage(`{"linuxActive":true,"url":"http://example.com/","origin":"http://example.com"}`)) != nil {
+		t.Fatal("accepted unverifiable Linux active session")
+	}
+}
+
+func TestHumanPagePrototypePollutionConcurrentLaunchAndFilteredRecovery(t *testing.T) {
+	// 1. Object.prototype.__errorCode pollution cannot forge COMPUTER_WINDOW_NOT_FOUND recovery.
+	launches := 0
+	failDenied := false
+	rProto := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			launches++
+			return json.RawMessage(`{"structuredContent":{"pid":500,"window_id":77,"channel":"everyday_chrome"}}`), nil
+		case "get_window_state":
+			if failDenied {
+				return nil, errors.New("UI action was not dispatched: permission denied")
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=sa1\n- [1] AXTextField \"Search\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	_ = execute(t, rProto, `await ui.humanPage("https://example.com/");`)
+	failDenied = true
+	if _, err := rProto.Exec(t.Context(), t.Context(), `
+Object.prototype.__errorCode = "COMPUTER_WINDOW_NOT_FOUND";
+await ui.humanPage("https://example.com/");
+`); err == nil || !strings.Contains(err.Error(), "permission denied") || launches != 1 {
+		t.Fatalf("prototype pollution forged recovery: launches=%d err=%v", launches, err)
+	}
+	failDenied = false
+	if out := execute(t, rProto, `return (await ui.humanPage()).window_id;`); string(out.Value) != "77" || launches != 1 {
+		t.Fatalf("session lost after prototype-polluted error: out=%s launches=%d", out.Value, launches)
+	}
+
+	// 2. Concurrent ui.humanPage launches serialize so an unknown failure on B clears A's prior binding.
+	concLaunches := 0
+	rConc := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			concLaunches++
+			if concLaunches == 2 {
+				return nil, WithErrorCode(errors.New("COMPUTER_ACTION_UNKNOWN: launch timed out"), "COMPUTER_ACTION_UNKNOWN")
+			}
+			return json.RawMessage(`{"structuredContent":{"pid":910,"window_id":77}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=910 snapshot_id=sa1\n- [1] Edit \"Search\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	if _, err := rConc.Exec(t.Context(), t.Context(), `
+await Promise.allSettled([
+  ui.humanPage("https://a.example/"),
+  ui.humanPage("https://b.example/")
+]);
+return (await ui.humanPage()).url;
+`); err == nil || !strings.Contains(err.Error(), "No active humanPage session") {
+		t.Fatalf("concurrent unknown launch left stale session active: %v", err)
+	}
+
+	// 3. Filtered first read after child restart performs an unfiltered full read first.
+	var readArgs []string
+	var blockOnce bool
+	var sched context.Context
+	rFilt := nodeRuntimeForPlatform(t, "windows", func(ctx context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"pid":910,"window_id":77}}`), nil
+		case "get_window_state":
+			if blockOnce {
+				blockOnce = false
+				<-sched.Done()
+				return nil, sched.Err()
+			}
+			readArgs = append(readArgs, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=910 snapshot_id=sa1\n- [1] Edit \"Search\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	_ = execute(t, rFilt, `await ui.humanPage("https://example.com/");`)
+	readArgs = nil
+	blockOnce = true
+	var cancel context.CancelFunc
+	sched, cancel = context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, _ = rFilt.Exec(t.Context(), sched, `await ui.humanPage();`)
+	_ = execute(t, rFilt, `return (await ui.humanPage({ query: "Search" })).window_id;`)
+	if len(readArgs) != 2 || strings.Contains(readArgs[0], `"query"`) || strings.Contains(readArgs[0], `"since"`) || !strings.Contains(readArgs[1], `"query":"Search"`) {
+		t.Fatalf("expected unfiltered full warmup before filtered recovery read, got %v", readArgs)
 	}
 }

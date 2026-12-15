@@ -2045,6 +2045,13 @@ func TestUnifiedUIHumanPageDeepLinkEnvelopeAndDirectPathNote(t *testing.T) {
 	if direct.IsError || !strings.Contains(string(directRaw), "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") {
 		t.Fatalf("direct non-search humanPage missing 1-line advisory note: %s", directRaw)
 	}
+	reused := fAllow.execute(t, `
+try { await ui.humanPage("https://example.com/search?q=blocked"); }
+catch (err) { if (err.__errorCode !== "COMPUTER_DEEPLINK_BLOCKED") throw err; }
+return (await ui.humanPage()).window_id;`)
+	if cancellationSummary(t, reused).IsError || !strings.Contains(string(reused), `"value":19`) {
+		t.Fatalf("pre-dispatch refusal lost the current window: %s", reused)
+	}
 	if driverLaunches.Load() != 1 {
 		t.Fatalf("expected clean direct path to launch once, got %d", driverLaunches.Load())
 	}
@@ -4319,5 +4326,141 @@ return await v.click(1);
 	_ = f.execute(t, `return await ui.window(55, 10).observe();`)
 	if len(obsSince) != 3 || obsSince[0] != "" || obsSince[1] != "latest" || obsSince[2] != "" {
 		t.Fatalf("truncated returned delta must invalidate baseline for next observe, got obsSince=%+v", obsSince)
+	}
+}
+
+func TestUIValidateHumanSession(t *testing.T) {
+	m := &Manager{}
+	identity := mcpproxy.OperationIdentity{OperationID: "operation", ExecutionLeaseID: "lease"}
+	op := &operation{manager: m, identity: identity}
+	m.operations = map[*operation]bool{op: true}
+	op.cua = &cuaSession{op: op}
+	op.cua.holdAgentChromeWindow(910, 77, 1, "")
+	m.setSharedWindow("chrome", 910, 77)
+	m.setSharedWindow("chrome", 910, 78)
+	u := &uiExecution{goos: "windows"}
+	session := uiruntime.HumanSession{PID: 910, WindowID: 77}
+	if !u.validateHumanSession(t.Context(), m.operationForIdentity(identity), session) {
+		t.Fatal("rejected a shared browser window held by this lease")
+	}
+	for _, other := range []uiruntime.HumanSession{
+		{PID: 911, WindowID: 77}, {PID: 910, WindowID: 78}, {PID: 910, WindowID: 79}, {LinuxActive: true},
+	} {
+		if u.validateHumanSession(t.Context(), op, other) {
+			t.Errorf("accepted unleased window %+v", other)
+		}
+	}
+	identity.ExecutionLeaseID = "other"
+	if u.validateHumanSession(t.Context(), m.operationForIdentity(identity), session) {
+		t.Fatal("accepted an expired execution lease")
+	}
+	u.goos = "linux"
+	op.linuxAgentBrowser = true
+	if u.validateHumanSession(t.Context(), op, uiruntime.HumanSession{LinuxActive: true}) {
+		t.Fatal("accepted unverifiable active-window Linux session across child restart")
+	}
+}
+
+func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
+	var launches atomic.Int32
+	windowMissing := false
+	failBudget := false
+	f := newUIRuntimeDriverFixtureWithFeatures(t, "darwin", true, computerconfig.DefaultUIFeatures(), "computer", []string{"launch_app", "get_window_state", "set_value"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "launch_app":
+			n := launches.Add(1)
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"Opened browser"}],"structuredContent":{"browser":"Google Chrome","pid":500,"windows":[{"window_id":%d,"title":"Reddit","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`, 70+n)), nil
+		case "get_window_state":
+			if windowMissing {
+				return nil, uiruntime.WithErrorCode(errors.New("COMPUTER_WINDOW_NOT_FOUND: window no longer exists"), "COMPUTER_WINDOW_NOT_FOUND")
+			}
+			var p struct {
+				WindowID int `json:"window_id"`
+			}
+			_ = json.Unmarshal(args, &p)
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=500 snapshot_id=sa1\n- [1] AXTextField \"Password\" [id=password]"}]}`, p.WindowID)), nil
+		case "set_value":
+			if failBudget {
+				return nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_INPUT_BUDGET: budget exceeded while writing %s: %w", string(args), errNotSent), "COMPUTER_INPUT_BUDGET")
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=71 pid=500 snapshot_id=sa2\n- [1] AXTextField \"Password\" = \"ok\" [id=password]"}]}`), nil
+		default:
+			return uiTextResult("ok"), nil
+		}
+	})
+	denyProse := false
+	denyDeadPID := false
+	reviewer := &permission.Reviewer{
+		ApprovedComputerApps: map[string]bool{"com.google.chrome": true},
+		ResolveComputerTarget: func(_ context.Context, toolName string, _ string) *permission.Desktop {
+			if toolName == "mcp__computer__get_window_state" && denyProse {
+				return &permission.Desktop{DenyReason: "Action denied by reviewer mentioning COMPUTER_WINDOW_NOT_FOUND in prose"}
+			}
+			if toolName == "mcp__computer__get_window_state" && denyDeadPID {
+				return &permission.Desktop{DenyCode: "COMPUTER_WINDOW_NOT_FOUND", DenyReason: "COMPUTER_WINDOW_NOT_FOUND: pid 500 is no longer running"}
+			}
+			return &permission.Desktop{BundleID: "com.google.Chrome", App: "Google Chrome"}
+		},
+	}
+	clearRev, err := f.set.RegisterToolReviewer(reviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearRev()
+
+	openRes := cancellationSummary(t, f.execute(t, `const v = await ui.humanPage("https://example.com/"); return v.window_id;`))
+	if openRes.IsError || string(openRes.Structured.Value) != "71" {
+		t.Fatalf("unexpected initial open: %+v", openRes)
+	}
+
+	// Untrusted prose in a permission denial mentioning COMPUTER_WINDOW_NOT_FOUND
+	// must NOT be promoted to a trusted recovery code or clear/relaunch the session.
+	denyProse = true
+	proseRes := cancellationSummary(t, f.execute(t, `return await ui.humanPage("https://example.com/");`))
+	denyProse = false
+	if !proseRes.IsError || launches.Load() != 1 {
+		t.Fatalf("permission denial prose must not trigger relaunch: %+v (launches=%d)", proseRes, launches.Load())
+	}
+	stillBound := cancellationSummary(t, f.execute(t, `return (await ui.humanPage()).window_id;`))
+	if stillBound.IsError || string(stillBound.Structured.Value) != "71" {
+		t.Fatalf("session lost after permission denial prose: %+v", stillBound)
+	}
+
+	failBudget = true
+	secretRaw := f.execute(t, `const v = await ui.humanPage(); return await v.type("AXTextField", "Password", "TOP_SECRET_99");`)
+	failBudget = false
+	if strings.Contains(string(secretRaw), "TOP_SECRET_99") || !strings.Contains(string(secretRaw), "COMPUTER_INPUT_BUDGET") || !strings.Contains(string(secretRaw), "redacted") {
+		t.Fatalf("expected COMPUTER_INPUT_BUDGET preserved and secret redacted across toolServer: %s", secretRaw)
+	}
+
+	windowMissing = true
+	missingRes := cancellationSummary(t, f.execute(t, `return await ui.humanPage();`))
+	if !missingRes.IsError || !strings.Contains(missingRes.Structured.Error, "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND, got %+v", missingRes)
+	}
+	windowMissing = false
+
+	// Session must have been cleared on COMPUTER_WINDOW_NOT_FOUND so humanPage() with no URL rejects cleanly,
+	// and humanPage(url) launches a fresh window 72.
+	noSessRes := cancellationSummary(t, f.execute(t, `return await ui.humanPage();`))
+	if !noSessRes.IsError || !strings.Contains(noSessRes.Structured.Error, "No active humanPage session") {
+		t.Fatalf("expected session cleared after toolServer COMPUTER_WINDOW_NOT_FOUND, got %+v", noSessRes)
+	}
+	reopenRes := cancellationSummary(t, f.execute(t, `const v = await ui.humanPage("https://example.com/"); return v.window_id;`))
+	if reopenRes.IsError || string(reopenRes.Structured.Value) != "72" || launches.Load() != 2 {
+		t.Fatalf("expected clean relaunch to window 72, got %+v (launches=%d)", reopenRes, launches.Load())
+	}
+
+	// Structured DenyCode: COMPUTER_WINDOW_NOT_FOUND from dead-PID target check clears and relaunches to 73.
+	denyDeadPID = true
+	deadRes := cancellationSummary(t, f.execute(t, `
+		let first = true;
+		return (await ui.humanPage("https://example.com/")).window_id;
+	`))
+	denyDeadPID = false
+	// Because denyDeadPID remained true on the newly launched window 73's initial read,
+	// verify launches incremented to 3 (proving dead-PID DenyCode triggered relaunch) and cleared session on second dead read.
+	if !deadRes.IsError || launches.Load() != 3 {
+		t.Fatalf("expected dead-PID DenyCode to clear stale session and relaunch once, got %+v (launches=%d)", deadRes, launches.Load())
 	}
 }

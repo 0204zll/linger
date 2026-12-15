@@ -230,6 +230,9 @@ func toolError(err error, startedTool bool) json.RawMessage {
 		outcome = "not_dispatched"
 	}
 	structured := map[string]string{"outcome": outcome, "error": err.Error()}
+	if code := uiruntime.ErrorCode(err); code != "" {
+		structured["code"] = code
+	}
 	if errors.Is(err, uiruntime.ErrFrontWindowBlocked) {
 		structured["error_reason"] = "front_window_blocked"
 	}

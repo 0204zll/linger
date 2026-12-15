@@ -853,7 +853,8 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	started := time.Now()
 	var focusMs, driverMs, rereadMs, finishMs int64
 	defer func() {
-		slog.Info("cua.call.timing",
+		callFailed, driverFailed, code := cuaTimingStatus(output, callErr)
+		fields := []any{
 			"tool", name,
 			"pid", arguments["pid"],
 			"window_id", arguments["window_id"],
@@ -863,8 +864,13 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			"reread_ms", rereadMs,
 			"finish_ms", finishMs,
 			"total_ms", time.Since(started).Milliseconds(),
-			"failed", callErr != nil,
-		)
+			"failed", callFailed,
+			"driver_failed", driverFailed,
+		}
+		if code != "" {
+			fields = append(fields, "driver_code", code)
+		}
+		slog.Info("cua.call.timing", fields...)
 	}()
 	// Only the retained original transport can drain an older cancelled call.
 	// This never constructs a new client to clear an unknown prior action.
@@ -1073,7 +1079,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		c.snapshots.remap(arguments)
 	}
 	token, _ := arguments["element_token"].(string)
-	pagePress := agentChrome && name == "click" && c.snapshots != nil && c.snapshots.unpressable(token)
+	pagePress := agentChrome && name == "click" && c.shouldNotePagePress(token)
 	driverStarted := time.Now()
 	if inBatch && batch.dispatched != nil {
 		*batch.dispatched = true
@@ -1525,7 +1531,7 @@ func (c *cuaSession) pickFocusedWindow(ctx context.Context, name string, argumen
 		return nil, nil, !errors.Is(err, errOutcomeUnknown), err
 	}
 	if top == nil {
-		return nil, nil, true, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: the app with pid %v shows no window", arguments["pid"])
+		return nil, nil, true, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: the app with pid %v shows no window", arguments["pid"]), "COMPUTER_WINDOW_NOT_FOUND")
 	}
 	if runtime.GOOS == "darwin" && !sent.IsZero() && top.Layer == 0 {
 		c.mu.Lock()
@@ -2387,6 +2393,19 @@ func isEditableClickFallbackRow(row string) bool {
 	}
 	fields := strings.Fields(row)
 	return len(fields) > 0 && fields[0] == "AXDateTimeArea"
+}
+
+func (c *cuaSession) shouldNotePagePress(token string) bool {
+	if c.snapshots == nil || !c.snapshots.unpressable(token) {
+		return false
+	}
+	if !c.uiFeatures().HumanPageBG {
+		return true
+	}
+	// A web editor may accept a press without transferring keyboard focus.
+	row, _ := c.lookupTokenRow(token)
+	fields := strings.Fields(row)
+	return len(fields) > 0 && fields[0] != "Edit" && fields[0] != "ComboBox" && !isEditableClickFallbackRow(row)
 }
 
 func (c *cuaSession) lookupTokenRow(raw any) (string, bool) {
@@ -5903,7 +5922,7 @@ func (c *cuaSession) bringOtherSpaceWindowOnScreen(ctx context.Context, pid int,
 		if windowID > 0 {
 			idx := slices.IndexFunc(windows, func(item listedWindow) bool { return item.WindowID == windowID })
 			if idx < 0 {
-				return false, nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window %v closed while switching to its desktop: %w", windowID, errNotSent)
+				return false, nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window %v closed while switching to its desktop: %w", windowID, errNotSent), "COMPUTER_WINDOW_NOT_FOUND")
 			}
 			if windows[idx].IsOnScreen {
 				return true, windows, nil
@@ -7052,6 +7071,23 @@ func withDegradedReason(result json.RawMessage, reason string) json.RawMessage {
 	reply["_meta"] = meta
 	encoded, _ := json.Marshal(reply)
 	return encoded
+}
+
+var cuaTimingCode = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+
+func cuaTimingStatus(output json.RawMessage, callErr error) (callFailed, driverFailed bool, code string) {
+	driverFailed = failed(output)
+	if driverFailed {
+		var reply cuaResult
+		if json.Unmarshal(output, &reply) == nil {
+			for _, candidate := range []string{reply.Structured.Code, reply.Structured.Error.Code} {
+				if cuaTimingCode.MatchString(candidate) {
+					return true, true, candidate
+				}
+			}
+		}
+	}
+	return callErr != nil || driverFailed, driverFailed, ""
 }
 
 // failed reports whether a driver result is an error.

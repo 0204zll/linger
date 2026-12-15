@@ -67,6 +67,7 @@ const UI_FEATURE_KEYS = [
   "micro_prefix",
   "app_hints",
   "pip",
+  "human_page_bg",
 ];
 
 /**

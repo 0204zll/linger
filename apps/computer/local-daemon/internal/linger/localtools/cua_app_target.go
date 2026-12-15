@@ -525,6 +525,7 @@ func (op *operation) resolveAppTarget(ctx context.Context, tool string, args jso
 		if target == nil {
 			if pids := positiveIntFields(payload, "pid"); len(pids) > 0 && isProcessMissing(pids[0]) {
 				return &permission.Desktop{
+					DenyCode:   "COMPUTER_WINDOW_NOT_FOUND",
 					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_NOT_FOUND: pid %d is no longer running; call list_windows to rediscover the app.", pids[0]),
 				}
 			}

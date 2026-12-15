@@ -7,7 +7,25 @@ if (version[0] < 26 || (version[0] === 26 && version[1] < 5)) {
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-const limits = JSON.parse(process.argv[2] ?? process.argv[1]);
+// Go waits for ready before sending any execution frames.
+let initialStdinRemainder = Buffer.alloc(0);
+async function readConfig() {
+  let buf = Buffer.alloc(0);
+  for await (const chunk of process.stdin.iterator({
+    destroyOnReturn: false,
+  })) {
+    buf = Buffer.concat([buf, chunk]);
+    const nl = buf.indexOf(10);
+    if (nl !== -1) {
+      if (nl >= 65536) throw new Error("Invalid UI configuration");
+      initialStdinRemainder = buf.subarray(nl + 1);
+      return JSON.parse(buf.subarray(0, nl).toString("utf8"));
+    }
+    if (buf.length > 65536) throw new Error("Invalid UI configuration");
+  }
+  throw new Error("Missing UI configuration");
+}
+const limits = await readConfig();
 const engineBase = pathToFileURL(limits.engineDirectory + path.sep);
 const { QuickJS, Intrinsics } = await import(
   new URL("dist/index.js", engineBase)
@@ -576,7 +594,12 @@ function extractCompactAttrs(tail) {
         for (let k = 0; k < tokens.length; k++) {
           const tok = tokens[k];
           const lowTok = tok.toLowerCase();
-          if (lowTok === "focused" || lowTok === "focused=true") {
+          if (lowTok.startsWith("actions=[") && lowTok.endsWith("]")) {
+            out.scrollable = lowTok
+              .slice(9, -1)
+              .split(",")
+              .some((action) => action.trim() === "scroll");
+          } else if (lowTok === "focused" || lowTok === "focused=true") {
             out.focused = true;
           } else if (lowTok === "selected" || lowTok === "selected=true") {
             out.selected = true;
@@ -1003,7 +1026,8 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
       (labelOnlySafe ? 128 : 0) |
       (attrs.checked ? 256 : 0) |
       (attrs.checkedFalse ? 512 : 0) |
-      (attrs.checkedMixed ? 1024 : 0);
+      (attrs.checkedMixed ? 1024 : 0) |
+      (attrs.scrollable ? 2048 : 0);
     // Compact positional tuple keeps QuickJS JSON.parse payload tiny on 500+ row trees.
     const leading =
       keepRaw && pendingLeading.length > 0 ? pendingLeading : null;
@@ -3217,7 +3241,7 @@ function formatCompactWindowTreeDetailed(
   return { text: rebuilt, lossless, changed: rebuilt !== rawText };
 }
 const bridgeBytecode =
-  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow, __hostParseWindowRows, __hostSlimWindowDiff) => {
+  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow, __hostParseWindowRows, __hostSlimWindowDiff, __hostSyncHumanSession) => {
   'use strict';
   const stringify = globalThis.JSON.stringify, parse = globalThis.JSON.parse;
   const JSON = Object.freeze({ stringify, parse });
@@ -3478,7 +3502,34 @@ const bridgeBytecode =
   };
   const viewDriverFlags = new WeakMap();
   const expectationErrorDetails = new WeakMap();
+  const trustedErrorCodes = new WeakMap();
+  const trustedNoAutoContext = new WeakSet();
+  const getTrustedErrorCode = err => (err && typeof err === 'object' ? (wmGet(trustedErrorCodes, err) || '') : '');
   let humanPageSession = null;
+  let humanPageBusy = false;
+  const humanPageWaiters = [];
+  const acquireHumanPage = () => {
+    if (!humanPageBusy) {
+      humanPageBusy = true;
+      return Promise.resolve();
+    }
+    return new Promise(resolve => { arrayPush.call(humanPageWaiters, resolve); });
+  };
+  const releaseHumanPage = () => {
+    if (humanPageWaiters.length > 0) {
+      const nextWaiter = arrayShift.call(humanPageWaiters);
+      nextWaiter();
+    } else {
+      humanPageBusy = false;
+    }
+  };
+  const serializeHumanSession = ({ origin, url, deepLinkAllowed, pid, window_id, channel, isolated, linuxActive }) =>
+    ({ __proto__: null, origin, url, deepLinkAllowed, pid, window_id, channel, isolated, linuxActive });
+  const setHumanPageSession = nextSess => {
+    humanPageSession = nextSess;
+    // A blocked driver call can outlive the guest and prevent delivery of done.
+    __hostSyncHumanSession(nextSess ? stringify(serializeHumanSession(nextSess)) : 'null');
+  };
   const extractOrigin = raw => {
     const s = String(raw || '').trim();
     if (!s || /[\\s\\x00-\\x1f\\x7f]/.test(s)) return '';
@@ -3959,9 +4010,10 @@ const bridgeBytecode =
   );
   const shouldAttachAutoContext = err => {
     if (!active || completed || failure) return false;
-    if (err && typeof err === 'object' && err.__noAutoContext === true) return false;
-    if (err && typeof err === 'object' && typeof err.__errorCode === 'string' && err.__errorCode) {
-      return !isFatalAutoContextCode(err.__errorCode);
+    if (err && typeof err === 'object' && wsHas(trustedNoAutoContext, err)) return false;
+    const trustedCode = getTrustedErrorCode(err);
+    if (trustedCode) {
+      return !isFatalAutoContextCode(trustedCode);
     }
     const msg = typeof err === 'string' ? err : errorText(err);
     if (!msg) return false;
@@ -3992,11 +4044,13 @@ const bridgeBytecode =
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
     const wrapped = new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
     if (error && typeof error === 'object') {
-      if (typeof error.__errorReason === 'string' && error.__errorReason) {
-        wrapped.__errorReason = error.__errorReason;
+      if (hasOwn.call(error, '__errorReason') && typeof error.__errorReason === 'string' && error.__errorReason) {
+        defineProperty(wrapped, '__errorReason', { value: error.__errorReason, writable: true, enumerable: false, configurable: true });
       }
-      if (typeof error.__errorCode === 'string' && error.__errorCode) {
-        wrapped.__errorCode = error.__errorCode;
+      const trustedCode = getTrustedErrorCode(error);
+      if (trustedCode) {
+        wmSet(trustedErrorCodes, wrapped, trustedCode);
+        defineProperty(wrapped, '__errorCode', { value: trustedCode, writable: true, enumerable: false, configurable: true });
       }
     }
     throw wrapped;
@@ -4301,6 +4355,7 @@ const bridgeBytecode =
           checked: (flags & 1024) !== 0 ? 'mixed' : ((flags & 256) !== 0 ? true : ((flags & 512) !== 0 ? false : null)),
           isDefault: (flags & 8) !== 0,
           disabled: (flags & 16) !== 0,
+          scrollable: (flags & 2048) !== 0,
           sensitive: (flags & 32) !== 0,
           outsideRootWindow: (flags & 64) !== 0,
           sensitiveLabelOnly: (flags & 128) !== 0,
@@ -7592,6 +7647,8 @@ const bridgeBytecode =
       if (optsObj.observe === false || optsObj.scope === 'none') {
         throw new Error('ui.humanPage does not allow { observe: false } or { scope: "none" }; watched/signed-in sites must always observe every step');
       }
+      await acquireHumanPage();
+      try {
       const allowDeepLink = optsObj.allowDeepLink === true || optsObj.allow_deep_link === true;
       const initialAdvisoryNote = hasURL && isNonRootPath(trimmedURL, requestedOrigin) ? humanPageDirectPathNote : '';
       const pickWid = sc => {
@@ -7609,31 +7666,42 @@ const bridgeBytecode =
         delete out.screenshot;
         return out;
       };
-      const parseTypeCall = (a, bArg, cArg) => {
+      const background = uiFeatures.human_page_bg !== false;
+      const isWebDocument = role => /^(?:Document|AXWebArea|documentweb)$/i.test(role);
+      const parseTypeCall = (a, bArg, cArg, options) => {
+        if (background && cArg && typeof cArg === 'object' && 'append' in cArg &&
+            (Array.isArray(a) || typeof a === 'object' || isNumericIndex(a) || isExplicitWindowToken(a))) {
+          options = cArg;
+          cArg = undefined;
+        }
+        if (background && a?.text !== undefined && bArg && typeof bArg === 'object' && 'append' in bArg && cArg === undefined) {
+          options = bArg;
+          bArg = undefined;
+        }
+        const append = options?.append === true;
         if (Array.isArray(a) && a.length === 2 && typeof a[0] === 'string' && cArg === undefined) {
           if (bArg === undefined) throw new Error('type requires text');
-          return { r: a[0], n: a[1], t: String(bArg) };
+          return { r: a[0], n: a[1], t: String(bArg), append };
         }
         if (cArg === undefined && a && typeof a === 'object' && !Array.isArray(a) && typeof a.role === 'string') {
           const val = bArg !== undefined ? bArg : a.text;
           if (val === undefined) throw new Error('type requires text');
-          return { r: a.role, n: a.name, t: String(val) };
+          return { r: a.role, n: a.name, t: String(val), append: append || a.append === true };
         }
         if (cArg === undefined && (isNumericIndex(a) || isExplicitWindowToken(a))) {
           if (bArg === undefined) throw new Error('type requires text');
-          return { r: a, n: undefined, t: String(bArg) };
+          return { r: a, n: undefined, t: String(bArg), append };
         }
         if (cArg === undefined) throw new Error('humanPage.type requires target and text, e.g. v.type("AXTextField", "Search", "query")');
-        return { r: a, n: bArg, t: String(cArg) };
+        return { r: a, n: bArg, t: String(cArg), append };
       };
+      const sensitiveTarget = (entry, role, name) => entry
+        ? (Boolean(entry.sensitive) || isSensitiveField(entry.role, unquoteRowField(entry.quotedName || ''), entry.desc, entry.elemId, entry.rawLine, role, name))
+        : isSensitiveField(role, name);
       const redactIfSensitive = (err, entry, callerRole, callerName) => {
-        const sensitive = entry
-          ? isSensitiveField(entry.role, unquoteRowField(entry.quotedName || ''), entry.desc, entry.elemId, entry.rawLine, callerRole, callerName)
-          : isSensitiveField(callerRole, callerName);
-        if (!sensitive) throw err;
-        const rawMsg = errorText(err);
-        const codeMatch = /\\b((?:COMPUTER|BROWSER|UI)_[A-Z0-9_]+)\\b/.exec(rawMsg);
-        const prefix = codeMatch ? codeMatch[1] + ': ' : '';
+        if (!sensitiveTarget(entry, callerRole, callerName)) throw err;
+        const trustedCode = getTrustedErrorCode(err);
+        const prefix = /^(?:COMPUTER|BROWSER|UI)_[A-Z0-9_]+$/.test(trustedCode) ? trustedCode + ': ' : '';
         throw new Error(prefix + 'Failed to set sensitive field value (value redacted)');
       };
       const wrap = (sess, baseView, linRows = null, wrapOpts = null) => {
@@ -7682,7 +7750,7 @@ const bridgeBytecode =
           const rows = rowsOf();
           if (!rows.size) return null;
           try {
-            const snapId = sess.linuxActive ? 'linux' : ((/\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(String(baseView?.text || '')) || [])[1] || windowRowCaches.get(sess.pid + ':' + sess.window_id)?.snapshotId || '');
+            const snapId = sess.linuxActive ? 'linux' : baseInfo?.snapshotId;
             if (!snapId) return null;
             const tok = resolveWindowTarget(snapId, rows, r, n, baseInfo?.unchangedFrom);
             return rows.get(tok.slice(tok.indexOf(':') + 1)) || null;
@@ -7690,9 +7758,19 @@ const bridgeBytecode =
             return null;
           }
         };
-        const setText = async (method, a, bArg, cArg) => {
-          const p = parseTypeCall(a, bArg, cArg);
+        const setText = async (method, ...args) => {
+          const p = parseTypeCall(...args);
           const entry = findEntryForRedaction(p.r, p.n);
+          const callerRole = typeof p.r === 'string' ? p.r : '';
+          const backgroundType = background && platform === 'windows' && !sess.linuxActive &&
+            method === 'type' && !isWebDocument(entry?.role || callerRole);
+          if (backgroundType && p.append) {
+            // The parser represents an absent value as an empty string and a readable empty value as '""'.
+            if (!entry?.quotedValue || sensitiveTarget(entry, callerRole, p.n)) {
+              throw new Error('COMPUTER_APPEND_UNAVAILABLE: current field value is unreadable in background mode; read a full view or pass the complete replacement value via setValue.');
+            }
+            p.t = unquoteRowField(entry.quotedValue) + p.t;
+          }
           try {
             if (sess.linuxActive) {
               const tok = resolveWindowTarget('linux', rowsOf(), p.r, p.n, undefined);
@@ -7701,11 +7779,11 @@ const bridgeBytecode =
             }
             // On macOS everyday Chrome, c.set_value (baseView.setValue) is directly
             // permitted in the background, avoiding run_script double-pacing and extra rereads.
-            const targetMethod = everyday ? 'setValue' : method;
+            const targetMethod = everyday || backgroundType ? 'setValue' : method;
             const nextWin = p.n === undefined ? await baseView[targetMethod](p.r, p.t) : await baseView[targetMethod](p.r, p.n, p.t);
             return rewrap(nextWin);
           } catch (err) {
-            redactIfSensitive(err, entry, typeof p.r === 'string' ? p.r : '', p.n);
+            redactIfSensitive(err, entry, callerRole, p.n);
           }
         };
         const click = async (target, name, o) => {
@@ -7728,15 +7806,34 @@ const bridgeBytecode =
           }
           return rewrap(o !== undefined ? await baseView.click(target, name, o) : (name !== undefined ? await baseView.click(target, name) : await baseView.click(target)));
         };
+        const primaryScrollToken = () => {
+          const snap = baseInfo?.snapshotId;
+          if (isFiltered || !/^s[0-9a-f]+$/.test(snap) || wmGet(viewDriverFlags, baseView)?.partial) return;
+          const roots = [], containers = [];
+          let excludedIndent = Infinity;
+          for (const [id, row] of rowsOf()) {
+            if (row.indent > excludedIndent) continue;
+            excludedIndent = Infinity;
+            if (row.disabled || row.outsideRootWindow || /^(?:AX)?(?:SideBar|Navigation|Toolbar|Dialog|Sheet|MenuBar|TabList)$/i.test(row.role)) {
+              excludedIndent = row.indent;
+              continue;
+            }
+            if (isWebDocument(row.role)) roots.push(id);
+            else if (row.scrollable && /^(?:AX)?(?:Pane|Group|ScrollArea|List|Table|Grid|Region|Main|Custom)$/i.test(row.role)) containers.push(id);
+          }
+          const candidates = roots.length ? roots : containers;
+          if (candidates.length === 1) return snap + ':' + candidates[0];
+        };
         const scroll = async (d = 'down', amt = 5) => {
           const { direction, amount, element_token } = parseScrollArgs(d, amt);
           if (sess.linuxActive) return wrapLinuxOrObs(await c.scroll({direction, steps: amount}));
           let nextWin;
-          if (platform === 'windows' && !element_token) {
+          if (!background && platform === 'windows' && !element_token) {
             nextWin = await baseView.press(direction === 'up' ? 'PageUp' : 'PageDown');
           } else {
             const sArgs = {direction, amount};
-            if (element_token) sArgs.element_token = element_token;
+            const token = element_token || (background && platform === 'windows' ? primaryScrollToken() : undefined);
+            if (token) sArgs.element_token = token;
             nextWin = await baseView.scroll(sArgs);
           }
           return wrapHydratedOrObs(nextWin);
@@ -7766,23 +7863,68 @@ const bridgeBytecode =
           const isArr = Array.isArray(fieldTarget) && fieldTarget.length === 2;
           const fRole = isArr ? fieldTarget[0] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.role : '');
           const fName = isArr ? fieldTarget[1] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.name : '');
-          const afterType = isArr ? await setText('type', fRole, fName, valStr) : await setText('type', fieldTarget, valStr);
-          if (valStr.trim() && !isSensitiveField(fRole, fName)) {
-            const postRows = wmGet(viewParsedInfo, afterType)?.rows;
-            if (postRows && postRows.size > 0) {
-              let row = isNumericIndex(fieldTarget) ? (postRows.get(normalizeWindowIndex(fieldTarget)) || null) : null;
-              if (!row && fRole && fName) {
-                for (const r of postRows.values()) {
-                  if ((r.role === fRole || rolesMatchAlias(fRole, r.role)) && (unquoteRowField(r.quotedName || '') === fName || r.desc === fName || r.elemId === fName)) {
-                    row = r;
-                    break;
-                  }
+          const preEntry = background ? findEntryForRedaction(isArr ? fRole : (fRole || fieldTarget), isArr ? fName : (fRole ? fName : undefined)) : null;
+          const preName = preEntry ? unquoteRowField(preEntry.quotedName || '') : '';
+          const effRole = fRole || preEntry?.role || '';
+          const effName = fName !== undefined && fName !== '' ? fName : (preName || preEntry?.desc || preEntry?.elemId || '');
+          const method = background && (platform === 'windows' || everyday) ? 'setValue' : 'type';
+          let afterType = await setText(method, fieldTarget, valStr);
+          if ((background || valStr.trim()) && !sensitiveTarget(preEntry, effRole, effName)) {
+            const matchesPreIdentity = r => {
+              if (!preEntry) return true;
+              if (r.role !== preEntry.role && !rolesMatchAlias(preEntry.role, r.role)) return false;
+              const rName = unquoteRowField(r.quotedName || '');
+              if (preName && rName !== preName) return false;
+              if (!preName && rName && !fName) return false;
+              if (preEntry.elemId && r.elemId !== preEntry.elemId) return false;
+              if (preEntry.desc && r.desc !== preEntry.desc) return false;
+              return true;
+            };
+            const matchByIdentity = rows => {
+              if (!effRole || (!background && !effName)) return;
+              const matches = [];
+              for (const r of rows.values()) {
+                if ((r.role === effRole || rolesMatchAlias(effRole, r.role)) &&
+                    (!effName || unquoteRowField(r.quotedName || '') === effName || r.desc === effName || r.elemId === effName) &&
+                    (!background || matchesPreIdentity(r))) {
+                  matches.push(r);
                 }
               }
-              if (row && !isSensitiveField(row.role, unquoteRowField(row.quotedName || ''), row.desc, row.elemId, row.rawLine)) {
+              return background ? (matches.length === 1 ? matches[0] : undefined) : matches[0];
+            };
+            const isPartialOrReindexed = view => Boolean(wmGet(viewDriverFlags, view)?.partial || wmGet(viewParsedInfo, view)?.reindexed);
+            const isIndexOrTokenTarget = isNumericIndex(fieldTarget) || (background && isExplicitWindowToken(fieldTarget));
+            if (background && isIndexOrTokenTarget && isPartialOrReindexed(afterType)) {
+              afterType = await afterType.observe({full: true});
+            }
+            const findPostRow = () => {
+              const rows = wmGet(viewParsedInfo, afterType)?.rows;
+              if (!rows) return;
+              if (isIndexOrTokenTarget) {
+                const idx = isNumericIndex(fieldTarget) ? normalizeWindowIndex(fieldTarget) : fieldTarget.trim().split(':')[1];
+                const byIdx = rows.get(idx);
+                if (!background) return byIdx;
+                if (byIdx && matchesPreIdentity(byIdx)) return byIdx;
+                return preEntry ? matchByIdentity(rows) : undefined;
+              }
+              return matchByIdentity(rows);
+            };
+            let row = findPostRow();
+            if (background && (!row || !row.quotedValue) && isPartialOrReindexed(afterType)) {
+              afterType = await afterType.observe({full: true});
+              row = findPostRow();
+            }
+            if (!sensitiveTarget(row, effRole, effName)) {
+              if (background && (!row || (!row.quotedValue && valStr.trim()))) {
+                throw new Error('Pre-submit check failed: target input value could not be verified after typing; aborted submit click.');
+              }
+              if (row) {
                 const observedVal = unquoteRowField(row.quotedValue || '');
-                if (observedVal.trim() === '') {
+                if (valStr.trim() && (background ? observedVal === '' : observedVal.trim() === '')) {
                   throw new Error('Pre-submit check failed: target input remained empty after typing; aborted submit click.');
+                }
+                if (background && observedVal !== valStr && observedVal.trim() !== valStr.trim()) {
+                  throw new Error('Pre-submit check failed: target input value did not match expected text after typing; aborted submit click.');
                 }
               }
             }
@@ -7853,7 +7995,7 @@ const bridgeBytecode =
             return await runVisualTransform(imgId, crop, overlay, 'desktop_linux', origin ? { window_origin: origin } : null);
           },
           click,
-          type: (a, bArg, cArg) => setText('type', a, bArg, cArg),
+          type: (...args) => setText('type', ...args),
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
@@ -7915,7 +8057,7 @@ const bridgeBytecode =
       const wantHpCompact = optsObj.compact !== false;
       if (typeof optsObj.compact === 'boolean') obsOpts.compact = optsObj.compact;
       const openSessionFiltered = obsOpts.query !== undefined || obsOpts.max_depth !== undefined || obsOpts.max_elements !== undefined;
-      const openSessionView = async sess => {
+      const readSessionView = async sess => {
         if (sess.linuxActive) {
           const raw = await c.get_window_state(normLinuxObs(obsOpts));
           const txt = textOf(raw);
@@ -7923,40 +8065,62 @@ const bridgeBytecode =
           if (wmHas(rawReplyCompact, raw)) wmSet(rawReplyCompact, wrappedRaw, wmGet(rawReplyCompact, raw));
           return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: openSessionFiltered });
         }
-        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: openSessionFiltered });
+        const winHandle = ui.window(sess.pid, sess.window_id);
+        if (sess.forceFullObserve) {
+          if (openSessionFiltered) {
+            await winHandle.observe({ full: true, compact: wantHpCompact });
+            sess.forceFullObserve = false;
+          } else {
+            const fullView = await winHandle.observe({ ...obsOpts, full: true });
+            sess.forceFullObserve = false;
+            return wrap(sess, fullView, null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: false });
+          }
+        }
+        return wrap(sess, await winHandle.observe(obsOpts), null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: openSessionFiltered });
+      };
+      const openSessionView = async (sess, reuse = false) => {
+        try {
+          const view = await readSessionView(sess);
+          if (view?._meta?.window_closed !== true || (!reuse && !background)) return view;
+          if (sess === humanPageSession) setHumanPageSession(null);
+          if (!reuse) return view;
+          if (!hasURL) throw new Error('The humanPage browser window was closed; open it again with await ui.humanPage("https://...")');
+        } catch (err) {
+          if (getTrustedErrorCode(err) !== 'COMPUTER_WINDOW_NOT_FOUND') throw err;
+          if ((reuse || background) && sess === humanPageSession) setHumanPageSession(null);
+          if (!reuse || !hasURL) throw err;
+        }
       };
       const sameURLAllowed = trimmedURL === humanPageSession?.url && (!humanPageSession?.deepLinkAllowed || allowDeepLink);
       const isRootOrSameURL = !hasURL || sameURLAllowed || (requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin));
       if (humanPageSession && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
-        try {
-          const reusedView = await openSessionView(humanPageSession);
-          if (reusedView?._meta?.window_closed === true) {
-            humanPageSession = null;
-            if (!hasURL) throw new Error('The humanPage browser window was closed; open it again with await ui.humanPage("https://...")');
-          } else {
-            return reusedView;
-          }
-        } catch (err) {
-          if (/\\bCOMPUTER_WINDOW_NOT_FOUND\\b/.test(errorText(err))) {
-            humanPageSession = null;
-            if (!hasURL) throw err;
-          } else {
-            throw err;
-          }
-        }
+        const reusedView = await openSessionView(humanPageSession, true);
+        if (reusedView) return reusedView;
       }
       if (!hasURL) throw new Error('No active humanPage session; open one first with await ui.humanPage("https://...")');
       const launchArgs = { agent_browser: true, urls: [trimmedURL] };
       if (allowDeepLink) launchArgs.allow_deep_link = true;
       if (typeof optsObj.bundle_id === 'string' && optsObj.bundle_id.trim()) launchArgs.bundle_id = optsObj.bundle_id.trim();
       if (typeof optsObj.name === 'string' && optsObj.name.trim()) launchArgs.name = optsObj.name.trim();
-      const sc = (await c.launch_app(launchArgs))?.structuredContent || {};
+      const prior = humanPageSession;
+      if (prior && background) setHumanPageSession(null);
+      let sc;
+      try {
+        sc = (await c.launch_app(launchArgs))?.structuredContent || {};
+      } catch (err) {
+        // A policy refusal precedes launch, so the existing window is still authoritative.
+        if (prior && background && getTrustedErrorCode(err) === 'COMPUTER_DEEPLINK_BLOCKED') setHumanPageSession(prior);
+        throw err;
+      }
       const pid = Number(sc.pid) || 0;
       let window_id = pickWid(sc);
       if (pid > 0 && !(window_id > 0) && platform !== 'linux') window_id = pickWid((await c.list_windows({pid}))?.structuredContent);
       if (platform !== 'linux' && (!(pid > 0) || !(window_id > 0))) throw new Error('ui.humanPage could not locate the opened browser window from launch_app');
-      humanPageSession = { origin: requestedOrigin, url: trimmedURL, deepLinkAllowed: allowDeepLink, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) };
-      return openSessionView(humanPageSession);
+      setHumanPageSession({ origin: requestedOrigin, url: trimmedURL, deepLinkAllowed: allowDeepLink, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) });
+      return await openSessionView(humanPageSession);
+      } finally {
+        releaseHumanPage();
+      }
     },
     human_page(homeURL, opts) {
       return this.humanPage(homeURL, opts);
@@ -11625,7 +11789,13 @@ const bridgeBytecode =
   Object.defineProperty(globalThis, 'console', { value: Object.freeze({ log, info: log, warn: log, error: log, debug: log }) });
   Object.defineProperty(globalThis, '__uiBridge', { value: Object.freeze({
     restoreHumanSession(text) {
-      try { humanPageSession = parse(text); } catch { humanPageSession = null; }
+      if (active) throw new Error('Cannot restore a session during execution');
+      const sess = { channel: '', isolated: false, linuxActive: false, ...parse(text) };
+      if (uiFeatures.human_page_bg !== false) {
+        sess.forceFullObserve = true;
+        windowRowCaches.delete(sess.pid + ':' + sess.window_id);
+      }
+      setHumanPageSession(sess);
     },
     invalidateWindows(text) {
       let keys;
@@ -11661,6 +11831,7 @@ const bridgeBytecode =
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
       uncompactedOutputSlots = []; emittedDisplayBytes = 0;
       execSleepCount = 0; execSleepTotalMs = 0;
+      humanPageBusy = false; humanPageWaiters.length = 0;
       completed = false; failure = ''; failureExpectation = null; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
         const text = errorText(error);
@@ -11683,10 +11854,20 @@ const bridgeBytecode =
       pending.delete(message.id);
       if (typeof message.error === 'string') {
         const err = new Error(message.error);
-        if (message.no_auto_context === true) err.__noAutoContext = true;
-        if (typeof message.error_code === 'string' && message.error_code) err.__errorCode = message.error_code;
-        if (typeof message.error_snapshot === 'string' && message.error_snapshot) err.__errorSnapshot = message.error_snapshot;
-        if (typeof message.error_reason === 'string') err.__errorReason = message.error_reason;
+        if (message.no_auto_context === true) {
+          wsAdd(trustedNoAutoContext, err);
+          defineProperty(err, '__noAutoContext', { value: true, writable: true, enumerable: false, configurable: true });
+        }
+        if (typeof message.error_code === 'string' && message.error_code) {
+          wmSet(trustedErrorCodes, err, message.error_code);
+          defineProperty(err, '__errorCode', { value: message.error_code, writable: true, enumerable: false, configurable: true });
+        }
+        if (typeof message.error_snapshot === 'string' && message.error_snapshot) {
+          defineProperty(err, '__errorSnapshot', { value: message.error_snapshot, writable: true, enumerable: false, configurable: true });
+        }
+        if (typeof message.error_reason === 'string') {
+          defineProperty(err, '__errorReason', { value: message.error_reason, writable: true, enumerable: false, configurable: true });
+        }
         item.reject(err);
       } else {
         if (message.value && typeof message.value === 'object') {
@@ -11721,11 +11902,11 @@ const bridgeBytecode =
           doneJson += ',"expectation":' + expDetail;
         }
         if (settled) doneJson += ',"settled":true';
-        doneJson += ',"output":' + safeJsonStringify(out) + ',"human_session":' + safeJsonStringify(humanPageSession) + '}';
+        doneJson += ',"output":' + safeJsonStringify(out) + '}';
         return doneJson;
       }
       if (completed) {
-        if (pending.size) return safeJsonStringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
+        if (pending.size) return safeJsonStringify({ type: 'done', error: 'UI calls must be awaited before execution completes' });
         let resolvedFinal = finalValue;
         if (resolvedFinal && typeof resolvedFinal === 'object' && wmHas(appHandleLastView, resolvedFinal)) {
           const latestView = wmGet(appHandleLastView, resolvedFinal)();
@@ -11851,7 +12032,6 @@ const bridgeBytecode =
           type: 'done',
           value,
           output: outputs,
-          human_session: humanPageSession,
           ...(uiFeatures.mask === true ? { window_obs: deliveredWindowObs } : {}),
         });
       }
@@ -11861,7 +12041,12 @@ const bridgeBytecode =
   }) });
 })`);
 
-let persistedHumanSession = null;
+let persistedHumanSession =
+  limits.features?.human_page_bg !== false &&
+  limits.initialHumanSession &&
+  typeof limits.initialHumanSession === "object"
+    ? limits.initialHumanSession
+    : null;
 
 async function initGuest(preserveSession = false) {
   clearSleepTimer();
@@ -11944,6 +12129,20 @@ async function initGuest(preserveSession = false) {
           ),
         ),
     );
+    using hostSyncHumanSession = guest.newFunction(
+      "__hostSyncHumanSession",
+      (raw) => {
+        persistedHumanSession = JSON.parse(raw.toString());
+        if (active && limits.features?.human_page_bg !== false) {
+          send({
+            type: "human_session",
+            execution,
+            session: persistedHumanSession,
+          });
+        }
+        return guest.undefined;
+      },
+    );
     using bootResult = guest.callFunction(
       initBridge,
       guest.undefined,
@@ -11951,6 +12150,7 @@ async function initGuest(preserveSession = false) {
       hostCompactWinFn,
       hostParseRowsFn,
       hostSlimDiffFn,
+      hostSyncHumanSession,
     );
     void bootResult;
     guest.executePendingJobs();
@@ -11963,7 +12163,7 @@ async function initGuest(preserveSession = false) {
   }
 }
 
-await initGuest();
+await initGuest(true);
 
 let currentCode = "";
 const errorHintModifier = limits.platform === "darwin" ? "cmd" : "ctrl";
@@ -12771,11 +12971,6 @@ function pump() {
   } else if (message.type === "done") {
     active = false;
     waitingCall = null;
-    if ("human_session" in message) {
-      persistedHumanSession = message.human_session || null;
-      delete message.human_session;
-    }
-
     if (typeof message.error === "string") {
       message.error = annotateGuestError(message.error);
     }
@@ -12887,7 +13082,7 @@ async function receive(message) {
   } else throw new Error("Invalid UI request");
   pump();
 }
-let input = Buffer.alloc(0);
+let input = initialStdinRemainder;
 let messageChain = Promise.resolve();
 process.stdin.on("data", (chunk) => {
   if (dead) return;

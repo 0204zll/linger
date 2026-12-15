@@ -16,15 +16,21 @@ func TestParseUIFeatures(t *testing.T) {
 	if got := ParseUIFeatures("off"); got.Any() || got.Encode() != "off" {
 		t.Fatalf("off = %+v (%q), want off", got, got.Encode())
 	}
+	if got := ParseUIFeatures("-human_page_bg"); got.HumanPageBG || !got.GuideV2 {
+		t.Fatalf("individual human_page_bg rollback = %+v", got)
+	}
+	if got := ParseUIFeatures("human_page_bg"); got != (UIFeatures{HumanPageBG: true}) || got.Encode() != "human_page_bg" {
+		t.Fatalf("individual human_page_bg opt-in = %+v", got)
+	}
 	sub := ParseUIFeatures("-pip,-think_gears")
 	if sub.PiP || sub.ThinkGears {
 		t.Fatalf("subtractions did not disable flags: %+v", sub)
 	}
-	if !sub.GuideV2 || !sub.SettleV2 || !sub.SaveV2 || !sub.AXBoost || !sub.BrowserFast || !sub.Mask || !sub.MicroPrefix || !sub.AppHints {
+	if !sub.GuideV2 || !sub.SettleV2 || !sub.SaveV2 || !sub.AXBoost || !sub.BrowserFast || !sub.Mask || !sub.MicroPrefix || !sub.AppHints || !sub.HumanPageBG {
 		t.Fatalf("subtractions unexpectedly disabled other flags: %+v", sub)
 	}
 	pos := ParseUIFeatures("guide_v2,save_v2,unknown_future_flag")
-	if !pos.GuideV2 || !pos.SaveV2 || pos.SettleV2 || pos.PiP || pos.Mask {
+	if !pos.GuideV2 || !pos.SaveV2 || pos.SettleV2 || pos.PiP || pos.Mask || pos.HumanPageBG {
 		t.Fatalf("positive subset = %+v, want only guide_v2 and save_v2", pos)
 	}
 	roundTrip := ParseUIFeatures(sub.Encode())

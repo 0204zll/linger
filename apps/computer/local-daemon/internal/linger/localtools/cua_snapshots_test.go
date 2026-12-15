@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 )
 
 func readResult(t *testing.T, structured map[string]any) json.RawMessage {
@@ -434,5 +436,52 @@ func TestEffectiveWindowBoundsAndToggleAnnotations(t *testing.T) {
 		strings.Contains(cleaned, `actions=[press] selected`) ||
 		strings.Contains(cleaned, `[12] AXRadioButton \"All\" [selected] [actions=[press]] [selected]`) {
 		t.Fatalf("unselected, merged, or duplicated toggle token must not appear:\n%s", cleaned)
+	}
+}
+
+func TestAgentChromePagePressNote(t *testing.T) {
+	for role, want := range map[string]bool{
+		"AXTextField": false, "AXTextArea": false, "Edit": false, "ComboBox": false,
+		"AXStaticText": true, "AXGroup": true,
+	} {
+		c := &cuaSession{snapshots: newSnapshotRows(new(atomic.Uint64))}
+		c.snapshots.record(windowRead{Snapshot: "s00000001", PID: 42, Window: 9, Tree: "- [1] " + role + " \"Search\""})
+		if got := c.shouldNotePagePress("s00000001:1"); got != want {
+			t.Errorf("page press note for %s = %t, want %t", role, got, want)
+		}
+		for _, rawSpec := range []string{"off", "-human_page_bg"} {
+			m := &Manager{uiFeatures: computerconfig.ParseUIFeatures(rawSpec)}
+			cOff := &cuaSession{op: &operation{manager: m}, snapshots: newSnapshotRows(new(atomic.Uint64))}
+			cOff.snapshots.record(windowRead{Snapshot: "s00000001", PID: 42, Window: 9, Tree: "- [1] " + role + " \"Search\""})
+			if !cOff.shouldNotePagePress("s00000001:1") {
+				t.Errorf("rollback %q page press note for %s = false, want true", rawSpec, role)
+			}
+		}
+	}
+}
+
+func TestCuaCallTimingStatus(t *testing.T) {
+	for _, tt := range []struct {
+		structured string
+		code       string
+	}{
+		{`{"code":"background_unavailable"}`, "background_unavailable"},
+		{`{"error":{"code":"driver:window.missing-1"}}`, "driver:window.missing-1"},
+		{`{"code":"private field value"}`, ""},
+		{`{"code":"` + strings.Repeat("a", 65) + `"}`, ""},
+		{`{"code":"bad\nmessage"}`, ""},
+	} {
+		raw := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"private"}],"structuredContent":` + tt.structured + `}`)
+		callFailed, driverFailed, code := cuaTimingStatus(raw, nil)
+		if !callFailed || !driverFailed || code != tt.code {
+			t.Errorf("timing status = (%t,%t,%q), want (true,true,%q)", callFailed, driverFailed, code, tt.code)
+		}
+	}
+	raw := json.RawMessage(`{"isError":false,"structuredContent":{"code":"ignored"}}`)
+	for _, err := range []error{nil, errors.New("transport")} {
+		callFailed, driverFailed, code := cuaTimingStatus(raw, err)
+		if callFailed != (err != nil) || driverFailed || code != "" {
+			t.Errorf("timing status with err=%v = (%t,%t,%q)", err, callFailed, driverFailed, code)
+		}
 	}
 }

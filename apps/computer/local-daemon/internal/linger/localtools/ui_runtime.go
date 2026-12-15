@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,7 +181,17 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if u.pauseGate != nil {
 		maxWall = 9*time.Minute + defaultMaxPauseBudget
 	}
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: maxWall, MaxReturnedTextBytes: maxReturnedTextBytes}})
+	engine, err := uiruntime.New(ctx, uiruntime.Options{
+		NodePath:         m.options.NodePath,
+		QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"),
+		Platform:         u.targetOS(),
+		Features:         uiFeatureFlagMap(u.features),
+		Dispatch:         u.dispatch,
+		ValidateHumanSession: func(ctx context.Context, session uiruntime.HumanSession) bool {
+			return u.validateHumanSession(ctx, m.operationForIdentity(identity), session)
+		},
+		Limits: uiruntime.Limits{MaxWallTime: maxWall, MaxReturnedTextBytes: maxReturnedTextBytes},
+	})
 	if err != nil {
 		cancel()
 		return err
@@ -368,18 +379,42 @@ func (u *uiExecution) targetOS() string {
 	return runtime.GOOS
 }
 
+func (u *uiExecution) validateHumanSession(ctx context.Context, op *operation, session uiruntime.HumanSession) bool {
+	if op == nil || op.ended() || session.LinuxActive || session.PID <= 0 || session.WindowID <= 0 {
+		return false
+	}
+	op.cuaMu.Lock()
+	c := op.cua
+	op.cuaMu.Unlock()
+	if c == nil || c.retired() {
+		return false
+	}
+	// Shared browser windows outlive an Operation. Only restore a window
+	// that this lease opened and the Computer still owns.
+	pid, window := float64(session.PID), float64(session.WindowID)
+	if _, _, _, held := c.agentChromeTabWindow(pid, window); !held {
+		return false
+	}
+	if shared, ok := op.manager.sharedWindowOf(session.PID); ok {
+		return slices.Contains(shared.Windows, window)
+	}
+	own, err := c.isAgentChrome(ctx, pid, window)
+	return err == nil && own
+}
+
 func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
 	return map[string]bool{
-		"guide_v2":     f.GuideV2,
-		"settle_v2":    f.SettleV2,
-		"save_v2":      f.SaveV2,
-		"ax_boost":     f.AXBoost,
-		"browser_fast": f.BrowserFast,
-		"mask":         f.Mask,
-		"think_gears":  f.ThinkGears,
-		"micro_prefix": f.MicroPrefix,
-		"app_hints":    f.AppHints,
-		"pip":          f.PiP,
+		"guide_v2":      f.GuideV2,
+		"settle_v2":     f.SettleV2,
+		"save_v2":       f.SaveV2,
+		"ax_boost":      f.AXBoost,
+		"browser_fast":  f.BrowserFast,
+		"mask":          f.Mask,
+		"think_gears":   f.ThinkGears,
+		"micro_prefix":  f.MicroPrefix,
+		"app_hints":     f.AppHints,
+		"pip":           f.PiP,
+		"human_page_bg": f.HumanPageBG,
 	}
 }
 
@@ -546,6 +581,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	stateReset := false
 	if current := u.engine.Generation(); current != result.Generation {
 		stateReset = true
+		u.pendingInvalidateAllWindows = true
 		summary["state_reset"] = true
 		summary["current_generation"] = current
 	}
@@ -2003,6 +2039,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		var launchArgs map[string]any
 		if json.Unmarshal(call.Arguments, &launchArgs) == nil {
 			if err = checkAgentBrowserLaunchArgs(launchArgs); err != nil {
+				structuredCode = uiruntime.ErrorCode(err)
 				return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}
 			}
 		}
@@ -2022,11 +2059,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	err = u.set.ReviewTool(wait, endpoint.Name, name, call.Arguments)
 	stop()
 	if err != nil {
-		code := extractUIErrorCode(err.Error())
+		code := uiruntime.ErrorCode(err)
+		if code != "" {
+			structuredCode = code
+		}
 		if code == "COMPUTER_WINDOW_NOT_FOUND" {
 			return nil, err
 		}
-		if ctx.Err() == nil && code == "" {
+		if ctx.Err() == nil && code == "" && extractUIErrorCode(err.Error()) == "" {
 			return nil, classifiedUIError{err: err, sentinels: []error{errUIReviewDenied, uiruntime.ErrNoAutoContext}}
 		}
 		return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}
@@ -2081,11 +2121,12 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
-		Outcome     string          `json:"outcome"`
-		Code        string          `json:"code"`
-		Occluder    json.RawMessage `json:"occluder"`
-		Snapshot    string          `json:"snapshot"`
-		ErrorReason string          `json:"error_reason"`
+		Outcome     string             `json:"outcome"`
+		Code        string             `json:"code"`
+		Error       cuaStructuredError `json:"error"`
+		Occluder    json.RawMessage    `json:"occluder"`
+		Snapshot    string             `json:"snapshot"`
+		ErrorReason string             `json:"error_reason"`
 	}
 	_ = json.Unmarshal(envelope.Structured, &structured)
 	coordinate := name == "browser_mouse_click_xy"
@@ -2114,6 +2155,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 		if code := exactUIErrorCode(structured.Code); code != "" {
 			structuredCode = code
+		} else if call.Namespace == "computer" {
+			structuredCode = exactUIErrorCode(structured.Error.Code)
 		}
 		if call.Namespace == "browser" && name == "browser_click" && structuredCode == "COMPUTER_TARGET_OCCLUDED" {
 			structuredOccluder = parseValidatedOccluder(structured.Occluder)

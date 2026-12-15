@@ -3,18 +3,23 @@ package localtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
 func TestUIFeaturesOffMatchesLegacyOriginMainParity(t *testing.T) {
 	t.Parallel()
 	off := computerconfig.ParseUIFeatures("off")
 	if off.GuideV2 || off.SettleV2 || off.SaveV2 || off.AXBoost || off.BrowserFast ||
-		off.Mask || off.ThinkGears || off.MicroPrefix || off.AppHints || off.PiP {
+		off.Mask || off.ThinkGears || off.MicroPrefix || off.AppHints || off.PiP || off.HumanPageBG {
 		t.Fatalf("ParseUIFeatures(off) left flag enabled: %+v", off)
 	}
 
@@ -122,5 +127,71 @@ func TestFilterMacListWindowsHidesPackagedWindowShareHelperButKeepsLingerDesktop
 	}
 	if len(parsed.Structured.Windows) != 1 || parsed.Structured.Windows[0].WindowID != 201 {
 		t.Fatalf("filtered windows = %+v, want only main Linger Desktop window 201", parsed.Structured.Windows)
+	}
+}
+
+func TestUIFeaturesOffWindowsHumanPage(t *testing.T) {
+	off := computerconfig.UIFeaturesFromEnv(map[string]string{computerconfig.UIFeaturesEnvKey: "off"})
+	flags := uiFeatureFlagMap(off)
+	if enabled, ok := flags["human_page_bg"]; !ok || enabled {
+		t.Fatalf("missing or enabled rollback flag: %v", flags)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.Abs("../../../../node_modules/quickjs-wasi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduling, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var actions []string
+	r, err := uiruntime.New(t.Context(), uiruntime.Options{
+		NodePath: node, QuickJSDirectory: dir, Platform: "windows", Features: flags,
+		Dispatch: func(_ context.Context, call uiruntime.Call) (json.RawMessage, error) {
+			switch call.Method {
+			case "launch_app":
+				return json.RawMessage(`{"structuredContent":{"pid":800,"windows":[{"window_id":88,"on_screen":true}]}}`), nil
+			case "get_window_state":
+			case "type_text":
+				actions = append(actions, call.Method)
+			case "press_key":
+				var args struct {
+					Key string `json:"key"`
+				}
+				if err := json.Unmarshal(call.Arguments, &args); err != nil {
+					return nil, err
+				}
+				actions = append(actions, call.Method+":"+args.Key)
+			case "list_windows":
+				cancel()
+			default:
+				return nil, fmt.Errorf("unexpected rollback action %q", call.Method)
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa1\n- [1] Edit \"Search\""}]}`), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := r.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	first, err := r.Exec(t.Context(), t.Context(), `
+let v = await ui.humanPage("https://shop.example.com/");
+v = await v.type("Edit", "Search", "kettle");
+await v.scroll({ direction: "down", element_token: "   " });
+`)
+	if err != nil || strings.Join(actions, ",") != "type_text,press_key:pagedown" {
+		t.Fatalf("rollback actions = %v, err = %v", actions, err)
+	}
+	if _, err = r.Exec(t.Context(), scheduling, `await ui.computer.list_windows({});`); !errors.Is(err, context.Canceled) || r.Generation() == first.Generation {
+		t.Fatalf("expected cancellation to reap child, got %v", err)
+	}
+	if _, err = r.Exec(t.Context(), t.Context(), `await ui.humanPage();`); err == nil || !strings.Contains(err.Error(), "No active humanPage session") {
+		t.Fatalf("expected no session after child restart, got %v", err)
 	}
 }

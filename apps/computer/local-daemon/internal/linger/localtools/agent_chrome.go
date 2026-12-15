@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
 // agentChromeWait bounds how long the Computer's own browser may take to start or
@@ -585,7 +586,7 @@ func (c *cuaSession) agentChromeKeys(ctx context.Context, arguments map[string]a
 		return err
 	}
 	if len(windows) == 0 {
-		return fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: the Computer's own browser with pid %v shows no window: %w", arguments["pid"], errNotSent)
+		return uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: the Computer's own browser with pid %v shows no window: %w", arguments["pid"], errNotSent), "COMPUTER_WINDOW_NOT_FOUND")
 	}
 	arguments["window_id"] = slices.MaxFunc(windows, func(a, b listedWindow) int {
 		return cmp.Compare(a.Bounds.Width*a.Bounds.Height, b.Bounds.Width*b.Bounds.Height)

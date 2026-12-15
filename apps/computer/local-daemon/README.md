@@ -1340,7 +1340,19 @@ everyday Chrome `type`/`setValue` directly through `set_value`, refusing
 synthetic keys on everyday Chrome with `COMPUTER_KEYS_REFUSED`, supporting
 Windows background UIA and Linux active-window `click_element`/`set_value`/`scroll`,
 exposing `reportBlocker(kind, url?)` on both `ui.page` and `ui.humanPage` views,
-and pre-validating non-empty input before submit in `fillAndSubmit(...)`;
+and checking readable non-sensitive input against the requested value before
+`fillAndSubmit(...)` clicks submit. With `human_page_bg` enabled, Windows
+`type` replaces standard field values in the background. Use
+`type({role, name, text, append: true})` to append to a readable, non-sensitive
+field. Document targets retain native typing. Windows scrolling preserves
+direction and amount without sending keys. After a runtime child restart,
+the Daemon revalidates a bound `(pid, window_id)` window lease within the same
+Operation (active-window Linux sessions without verifiable window IDs are not
+restored across child restarts) and completes an unfiltered full observation
+before reuse. Disabling `human_page_bg` restores Windows
+`type_text`, page-key scrolling, and the non-empty submit check. It also
+disables session recovery after child restart.
+
 `await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `waitFor(targetOrPredicate, opts?)`, `expect(target, opts?)`, `click`, `clickAt`, `clickMany`, `type`, `setValue`, `paste`, `press`,
@@ -2320,11 +2332,11 @@ with `schtasks /IT`.
 During development, `LINGER_COMPUTER_CUA_PATH` makes the Daemon use an already
 authorized Cua executable.
 
-`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 10 CUA and
+`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 11 CUA and
 Browser-Use runtime feature flags (`guide_v2`, `settle_v2`, `save_v2`,
 `ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
-`app_hints`, `pip`). Disable individual flags with `-<flag>` (for example
-`"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
+`app_hints`, `pip`, `human_page_bg`). Disable individual flags with `-<flag>`
+(for example `"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
 
 Before delivery, still run `make check BASE=<target-branch>` from the repository
 root; it includes the Computer's fast checks.

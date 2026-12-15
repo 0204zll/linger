@@ -4,17 +4,20 @@ package uiruntime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -125,6 +128,45 @@ type Call struct {
 	Arguments   json.RawMessage
 }
 
+// HumanSession holds the bounded browser window binding persisted across
+// supervised UI child restarts within the same Operation.
+type HumanSession struct {
+	Origin          string `json:"origin"`
+	URL             string `json:"url"`
+	DeepLinkAllowed bool   `json:"deepLinkAllowed"`
+	PID             int    `json:"pid"`
+	WindowID        int    `json:"window_id"`
+	Channel         string `json:"channel,omitempty"`
+	Isolated        bool   `json:"isolated,omitempty"`
+	LinuxActive     bool   `json:"linuxActive,omitempty"`
+}
+
+func decodeHumanSession(raw json.RawMessage) *HumanSession {
+	var s HumanSession
+	if len(raw) > 4096 {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	// Active-window Linux mode carries no verifiable process or window identity,
+	// so cross-restart persistence requires positive numeric PID and WindowID.
+	if decoder.Decode(&s) != nil || len(s.Channel) > 64 ||
+		s.LinuxActive || s.PID <= 0 || s.WindowID <= 0 {
+		return nil
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(s.URL, " \t\r\n") ||
+		!strings.EqualFold(s.Origin, u.Scheme+"://"+u.Host) {
+		return nil
+	}
+	return &s
+}
+
+func (r *Runtime) humanPageBGEnabled() bool {
+	enabled, ok := r.opts.Features["human_page_bg"]
+	return !ok || enabled
+}
+
 // Options contains only locally resolved executable configuration and an
 // in-process dispatcher. No environment or executable is accepted from a guest.
 type Options struct {
@@ -135,9 +177,10 @@ type Options struct {
 	// empty defaults to runtime.GOOS.
 	Platform string
 	// Features carries optional rollout flags forwarded into runtime.mjs.
-	Features map[string]bool
-	Dispatch func(context.Context, Call) (json.RawMessage, error)
-	Limits   Limits
+	Features             map[string]bool
+	ValidateHumanSession func(context.Context, HumanSession) bool
+	Dispatch             func(context.Context, Call) (json.RawMessage, error)
+	Limits               Limits
 }
 
 // Result contains opaque JSON values. Image handles are resolved by the caller.
@@ -157,17 +200,18 @@ type Result struct {
 
 // Runtime serializes executions within one caller-owned lifetime.
 type Runtime struct {
-	life       context.Context
-	cancel     context.CancelFunc
-	opts       Options
-	platform   string
-	slot       chan struct{}
-	mu         sync.Mutex
-	child      *child
-	generation uint64
-	execution  uint64
-	closed     bool
-	poisoned   error
+	life         context.Context
+	cancel       context.CancelFunc
+	opts         Options
+	platform     string
+	slot         chan struct{}
+	mu           sync.Mutex
+	child        *child
+	humanSession *HumanSession
+	generation   uint64
+	execution    uint64
+	closed       bool
+	poisoned     error
 }
 
 // New validates configuration. The child starts lazily on the first Exec.
@@ -311,7 +355,8 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 	if err = c.send(hard, execMsg, r.opts.Limits.MaxProtocolBytes); err != nil {
 		return result, err
 	}
-	var lastID uint64
+	var lastID, sessionUpdates uint64
+	maxSessionUpdates := uint64(r.opts.Limits.MaxCalls)*2 + 4
 	for {
 		if err = executionCause(hard, schedulingCtx); err != nil {
 			return result, err
@@ -338,6 +383,20 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 			return result, errors.New("UI protocol execution mismatch")
 		}
 		switch msg.Type {
+		case "human_session":
+			sessionUpdates++
+			if sessionUpdates > maxSessionUpdates {
+				return result, errors.New("UI session update limit exceeded")
+			}
+			if r.humanPageBGEnabled() {
+				// A malformed replacement must not leave an older binding recoverable.
+				sess := decodeHumanSession(msg.Session)
+				r.mu.Lock()
+				if r.child == c && !c.invalid && !r.closed {
+					r.humanSession = sess
+				}
+				r.mu.Unlock()
+			}
 		case "call":
 			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual" && msg.Namespace != "save_receipt" && msg.Namespace != "memo") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
 				return result, errors.New("invalid UI callback request")
@@ -485,6 +544,7 @@ func (r *Runtime) Reset(ctx context.Context) error {
 	}
 	defer func() { <-r.slot }()
 	r.mu.Lock()
+	r.humanSession = nil
 	c := r.child
 	valid := c != nil && !c.invalid
 	r.mu.Unlock()
@@ -548,6 +608,7 @@ func (r *Runtime) hotReset(ctx context.Context, c *child, preserveSession bool) 
 func (r *Runtime) Close(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
+	r.humanSession = nil
 	c := r.child
 	r.mu.Unlock()
 	r.cancel()
@@ -615,6 +676,7 @@ func (r *Runtime) reapContext(ctx context.Context, c *child) error {
 }
 
 type message struct {
+	Session     json.RawMessage   `json:"session"`
 	Type        string            `json:"type"`
 	Execution   uint64            `json:"execution"`
 	ID          uint64            `json:"id"`
@@ -690,8 +752,34 @@ func (r *Runtime) ensureChild(hard, scheduling context.Context) (*child, error) 
 	if plat == "" {
 		plat = runtime.GOOS
 	}
-	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "features": r.opts.Features, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
-	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath, string(cfg))
+	var sess *HumanSession
+	if r.humanPageBGEnabled() {
+		r.mu.Lock()
+		sess = r.humanSession
+		r.mu.Unlock()
+		if sess != nil && r.opts.ValidateHumanSession != nil && !r.opts.ValidateHumanSession(hard, *sess) {
+			r.mu.Lock()
+			if r.humanSession == sess {
+				r.humanSession = nil
+			}
+			r.mu.Unlock()
+			sess = nil
+		}
+	}
+	cfg := map[string]any{
+		"initialHumanSession":  sess,
+		"engineDirectory":      engineDir,
+		"platform":             plat,
+		"features":             r.opts.Features,
+		"heapBytes":            r.opts.Limits.HeapMiB * 1024 * 1024,
+		"maxProtocolBytes":     r.opts.Limits.MaxProtocolBytes,
+		"maxOutputBytes":       r.opts.Limits.MaxOutputBytes,
+		"maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes,
+		"maxCalls":             r.opts.Limits.MaxCalls,
+		"rssBytes":             r.opts.Limits.RSSMiB * 1024 * 1024,
+		"pumpMs":               r.opts.Limits.PumpTimeout.Milliseconds(),
+	}
+	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath)
 	cmd.Env = []string{}
 	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()
@@ -718,6 +806,11 @@ func (r *Runtime) ensureChild(hard, scheduling context.Context) (*child, error) 
 		_ = os.RemoveAll(scriptDir)
 		close(c.exited)
 	}()
+	// The startup frame keeps browser URLs out of the process command line.
+	if err := c.send(hard, cfg, 64*1024); err != nil {
+		r.invalidate(c)
+		return nil, errors.Join(err, r.reap(c))
+	}
 	select {
 	case msg := <-c.messages:
 		if msg.Type == "ready" {

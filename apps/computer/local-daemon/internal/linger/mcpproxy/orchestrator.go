@@ -150,10 +150,23 @@ func (s *Set) ReviewTool(ctx context.Context, server, name string, args json.Raw
 	request := permission.Request{Action: permission.Action{Runtime: identity.RuntimeType, Surface: permission.Surface(tool, ""), Tool: tool, Input: string(args)}, Evidence: permission.RunScriptEvidence(tool, input)}
 	verdict := reviewer.Review(ctx, request)
 	if verdict.Decision != permission.Allow {
-		return fmt.Errorf("UI action was not dispatched: %s", verdict.Message)
+		err := fmt.Errorf("UI action was not dispatched: %s", verdict.Message)
+		if verdict.Code != "" {
+			return reviewCodedError{err: err, code: verdict.Code}
+		}
+		return err
 	}
 	if !s.ToolReviewerReady() {
 		return errors.New("UI action authority ended during review")
 	}
 	return ctx.Err()
 }
+
+type reviewCodedError struct {
+	err  error
+	code string
+}
+
+func (e reviewCodedError) Error() string     { return e.err.Error() }
+func (e reviewCodedError) Unwrap() error     { return e.err }
+func (e reviewCodedError) ErrorCode() string { return e.code }

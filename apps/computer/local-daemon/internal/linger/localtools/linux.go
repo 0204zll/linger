@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
 // linuxApplications are the desktop applications open_application launches.
@@ -316,7 +318,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 				gotPID, pidErr := activeWindowPID(lease, []byte(strconv.FormatInt(action.targetWindowID, 10)))
 				if pidErr != nil || gotPID <= 0 {
 					lease.Finish(true)
-					return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window_id %d does not exist", action.targetWindowID)
+					return nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window_id %d does not exist", action.targetWindowID), "COMPUTER_WINDOW_NOT_FOUND")
 				}
 				if action.targetPID > 0 && gotPID != action.targetPID {
 					lease.Finish(true)
@@ -330,7 +332,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 				}
 				if len(filterLinuxWindows(windows, action.targetPID, "")) == 0 {
 					lease.Finish(true)
-					return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: no window found for pid %d", action.targetPID)
+					return nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: no window found for pid %d", action.targetPID), "COMPUTER_WINDOW_NOT_FOUND")
 				}
 			}
 			output, err := shot()
