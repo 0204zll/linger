@@ -12,7 +12,9 @@ import (
 const deleteExpiredAuthSessions = `-- name: DeleteExpiredAuthSessions :execrows
 
 DELETE FROM auth_sessions WHERE id IN (
-  SELECT id FROM auth_sessions WHERE expires_at<now() OR revoked_at IS NOT NULL
+  SELECT s.id FROM auth_sessions s
+  WHERE (s.expires_at<now() OR s.revoked_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM paired_phones p WHERE p.session_id=s.id)
   LIMIT $1::int)
 `
 

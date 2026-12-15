@@ -62,8 +62,15 @@ func TestRetentionDeletesExpiredRows(t *testing.T) {
 
 	exec(`INSERT INTO auth_sessions(id,account_id,token_hash,created_at,expires_at,revoked_at,revoked_reason) VALUES
 		($1,'account_alice',sha256(convert_to($1,'UTF8')),now()-interval '2 days',now()-interval '1 day',NULL,NULL),
-		($2,'account_alice',sha256(convert_to($2,'UTF8')),now(),now()+interval '1 hour',now(),'logout')`,
-		"retention-expired-"+suffix, "retention-revoked-"+suffix)
+		($2,'account_alice',sha256(convert_to($2,'UTF8')),now(),now()+interval '1 hour',now(),'logout'),
+		($3,'account_alice',sha256(convert_to($3,'UTF8')),now()-interval '91 days',now()-interval '1 day',NULL,NULL),
+		($4,'account_alice',sha256(convert_to($4,'UTF8')),now(),now()+interval '90 days',now(),'phone_removed'),
+		($5,'account_alice',sha256(convert_to($5,'UTF8')),now(),now()+interval '1 day',now(),'phone_rotated')`,
+		"retention-expired-"+suffix, "retention-revoked-"+suffix,
+		"phone-expired-"+suffix, "phone-removed-"+suffix, "phone-rotated-"+suffix)
+	exec(`INSERT INTO paired_phones(id,account_id,public_key,name,platform,confirmation_code,approved_at,session_id,removed_at)
+		SELECT 'device-'||id,account_id,sha256(token_hash),'Phone','ios','123456',now(),id,revoked_at
+		FROM auth_sessions WHERE id IN ($1,$2)`, "phone-expired-"+suffix, "phone-removed-"+suffix)
 	exec(`INSERT INTO room_reminders(
 			id,tenant_id,room_id,created_by_actor_id,instruction,name,timezone,
 			cadence_kind,run_at,hour,minute,enabled,next_run_at,updated_at
@@ -150,8 +157,11 @@ func TestRetentionDeletesExpiredRows(t *testing.T) {
 		args []any
 		want int
 	}{
-		{"expired and revoked Sessions", `SELECT count(*) FROM auth_sessions WHERE id IN ($1,$2)`,
-			[]any{"retention-expired-" + suffix, "retention-revoked-" + suffix}, 0},
+		{"unreferenced expired and revoked Sessions", `SELECT count(*) FROM auth_sessions WHERE id IN ($1,$2,$3)`,
+			[]any{"retention-expired-" + suffix, "retention-revoked-" + suffix, "phone-rotated-" + suffix}, 0},
+		{"Sessions still referenced by paired or removed phones", `SELECT count(*) FROM paired_phones p
+			JOIN auth_sessions s ON s.id=p.session_id WHERE s.id IN ($1,$2)`,
+			[]any{"phone-expired-" + suffix, "phone-removed-" + suffix}, 2},
 		{"finished one-shot Routine", `SELECT count(*) FROM room_reminders WHERE id=$1`,
 			[]any{"retention-once-done-" + suffix}, 0},
 		{"recent one-shot and disabled daily Routines", `SELECT count(*) FROM room_reminders WHERE id IN ($1,$2)`,
