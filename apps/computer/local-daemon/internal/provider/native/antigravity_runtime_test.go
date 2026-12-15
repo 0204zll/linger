@@ -2136,6 +2136,31 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 		}
 	})
 
+	t.Run("auth_only_skips_catalog_retry", func(t *testing.T) {
+		h := newAgyHarness(t, "turn", map[string]string{agyFakeEmptySessionsEnv: "2"})
+		probe, err := ProbeAntigravityWithOptions(t.Context(), h.inv, AntigravityProbeOptions{SkipModelCatalog: true})
+		if err != nil || probe.AuthenticationRequired || len(h.requests(t)["session/new"]) != 1 {
+			t.Fatalf("auth-only probe = %+v, err=%v, want one authenticated session", probe, err)
+		}
+	})
+
+	for _, mode := range []string{"late-catalog", "retry-catalog"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newAgyHarness(t, mode, map[string]string{agyFakeEmptySessionsEnv: "2"})
+			probe, err := ProbeAntigravity(t.Context(), h.inv, "")
+			if err != nil || len(probe.Models.Models) != 2 || len(h.requests(t)["session/new"]) != 2 {
+				t.Fatalf("late catalog = %+v, err=%v", probe, err)
+			}
+		})
+	}
+
+	t.Run("failed_retry_without_catalog_is_a_probe_failure", func(t *testing.T) {
+		h := newAgyHarness(t, "retry-error", map[string]string{agyFakeEmptySessionsEnv: "1"})
+		if _, err := ProbeAntigravity(t.Context(), h.inv, ""); err == nil {
+			t.Fatal("lost session/new retry error")
+		}
+	})
+
 	t.Run("recovers_via_single_session_retry", func(t *testing.T) {
 		h := newAgyHarness(t, "turn", map[string]string{
 			agyFakeEmptySessionsEnv: "1",

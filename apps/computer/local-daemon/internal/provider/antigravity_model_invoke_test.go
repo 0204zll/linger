@@ -499,6 +499,24 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
+	t.Run("structured_limit_logs_size_without_payload", func(t *testing.T) {
+		logged := captureProbeLog(t)
+		res := makeInvoker("model-invoke-large-structured", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			ReasoningEffort: "low",
+			Input:           "private input",
+			OutputSchema:    json.RawMessage(`{"type":"object"}`),
+			MaxOutputChars:  100,
+			Timeout:         15 * time.Second,
+		})
+		logs := logged.String()
+		if res.Outcome != ModelInvokeOutputLimited || !strings.Contains(logs, "stage=result") ||
+			!strings.Contains(logs, "max_output_chars=100") || strings.Contains(logs, "private input") || strings.Contains(logs, "aaaaa") {
+			t.Fatalf("outcome=%s, log=%s", res.Outcome, logs)
+		}
+	})
+
 	t.Run("overflow_output_limited", func(t *testing.T) {
 		res := makeInvoker("model-invoke-overflow", nil).Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",

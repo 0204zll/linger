@@ -33,6 +33,25 @@ func seedFakeAntigravityHome(t *testing.T, base string) string {
 	return userHome
 }
 
+func TestAntigravityStopsReadingOversizedLineBeforeNewline(t *testing.T) {
+	// The producer can keep writing this frame indefinitely. Reading on
+	// would delay the overflow callback that stops the process.
+	source := strings.NewReader(strings.Repeat("x", 128))
+	_, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(source, 16), 32)
+	if err != nil || !oversized || source.Len() == 0 {
+		t.Fatalf("oversized=%v unread=%d err=%v", oversized, source.Len(), err)
+	}
+}
+
+func TestAntigravityAcceptsFrameAtLimit(t *testing.T) {
+	for _, frame := range []string{strings.Repeat("x", 32), strings.Repeat("x", 31) + "\n"} {
+		line, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(strings.NewReader(frame), 16), 32)
+		if err != nil || oversized || string(line) != strings.TrimSuffix(frame, "\n") {
+			t.Fatalf("line=%q oversized=%v err=%v", line, oversized, err)
+		}
+	}
+}
+
 func TestInvokeAntigravityModelIsolatedAndStructured(t *testing.T) {
 	program, err := os.Executable()
 	if err != nil {

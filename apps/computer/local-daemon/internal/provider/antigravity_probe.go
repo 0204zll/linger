@@ -14,26 +14,37 @@ import (
 // answers session/new with ACP's authentication-required error when neither
 // a Google sign-in nor a Gemini API key is available.
 func probeAntigravityAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, boundedAuthTimeout(timeout))
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 	probe, err := native.ProbeAntigravityWithOptions(
 		ctx,
 		native.NewInvocation(executable, nil).WithEnvironment(environment),
 		native.AntigravityProbeOptions{
 			TempBase:           options.tempBase,
+			SkipModelCatalog:   options.skipModelCatalog,
 			SkipContextWindows: options.skipAntigravityContextWindows,
 		},
 	)
+	logFailure := func(event string) {
+		fields := []any{"runtime_type", "antigravity", "stage", probe.Stage,
+			"duration_ms", time.Since(started).Milliseconds(), "budget_ms", max(0, deadline.Sub(started).Milliseconds())}
+		if err != nil {
+			fields = append(fields, "error", redact.Text(err.Error()))
+		}
+		slog.Warn(event, fields...)
+	}
 	if err != nil {
 		if errors.Is(err, native.ErrAntigravityProbePrepare) {
-			slog.Warn("runner.runtime_auth.prepare_failed", "runtime_type", "antigravity", "error", redact.Text(err.Error()))
+			logFailure("runner.runtime_auth.prepare_failed")
 			return runtimeProbeOutcome{
 				Status:  "error",
 				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
 				Message: "Antigravity diagnostic environment could not be prepared",
 			}
 		}
-		slog.Warn("runner.runtime_auth.probe_failed", "runtime_type", "antigravity", "error", redact.Text(err.Error()))
+		logFailure("runner.runtime_auth.probe_failed")
 		message := "Antigravity authentication could not be verified"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			message = "Antigravity authentication check timed out"
@@ -44,7 +55,7 @@ func probeAntigravityAuthentication(ctx context.Context, executable string, envi
 		return runtimeProbeOutcome{Status: "authentication_required", Code: "RUNTIME_AUTHENTICATION_REQUIRED", Message: "Open agy and sign in with Google, or set GEMINI_API_KEY, as the Computer user"}
 	}
 	if !options.skipModelCatalog && len(probe.Models.Models) == 0 {
-		slog.Warn("runner.runtime_auth.empty_catalog", "runtime_type", "antigravity")
+		logFailure("runner.runtime_auth.empty_catalog")
 		return runtimeProbeOutcome{
 			Status:  "error",
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",

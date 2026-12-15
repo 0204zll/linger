@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -417,7 +416,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	if extractErr != nil {
 		return answer, totalInput, false, &AntigravityModelFailureError{Message: extractErr.Error()}
 	}
-	if len(output) > antigravityModelInvokeMaxBuffer || (call.MaxOutputChars > 0 && utf8.RuneCountInString(output) > call.MaxOutputChars) {
+	if antigravityResultTooLarge(output, call.MaxOutputChars) {
 		answer.Text = truncateBytes(output, antigravityModelPartialBytes)
 		return answer, totalInput, false, ErrAntigravityModelOutputLimit
 	}

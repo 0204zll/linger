@@ -299,38 +299,29 @@ func antigravityLooksLikeAuthPrompt(text string) bool {
 		strings.Contains(lower, "accounts.google.com/o/oauth2/auth")
 }
 
-// readAntigravityStreamLine reads one NDJSON line up to limit bytes. When a
-// line exceeds limit, it drains the remainder of the line and returns
-// oversized=true without error.
+// An oversized frame retires the process. Never wait for its delimiter:
+// the producer may keep the stream open indefinitely.
 func readAntigravityStreamLine(reader *bufio.Reader, limit int) (line []byte, oversized bool, err error) {
 	for {
 		chunk, readErr := reader.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return nil, true, nil
+		}
+		line = append(line, chunk...)
 		if errors.Is(readErr, bufio.ErrBufferFull) {
-			if !oversized {
-				if len(line)+len(chunk) > limit {
-					oversized = true
-					line = line[:0]
-				} else {
-					line = append(line, chunk...)
-				}
+			if len(line) < limit {
+				continue
 			}
-			continue
-		}
-		if !oversized {
-			if len(line)+len(chunk) > limit {
-				oversized = true
-				line = line[:0]
-			} else {
-				line = append(line, chunk...)
+			// Exactly at the cap, one more byte proves overflow.
+			_, readErr = reader.ReadByte()
+			if readErr == nil {
+				return nil, true, nil
 			}
 		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) && (len(line) > 0 || oversized) {
-				return bytes.TrimRight(line, "\r\n"), oversized, nil
-			}
-			return bytes.TrimRight(line, "\r\n"), oversized, readErr
+		if errors.Is(readErr, io.EOF) && len(line) > 0 {
+			readErr = nil
 		}
-		return bytes.TrimRight(line, "\r\n"), oversized, nil
+		return bytes.TrimRight(line, "\r\n"), false, readErr
 	}
 }
 
@@ -567,6 +558,7 @@ func readAntigravityTurnStream(
 	for {
 		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
 		if oversized {
+			slog.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", antigravityModelMaxLineBytes)
 			out.overflowed = true
 			onOverflow()
 			break
@@ -585,7 +577,10 @@ func readAntigravityTurnStream(
 							out.stepUsage = out.stepUsage.add(*ev.StepUpdate.Usage)
 						}
 						if delta := ev.StepUpdate.TextDelta; delta != "" {
+							size := tracker.buf.Len() + len(delta)
 							if tracker.observe(delta) {
+								slog.Warn("antigravity.output_limited", "stage", "stream", "bytes", size, "chars", tracker.runes,
+									"max_output_chars", maxOutputChars, "blank_limit_reached", tracker.blankStop)
 								out.overflowed = true
 								onOverflow()
 							} else if onDelta != nil {
@@ -606,6 +601,15 @@ func readAntigravityTurnStream(
 	}
 	out.streamed = tracker.text()
 	return out
+}
+
+func antigravityResultTooLarge(output string, maxChars int) bool {
+	if len(output) <= antigravityModelInvokeMaxBuffer && (maxChars <= 0 || utf8.RuneCountInString(output) <= maxChars) {
+		return false
+	}
+	slog.Warn("antigravity.output_limited", "stage", "result", "bytes", len(output),
+		"chars", utf8.RuneCountInString(output), "max_output_chars", maxChars)
+	return true
 }
 
 // InvokeAntigravityModel runs one stateless, tool-disabled headless Antigravity
@@ -827,7 +831,7 @@ func invokeAntigravityModelAttempt(
 		attachUsage(&out, finalResult.Usage)
 		return out, reportedModel, false, nil
 	}
-	if len(output) > antigravityModelInvokeMaxBuffer || (opts.MaxOutputChars > 0 && utf8.RuneCountInString(output) > opts.MaxOutputChars) {
+	if antigravityResultTooLarge(output, opts.MaxOutputChars) {
 		out := failed("output_limited", "Antigravity background reply exceeds output limit")
 		out.Output = truncateBytes(output, antigravityModelPartialBytes)
 		attachUsage(&out, finalResult.Usage)
