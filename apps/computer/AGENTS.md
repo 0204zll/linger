@@ -48,9 +48,15 @@
   where the Daemon publishes its recovery activity and outcome.
 - When `runner.welcome` advertises `activity_progress`, managed local PolyStrata
   Pi sessions opt into per-request SSE progress (`X-Strata-Progress: 1`) and
-  project `prefilling_context` activities with bounded structured `progress`
-  fields until the first output delta arrives; delivery to connections without
-  `activity_progress` strips `progress`.
+  forward stage/total/percent updates over the local pipe to the Daemon, which
+  owns `prefilling_context` projection with bounded structured `progress` fields
+  until the first output delta arrives. To prevent UI flicker on fast cached
+  turns, `lifecycle_projection.go` holds `prefilling_context` behind a 1.8 s
+  grace delay (`prefillGraceDelay`), unconditionally suppresses tiny incremental
+  workloads (`< 800` uncached tokens), and suppresses surfacing at grace expiry
+  when progress is already near completion (`>= 85%` or `< 1 s` estimated
+  remaining). Delivery to connections without `activity_progress` strips
+  `progress`.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup

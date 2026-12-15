@@ -1352,5 +1352,56 @@ func TestPrefillDebounceSuppressesShortNearCompleteAndTinyIncrementalTurns(t *te
 				t.Fatalf("resumed progress = %v, want 91%%", resumed)
 			}
 		})
+
+		// An already-quantified active prefilling_context whose cold retry expands total
+		// cleanly from 0% resets lastPercent instead of clamping subsequent chunks back to
+		// the previous episode's high-water mark (e.g. 90%).
+		synctest.Test(t, func(t *testing.T) {
+			p := eventProjection{operationID: "run", supportsActivityProgress: true}
+			p.project(native.Event{Kind: native.EventAwaitingModel})
+			p.project(native.Event{
+				Kind:            native.EventPrefillProgress,
+				PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 400, Total: 2000, Percent: pct(20)},
+			})
+			time.Sleep(prefillGraceDelay)
+			started := p.flushUntil(time.Now())
+			if len(started) != 2 || started[1].(map[string]any)["title"] != "prefilling_context" {
+				t.Fatalf("started = %v", started)
+			}
+			prefillID := started[1].(map[string]any)["activity_id"].(string)
+			p.project(native.Event{
+				Kind:            native.EventPrefillProgress,
+				PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 1800, Total: 2000, Percent: pct(90)},
+			})
+
+			reset := p.project(native.Event{
+				Kind:            native.EventPrefillProgress,
+				PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 0, Total: 20000, Percent: pct(0)},
+			})
+			if len(reset) != 1 || reset[0].(map[string]any)["type"] != "activity.updated" ||
+				reset[0].(map[string]any)["activity_id"] != prefillID {
+				t.Fatalf("expected fresh 0%% update on expanded cold retry, got %v", reset)
+			}
+			resetProg := reset[0].(map[string]any)["progress"].(map[string]any)
+			if resetProg["total"] != int64(20000) || resetProg["done"] != int64(0) || resetProg["percent"] != 0 {
+				t.Fatalf("expected 0/20000 (0%%) progress, got %#v", resetProg)
+			}
+
+			step10 := p.project(native.Event{
+				Kind:            native.EventPrefillProgress,
+				PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 2000, Total: 20000, Percent: pct(10)},
+			})
+			if len(step10) != 1 || step10[0].(map[string]any)["progress"].(map[string]any)["percent"] != 10 {
+				t.Fatalf("expected 10%% update without clamping to stale 90%%, got %v", step10)
+			}
+
+			step50 := p.project(native.Event{
+				Kind:            native.EventPrefillProgress,
+				PrefillProgress: &native.PrefillProgress{Stage: "prefilling", Done: 10000, Total: 20000, Percent: pct(50)},
+			})
+			if len(step50) != 1 || step50[0].(map[string]any)["progress"].(map[string]any)["percent"] != 50 {
+				t.Fatalf("expected 50%% update, got %v", step50)
+			}
+		})
 	})
 }

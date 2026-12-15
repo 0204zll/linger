@@ -9416,7 +9416,8 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       assert.equal(statuses[0].key, PROVIDER_REQUEST_STATUS_KEY);
       assert.equal(statuses[0].text.requestMaxTokens, 8192);
 
-      // Managed local loopback emits queued -> prefilling with throttling and monotonicity.
+      // Managed local loopback emits queued -> prefilling with percent-level forwarding,
+      // prefillDone-only throttling within minIntervalMs, and same-total monotonicity.
       emit(
         "provider_stream_event",
         {
@@ -9446,7 +9447,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
         },
         localCtx,
       );
-      // Sub-threshold delta within 400ms is throttled.
+      // Same percent with prefillDone motion inside 250ms is throttled.
       now += 100;
       emit(
         "provider_stream_event",
@@ -9457,16 +9458,75 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           data: {
             strata_progress: {
               stage: "prefilling",
-              prefill_done: 220,
+              prefill_done: 204,
               prefill_total: 1000,
               cached_tokens: 50,
-              percent: 22,
+              percent: 20,
             },
           },
         },
         localCtx,
       );
-      // >=5% delta passes immediately.
+      // Same percent with prefillDone motion after >=250ms forwards for Daemon ETA accuracy.
+      now += 200;
+      emit(
+        "provider_stream_event",
+        {
+          provider: "localmodels-lib-qwen",
+          api: "openai-completions",
+          model: "qwen-test",
+          data: {
+            strata_progress: {
+              stage: "prefilling",
+              prefill_done: 208,
+              prefill_total: 1000,
+              cached_tokens: 50,
+              percent: 20,
+            },
+          },
+        },
+        localCtx,
+      );
+      // Identical frame even after >=250ms is suppressed.
+      now += 300;
+      emit(
+        "provider_stream_event",
+        {
+          provider: "localmodels-lib-qwen",
+          api: "openai-completions",
+          model: "qwen-test",
+          data: {
+            strata_progress: {
+              stage: "prefilling",
+              prefill_done: 208,
+              prefill_total: 1000,
+              cached_tokens: 50,
+              percent: 20,
+            },
+          },
+        },
+        localCtx,
+      );
+      // Any >=1% delta forwards immediately over the local pipe so Daemon never misses decisive frames.
+      now += 50;
+      emit(
+        "provider_stream_event",
+        {
+          provider: "localmodels-lib-qwen",
+          api: "openai-completions",
+          model: "qwen-test",
+          data: {
+            strata_progress: {
+              stage: "prefilling",
+              prefill_done: 215,
+              prefill_total: 1000,
+              cached_tokens: 50,
+              percent: 21,
+            },
+          },
+        },
+        localCtx,
+      );
       now += 50;
       emit(
         "provider_stream_event",
@@ -9494,6 +9554,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       assert.equal(warmHeaders["X-Strata-Progress"], null);
       emit("before_provider_request", { payload: { max_tokens: 1 } }, localCtx);
       now += 500;
+      // Backward percent/done on the same total is clamped monotonically to 550/55% (no duplicate emit).
       emit(
         "provider_stream_event",
         {
@@ -9539,10 +9600,14 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       const prefillStatuses = statuses.filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY);
       const reqStatuses = statuses.filter((s) => s.key === PROVIDER_REQUEST_STATUS_KEY);
       assert.equal(reqStatuses.length, 1);
-      assert.equal(prefillStatuses.length, 3);
+      assert.equal(prefillStatuses.length, 5);
       assert.deepEqual(prefillStatuses[0].text, { stage: "queued" });
       assert.equal(prefillStatuses[1].text.percent, 20);
-      assert.equal(prefillStatuses[2].text.percent, 55);
+      assert.equal(prefillStatuses[1].text.prefillDone, 200);
+      assert.equal(prefillStatuses[2].text.percent, 20);
+      assert.equal(prefillStatuses[2].text.prefillDone, 208);
+      assert.equal(prefillStatuses[3].text.percent, 21);
+      assert.equal(prefillStatuses[4].text.percent, 55);
 
       // CacheWarmer firing during tool execution (after assistant message_end
       // and before turn_end) must NOT inject X-Strata-Progress or emit a bogus
@@ -9575,8 +9640,8 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
         2,
       );
 
-      // Total change on cold retry (e.g. small 400 -> 20000 at 0%) forwards immediately
-      // without clamping prefillDone against the old total.
+      // Total change on cold retry (e.g. small 400 -> 20000 at 0%, or 0/0 -> 0/10000)
+      // forwards immediately without clamping prefillDone/percent against the old total.
       now += 100;
       emit(
         "provider_stream_event",
@@ -9615,22 +9680,9 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
         },
         localCtx,
       );
-      const nextTurnPrefill = statuses
-        .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
-        .slice(3);
-      assert.equal(nextTurnPrefill.length, 2);
-      assert.equal(nextTurnPrefill[0].text.prefillTotal, 400);
-      assert.equal(nextTurnPrefill[0].text.prefillDone, 300);
-      assert.equal(nextTurnPrefill[1].text.prefillTotal, 20000);
-      assert.equal(nextTurnPrefill[1].text.prefillDone, 0);
-      assert.equal(nextTurnPrefill[1].text.percent, 0);
-
-      // Crossing the 85% near-completion suppression threshold bypasses the
-      // 5% / 400ms throttle so Go never evaluates stale sub-85% progress at grace expiry.
-      emit("turn_end", {}, localCtx);
-      emit("turn_start", {}, localCtx);
-      emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
-      now = 10_000;
+      // Fine-grained percent steps (80 -> 81 -> 85) and requeues forward immediately
+      // so the Daemon remains the sole source of truth for grace/ETA suppression.
+      now += 50;
       emit(
         "provider_stream_event",
         {
@@ -9640,15 +9692,15 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           data: {
             strata_progress: {
               stage: "prefilling",
-              prefill_done: 1600,
-              prefill_total: 2000,
+              prefill_done: 16000,
+              prefill_total: 20000,
               percent: 80,
             },
           },
         },
         localCtx,
       );
-      now = 11_416;
+      now += 50;
       emit(
         "provider_stream_event",
         {
@@ -9658,15 +9710,15 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           data: {
             strata_progress: {
               stage: "prefilling",
-              prefill_done: 1620,
-              prefill_total: 2000,
+              prefill_done: 16200,
+              prefill_total: 20000,
               percent: 81,
             },
           },
         },
         localCtx,
       );
-      now = 11_798;
+      now += 50;
       emit(
         "provider_stream_event",
         {
@@ -9676,334 +9728,26 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           data: {
             strata_progress: {
               stage: "prefilling",
-              prefill_done: 1700,
-              prefill_total: 2000,
+              prefill_done: 17000,
+              prefill_total: 20000,
               percent: 85,
             },
           },
         },
         localCtx,
       );
-      const suppressCross = statuses
+      const nextTurnPrefill = statuses
         .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
         .slice(5);
+      assert.equal(nextTurnPrefill.length, 5);
+      assert.equal(nextTurnPrefill[0].text.prefillTotal, 400);
+      assert.equal(nextTurnPrefill[0].text.prefillDone, 300);
+      assert.equal(nextTurnPrefill[1].text.prefillTotal, 20000);
+      assert.equal(nextTurnPrefill[1].text.prefillDone, 0);
+      assert.equal(nextTurnPrefill[1].text.percent, 0);
       assert.deepEqual(
-        suppressCross.map((s) => s.text.percent),
+        nextTurnPrefill.slice(2).map((s) => s.text.percent),
         [80, 81, 85],
-      );
-
-      // Crossing the <1s grace-expiry ETA suppression threshold also bypasses the
-      // 5% / 400ms throttle even below 85%: 0%@0ms -> 64%@1408ms (~1.01s left) -> 68%@1798ms (~0.85s left).
-      emit("turn_end", {}, localCtx);
-      emit("turn_start", {}, localCtx);
-      emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
-      now = 20_000;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 0,
-              prefill_total: 10000,
-              percent: 0,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 21_408;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6400,
-              prefill_total: 10000,
-              percent: 64,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 21_798;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6800,
-              prefill_total: 10000,
-              percent: 68,
-            },
-          },
-        },
-        localCtx,
-      );
-      const etaSuppressCross = statuses
-        .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
-        .slice(8);
-      assert.deepEqual(
-        etaSuppressCross.map((s) => s.text.percent),
-        [0, 64, 68],
-      );
-
-      // Requeued cold retry retains requestTotal across queued and measures expanded
-      // retry throughput from 0 tokens: 240/400 -> queued -> 6000/10000 -> 64%@1420ms -> 68%@1770ms.
-      emit("turn_end", {}, localCtx);
-      emit("turn_start", {}, localCtx);
-      emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
-      now = 30_000;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 240,
-              prefill_total: 400,
-              percent: 60,
-            },
-          },
-        },
-        localCtx,
-      );
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: { strata_progress: { stage: "queued" } },
-        },
-        localCtx,
-      );
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6000,
-              prefill_total: 10000,
-              percent: 60,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 31_420;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6400,
-              prefill_total: 10000,
-              percent: 64,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 31_770;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6800,
-              prefill_total: 10000,
-              percent: 68,
-            },
-          },
-        },
-        localCtx,
-      );
-      const requeuedEtaCross = statuses
-        .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
-        .slice(11);
-      assert.deepEqual(
-        requeuedEtaCross.map((s) =>
-          s.text.stage === "queued" ? "queued" : s.text.percent,
-        ),
-        [60, "queued", 60, 64, 68],
-      );
-
-      // Unknown totals resolved mid-grace retain the original grace deadline when
-      // projecting ETA: 0/0@0ms -> 0/10000@800ms -> 47%@1420ms -> 51%@1770ms (~961ms left at 1800ms).
-      emit("turn_end", {}, localCtx);
-      emit("turn_start", {}, localCtx);
-      emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
-      now = 40_000;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 0,
-              prefill_total: 0,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 40_800;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 0,
-              prefill_total: 10000,
-              percent: 0,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 41_420;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 4700,
-              prefill_total: 10000,
-              percent: 47,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 41_770;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 5100,
-              prefill_total: 10000,
-              percent: 51,
-            },
-          },
-        },
-        localCtx,
-      );
-      const unknownResolvedEtaCross = statuses
-        .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
-        .slice(16);
-      assert.deepEqual(
-        unknownResolvedEtaCross.map((s) => s.text.percent ?? null),
-        [null, 0, 47, 51],
-      );
-
-      // Borderline ~999ms ETA frame does not latch forwardedShortEta and lock out
-      // a decisive <900ms frame arriving before grace expiry: 6430@1420ms -> 6800@1770ms.
-      emit("turn_end", {}, localCtx);
-      emit("turn_start", {}, localCtx);
-      emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
-      now = 50_000;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 0,
-              prefill_total: 10000,
-              percent: 0,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 51_420;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6430,
-              prefill_total: 10000,
-              percent: 64,
-            },
-          },
-        },
-        localCtx,
-      );
-      now = 51_770;
-      emit(
-        "provider_stream_event",
-        {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          model: "qwen-test",
-          data: {
-            strata_progress: {
-              stage: "prefilling",
-              prefill_done: 6800,
-              prefill_total: 10000,
-              percent: 68,
-            },
-          },
-        },
-        localCtx,
-      );
-      const borderlineEtaCross = statuses
-        .filter((s) => s.key === PREFILL_PROGRESS_STATUS_KEY)
-        .slice(20);
-      assert.deepEqual(
-        borderlineEtaCross.map((s) => s.text.prefillDone),
-        [0, 6430, 6800],
       );
       console.log("prefill telemetry unit passed");
     `,

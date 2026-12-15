@@ -164,6 +164,35 @@ func (projection *eventProjection) hasDuePrefill(now time.Time) bool {
 		!now.Before(ep.deadline)
 }
 
+func (ep *prefillEpisode) clearInheritedClamp() {
+	ep.inheritedHighWater = false
+	ep.inheritedDone = 0
+	ep.inheritedPercent = 0
+}
+
+func (ep *prefillEpisode) clearLastEmitted() {
+	ep.hasLast = false
+	ep.lastPercent = 0
+	ep.lastDone = 0
+	ep.lastTotal = 0
+	ep.lastEmitAt = time.Time{}
+}
+
+func (ep *prefillEpisode) setPendingProgress(payload map[string]any, pct int, done, total int64) {
+	ep.pendingPayload = payload
+	ep.pendingPercent = pct
+	ep.pendingDone = done
+	ep.pendingTotal = total
+	ep.pendingHasData = true
+}
+
+func (ep *prefillEpisode) isWithinInheritedClamp(total, done int64, pct int) bool {
+	return ep.inheritedHighWater &&
+		total == ep.baselineTotal &&
+		done <= ep.inheritedDone &&
+		pct <= ep.inheritedPercent
+}
+
 // beginExpandedRetry resets a hidden (pending or suppressed) prefill episode
 // when a cold retry expands the uncached workload. PolyStrata preserves its
 // high_water_percent across cold retries and synthesizes prefill_done from it,
@@ -173,11 +202,7 @@ func (ep *prefillEpisode) beginExpandedRetry(observedAt time.Time, payload map[s
 	ep.suppressed = false
 	ep.pending = true
 	ep.requestTotal = total
-	ep.pendingPayload = payload
-	ep.pendingPercent = pct
-	ep.pendingDone = done
-	ep.pendingTotal = total
-	ep.pendingHasData = true
+	ep.setPendingProgress(payload, pct, done, total)
 	ep.baselineAt = observedAt
 	ep.baselineTotal = total
 	if pct > 0 {
@@ -186,9 +211,7 @@ func (ep *prefillEpisode) beginExpandedRetry(observedAt time.Time, payload map[s
 		ep.inheritedPercent = pct
 		ep.baselineDone = 0
 	} else {
-		ep.inheritedHighWater = false
-		ep.inheritedDone = 0
-		ep.inheritedPercent = 0
+		ep.clearInheritedClamp()
 		ep.baselineDone = done
 	}
 	ep.deadline = observedAt.Add(prefillGraceDelay)
@@ -269,6 +292,184 @@ func (projection *eventProjection) flushPendingPrefill(now time.Time) []any {
 	return append(events, started...)
 }
 
+func (projection *eventProjection) updateActivePrefill(
+	id string,
+	observedAt time.Time,
+	payload map[string]any,
+	pct int,
+	done, total int64,
+	hasTotals bool,
+) []any {
+	if !hasTotals {
+		return nil
+	}
+	ep := &projection.prefill
+	if ep.requestTotal > 0 && total > ep.requestTotal {
+		wasQuantified := ep.hasLast
+		ep.requestTotal = total
+		ep.baselineTotal = total
+		ep.clearLastEmitted()
+		if pct > 0 {
+			ep.inheritedHighWater = true
+			ep.inheritedDone = done
+			ep.inheritedPercent = pct
+			if wasQuantified {
+				// Clear any already-displayed stale percentage while keeping
+				// the active prefilling_context row mounted until real retry
+				// progress moves past the inherited clamp.
+				return []any{map[string]any{
+					"type":        "activity.updated",
+					"activity_id": id,
+					"detail":      "Working",
+					"progress":    map[string]any{"total": total},
+				}}
+			}
+			return nil
+		}
+		ep.clearInheritedClamp()
+	} else {
+		ep.requestTotal = total
+	}
+	if ep.inheritedHighWater {
+		if ep.isWithinInheritedClamp(total, done, pct) {
+			return nil
+		}
+		ep.clearInheritedClamp()
+	}
+	if ep.hasLast && pct < ep.lastPercent {
+		pct = ep.lastPercent
+		payload["percent"] = pct
+	}
+	if ep.hasLast && total == ep.lastTotal && done < ep.lastDone {
+		done = ep.lastDone
+		payload["done"] = done
+	}
+	pctDelta := pct - ep.lastPercent
+	changed := !ep.hasLast || pct != ep.lastPercent || done != ep.lastDone || total != ep.lastTotal
+	if ep.hasLast && pctDelta < prefillUpdateMinPercentDelta &&
+		(observedAt.Sub(ep.lastEmitAt) < prefillUpdateMinInterval || !changed) {
+		return nil
+	}
+	ep.lastEmitAt = observedAt
+	ep.lastPercent = pct
+	ep.lastDone = done
+	ep.lastTotal = total
+	ep.hasLast = true
+	return []any{map[string]any{
+		"type":        "activity.updated",
+		"activity_id": id,
+		"detail":      "Working",
+		"progress":    payload,
+	}}
+}
+
+func (projection *eventProjection) updateSuppressedPrefill(
+	observedAt time.Time,
+	payload map[string]any,
+	pct int,
+	done, total int64,
+	hasTotals bool,
+) []any {
+	ep := &projection.prefill
+	if !hasTotals || !ep.pendingHasData {
+		return nil
+	}
+	if total == ep.pendingTotal {
+		if pct > ep.pendingPercent {
+			ep.pendingPercent = pct
+		}
+		if done > ep.pendingDone {
+			ep.pendingDone = done
+		}
+		return nil
+	}
+	// A cold retry within the same request can expand the uncached workload
+	// (e.g. non-finite logits invalidating KV cache); re-open evaluation
+	// instead of leaving the expanded retry permanently hidden.
+	if total <= ep.pendingTotal || total < prefillMinUncachedTokens {
+		return nil
+	}
+	ep.beginExpandedRetry(observedAt, payload, pct, done, total)
+	return projection.endResponding("succeeded")
+}
+
+func (projection *eventProjection) updatePendingPrefill(
+	observedAt time.Time,
+	payload map[string]any,
+	pct int,
+	done, total int64,
+	hasTotals bool,
+) []any {
+	ep := &projection.prefill
+	// Close any stale responding phase while keeping awaiting_model open
+	// across the grace window so Status Dock and Sidebar never flicker.
+	events := projection.endResponding("succeeded")
+	if !ep.pending {
+		ep.pending = true
+		if !hasTotals {
+			ep.deadline = observedAt.Add(prefillGraceDelay)
+			return events
+		}
+		if ep.requestTotal > 0 && total > ep.requestTotal && total >= prefillMinUncachedTokens {
+			ep.beginExpandedRetry(observedAt, payload, pct, done, total)
+			return events
+		}
+		ep.requestTotal = total
+		ep.setPendingProgress(payload, pct, done, total)
+		ep.baselineAt = observedAt
+		if ep.isWithinInheritedClamp(total, done, pct) {
+			ep.baselineDone = 0
+		} else {
+			ep.clearInheritedClamp()
+			ep.baselineDone = done
+			ep.baselineTotal = total
+		}
+		if total >= prefillMinUncachedTokens {
+			ep.deadline = observedAt.Add(prefillGraceDelay)
+		}
+		return events
+	}
+	if !hasTotals {
+		return events
+	}
+	if ep.pendingHasData && total == ep.pendingTotal {
+		if pct < ep.pendingPercent {
+			pct = ep.pendingPercent
+			payload["percent"] = pct
+		}
+		if done < ep.pendingDone {
+			done = ep.pendingDone
+			payload["done"] = done
+		}
+		if ep.inheritedHighWater && (done > ep.inheritedDone || pct > ep.inheritedPercent) {
+			ep.clearInheritedClamp()
+		}
+		ep.setPendingProgress(payload, pct, done, total)
+		return events
+	}
+	if ep.requestTotal > 0 && total > ep.requestTotal && total >= prefillMinUncachedTokens {
+		ep.beginExpandedRetry(observedAt, payload, pct, done, total)
+		return events
+	}
+	sameBaselineTotal := ep.baselineTotal == total
+	ep.requestTotal = total
+	ep.baselineAt = observedAt
+	ep.baselineDone = done
+	ep.baselineTotal = total
+	if ep.inheritedHighWater && sameBaselineTotal && done <= ep.inheritedDone && pct <= ep.inheritedPercent {
+		ep.baselineDone = 0
+	} else {
+		ep.clearInheritedClamp()
+	}
+	ep.setPendingProgress(payload, pct, done, total)
+	if total < prefillMinUncachedTokens {
+		ep.deadline = time.Time{}
+	} else if ep.deadline.IsZero() {
+		ep.deadline = observedAt.Add(prefillGraceDelay)
+	}
+	return events
+}
+
 func (projection *eventProjection) projectPrefillProgress(message native.Event) []any {
 	progress := message.PrefillProgress
 	if progress == nil || projection.prefillCanceled {
@@ -285,186 +486,13 @@ func (projection *eventProjection) projectPrefillProgress(message native.Event) 
 			observedAt = time.Now()
 		}
 		payload, pct, done, total, hasTotals := prefillActivityProgress(progress)
-		ep := &projection.prefill
 		if id := projection.phases["prefilling_context"]; id != "" {
-			if !hasTotals {
-				return nil
-			}
-			if ep.requestTotal > 0 && total > ep.requestTotal {
-				ep.requestTotal = total
-				if pct > 0 {
-					wasQuantified := ep.hasLast
-					ep.inheritedHighWater = true
-					ep.inheritedDone = done
-					ep.inheritedPercent = pct
-					ep.baselineTotal = total
-					ep.hasLast = false
-					if wasQuantified {
-						// Clear any already-displayed stale percentage while keeping
-						// the active prefilling_context row mounted until real retry
-						// progress moves past the inherited clamp.
-						return []any{map[string]any{
-							"type":        "activity.updated",
-							"activity_id": id,
-							"detail":      "Working",
-							"progress":    map[string]any{"total": total},
-						}}
-					}
-					return nil
-				}
-				ep.inheritedHighWater = false
-				ep.inheritedDone = 0
-				ep.inheritedPercent = 0
-			} else {
-				ep.requestTotal = total
-			}
-			if ep.inheritedHighWater {
-				if total == ep.baselineTotal && done <= ep.inheritedDone && pct <= ep.inheritedPercent {
-					return nil
-				}
-				ep.inheritedHighWater = false
-				ep.inheritedDone = 0
-				ep.inheritedPercent = 0
-			}
-			if ep.hasLast && pct < ep.lastPercent {
-				pct = ep.lastPercent
-				payload["percent"] = pct
-			}
-			if ep.hasLast && total == ep.lastTotal && done < ep.lastDone {
-				done = ep.lastDone
-				payload["done"] = done
-			}
-			pctDelta := pct - ep.lastPercent
-			changed := !ep.hasLast || pct != ep.lastPercent || done != ep.lastDone || total != ep.lastTotal
-			if ep.hasLast && pctDelta < prefillUpdateMinPercentDelta &&
-				(observedAt.Sub(ep.lastEmitAt) < prefillUpdateMinInterval || !changed) {
-				return nil
-			}
-			ep.lastEmitAt = observedAt
-			ep.lastPercent = pct
-			ep.lastDone = done
-			ep.lastTotal = total
-			ep.hasLast = true
-			return []any{map[string]any{
-				"type":        "activity.updated",
-				"activity_id": id,
-				"detail":      "Working",
-				"progress":    payload,
-			}}
+			return projection.updateActivePrefill(id, observedAt, payload, pct, done, total, hasTotals)
 		}
-		if ep.suppressed {
-			if !hasTotals || !ep.pendingHasData {
-				return nil
-			}
-			if total == ep.pendingTotal {
-				if pct > ep.pendingPercent {
-					ep.pendingPercent = pct
-				}
-				if done > ep.pendingDone {
-					ep.pendingDone = done
-				}
-				return nil
-			}
-			// A cold retry within the same request can expand the uncached
-			// workload (e.g. non-finite logits invalidating KV cache); re-open
-			// evaluation instead of leaving the expanded retry permanently hidden.
-			if total <= ep.pendingTotal || total < prefillMinUncachedTokens {
-				return nil
-			}
-			ep.beginExpandedRetry(observedAt, payload, pct, done, total)
-			return projection.endResponding("succeeded")
+		if projection.prefill.suppressed {
+			return projection.updateSuppressedPrefill(observedAt, payload, pct, done, total, hasTotals)
 		}
-		// Close any stale responding phase while keeping awaiting_model open
-		// across the grace window so Status Dock and Sidebar never flicker.
-		events := projection.endResponding("succeeded")
-		if !ep.pending {
-			ep.pending = true
-			if hasTotals {
-				if ep.requestTotal > 0 && total > ep.requestTotal && total >= prefillMinUncachedTokens {
-					ep.beginExpandedRetry(observedAt, payload, pct, done, total)
-					return events
-				}
-				ep.requestTotal = total
-				if ep.inheritedHighWater && total == ep.baselineTotal && done <= ep.inheritedDone && pct <= ep.inheritedPercent {
-					ep.baselineAt = observedAt
-					ep.baselineDone = 0
-					ep.pendingPayload = payload
-					ep.pendingPercent = pct
-					ep.pendingDone = done
-					ep.pendingTotal = total
-					ep.pendingHasData = true
-					if total >= prefillMinUncachedTokens {
-						ep.deadline = observedAt.Add(prefillGraceDelay)
-					}
-					return events
-				}
-				ep.inheritedHighWater = false
-				ep.inheritedDone = 0
-				ep.inheritedPercent = 0
-				ep.pendingPayload = payload
-				ep.pendingPercent = pct
-				ep.pendingDone = done
-				ep.pendingTotal = total
-				ep.pendingHasData = true
-				ep.baselineAt = observedAt
-				ep.baselineDone = done
-				ep.baselineTotal = total
-				if total >= prefillMinUncachedTokens {
-					ep.deadline = observedAt.Add(prefillGraceDelay)
-				}
-			} else {
-				ep.deadline = observedAt.Add(prefillGraceDelay)
-			}
-			return events
-		}
-		if hasTotals {
-			if ep.pendingHasData && total == ep.pendingTotal {
-				if pct < ep.pendingPercent {
-					pct = ep.pendingPercent
-					payload["percent"] = pct
-				}
-				if done < ep.pendingDone {
-					done = ep.pendingDone
-					payload["done"] = done
-				}
-				if ep.inheritedHighWater && (done > ep.inheritedDone || pct > ep.inheritedPercent) {
-					ep.inheritedHighWater = false
-					ep.inheritedDone = 0
-					ep.inheritedPercent = 0
-				}
-				ep.pendingPayload = payload
-				ep.pendingPercent = pct
-				ep.pendingDone = done
-				ep.pendingTotal = total
-				ep.pendingHasData = true
-			} else if ep.requestTotal > 0 && total > ep.requestTotal && total >= prefillMinUncachedTokens {
-				ep.beginExpandedRetry(observedAt, payload, pct, done, total)
-			} else {
-				sameBaselineTotal := ep.baselineTotal == total
-				ep.requestTotal = total
-				ep.baselineAt = observedAt
-				ep.baselineDone = done
-				ep.baselineTotal = total
-				if ep.inheritedHighWater && sameBaselineTotal && done <= ep.inheritedDone && pct <= ep.inheritedPercent {
-					ep.baselineDone = 0
-				} else {
-					ep.inheritedHighWater = false
-					ep.inheritedDone = 0
-					ep.inheritedPercent = 0
-				}
-				ep.pendingPayload = payload
-				ep.pendingPercent = pct
-				ep.pendingDone = done
-				ep.pendingTotal = total
-				ep.pendingHasData = true
-				if total < prefillMinUncachedTokens {
-					ep.deadline = time.Time{}
-				} else if ep.deadline.IsZero() {
-					ep.deadline = observedAt.Add(prefillGraceDelay)
-				}
-			}
-		}
-		return events
+		return projection.updatePendingPrefill(observedAt, payload, pct, done, total, hasTotals)
 	default:
 		return nil
 	}
