@@ -1076,7 +1076,9 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   External paths and shared Task links retain their usual permission checks.
   ACP permission requests repeat the check for edits, deletes and moves,
   including move destinations and `locations`, even without a tool name.
-  ACP cannot rewrite arguments.
+  An ACP file change without an identifiable path is denied. The log records
+  the input key count and whether locations were supplied. ACP cannot rewrite
+  arguments.
 - The hook subprocess accepts a tool request up to the 32 MiB protocol frame
   limit. For file changes it forwards only path arguments and hook metadata
   within the 1 MiB loopback limit. File matchers deny malformed, oversized,
@@ -1086,8 +1088,10 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   may fall back to the active turn of the same ACP process, identified by
   a per-process value inherited by the hook command. A supplied
   `rootConversationId` must match the active session. Relative child paths
-  use the child's `cwd` within its primary `workspacePaths` entry. When
-  that directory cannot be verified, the child must use an absolute path.
+  use the child's existing `cwd` after resolving directory aliases and links
+  in both `cwd` and the primary `workspacePaths` entry. If the resolved
+  directory is missing or outside that workspace, the child must use an
+  absolute path.
   Unregistering the turn removes this route. Steering and Stop require the
   original session ID.
 - Managed Antigravity hooks (`--add-dir`) canonicalize their temp directory path

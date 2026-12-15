@@ -5,12 +5,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -104,6 +107,9 @@ func TestWindowsAntigravityWorkspaceJunctions(t *testing.T) {
 		if strings.EqualFold(views, short) {
 			t.Skip("short names unavailable on this volume")
 		}
+		if permission.ResolveWorkspaceDir(filepath.Join(short, "current", "workspace"), dir) == "" {
+			t.Error("rejected a long cwd under a short workspace name")
+		}
 		if !permission.OtherContextView(dir, filepath.Join(short, "other", "workspace", "new.json")) {
 			t.Error("missed sibling under the short views name")
 		}
@@ -129,6 +135,19 @@ func TestWindowsAntigravityWorkspaceJunctions(t *testing.T) {
 			t.Errorf("unexpected result through existing junction %q", link)
 		}
 	}
+	t.Run("root-relative file link", func(t *testing.T) {
+		link := filepath.Join(dir, "root-relative")
+		dest := strings.TrimPrefix(filepath.Join(other, "new.json"), filepath.VolumeName(other))
+		if err := os.Symlink(dest, link); err != nil {
+			if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+				t.Skipf("file symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if !permission.OtherContextView(dir, link) {
+			t.Fatal("missed sibling relative to the volume root")
+		}
+	})
 	t.Run("relative file link in task", func(t *testing.T) {
 		if err := os.Symlink(`..\context-views\other\workspace\new.json`, filepath.Join(root, "task", "pending")); err != nil {
 			t.Skipf("file symlink unavailable: %v", err)

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
@@ -537,6 +538,9 @@ func checkFilePermission(t *testing.T, dir string, call map[string]any, want str
 		if json.Unmarshal(logs.Bytes(), &event) != nil || event["source"] != "acp" || event["reason"] == nil || strings.Contains(logs.String(), "context-views") {
 			t.Errorf("expected a redacted denial reason, got %s", logs.String())
 		}
+		if event["reason"] == "missing_path" && (event["has_locations"] != false || event["input_key_count"] == nil) {
+			t.Errorf("missing ACP diagnostics: %s", logs.String())
+		}
 	}
 }
 
@@ -656,15 +660,29 @@ type zeroReader struct{}
 
 func (zeroReader) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 
+func physicalTestDir(t *testing.T, dir string) string {
+	t.Helper()
+	path, err := finalpath.Resolve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestAntigravityChildFileHooksFollowActiveProcess(t *testing.T) {
 	ep, err := newAntigravityHookEndpoint("daemon", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ep.Close() })
-	views := filepath.Join(t.TempDir(), "context-views")
+	views := filepath.Join(physicalTestDir(t, t.TempDir()), "context-views")
 	first := filepath.Join(views, "first", "workspace")
 	second := filepath.Join(views, "second", "workspace")
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	register := func(sessionID, processID, dir string) func() {
 		turn := &antigravityTurn{spec: RunSpec{Dir: dir}, proc: &acpProcess{sessionID: sessionID}}
 		return ep.Register(sessionID, processID, func(ctx context.Context, req AntigravityHookRequest) AntigravityHookResponse {
@@ -736,7 +754,7 @@ func TestAntigravityChildWriteInheritsProcessRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, outcome := drainAgy(t, run)
-	if outcome.Status != statusCompleted || outcome.Output != "allow "+filepath.Join(h.dir, "child.txt") {
+	if outcome.Status != statusCompleted || outcome.Output != "allow "+filepath.Join(physicalTestDir(t, h.dir), "child.txt") {
 		t.Fatalf("child write outcome = %+v", outcome)
 	}
 }
@@ -750,12 +768,15 @@ func TestAntigravityFileRequestMetadata(t *testing.T) {
 	views := filepath.Join(t.TempDir(), "context-views")
 	parent := filepath.Join(views, "first", "workspace")
 	sibling := filepath.Join(views, "second", "workspace")
-	child := t.TempDir()
+	child := physicalTestDir(t, t.TempDir())
 	sub := filepath.Join(child, "sub")
 	for _, d := range []string{parent, sibling, sub} {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(child, "file"), nil, 0600); err != nil {
+		t.Fatal(err)
 	}
 	turn := antigravityTurn{spec: RunSpec{Dir: parent}, proc: &acpProcess{sessionID: "parent"}}
 	t.Cleanup(ep.Register("parent", "live", turn.onHook))
@@ -766,6 +787,8 @@ func TestAntigravityFileRequestMetadata(t *testing.T) {
 		{"workflow cwd", "child", "parent", sub, child, "PreToolUse", "a", sub},
 		{"old parent", "child", "retired", child, child, "PreToolUse", "a", ""},
 		{"no cwd", "child", "parent", "", child, "PreToolUse", "a", ""},
+		{"missing cwd", "child", "parent", filepath.Join(child, "absent"), child, "PreToolUse", "a", ""},
+		{"file as cwd", "child", "parent", filepath.Join(child, "file"), child, "PreToolUse", "a", ""},
 		{"no workspace", "child", "parent", child, "", "PreToolUse", "a", ""},
 		{"unrelated cwd", "child", "parent", parent, child, "PreToolUse", "a", ""},
 		{"sibling", "child", "parent", sibling, sibling, "PreToolUse", "a", ""},
@@ -809,15 +832,54 @@ func TestAntigravityFileRequestMetadata(t *testing.T) {
 	}
 }
 
+func TestAntigravityChildDirectoryAliases(t *testing.T) {
+	root := t.TempDir()
+	primary := filepath.Join(root, "Workspace")
+	sub := filepath.Join(primary, "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	req := AntigravityHookRequest{ConversationID: "child", RootConversationID: "parent"}
+	check := func(base, cwd string, want bool) {
+		t.Helper()
+		req.WorkspacePaths, req.CWD = []string{base}, cwd
+		got := req.fileDir(root)
+		expected := ""
+		if want {
+			expected = physicalTestDir(t, sub)
+		}
+		if got != expected {
+			t.Errorf("workspace %q cwd %q: got %q, want %q", base, cwd, got, expected)
+		}
+	}
+	alias := filepath.Join(root, "workspace")
+	_, err := os.Stat(alias)
+	check(alias, sub, err == nil)
+	link := filepath.Join(root, "alias")
+	if !symlinkOrSkip(t, primary, link) {
+		return
+	}
+	check(link, sub, true)
+	check(primary, filepath.Join(link, "sub"), true)
+	outside := filepath.Join(primary, "outside")
+	if symlinkOrSkip(t, root, outside) {
+		check(primary, outside, false)
+	}
+}
+
 func TestAntigravityFileLocations(t *testing.T) {
 	views := filepath.Join(t.TempDir(), "context-views")
 	dir := filepath.Join(views, "current", "workspace")
 	local := filepath.Join(dir, "ok")
 	other := filepath.Join(views, "other", "workspace", "bad")
-	for _, key := range []string{"Destination", "DestinationPath", "NewPath", "to"} {
-		checkFilePermission(t, dir, map[string]any{"kind": "move", "rawInput": map[string]any{"Path": local, key: other}}, "deny")
+	for _, key := range []string{"Destination", "DestinationPath", "NewPath", "to", "destination", "destination_path", "new_path"} {
+		t.Run(key, func(t *testing.T) {
+			checkFilePermission(t, dir, map[string]any{"kind": "move", "rawInput": map[string]any{key: local}}, "allow")
+			checkFilePermission(t, dir, map[string]any{"kind": "move", "rawInput": map[string]any{"Path": local, key: other}}, "deny")
+		})
 	}
 	for _, kind := range []string{"edit", "delete", "move"} {
+		checkFilePermission(t, dir, map[string]any{"kind": kind, "rawInput": map[string]any{"patch": other}}, "deny")
 		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}, map[string]string{"path": other}}}, "deny")
 		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}}}, "allow")
 	}

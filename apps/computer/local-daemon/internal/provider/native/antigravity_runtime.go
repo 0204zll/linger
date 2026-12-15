@@ -641,14 +641,10 @@ func (req AntigravityHookRequest) fileDir(runDir string) string {
 	if req.RootConversationID == "" || req.RootConversationID == req.ConversationID {
 		return runDir
 	}
-	if len(req.WorkspacePaths) == 0 || !filepath.IsAbs(req.CWD) || !filepath.IsAbs(req.WorkspacePaths[0]) {
+	if len(req.WorkspacePaths) == 0 || permission.OtherContextView(runDir, req.CWD) {
 		return ""
 	}
-	rel, err := filepath.Rel(req.WorkspacePaths[0], req.CWD)
-	if err != nil || !filepath.IsLocal(rel) || permission.OtherContextView(runDir, req.CWD) {
-		return ""
-	}
-	return req.CWD
+	return permission.ResolveWorkspaceDir(req.WorkspacePaths[0], req.CWD)
 }
 
 func (t *antigravityTurn) filePathHook(tool string, args map[string]any, dir string, acp *acpUpdate) AntigravityHookResponse {
@@ -662,12 +658,16 @@ func (t *antigravityTurn) filePathHook(tool string, args map[string]any, dir str
 			return AntigravityHookResponse{}
 		}
 		if kind == "move" {
-			keys = append(keys, "Destination", "DestinationPath", "NewPath", "to")
+			keys = slices.Concat(keys, []string{"Destination", "DestinationPath", "NewPath", "to", "destination", "destination_path", "new_path"})
 		}
 	}
 	deny := func(reason string) AntigravityHookResponse {
-		if t.profile.Logger != nil {
-			t.profile.Logger.Warn("antigravity.file_path_denied", "source", source, "tool_name", tool, "reason", reason)
+		if logger := t.profile.Logger; logger != nil {
+			if acp != nil {
+				// Arbitrary input keys can themselves contain paths or user data.
+				logger = logger.With("input_key_count", len(args), "has_locations", len(acp.Locations) != 0)
+			}
+			logger.Warn("antigravity.file_path_denied", "source", source, "tool_name", tool, "reason", reason)
 		}
 		message := "Invalid file path. Use a path relative to the current workspace: " + dir + ". Use an absolute path for external files."
 		if dir == "" {

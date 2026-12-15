@@ -46,6 +46,28 @@ func OtherContextView(workspace, target string) bool {
 	return outside(target) || (clean != target && outside(clean))
 }
 
+// ResolveWorkspaceDir returns the physical working directory when it exists
+// inside the given workspace. An empty result forbids a relative rewrite.
+func ResolveWorkspaceDir(workspace, dir string) string {
+	workspace = finalpath.TrimExtendedPrefix(filepath.FromSlash(workspace))
+	dir = finalpath.TrimExtendedPrefix(filepath.FromSlash(dir))
+	if !filepath.IsAbs(workspace) || !filepath.IsAbs(dir) {
+		return ""
+	}
+	root, err := finalpath.Resolve(workspace)
+	if err != nil {
+		return ""
+	}
+	resolved, err := finalpath.Resolve(dir)
+	if err != nil || !inContextDir(root, resolved) {
+		return ""
+	}
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return ""
+	}
+	return resolved
+}
+
 func inContextDir(root, target string) bool {
 	if lexicallyWithin(root, target) {
 		return true
@@ -112,6 +134,12 @@ func resolveWriteTarget(target string) string {
 		if filepath.IsAbs(dest) {
 			volume = filepath.VolumeName(dest)
 			dir, dest = volume+sep, dest[len(volume):]
+		} else if filepath.VolumeName(dest) != "" {
+			// A drive-relative target depends on a per-drive working directory.
+			return ""
+		} else if strings.HasPrefix(dest, sep) {
+			// A root-relative Windows target keeps the link's volume.
+			dir = volume + sep
 		}
 		rest = dest + sep + rest
 	}
