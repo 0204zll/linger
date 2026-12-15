@@ -3,6 +3,7 @@ package permission
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
@@ -49,13 +50,18 @@ func inContextDir(root, target string) bool {
 	if lexicallyWithin(root, target) {
 		return true
 	}
-	// EvalSymlinks preserves the caller's case on macOS. Confirm aliases
-	// against the actual volume without folding distinct directories.
+	// macOS may preserve the caller's case. Windows link targets can use
+	// 8.3 names even when the handle reports the long name. Confirm aliases
+	// by directory identity without following the final link itself.
+	left, err := os.Lstat(root)
+	if err != nil {
+		return false
+	}
 	for dir := filepath.Clean(target); ; dir = filepath.Dir(dir) {
-		if strings.EqualFold(root, dir) {
-			left, err := os.Lstat(root)
-			right, otherErr := os.Lstat(dir)
-			return err == nil && otherErr == nil && os.SameFile(left, right)
+		if runtime.GOOS == "windows" || strings.EqualFold(root, dir) {
+			if right, err := os.Lstat(dir); err == nil && os.SameFile(left, right) {
+				return true
+			}
 		}
 		if filepath.Dir(dir) == dir {
 			return false

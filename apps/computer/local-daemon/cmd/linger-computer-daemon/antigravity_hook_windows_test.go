@@ -89,6 +89,28 @@ func TestWindowsAntigravityWorkspaceJunctions(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("short views path", func(t *testing.T) {
+		views := filepath.Join(root, "context-views")
+		name, err := syscall.UTF16PtrFromString(views)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]uint16, syscall.MAX_LONG_PATH)
+		n, err := syscall.GetShortPathName(name, &buf[0], uint32(len(buf)))
+		if err != nil || n >= uint32(len(buf)) {
+			t.Fatalf("short path length %d: %v", n, err)
+		}
+		short := syscall.UTF16ToString(buf[:n])
+		if strings.EqualFold(views, short) {
+			t.Skip("short names unavailable on this volume")
+		}
+		if !permission.OtherContextView(dir, filepath.Join(short, "other", "workspace", "new.json")) {
+			t.Error("missed sibling under the short views name")
+		}
+		if permission.OtherContextView(dir, filepath.Join(short, "current", "workspace", "new.json")) {
+			t.Error("rejected the current workspace under its short name")
+		}
+	})
 	other := filepath.Join(root, "context-views", "other", "workspace")
 	for _, target := range []string{other, filepath.Join(root, "task")} {
 		link := filepath.Join(dir, filepath.Base(target))
