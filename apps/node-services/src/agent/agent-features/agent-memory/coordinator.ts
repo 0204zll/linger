@@ -33,7 +33,7 @@ const STAGE_TIMEOUT_MS = { extract: 5 * 60_000, consolidate: 10 * 60_000 };
 const MAX_STAGE_ATTEMPTS = 3;
 // Extraction shares the model with the conversation it reads, so it waits
 // for this many succeeded Meta Runs instead of following every one.
-const RUNS_PER_EXTRACTION = 5;
+const RUNS_PER_EXTRACTION = 10;
 // Consolidation sends the whole memory to the model. As in Codex, it waits until the
 // Agent has had no succeeded Run for this long. Every consolidation needs a
 // later Run to become due again, so this also spaces consolidations apart.

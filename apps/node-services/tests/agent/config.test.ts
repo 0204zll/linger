@@ -57,6 +57,27 @@ describe("readAgentServiceConfig", () => {
     ).toThrow("LINGER_LOCAL_SPEECH must be on or off");
   });
 
+  it.each([
+    [undefined, false],
+    ["", false],
+    ["0", false],
+    ["false", false],
+    ["yes", false],
+    ["1", true],
+    [" 1 ", true],
+    ["true", true],
+    [" TrUe ", true],
+  ] as const)(
+    "parses LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE=%s",
+    (value, disabled) => {
+      const config = readAgentServiceConfig({
+        ...seed,
+        LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE: value,
+      });
+      expect(config.disableMemoryMaintenance).toBe(disabled);
+    },
+  );
+
   it("requires the secret seed", () => {
     expect(() => readAgentServiceConfig({})).toThrow(
       "LINGER_SECRET_SEED must be set in .env",

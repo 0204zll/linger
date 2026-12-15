@@ -195,6 +195,7 @@ export async function startAgentService(
         requestTimeoutMs: READINESS_TIMEOUT_MS,
       }),
       ...(host.flashback ? { flashback: host.flashback } : {}),
+      disableMemoryMaintenance: config.disableMemoryMaintenance,
       ...(modelCall ? { modelCall } : {}),
       serviceToken,
       inboundServiceToken,

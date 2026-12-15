@@ -32,6 +32,7 @@ export interface AgentServiceConfig {
    * a speech model.
    */
   readonly localSpeech: boolean;
+  readonly disableMemoryMaintenance: boolean;
   /** Present when AGENT_RUNNER_PUBLIC_GATEWAY_URL turns the Runner Gateway on. */
   readonly runnerGateway?: {
     readonly configuration: RunnerGatewayConfiguration;
@@ -53,6 +54,8 @@ export function readAgentServiceConfig(
       ? path.join(home, "agent-manager", "logs")
       : configuredLogDirectory.trim() || undefined;
   const webPublicOrigin = environment.WEB_PUBLIC_ORIGIN?.trim() || undefined;
+  const disableMemoryMaintenance =
+    environment.LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE?.trim().toLowerCase();
   const gateway = parseRunnerGatewayConfiguration(environment);
   return {
     home,
@@ -63,6 +66,8 @@ export function readAgentServiceConfig(
     teamHubCliBaseUrl: environment.TEAMHUB_CLI_BASE_URL?.trim() || baseUrl,
     ...(webPublicOrigin ? { webPublicOrigin } : {}),
     localSpeech: parseLocalSpeech(environment.LINGER_LOCAL_SPEECH),
+    disableMemoryMaintenance:
+      disableMemoryMaintenance === "1" || disableMemoryMaintenance === "true",
     serviceToken: requiredSecret(
       serviceCredential("teamhub-internal", environment),
     ),

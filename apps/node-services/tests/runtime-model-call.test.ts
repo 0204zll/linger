@@ -638,6 +638,33 @@ describe("Model call executions", () => {
     expect(invokeModel).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "timed_out", 300],
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "failed", 300],
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "rate_limited", 5_000],
+    ["localmodels-byok/openai/gpt-5", "timed_out", 5_000],
+    ["localmodels-byok/Qwen4-35B-A3B", "failed", 5_000],
+    ["localmodels-byok/Qwen4-35B-A3B", "rate_limited", 5_000],
+  ] as const)(
+    "retries Pi model %s after %s with a %dms delay",
+    async (model, outcome, delayMs) => {
+      vi.useFakeTimers();
+      const { modelCall, invokeModel } = setup({
+        placements: [{ ...alice, runtimeType: "pi", model }],
+        runtimeModels: () => [
+          { id: model, runtimeModel: model, isDefault: true, link: "api" },
+        ],
+        outcomes: [{ outcome, duration_ms: 0 }, completed("recovered")],
+      });
+      const call = modelCall.text({ ...work, input: "ping" });
+      await vi.advanceTimersByTimeAsync(delayMs - 1);
+      expect(invokeModel).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invokeModel).toHaveBeenCalledTimes(2);
+      await expect(call).resolves.toMatchObject({ output: "recovered" });
+    },
+  );
+
   it("fails an offline call at once", async () => {
     const { modelCall, invokeModel } = setup({
       placements: [alice],

@@ -1,7 +1,10 @@
 import type { ModelLease } from "./model-tasks.js";
 import { Ajv, type ValidateFunction } from "ajv";
 import { isRecord, sleep } from "@linger/service-kit";
-import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
+import {
+  findRuntimeModelMatch,
+  managedPiModelSource,
+} from "@linger/service-kit/local-pi-model";
 import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
 import type {
   ModelInvoke,
@@ -307,6 +310,8 @@ export class ModelCallError extends Error {
   /** The Daemon stopped the call because its connection closed, it began
    * shutting down, or the caller cancelled it; the Runtime did not fail. */
   readonly canceled?: boolean;
+  /** Rate limits always use the full retry delay, even on local endpoints. */
+  readonly rateLimited?: boolean;
 
   constructor(
     readonly kind: ModelCallErrorKind,
@@ -318,6 +323,7 @@ export class ModelCallError extends Error {
       readonly sessionInstanceId?: string;
       readonly runtimeOutcome?: ModelCallRuntimeOutcome;
       readonly canceled?: boolean;
+      readonly rateLimited?: boolean;
     },
   ) {
     super(message, options);
@@ -327,6 +333,7 @@ export class ModelCallError extends Error {
     this.sessionInstanceId = options?.sessionInstanceId;
     this.runtimeOutcome = options?.runtimeOutcome;
     if (options?.canceled) this.canceled = true;
+    if (options?.rateLimited) this.rateLimited = true;
   }
 }
 
@@ -497,11 +504,19 @@ const silentLogger: Pick<JsonLogger, "log"> = { log: () => undefined };
 const RESULT_TTL_MS = 60 * 60_000;
 /** Pause before another attempt after a timeout or a failed attempt. */
 const RETRY_DELAY_MS = 5_000;
+const LOCAL_RETRY_DELAY_MS = 300;
 /** Background availability circuit breaker bounds per (computerId, runtimeType).
  * Interactive calls bypass this gate so background failures never starve them. */
 const BACKGROUND_BREAKER_THRESHOLD = 2;
 const BACKGROUND_BREAKER_BASE_MS = 30_000;
 const BACKGROUND_BREAKER_MAX_MS = 30 * 60_000;
+
+function isLocalRetryTarget(
+  runtimeType: LocalRuntimeType,
+  modelId: string | undefined,
+): boolean {
+  return runtimeType === "pi" && managedPiModelSource(modelId) === "local";
+}
 
 function defaultRuntimeModel(
   models: readonly RuntimeModelInfo[] | undefined,
@@ -680,6 +695,8 @@ interface Entry {
   /** Where the latest attempt ran; absent when it never reached the
    * Runtime, such as while the background backoff holds it back. */
   placement?: ModelPlacement;
+  /** Whether the latest attempt targeted a managed local Pi model. */
+  localTarget?: boolean;
 }
 
 function targetOf(request: ModelTarget): ModelTarget {
@@ -1073,6 +1090,7 @@ async function invokeAttempt(
   const { call } = entry;
   const signal = entry.controller.signal;
   entry.placement = undefined;
+  entry.localTarget = false;
   const { placement, key } = await resolvePlacement(state, call.target, signal);
   const resolved = resolveTarget(state.options.gateway, placement);
   const runtimeType = entry.chain?.runtimeType ?? resolved.runtimeType;
@@ -1104,6 +1122,10 @@ async function invokeAttempt(
     claimedProbe = admission.claimedProbe;
   }
   entry.placement = placement;
+  entry.localTarget = isLocalRetryTarget(
+    runtimeType,
+    targetModel?.id ?? wireModel,
+  );
   const startedAt = state.now();
   const callLog = state.options.callLog;
   callLog?.started({
@@ -1372,7 +1394,11 @@ async function executeCall(
       if (error.kind === "yielded") continue;
       if (!retryableKinds.has(error.kind) || attempt >= attempts) throw error;
       attempt += 1;
-      await sleep(RETRY_DELAY_MS, signal);
+      const retryDelayMs =
+        entry.localTarget && !error.rateLimited
+          ? LOCAL_RETRY_DELAY_MS
+          : RETRY_DELAY_MS;
+      await sleep(retryDelayMs, signal);
     }
   }
 }
@@ -1817,6 +1843,7 @@ function outcomeFailure(
       return new ModelCallError(
         "failed",
         `Model invocation rate limited${reason}`,
+        { rateLimited: true },
       );
     case "failed":
       if (outcome.session_mismatch === true) {

@@ -15,8 +15,12 @@
   "unlisted": {
     "agent": {
       "owner": "docs",
-      "description": "Logging configuration read by the agent role. Code defaults apply, so it is not listed in .env.example.",
-      "names": ["AGENT_LOG_DIRECTORY", "AGENT_LOG_LEVEL"]
+      "description": "The agent role uses default logging settings and enables Agent Memory maintenance unless LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE is set to 1 or true.",
+      "names": [
+        "AGENT_LOG_DIRECTORY",
+        "AGENT_LOG_LEVEL",
+        "LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE"
+      ]
     },
     "listeners": {
       "owner": "code-default",

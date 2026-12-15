@@ -3081,6 +3081,38 @@ describe("endpointLocality.foregroundHoldMs", () => {
     expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
   });
 
+  it.each([
+    [16, CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS],
+    [32, 0],
+  ])("falls back to host RAM on %d GiB Apple Silicon", (totalGiB, expected) => {
+    const library = localModelsSnapshot([
+      baseModel({ pi_model: modelId, fit: "unified" }),
+    ]);
+    library.host = {
+      platform: "darwin",
+      arch: "arm64",
+      os_label: "macOS",
+      engine_label: "llama.cpp",
+      ram_total_bytes: totalGiB * gib,
+      disk_free_bytes: 0,
+      gpus: [],
+    };
+    library.pools = [
+      {
+        id: "unified",
+        kind: "unified",
+        total_bytes: 0,
+        used_bytes: 0,
+        holders: [],
+      },
+    ];
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(expected);
+
+    library.models[0]!.pool = "unified";
+    library.pools = [];
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(expected);
+  });
+
   it("falls back to GPU pool or host GPU capacity when placement data is missing", () => {
     const library = snapshot(8);
     delete library.models[0]!.pool;

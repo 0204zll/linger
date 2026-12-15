@@ -7,6 +7,7 @@ import type { AgentManagerApplicationOptions } from "../../../src/agent/executor
 import {
   bootstrapAgentManager,
   type AgentManagerApplication,
+  type BootstrapAgentManagerOptions,
 } from "../../../src/agent/bootstrap/bootstrap-agent-manager.js";
 import { createTeamHubRuntimeStateClientFake } from "../test-support/teamhub-runtime-state-client.js";
 
@@ -39,8 +40,14 @@ vi.mock(
 
 let application: AgentManagerApplication | undefined;
 let root: string;
-const bootstrap = () =>
+const bootstrap = (
+  options: Pick<
+    BootstrapAgentManagerOptions,
+    "modelCall" | "disableMemoryMaintenance"
+  > = {},
+) =>
   bootstrapAgentManager({
+    ...options,
     contextHostRoot: path.join(root, "context-host"),
     roomBaseUrl: "http://teamhub.invalid",
     serviceToken: "test-token",
@@ -63,4 +70,25 @@ describe("Another Me bootstrap features", () => {
     expect(harness.options?.proactive).toBeDefined();
     expect(harness.options?.replyRhythm).toEqual({});
   });
+
+  it.each([
+    [undefined, true],
+    [false, true],
+    [true, false],
+  ] as const)(
+    "honors disableMemoryMaintenance=%s",
+    async (disableMemoryMaintenance, enabled) => {
+      const modelCall = {
+        call: vi.fn(),
+        text: vi.fn(),
+        workspace: vi.fn(),
+        chain: vi.fn(),
+        close: vi.fn(),
+      };
+      application = await bootstrap({ modelCall, disableMemoryMaintenance });
+      expect(harness.options?.agentMemoryMaintenance).toEqual(
+        enabled ? { modelCall } : undefined,
+      );
+    },
+  );
 });
