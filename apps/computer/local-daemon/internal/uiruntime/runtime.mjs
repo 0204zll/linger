@@ -3321,7 +3321,7 @@ const bridgeBytecode =
   };
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
-  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', failureExpectation = null, resourceFailure = false, epoch = 0;
+  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', failureExpectation = null, failureDriverID = 0, resourceFailure = false, epoch = 0;
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes}, maxReturnedText = ${limits.maxReturnedTextBytes || 8192};
   ${sharedBridgeHelpersSource}
   const utf8ByteLength = str => {
@@ -3503,6 +3503,7 @@ const bridgeBytecode =
   const viewDriverFlags = new WeakMap();
   const expectationErrorDetails = new WeakMap();
   const trustedErrorCodes = new WeakMap();
+  const trustedDriverErrorIDs = new WeakMap();
   const trustedNoAutoContext = new WeakSet();
   const getTrustedErrorCode = err => (err && typeof err === 'object' ? (wmGet(trustedErrorCodes, err) || '') : '');
   let humanPageSession = null;
@@ -4051,6 +4052,9 @@ const bridgeBytecode =
       if (trustedCode) {
         wmSet(trustedErrorCodes, wrapped, trustedCode);
         defineProperty(wrapped, '__errorCode', { value: trustedCode, writable: true, enumerable: false, configurable: true });
+      }
+      if (wmHas(trustedDriverErrorIDs, error)) {
+        wmSet(trustedDriverErrorIDs, wrapped, wmGet(trustedDriverErrorIDs, error));
       }
     }
     throw wrapped;
@@ -6286,6 +6290,7 @@ const bridgeBytecode =
         __noAutoContext: { value: true },
       });
       wmSet(expectationErrorDetails, err, payloadJson);
+      wsAdd(trustedNoAutoContext, err);
       throw err;
     };
     const runExpect = async (initialView, observeFn, target, opts, surfaceKind, ui, checkInitialRev, useWaitPoll = false, callsPerPoll = 1) => {
@@ -7701,8 +7706,22 @@ const bridgeBytecode =
       const redactIfSensitive = (err, entry, callerRole, callerName) => {
         if (!sensitiveTarget(entry, callerRole, callerName)) throw err;
         const trustedCode = getTrustedErrorCode(err);
-        const prefix = /^(?:COMPUTER|BROWSER|UI)_[A-Z0-9_]+$/.test(trustedCode) ? trustedCode + ': ' : '';
-        throw new Error(prefix + 'Failed to set sensitive field value (value redacted)');
+        const prefix = /^(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+$/.test(trustedCode) ? trustedCode + ': ' : '';
+        const redacted = new Error(prefix + 'Failed to set sensitive field value (value redacted)');
+        if (trustedCode) {
+          wmSet(trustedErrorCodes, redacted, trustedCode);
+          defineProperty(redacted, '__errorCode', { value: trustedCode, writable: true, enumerable: false, configurable: true });
+        }
+        if (err && typeof err === 'object') {
+          if (wsHas(trustedNoAutoContext, err)) {
+            wsAdd(trustedNoAutoContext, redacted);
+            defineProperty(redacted, '__noAutoContext', { value: true, writable: true, enumerable: false, configurable: true });
+          }
+          if (wmHas(trustedDriverErrorIDs, err)) {
+            wmSet(trustedDriverErrorIDs, redacted, wmGet(trustedDriverErrorIDs, err));
+          }
+        }
+        throw redacted;
       };
       const wrap = (sess, baseView, linRows = null, wrapOpts = null) => {
         const resolvedWrapOpts = typeof wrapOpts === 'string'
@@ -7867,7 +7886,7 @@ const bridgeBytecode =
           const preName = preEntry ? unquoteRowField(preEntry.quotedName || '') : '';
           const effRole = fRole || preEntry?.role || '';
           const effName = fName !== undefined && fName !== '' ? fName : (preName || preEntry?.desc || preEntry?.elemId || '');
-          const method = background && (platform === 'windows' || everyday) ? 'setValue' : 'type';
+          const method = background && ((platform === 'windows' && !isWebDocument(effRole)) || everyday) ? 'setValue' : 'type';
           let afterType = await setText(method, fieldTarget, valStr);
           if ((background || valStr.trim()) && !sensitiveTarget(preEntry, effRole, effName)) {
             const matchesPreIdentity = r => {
@@ -11832,7 +11851,7 @@ const bridgeBytecode =
       uncompactedOutputSlots = []; emittedDisplayBytes = 0;
       execSleepCount = 0; execSleepTotalMs = 0;
       humanPageBusy = false; humanPageWaiters.length = 0;
-      completed = false; failure = ''; failureExpectation = null; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
+      completed = false; failure = ''; failureExpectation = null; failureDriverID = 0; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
         const text = errorText(error);
         if (
@@ -11845,6 +11864,7 @@ const bridgeBytecode =
           resourceFailure = true;
         }
         failureExpectation = (error && typeof error === 'object' && wmGet(expectationErrorDetails, error)) || null;
+        failureDriverID = (error && typeof error === 'object' && wmGet(trustedDriverErrorIDs, error)) || 0;
         failure = text; completed = true;
       });
     },
@@ -11854,6 +11874,9 @@ const bridgeBytecode =
       pending.delete(message.id);
       if (typeof message.error === 'string') {
         const err = new Error(message.error);
+        if (typeof message.id === 'number' && message.id > 0) {
+          wmSet(trustedDriverErrorIDs, err, message.id);
+        }
         if (message.no_auto_context === true) {
           wsAdd(trustedNoAutoContext, err);
           defineProperty(err, '__noAutoContext', { value: true, writable: true, enumerable: false, configurable: true });
@@ -11882,6 +11905,7 @@ const bridgeBytecode =
       if (failure) {
         const errText = failure;
         const expDetail = failureExpectation;
+        const driverID = failureDriverID;
         const settled = !resourceFailure && !strStartsWith(errText, 'InternalError: out of memory') && pending.size === 0 && queue.length === 0;
         const out = outputs;
         lastHelpValue = undefined;
@@ -11891,6 +11915,7 @@ const bridgeBytecode =
           finalValue = undefined;
           failure = '';
           failureExpectation = null;
+          failureDriverID = 0;
           outputs = [];
           uncompactedOutputSlots = [];
           emittedDisplayBytes = 0;
@@ -11900,6 +11925,9 @@ const bridgeBytecode =
         let doneJson = '{"type":"done","error":' + safeJsonStringify(errText);
         if (typeof expDetail === 'string' && strStartsWith(expDetail, '{')) {
           doneJson += ',"expectation":' + expDetail;
+        }
+        if (typeof driverID === 'number' && driverID > 0) {
+          doneJson += ',"driver_error_id":' + driverID;
         }
         if (settled) doneJson += ',"settled":true';
         doneJson += ',"output":' + safeJsonStringify(out) + '}';

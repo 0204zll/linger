@@ -322,7 +322,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 				}
 				if action.targetPID > 0 && gotPID != action.targetPID {
 					lease.Finish(true)
-					return nil, fmt.Errorf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not %d", action.targetWindowID, gotPID, action.targetPID)
+					return nil, codedErrorf("COMPUTER_WINDOW_MISMATCH", "window_id %d belongs to pid %d, not %d", action.targetWindowID, gotPID, action.targetPID)
 				}
 			} else if action.targetPID > 0 {
 				windows, listErr := queryLinuxWindows(lease)
@@ -859,10 +859,25 @@ func (op *operation) finishDesktopWithScreen(lease *localLinuxLease, err error, 
 	if err != nil {
 		// A refused or unverified input still shows the window, so the Agent
 		// corrects it without another read.
-		result, _ := json.Marshal(map[string]any{"isError": true, "content": []any{
-			map[string]string{"type": "text", "text": err.Error()},
-			map[string]string{"type": "text", "text": op.elements.describe(state)},
-		}})
+		outcome := "failed"
+		switch {
+		case !confirmed:
+			outcome = "unknown"
+		case errors.Is(err, errNotSent):
+			outcome = "not_dispatched"
+		}
+		structured := map[string]string{"outcome": outcome, "error": err.Error()}
+		if code := uiruntime.ErrorCode(err); code != "" {
+			structured["code"] = code
+		}
+		result, _ := json.Marshal(map[string]any{
+			"isError": true,
+			"content": []any{
+				map[string]string{"type": "text", "text": err.Error()},
+				map[string]string{"type": "text", "text": op.elements.describe(state)},
+			},
+			"structuredContent": structured,
+		})
 		return result, nil //nolint:nilerr // the failure is reported as a tool error result with the window
 	}
 	// Every input returns its effect, so the Agent needs no extra turn to

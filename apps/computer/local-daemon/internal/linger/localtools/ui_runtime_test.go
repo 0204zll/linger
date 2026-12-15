@@ -4364,7 +4364,8 @@ func TestUIValidateHumanSession(t *testing.T) {
 func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 	var launches atomic.Int32
 	windowMissing := false
-	failBudget := false
+	windowMissingDriverReply := false
+	failMode := ""
 	f := newUIRuntimeDriverFixtureWithFeatures(t, "darwin", true, computerconfig.DefaultUIFeatures(), "computer", []string{"launch_app", "get_window_state", "set_value"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 		switch name {
 		case "launch_app":
@@ -4372,7 +4373,10 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"Opened browser"}],"structuredContent":{"browser":"Google Chrome","pid":500,"windows":[{"window_id":%d,"title":"Reddit","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`, 70+n)), nil
 		case "get_window_state":
 			if windowMissing {
-				return nil, uiruntime.WithErrorCode(errors.New("COMPUTER_WINDOW_NOT_FOUND: window no longer exists"), "COMPUTER_WINDOW_NOT_FOUND")
+				return nil, codedError("COMPUTER_WINDOW_NOT_FOUND", "window no longer exists")
+			}
+			if windowMissingDriverReply {
+				return withoutStructured(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Window closed"}],"structuredContent":{"code":"COMPUTER_WINDOW_NOT_FOUND","tree_markdown":"bulky"}}`)), nil
 			}
 			var p struct {
 				WindowID int `json:"window_id"`
@@ -4380,8 +4384,25 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 			_ = json.Unmarshal(args, &p)
 			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=500 snapshot_id=sa1\n- [1] AXTextField \"Password\" [id=password]"}]}`, p.WindowID)), nil
 		case "set_value":
-			if failBudget {
-				return nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_INPUT_BUDGET: budget exceeded while writing %s: %w", string(args), errNotSent), "COMPUTER_INPUT_BUDGET")
+			switch failMode {
+			case "budget":
+				return nil, codedErrorf("COMPUTER_INPUT_BUDGET", "budget exceeded while writing %s: %w", string(args), errNotSent)
+			case "partial_driver_reply":
+				rawReply, _ := json.Marshal(map[string]any{
+					"isError": true,
+					"content": []map[string]string{{"type": "text", "text": "partial write " + string(args)}},
+					"structuredContent": map[string]any{
+						"code":     "COMPUTER_INPUT_PARTIAL",
+						"elements": []map[string]int{{"element_index": 1}},
+					},
+				})
+				return withoutStructured(rawReply), nil
+			case "unknown_outcome":
+				return nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "write outcome unknown for %s: %w", string(args), errOutcomeUnknown)
+			case "user_took_over":
+				return nil, codedErrorf("COMPUTER_USER_TOOK_OVER", "user took over while writing %s: %w", string(args), errNotSent)
+			case "desktop_locked":
+				return nil, codedErrorf("COMPUTER_DESKTOP_LOCKED", "screen locked while writing %s: %w", string(args), errNotSent)
 			}
 			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=71 pid=500 snapshot_id=sa2\n- [1] AXTextField \"Password\" = \"ok\" [id=password]"}]}`), nil
 		default:
@@ -4390,6 +4411,7 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 	})
 	denyProse := false
 	denyDeadPID := false
+	denySetValue := false
 	reviewer := &permission.Reviewer{
 		ApprovedComputerApps: map[string]bool{"com.google.chrome": true},
 		ResolveComputerTarget: func(_ context.Context, toolName string, _ string) *permission.Desktop {
@@ -4398,6 +4420,9 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 			}
 			if toolName == "mcp__computer__get_window_state" && denyDeadPID {
 				return &permission.Desktop{DenyCode: "COMPUTER_WINDOW_NOT_FOUND", DenyReason: "COMPUTER_WINDOW_NOT_FOUND: pid 500 is no longer running"}
+			}
+			if toolName == "mcp__computer__set_value" && denySetValue {
+				return &permission.Desktop{DenyReason: "User declined sensitive write"}
 			}
 			return &permission.Desktop{BundleID: "com.google.Chrome", App: "Google Chrome"}
 		},
@@ -4426,11 +4451,40 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 		t.Fatalf("session lost after permission denial prose: %+v", stillBound)
 	}
 
-	failBudget = true
-	secretRaw := f.execute(t, `const v = await ui.humanPage(); return await v.type("AXTextField", "Password", "TOP_SECRET_99");`)
-	failBudget = false
-	if strings.Contains(string(secretRaw), "TOP_SECRET_99") || !strings.Contains(string(secretRaw), "COMPUTER_INPUT_BUDGET") || !strings.Contains(string(secretRaw), "redacted") {
-		t.Fatalf("expected COMPUTER_INPUT_BUDGET preserved and secret redacted across toolServer: %s", secretRaw)
+	checkSensitiveEscalation := func(mode, wantCode, wantEscalation string) {
+		t.Helper()
+		failMode = mode
+		raw := f.execute(t, `const v = await ui.humanPage(); return await v.type("AXTextField", "Password", "TOP_SECRET_99");`)
+		failMode = ""
+		if strings.Contains(string(raw), "TOP_SECRET_99") || !strings.Contains(string(raw), "redacted") {
+			t.Fatalf("mode %s leaked secret or skipped redaction: %s", mode, raw)
+		}
+		var env struct {
+			IsError    bool `json:"isError"`
+			Structured struct {
+				ErrorCode  string `json:"error_code"`
+				Escalation string `json:"escalation"`
+			} `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatalf("mode %s unmarshal: %v (%s)", mode, err, raw)
+		}
+		if !env.IsError || env.Structured.ErrorCode != wantCode || env.Structured.Escalation != wantEscalation {
+			t.Fatalf("mode %s got code=%q escalation=%q, want code=%q escalation=%q (%s)", mode, env.Structured.ErrorCode, env.Structured.Escalation, wantCode, wantEscalation, raw)
+		}
+	}
+	checkSensitiveEscalation("budget", "COMPUTER_INPUT_BUDGET", "stop")
+	checkSensitiveEscalation("partial_driver_reply", "COMPUTER_INPUT_PARTIAL", "stop")
+	checkSensitiveEscalation("user_took_over", "COMPUTER_USER_TOOK_OVER", "ask_user")
+	checkSensitiveEscalation("desktop_locked", "COMPUTER_DESKTOP_LOCKED", "ask_user")
+
+	// Permission denial without a COMPUTER_* code on a sensitive field must still
+	// redact the secret and preserve ask_user escalation via DriverErrorID matching.
+	denySetValue = true
+	deniedSecretRaw := f.execute(t, `const v = await ui.humanPage(); return await v.type("AXTextField", "Password", "TOP_SECRET_99");`)
+	denySetValue = false
+	if strings.Contains(string(deniedSecretRaw), "TOP_SECRET_99") || !strings.Contains(string(deniedSecretRaw), `"escalation":"ask_user"`) {
+		t.Fatalf("expected review denial on sensitive field to redact secret and preserve ask_user: %s", deniedSecretRaw)
 	}
 
 	windowMissing = true
@@ -4451,16 +4505,34 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 		t.Fatalf("expected clean relaunch to window 72, got %+v (launches=%d)", reopenRes, launches.Load())
 	}
 
-	// Structured DenyCode: COMPUTER_WINDOW_NOT_FOUND from dead-PID target check clears and relaunches to 73.
+	// Driver isError:true reply processed through withoutStructured also preserves
+	// COMPUTER_WINDOW_NOT_FOUND across uiExecution.dispatch to trigger clean relaunch to 73.
+	windowMissingDriverReply = true
+	driverReplyRes := cancellationSummary(t, f.execute(t, `return (await ui.humanPage("https://example.com/")).window_id;`))
+	windowMissingDriverReply = false
+	if !driverReplyRes.IsError || launches.Load() != 3 {
+		t.Fatalf("expected withoutStructured driver COMPUTER_WINDOW_NOT_FOUND to trigger relaunch once, got %+v (launches=%d)", driverReplyRes, launches.Load())
+	}
+	reopenAfterDriverReply := cancellationSummary(t, f.execute(t, `return (await ui.humanPage("https://example.com/")).window_id;`))
+	if reopenAfterDriverReply.IsError || string(reopenAfterDriverReply.Structured.Value) != "74" || launches.Load() != 4 {
+		t.Fatalf("expected clean relaunch to window 74, got %+v (launches=%d)", reopenAfterDriverReply, launches.Load())
+	}
+
+	// Structured DenyCode: COMPUTER_WINDOW_NOT_FOUND from dead-PID target check clears and relaunches to 75.
 	denyDeadPID = true
 	deadRes := cancellationSummary(t, f.execute(t, `
-		let first = true;
 		return (await ui.humanPage("https://example.com/")).window_id;
 	`))
 	denyDeadPID = false
-	// Because denyDeadPID remained true on the newly launched window 73's initial read,
-	// verify launches incremented to 3 (proving dead-PID DenyCode triggered relaunch) and cleared session on second dead read.
-	if !deadRes.IsError || launches.Load() != 3 {
+	if !deadRes.IsError || launches.Load() != 5 {
 		t.Fatalf("expected dead-PID DenyCode to clear stale session and relaunch once, got %+v (launches=%d)", deadRes, launches.Load())
 	}
+
+	// Finally, COMPUTER_ACTION_UNKNOWN on a sensitive field redacts the secret and
+	// preserves COMPUTER_ACTION_UNKNOWN + escalation:"stop" (blocks further writes on this operation).
+	reopenForUnknown := cancellationSummary(t, f.execute(t, `return (await ui.humanPage("https://example.com/")).window_id;`))
+	if reopenForUnknown.IsError {
+		t.Fatalf("unexpected reopen failure before unknown-outcome check: %+v", reopenForUnknown)
+	}
+	checkSensitiveEscalation("unknown_outcome", "COMPUTER_ACTION_UNKNOWN", "stop")
 }

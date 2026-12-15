@@ -2,7 +2,6 @@ package localtools
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,7 +65,7 @@ func ownsProfile(pid int, profile string) bool {
 
 // errNoDisplay reports a Daemon outside a graphical session, where Chrome
 // exits at once because it cannot open a window.
-var errNoDisplay = errors.New("BROWSER_UNAVAILABLE: the Computer has no desktop session (DISPLAY and WAYLAND_DISPLAY are unset), so it cannot open a browser window; start the Computer from the signed-in user's desktop session")
+var errNoDisplay = codedError("BROWSER_UNAVAILABLE", "the Computer has no desktop session (DISPLAY and WAYLAND_DISPLAY are unset), so it cannot open a browser window; start the Computer from the signed-in user's desktop session")
 
 func checkBrowserDisplay(env []string) error {
 	if environmentValue(env, "DISPLAY") == "" && environmentValue(env, "WAYLAND_DISPLAY") == "" {

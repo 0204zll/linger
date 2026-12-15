@@ -199,7 +199,7 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 		if errors.Is(err, errNotSent) {
 			return nil, false, nil
 		}
-		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
+		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
 	}
 	switch res.Status {
 	case "verified":
@@ -215,7 +215,7 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write completed but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write completed but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
 		return encoded, true, nil
 	case "readback_mismatch":
@@ -234,13 +234,13 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
 		return encoded, true, nil
 	case "ineligible", "write_not_applied":
 		return nil, false, nil
 	default:
-		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
+		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
 }
 
@@ -390,7 +390,7 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 		if errors.Is(err, errNotSent) {
 			return nil, false, nil
 		}
-		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXPress outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
+		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
 	}
 	switch res.Status {
 	case "pressed":
@@ -410,12 +410,12 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXPress succeeded but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress succeeded but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
 		return encoded, true, nil
 	case "ineligible", "press_not_applied":
 		return nil, false, nil
 	default:
-		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXPress outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
+		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
 }

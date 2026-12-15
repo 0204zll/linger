@@ -192,6 +192,9 @@ type Result struct {
 	// Expectation carries bounded structured JSON details when a script fails an
 	// expect assertion.
 	Expectation json.RawMessage
+	// DriverErrorID names the dispatched Call.ID when an uncaught script error
+	// originated from that host-dispatched call (including runtime redaction).
+	DriverErrorID uint64
 	// WindowObs carries runtime-verified window observation descriptors emitted
 	// by drain() when masking is active so Pi can track delta baselines without
 	// trusting arbitrary guest-constructed display text.
@@ -449,6 +452,9 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 				if isBoundedJSONObject(msg.Expectation, maxExpectationDetailBytes) {
 					result.Expectation = msg.Expectation
 				}
+				if msg.DriverErrorID > 0 && msg.DriverErrorID <= lastID {
+					result.DriverErrorID = msg.DriverErrorID
+				}
 				cleanScriptError = true
 				settledScriptError = msg.Settled && withinBudget
 				return result, fmt.Errorf("UI script failed: %s", msg.Error)
@@ -676,19 +682,20 @@ func (r *Runtime) reapContext(ctx context.Context, c *child) error {
 }
 
 type message struct {
-	Session     json.RawMessage   `json:"session"`
-	Type        string            `json:"type"`
-	Execution   uint64            `json:"execution"`
-	ID          uint64            `json:"id"`
-	Namespace   string            `json:"namespace"`
-	Method      string            `json:"method"`
-	Arguments   json.RawMessage   `json:"arguments"`
-	Value       json.RawMessage   `json:"value"`
-	Output      []json.RawMessage `json:"output"`
-	Error       string            `json:"error"`
-	Expectation json.RawMessage   `json:"expectation"`
-	WindowObs   json.RawMessage   `json:"window_obs"`
-	Settled     bool              `json:"settled"`
+	Session       json.RawMessage   `json:"session"`
+	Type          string            `json:"type"`
+	Execution     uint64            `json:"execution"`
+	ID            uint64            `json:"id"`
+	Namespace     string            `json:"namespace"`
+	Method        string            `json:"method"`
+	Arguments     json.RawMessage   `json:"arguments"`
+	Value         json.RawMessage   `json:"value"`
+	Output        []json.RawMessage `json:"output"`
+	Error         string            `json:"error"`
+	Expectation   json.RawMessage   `json:"expectation"`
+	DriverErrorID uint64            `json:"driver_error_id"`
+	WindowObs     json.RawMessage   `json:"window_obs"`
+	Settled       bool              `json:"settled"`
 }
 type child struct {
 	cmd       *exec.Cmd

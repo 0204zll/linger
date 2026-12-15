@@ -105,7 +105,8 @@ type BrowserCommandError struct {
 	Retryable     bool
 }
 
-func (e *BrowserCommandError) Error() string { return e.Code + ": " + e.Message }
+func (e *BrowserCommandError) Error() string     { return e.Code + ": " + e.Message }
+func (e *BrowserCommandError) ErrorCode() string { return e.Code }
 
 // ConnectsEverydayBrowser reports whether this Computer can attach the
 // user's everyday Chrome. Linux cannot, so it does not declare the capability.

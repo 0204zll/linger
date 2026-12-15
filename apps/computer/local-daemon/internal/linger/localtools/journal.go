@@ -86,7 +86,7 @@ func (j *actionJournal) begin(ctx context.Context, identity actionIdentity) (*ac
 	}
 	if j.pendingLocked() {
 		<-j.slot
-		return nil, errors.New("COMPUTER_ACTION_UNKNOWN: an earlier action has no verified cleanup receipt; this desktop, Agent browser or everyday Chrome seat stays blocked until it settles")
+		return nil, codedError("COMPUTER_ACTION_UNKNOWN", "an earlier action has no verified cleanup receipt; this desktop, Agent browser or everyday Chrome seat stays blocked until it settles")
 	}
 	identity.Nonce = rand.Text()
 	if err := j.persist(&identity); err != nil {
@@ -115,7 +115,7 @@ func (j *actionJournal) beginRead(ctx context.Context, identity actionIdentity) 
 	}
 	if j.pendingLocked() {
 		<-j.slot
-		return nil, errors.New("COMPUTER_ACTION_UNKNOWN: an earlier action has no verified cleanup receipt; this desktop, Agent browser or everyday Chrome seat stays blocked until it settles")
+		return nil, codedError("COMPUTER_ACTION_UNKNOWN", "an earlier action has no verified cleanup receipt; this desktop, Agent browser or everyday Chrome seat stays blocked until it settles")
 	}
 	return &actionReceipt{journal: j, readOnly: true, identity: identity}, nil
 }

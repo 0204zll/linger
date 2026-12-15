@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -755,10 +754,11 @@ func (m *Manager) holdLane(ctx context.Context, name string) (context.Context, f
 	case slot <- struct{}{}:
 		return context.WithValue(ctx, laneHeld{name}, true), func() { <-slot }, nil
 	case <-ctx.Done():
+		// The wait's end is detail; the call classifies as not sent only.
 		if name == desktopLane {
-			return ctx, nil, fmt.Errorf("COMPUTER_BUSY: another task was using the screen until this call ended (%v): %w", ctx.Err(), errNotSent) //nolint:errorlint // the wait's end is detail; the call classifies as not sent only
+			return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task was using the screen until this call ended (%v): %w", ctx.Err(), errNotSent)
 		}
-		return ctx, nil, fmt.Errorf("COMPUTER_BUSY: another task of this Agent was using its browser until this call ended (%v): %w", ctx.Err(), errNotSent) //nolint:errorlint // the wait's end is detail; the call classifies as not sent only
+		return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task of this Agent was using its browser until this call ended (%v): %w", ctx.Err(), errNotSent)
 	}
 }
 

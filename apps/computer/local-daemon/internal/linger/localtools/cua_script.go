@@ -243,7 +243,7 @@ func scriptArguments(ctx context.Context, arguments map[string]any, reviewScope 
 	// whole; the values of args carry page and user text and are not.
 	for _, word := range scriptForbidden {
 		if strings.Contains(script, word) || forbiddenKey(arguments["args"], word) {
-			return fmt.Errorf("COMPUTER_SCRIPT_REFUSED: a script sends input in the background only and writes no files, so it may not use %s; send a foreground click with the click tool: %w", word, errNotSent)
+			return codedErrorf("COMPUTER_SCRIPT_REFUSED", "a script sends input in the background only and writes no files, so it may not use %s; send a foreground click with the click tool: %w", word, errNotSent)
 		}
 	}
 	if strings.TrimSpace(script) == "" {
@@ -268,7 +268,7 @@ func scriptArguments(ctx context.Context, arguments map[string]any, reviewScope 
 	if deadline, ok := ctx.Deadline(); ok {
 		left := float64((time.Until(deadline) - scriptCleanupMargin).Milliseconds())
 		if left < 5000 {
-			return fmt.Errorf("COMPUTER_BUSY: too little of this call's time is left after waiting for other input; send the script again: %w", errNotSent)
+			return codedErrorf("COMPUTER_BUSY", "too little of this call's time is left after waiting for other input; send the script again: %w", errNotSent)
 		}
 		timeout = min(timeout, left)
 	}

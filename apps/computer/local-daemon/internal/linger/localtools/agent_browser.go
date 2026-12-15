@@ -156,7 +156,7 @@ func pickAgentBrowser(bundle string) (agentBrowser, error) {
 	if bundle != "" {
 		return agentBrowser{}, errors.New("launch_app agent_browser takes bundle_id " + strings.Join(names, ", ") + ", or none to use the first one installed")
 	}
-	return agentBrowser{}, errors.New("COMPUTER_BROWSER_UNAVAILABLE: none of Google Chrome, Microsoft Edge, Firefox or Safari was found; ask the user to install one of them")
+	return agentBrowser{}, codedError("COMPUTER_BROWSER_UNAVAILABLE", "none of Google Chrome, Microsoft Edge, Firefox or Safari was found; ask the user to install one of them")
 }
 
 // agentBrowserApp reports whether a launch_app call names an app that runs
@@ -249,7 +249,7 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 				return cmp.Compare(a.Bounds.Width*a.Bounds.Height, b.Bounds.Width*b.Bounds.Height)
 			})
 			if result, err := c.agentChromeKey(ctx, pid, largest.WindowID, "hotkey", map[string]any{"keys": []string{"cmd", "n"}}); err != nil || failed(result) {
-				return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: Safari refused the key for a new window: %w", errors.Join(err, errNotSent))
+				return nil, codedErrorf("COMPUTER_INPUT_NOT_SENT", "Safari refused the key for a new window: %w", errors.Join(err, errNotSent))
 			}
 		}
 		if windows, pid, err = c.waitSafariWindows(ctx, b, pid, func(listed []listedWindow) bool {
@@ -480,7 +480,7 @@ func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, p
 		case len(matching) == 0 && len(fresh) == 1 && settled:
 			return fresh[0], 1, windows, nil
 		case len(fresh) > 1 && (settled || time.Now().After(deadline)):
-			return listedWindow{}, 0, nil, fmt.Errorf("COMPUTER_WINDOW_AMBIGUOUS: %d new one-tab windows of the user's Chrome could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh))
+			return listedWindow{}, 0, nil, codedErrorf("COMPUTER_WINDOW_AMBIGUOUS", "%d new one-tab windows of the user's Chrome could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh))
 		}
 		if time.Now().After(deadline) {
 			return listedWindow{}, 0, nil, fmt.Errorf("launch_app: the user's Chrome showed no readable new window for %s; a window it opened may still be there, so ask the user to close it before trying again", site)
@@ -644,7 +644,7 @@ func userChromePID(ctx context.Context) (int, error) {
 	}
 	pid, _, err := everydayChromePID(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: could not tell whether the user's Chrome runs: %w: %w", err, errNotSent)
+		return 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "could not tell whether the user's Chrome runs: %w: %w", err, errNotSent)
 	}
 	return pid, nil
 }
@@ -668,12 +668,12 @@ func (c *cuaSession) userChromeKeys(ctx context.Context, arguments map[string]an
 	}
 	number, ok := pid.(float64)
 	if !ok {
-		return fmt.Errorf("COMPUTER_TARGET_REQUIRED: while the user's Chrome runs, a key names its app by pid, so it cannot reach Chrome unseen: %w", errNotSent)
+		return codedErrorf("COMPUTER_TARGET_REQUIRED", "while the user's Chrome runs, a key names its app by pid, so it cannot reach Chrome unseen: %w", errNotSent)
 	}
 	if int(number) != chrome {
 		return nil
 	}
-	return fmt.Errorf("%s: %w", everydayChromeKeysRefused, errNotSent)
+	return wrapErrorCode(fmt.Errorf("%s: %w", everydayChromeKeysRefused, errNotSent), "COMPUTER_KEYS_REFUSED")
 }
 
 // everydayChromeKeysRefused tells the Agent how to work without keys in the

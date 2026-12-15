@@ -96,12 +96,22 @@ func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) (*windo
 	data, err := lease.Action("semantic-ui", string(encoded))
 	state := &windowState{}
 	unmarshalErr := json.Unmarshal(data, state)
-	if err == nil && unmarshalErr == nil && (strings.HasPrefix(state.Error, "COMPUTER_WINDOW_NOT_FOUND") || strings.HasPrefix(state.Error, "COMPUTER_WINDOW_MISMATCH")) {
-		return nil, errors.New(state.Error)
+	if err == nil && unmarshalErr == nil {
+		if strings.HasPrefix(state.Error, "COMPUTER_WINDOW_NOT_FOUND") {
+			return nil, wrapErrorCode(errors.New(state.Error), "COMPUTER_WINDOW_NOT_FOUND")
+		}
+		if strings.HasPrefix(state.Error, "COMPUTER_WINDOW_MISMATCH") {
+			return nil, wrapErrorCode(errors.New(state.Error), "COMPUTER_WINDOW_MISMATCH")
+		}
 	}
 	if err != nil || unmarshalErr != nil || state.Error != "" {
-		if err != nil && (strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") || strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH")) {
-			return nil, err
+		if err != nil {
+			if strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+				return nil, wrapErrorCode(err, "COMPUTER_WINDOW_NOT_FOUND")
+			}
+			if strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+				return nil, wrapErrorCode(err, "COMPUTER_WINDOW_MISMATCH")
+			}
 		}
 		if pid > 0 && windowID == 0 {
 			reason := state.Error
@@ -124,7 +134,7 @@ func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) (*windo
 				return nil, uiruntime.WithErrorCode(fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window_id %d does not exist", windowID), "COMPUTER_WINDOW_NOT_FOUND")
 			}
 			if pid > 0 && gotPID != pid {
-				return nil, fmt.Errorf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not %d", windowID, gotPID, pid)
+				return nil, codedErrorf("COMPUTER_WINDOW_MISMATCH", "window_id %d belongs to pid %d, not %d", windowID, gotPID, pid)
 			}
 			resolvedPID = gotPID
 			title, _ = lease.Action("window-title", widArg)

@@ -594,6 +594,7 @@ func (op *operation) resolveRunActionsTarget(ctx context.Context, payload map[st
 	if unresolvedCount > 0 {
 		if resolvedCount > 0 {
 			return &permission.Desktop{
+				DenyCode:   "COMPUTER_TARGET_REQUIRED",
 				DenyReason: "COMPUTER_TARGET_REQUIRED: every step in run_actions must target an identifiable macOS app (include pid or element_token). Split unresolved steps out of the batch.",
 			}
 		}
@@ -609,6 +610,7 @@ func (op *operation) resolveRunActionsTarget(ctx context.Context, payload map[st
 			}
 		}
 		return &permission.Desktop{
+			DenyCode:   "COMPUTER_MULTI_APP_BATCH",
 			DenyReason: fmt.Sprintf("COMPUTER_MULTI_APP_BATCH: run_actions targets multiple unapproved apps (%s). Batch actions for one app at a time so each app can be approved separately.", strings.Join(labels, ", ")),
 		}
 	}
@@ -711,6 +713,7 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 			}
 		}
 		return &permission.Desktop{
+			DenyCode:   "COMPUTER_MULTI_APP_SCRIPT",
 			DenyReason: fmt.Sprintf("COMPUTER_MULTI_APP_SCRIPT: run_script references multiple unapproved apps (%s). Target one app at a time or approve each app first.", strings.Join(labels, ", ")),
 		}
 	}
@@ -724,6 +727,7 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 	// would fail every cua.getApp/cua.call inside the script body.
 	if len(approved) == 0 {
 		return &permission.Desktop{
+			DenyCode:   "COMPUTER_TARGET_REQUIRED",
 			DenyReason: "COMPUTER_TARGET_REQUIRED: specify target app in run_script args (pid or bundle_id) or approve an app first so the script can run.",
 		}
 	}
@@ -797,12 +801,14 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 			scopeStr, isStr := rawScope.(string)
 			if !isStr || (strings.TrimSpace(scopeStr) != "" && !strings.EqualFold(strings.TrimSpace(scopeStr), "window")) {
 				return &permission.Desktop{
+					DenyCode:   "COMPUTER_TARGET_REQUIRED",
 					DenyReason: "COMPUTER_TARGET_REQUIRED: macOS computer tools are window-scoped; omit scope and target an approved app by pid (and optional window_id).",
 				}
 			}
 		}
 		if hasNonEmptyField(step, "app", "bundle_id", "bundleId", "target") {
 			return &permission.Desktop{
+				DenyCode:   "COMPUTER_TARGET_REQUIRED",
 				DenyReason: "COMPUTER_TARGET_REQUIRED: target macOS window actions by pid (and optional window_id or element_token), not by app, bundle_id, or target.",
 			}
 		}
@@ -815,6 +821,7 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 		if key, found := op.reads.window(token); found && key.pid > 0 {
 			if pid > 0 && int(key.pid) != pid {
 				return &permission.Desktop{
+					DenyCode:   "COMPUTER_WINDOW_MISMATCH",
 					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: element_token belongs to pid %d, not pid %d.", key.pid, pid),
 				}
 			}
@@ -830,12 +837,14 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 		ownerPID, found, err := windowOwnerPID(ctx, windowID)
 		if err != nil {
 			return &permission.Desktop{
+				DenyCode:   "COMPUTER_WINDOW_MISMATCH",
 				DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: could not verify owner app for window_id %d.", windowID),
 			}
 		}
 		if found && ownerPID > 0 {
 			if pid > 0 && ownerPID != pid {
 				return &permission.Desktop{
+					DenyCode:   "COMPUTER_WINDOW_MISMATCH",
 					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not pid %d.", windowID, ownerPID, pid),
 				}
 			}
@@ -846,6 +855,7 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 		}
 		if pid == 0 {
 			return &permission.Desktop{
+				DenyCode:   "COMPUTER_TARGET_REQUIRED",
 				DenyReason: fmt.Sprintf("COMPUTER_TARGET_REQUIRED: cannot verify owning macOS app for window_id %d; pass pid from list_windows.", windowID),
 			}
 		}
@@ -860,6 +870,7 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 	if isIsolatedCapableBrowserBundle(bundleID) {
 		if isManagedBrowserProfilePID(ctx, op, pid) {
 			return &permission.Desktop{
+				DenyCode:   "COMPUTER_TARGET_MANAGED_BROWSER",
 				DenyReason: "COMPUTER_TARGET_MANAGED_BROWSER: managed Playwright browser profiles cannot be driven via desktop computer tools; use ui.page() or ui.browser instead.",
 			}
 		}

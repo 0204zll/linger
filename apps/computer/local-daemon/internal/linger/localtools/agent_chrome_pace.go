@@ -107,7 +107,7 @@ type paceRecord struct {
 	Cooldowns map[string]time.Time `json:"cooldowns,omitempty"`
 }
 
-var errBrowserSiteCooldown = errors.New("COMPUTER_SITE_COOLDOWN")
+var errBrowserSiteCooldown = uiruntime.WithErrorCode(errors.New("COMPUTER_SITE_COOLDOWN"), "COMPUTER_SITE_COOLDOWN")
 
 // coolingError refuses work on the first of sites that is in its cooldown.
 func (r paceRecord) coolingError(sites []string, now time.Time) error {
@@ -342,7 +342,7 @@ func (op *operation) claimAgentChrome() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if owner := m.agentChromeOwner; owner != nil && owner != op && !owner.ended() {
-		return fmt.Errorf("COMPUTER_BUSY: another task is using the Computer's own browser until it ends; nothing was sent. Tell the user and try again later: %w", errNotSent)
+		return codedErrorf("COMPUTER_BUSY", "another task is using the Computer's own browser until it ends; nothing was sent. Tell the user and try again later: %w", errNotSent)
 	}
 	m.agentChromeOwner = op
 	return nil
@@ -360,7 +360,7 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 		blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
 		op.mu.Unlock()
 		if blocked != "" {
-			return 0, nil, fmt.Errorf("COMPUTER_SITE_BLOCKED: this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
+			return 0, nil, codedErrorf("COMPUTER_SITE_BLOCKED", "this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
 		}
 		return sent, sites, nil
 	}
@@ -577,7 +577,7 @@ func (op *operation) refuseOtherBrowserOnChromeSite(urls []string) error {
 	defer op.mu.Unlock()
 	for _, address := range urls {
 		if site := siteOf(address); site != "" && op.chromeSites[site] {
-			return fmt.Errorf("COMPUTER_BROWSER_REFUSED: this task uses %s in the Computer's own browser, so it opens that site in no other app; if that browser cannot show the page, tell the user and end the task: %w", site, errNotSent)
+			return codedErrorf("COMPUTER_BROWSER_REFUSED", "this task uses %s in the Computer's own browser, so it opens that site in no other app; if that browser cannot show the page, tell the user and end the task: %w", site, errNotSent)
 		}
 	}
 	return nil
@@ -605,10 +605,10 @@ func (op *operation) refuseBrowserOnChromeSite(name string, args json.RawMessage
 	opened := op.chromeSites[site]
 	op.mu.Unlock()
 	if opened {
-		return fmt.Errorf("COMPUTER_BROWSER_REFUSED: this task uses %s in the Computer's own browser, so the browser tools stay off that site; keep working with the computer tools in that browser", site)
+		return codedErrorf("COMPUTER_BROWSER_REFUSED", "this task uses %s in the Computer's own browser, so the browser tools stay off that site; keep working with the computer tools in that browser", site)
 	}
 	if err := op.manager.coolingSite([]string{site}); err != nil {
-		return fmt.Errorf("COMPUTER_BROWSER_REFUSED: %w", err)
+		return codedErrorf("COMPUTER_BROWSER_REFUSED", "%w", err)
 	}
 	return nil
 }

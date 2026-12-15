@@ -145,11 +145,11 @@ func (m *Manager) stopCuaService() error {
 }
 
 // errDriverGone reports a session whose service exited before this call.
-var errDriverGone = fmt.Errorf("COMPUTER_DRIVER_RESTARTED: the desktop driver stopped before this call. The next computer call starts a new driver: read the window again first, because earlier element tokens no longer work: %w", errNotSent)
+var errDriverGone = codedErrorf("COMPUTER_DRIVER_RESTARTED", "the desktop driver stopped before this call. The next computer call starts a new driver: read the window again first, because earlier element tokens no longer work: %w", errNotSent)
 
 // errDriverStopped reports a Cua service that exited during a call. macOS
 // stops the background driver application under memory pressure.
-var errDriverStopped = errors.New("COMPUTER_DRIVER_RESTARTED: macOS stopped the desktop driver during this call, usually for low memory, so the call may or may not have taken effect. The next computer call starts a new driver: read the window again first, because earlier element tokens no longer work")
+var errDriverStopped = codedError("COMPUTER_DRIVER_RESTARTED", "macOS stopped the desktop driver during this call, usually for low memory, so the call may or may not have taken effect. The next computer call starts a new driver: read the window again first, because earlier element tokens no longer work")
 
 func (c *cuaSession) serviceProcessExited() bool {
 	if c.servicePID == 0 || c.client == nil || !c.client.closed() {

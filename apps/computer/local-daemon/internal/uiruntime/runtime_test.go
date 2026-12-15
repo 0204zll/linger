@@ -5839,6 +5839,49 @@ return await v.fillAndSubmit(%s, %q, ["Button", "Go"]);`, tc.target, tc.submitVa
 			}
 		})
 	}
+
+	// Rich-text Document controls on Windows lack UIA ValuePattern, so fillAndSubmit
+	// must route both role/name and numeric-index Document targets through type_text
+	// rather than set_value while still using set_value for ordinary Edit controls.
+	t.Run("windows document fillAndSubmit uses type_text", func(t *testing.T) {
+		var methods []string
+		docVal := ""
+		editVal := ""
+		r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			switch c.Method {
+			case "launch_app":
+				return json.RawMessage(`{"structuredContent":{"pid":800,"window_id":88}}`), nil
+			case "get_window_state":
+			case "type_text":
+				docVal, _ = args["text"].(string)
+				methods = append(methods, fmt.Sprintf("type_text:%v:%s", args["element_token"], docVal))
+			case "set_value":
+				editVal, _ = args["value"].(string)
+				methods = append(methods, fmt.Sprintf("set_value:%v:%s", args["element_token"], editVal))
+			case "click":
+				methods = append(methods, fmt.Sprintf("click:%v", args["element_token"]))
+			default:
+				return nil, fmt.Errorf("unexpected method %s", c.Method)
+			}
+			tree := fmt.Sprintf("window_id=88 pid=800 snapshot_id=sa1\n- [1] Edit \"Title\" = %q\n- [2] Button \"Save\"\n- [4] Document \"Editor\" = %q", editVal, docVal)
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+		}, Limits{})
+		_, err := r.Exec(t.Context(), t.Context(), `
+let v = await ui.humanPage("https://example.com/");
+v = await v.fillAndSubmit(["Document", "Editor"], "first draft", ["Button", "Save"]);
+v = await v.fillAndSubmit(4, "second draft", ["Button", "Save"]);
+v = await v.fillAndSubmit(["Edit", "Title"], "Doc Title", ["Button", "Save"]);
+return v.window_id;`)
+		if err != nil {
+			t.Fatalf("fillAndSubmit on Windows Document failed: %v", err)
+		}
+		want := "type_text:sa1:4:first draft,click:sa1:2,type_text:sa1:4:second draft,click:sa1:2,set_value:sa1:1:Doc Title,click:sa1:2"
+		if got := strings.Join(methods, ","); got != want {
+			t.Fatalf("fillAndSubmit methods = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestHumanPageCrossOSAndEverydayChromeAutoLower(t *testing.T) {

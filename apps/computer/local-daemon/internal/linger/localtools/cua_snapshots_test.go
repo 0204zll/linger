@@ -484,4 +484,37 @@ func TestCuaCallTimingStatus(t *testing.T) {
 			t.Errorf("timing status with err=%v = (%t,%t,%q)", err, callFailed, driverFailed, code)
 		}
 	}
+
+	// Failed textResultTools replies run through withoutStructured inside finishInput
+	// before cuaSession.call's timing defer and before returning to uiExecution.dispatch.
+	withBulkyTree := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Window 77 gone"}],"structuredContent":{"code":"COMPUTER_WINDOW_NOT_FOUND","tree_markdown":"huge","elements":[{"element_index":1}]}}`)
+	compactedTreeErr := withoutStructured(withBulkyTree)
+	if strings.Contains(string(compactedTreeErr), "tree_markdown") || strings.Contains(string(compactedTreeErr), "element_index") {
+		t.Fatalf("expected bulky tree fields stripped from failed structuredContent: %s", compactedTreeErr)
+	}
+	if !strings.Contains(string(compactedTreeErr), `"error":"Window 77 gone"`) {
+		t.Fatalf("expected human-readable error retained in compact structuredContent: %s", compactedTreeErr)
+	}
+	if callFailed, driverFailed, code := cuaTimingStatus(compactedTreeErr, nil); !callFailed || !driverFailed || code != "COMPUTER_WINDOW_NOT_FOUND" {
+		t.Fatalf("cuaTimingStatus after withoutStructured = (%t,%t,%q), want (true,true,COMPUTER_WINDOW_NOT_FOUND)", callFailed, driverFailed, code)
+	}
+
+	withScriptCalls := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Script failed at call 1"}],"structuredContent":{"error":{"code":"driver:window.missing-1","kind":"runtime"},"calls":[{"call":1,"op":"click"}]}}`)
+	compactedScriptErr := withoutStructured(withScriptCalls)
+	if strings.Contains(string(compactedScriptErr), `"calls"`) {
+		t.Fatalf("expected bulky script call log stripped from failed structuredContent: %s", compactedScriptErr)
+	}
+	if callFailed, driverFailed, code := cuaTimingStatus(compactedScriptErr, nil); !callFailed || !driverFailed || code != "driver:window.missing-1" {
+		t.Fatalf("cuaTimingStatus on nested error.code after withoutStructured = (%t,%t,%q), want (true,true,driver:window.missing-1)", callFailed, driverFailed, code)
+	}
+
+	permDenied := withoutStructured(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Accessibility denied"}],"structuredContent":{"degraded_reason":"accessibility_permission_denied","elements":[]}}`))
+	if !isPermissionDeniedDriverReply(permDenied) {
+		t.Fatalf("expected isPermissionDeniedDriverReply preserved across withoutStructured: %s", permDenied)
+	}
+
+	noErrorMeta := withoutStructured(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"plain failure"}],"structuredContent":{"elements":[]}}`))
+	if strings.Contains(string(noErrorMeta), "structuredContent") {
+		t.Fatalf("expected empty failed structuredContent removed completely: %s", noErrorMeta)
+	}
 }

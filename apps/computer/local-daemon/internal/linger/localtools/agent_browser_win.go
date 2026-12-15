@@ -175,10 +175,10 @@ func pickWindowsAgentBrowser(selector string, env []string, defaultProgID string
 			return b, nil
 		}
 		if want != "" {
-			return windowsAgentBrowser{}, fmt.Errorf("COMPUTER_BROWSER_UNAVAILABLE: %s is not installed on this Windows machine", b.Name)
+			return windowsAgentBrowser{}, codedErrorf("COMPUTER_BROWSER_UNAVAILABLE", "%s is not installed on this Windows machine", b.Name)
 		}
 	}
-	return windowsAgentBrowser{}, errors.New("COMPUTER_BROWSER_UNAVAILABLE: none of Google Chrome, Microsoft Edge or Firefox was found; ask the user to install one of them")
+	return windowsAgentBrowser{}, codedError("COMPUTER_BROWSER_UNAVAILABLE", "none of Google Chrome, Microsoft Edge or Firefox was found; ask the user to install one of them")
 }
 
 func windowsBrowserLastUsedProfile(userDataDir string) string {

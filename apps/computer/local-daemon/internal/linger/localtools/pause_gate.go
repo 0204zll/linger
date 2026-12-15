@@ -10,7 +10,7 @@ import (
 
 const defaultMaxPauseBudget = 10 * time.Minute
 
-var errPauseBudgetExceeded = errors.New("COMPUTER_USER_TOOK_OVER: user pause exceeded the maximum 10-minute takeover budget")
+var errPauseBudgetExceeded = codedError("COMPUTER_USER_TOOK_OVER", "user pause exceeded the maximum 10-minute takeover budget")
 
 // pauseGate coordinates lock-free tool-boundary suspension when the user clicks
 // Pause in the macOS floating PiP panel. It uses only a leaf mutex that never

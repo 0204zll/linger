@@ -3,7 +3,6 @@ package localtools
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -77,7 +76,8 @@ func (m *Manager) holdFocus(ctx context.Context, exclusive bool) (context.Contex
 				g.wake()
 			}
 			g.mu.Unlock()
-			return ctx, nil, fmt.Errorf("COMPUTER_BUSY: desktop input and browser calls were taking turns until this call ended (%v): %w", ctx.Err(), errNotSent) //nolint:errorlint // the wait's end is detail; the call classifies as not sent only
+			// The wait's end is detail; the call classifies as not sent only.
+			return ctx, nil, codedErrorf("COMPUTER_BUSY", "desktop input and browser calls were taking turns until this call ended (%v): %w", ctx.Err(), errNotSent)
 		}
 	}
 }
@@ -94,7 +94,7 @@ func (m *Manager) holdFocusedInput(ctx context.Context) (context.Context, func()
 	}
 	if unknown := m.browserActionUnknown(); unknown != "" {
 		release()
-		return ctx, nil, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: an earlier browser action has no verified cleanup receipt, so input that needs the front window or the clipboard waits; %s: %w", unknown, errNotSent)
+		return ctx, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "an earlier browser action has no verified cleanup receipt, so input that needs the front window or the clipboard waits; %s: %w", unknown, errNotSent)
 	}
 	return ctx, release, nil
 }
@@ -108,7 +108,7 @@ func (m *Manager) holdBrowserFocus(ctx context.Context) (context.Context, func()
 	}
 	if m.journal.blocksFocus() {
 		release()
-		return ctx, nil, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: an earlier desktop input that needed the front window or the clipboard has no verified cleanup receipt; browser calls wait until its task ends; a restart alone does not clear it: %w", errNotSent)
+		return ctx, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "an earlier desktop input that needed the front window or the clipboard has no verified cleanup receipt; browser calls wait until its task ends; a restart alone does not clear it: %w", errNotSent)
 	}
 	return ctx, release, nil
 }

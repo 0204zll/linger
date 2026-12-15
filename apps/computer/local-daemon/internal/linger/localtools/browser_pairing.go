@@ -1534,6 +1534,6 @@ func launchChromeURL(executable, profile, targetURL string) {
 	}
 }
 
-var errUserChromeDisconnected = errors.New("BROWSER_DISCONNECTED: Chrome was disconnected while this task was running. Reconnect Chrome before calling browser tools again")
+var errUserChromeDisconnected = codedError("BROWSER_DISCONNECTED", "Chrome was disconnected while this task was running. Reconnect Chrome before calling browser tools again")
 
-var errUserChromeTransient = errors.New("BROWSER_CONNECTION_FAILED: the Linger Chrome extension did not complete the connection in time. Keep Chrome open and retry")
+var errUserChromeTransient = codedError("BROWSER_CONNECTION_FAILED", "the Linger Chrome extension did not complete the connection in time. Keep Chrome open and retry")

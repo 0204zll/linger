@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -217,6 +218,18 @@ func (s *toolServer) handle(w http.ResponseWriter, r *http.Request) {
 	if _, writeErr := w.Write(encoded); writeErr == nil && request.Method == "tools/list" && err == nil {
 		s.readyOnce.Do(func() { close(s.ready) })
 	}
+}
+
+func wrapErrorCode(err error, code string) error {
+	return uiruntime.WithErrorCode(err, code)
+}
+
+func codedError(code, msg string) error {
+	return uiruntime.WithErrorCode(errors.New(code+": "+msg), code)
+}
+
+func codedErrorf(code, format string, args ...any) error {
+	return uiruntime.WithErrorCode(fmt.Errorf(code+": "+format, args...), code)
 }
 
 func toolError(err error, startedTool bool) json.RawMessage {

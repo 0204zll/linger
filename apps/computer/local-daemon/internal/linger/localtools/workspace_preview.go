@@ -219,22 +219,22 @@ func (op *operation) rewriteWorkspaceFileNavigate(name string, args json.RawMess
 		return args, nil
 	}
 	if op.spec.WorkingDirectory == "" {
-		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: file:// URLs require an active workspace directory: %w", errNotSent)
+		return nil, codedErrorf("FILE_URL_OUTSIDE_WORKSPACE", "file:// URLs require an active workspace directory: %w", errNotSent)
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(parsed.Scheme, "file") {
-		return nil, fmt.Errorf("FILE_URL_INVALID: invalid file:// URL: %w", errNotSent)
+		return nil, codedErrorf("FILE_URL_INVALID", "invalid file:// URL: %w", errNotSent)
 	}
 	if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: remote or UNC file:// URLs are not allowed: %w", errNotSent)
+		return nil, codedErrorf("FILE_URL_OUTSIDE_WORKSPACE", "remote or UNC file:// URLs are not allowed: %w", errNotSent)
 	}
 	localPath, err := fileURLToLocalPath(parsed)
 	if err != nil {
-		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: %w: %w", err, errNotSent)
+		return nil, codedErrorf("FILE_URL_OUTSIDE_WORKSPACE", "%w: %w", err, errNotSent)
 	}
 	realTarget, err := resolveContainedFile(localPath, op.spec.WorkingDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: only existing files inside the task workspace can be previewed via file:// (%w): %w", err, errNotSent)
+		return nil, codedErrorf("FILE_URL_OUTSIDE_WORKSPACE", "only existing files inside the task workspace can be previewed via file:// (%w): %w", err, errNotSent)
 	}
 	op.mu.Lock()
 	preview := op.preview
@@ -242,7 +242,7 @@ func (op *operation) rewriteWorkspaceFileNavigate(name string, args json.RawMess
 	if preview == nil {
 		started, err := openWorkspacePreview(op.spec.WorkingDirectory)
 		if err != nil {
-			return nil, fmt.Errorf("WORKSPACE_PREVIEW_UNAVAILABLE: %w: %w", err, errNotSent)
+			return nil, codedErrorf("WORKSPACE_PREVIEW_UNAVAILABLE", "%w: %w", err, errNotSent)
 		}
 		op.mu.Lock()
 		if op.preview == nil {
@@ -256,7 +256,7 @@ func (op *operation) rewriteWorkspaceFileNavigate(name string, args json.RawMess
 	}
 	rewritten, err := preview.urlFor(realTarget, parsed.RawQuery, parsed.Fragment)
 	if err != nil {
-		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: %w: %w", err, errNotSent)
+		return nil, codedErrorf("FILE_URL_OUTSIDE_WORKSPACE", "%w: %w", err, errNotSent)
 	}
 	obj["url"] = rewritten
 	encoded, err := json.Marshal(obj)

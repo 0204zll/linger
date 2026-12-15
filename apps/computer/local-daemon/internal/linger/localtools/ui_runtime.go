@@ -101,6 +101,7 @@ type uiExecution struct {
 	receipts  []uiDispatchReceipt
 	// driverFailed records that a driver call of this execution failed.
 	driverFailed       bool
+	lastDriverCallID   uint64
 	lastDriverErr      error
 	lastDriverCode     string
 	lastDriverOccluder json.RawMessage
@@ -525,6 +526,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.pendingAppHints = nil
 	u.helpCalled = false
 	u.driverFailed = false
+	u.lastDriverCallID = 0
 	u.lastDriverErr = nil
 	u.lastDriverCode = ""
 	u.lastDriverOccluder = nil
@@ -556,9 +558,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		haltNoAction := (!u.anyDriverAction && u.noActionStreak >= 3) || u.noActionStreak >= 5
 		hardNoAction := (!u.anyDriverAction && u.noActionStreak >= 2) || u.noActionStreak >= 4 || sameNoAction
 		if haltNoAction {
-			err = errors.New("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user.")
+			err = codedError("UI_LOOP_GUARD", "ui_exec was called "+strconv.Itoa(u.noActionStreak)+" times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user.")
 		} else if hardNoAction {
-			err = errors.New("UI_NO_ACTION: script ran 0 browser/desktop actions; ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer) and cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly to the user")
+			err = codedError("UI_NO_ACTION", "script ran 0 browser/desktop actions; ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer) and cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly to the user")
 		}
 	} else if len(u.receipts) > 0 || hasRetainedImage {
 		u.noActionStreak = 0
@@ -615,7 +617,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			errCode = "COMPUTER_EXPECTATION_FAILED"
 		} else if u.driverFailed && u.lastDriverErr != nil {
 			driverMsg := strings.TrimSpace(u.lastDriverErr.Error())
-			if driverMsg != "" && strings.Contains(strippedErrMsg, driverMsg) {
+			if (result.DriverErrorID > 0 && result.DriverErrorID == u.lastDriverCallID) || (driverMsg != "" && strings.Contains(strippedErrMsg, driverMsg)) {
 				classErr = u.lastDriverErr
 				errCode = u.lastDriverCode
 				errOccluder = u.lastDriverOccluder
@@ -1646,8 +1648,8 @@ var (
 	errViewportExpired       = errors.New("browser viewport observation expired; observe again")
 	errUIModalityUnsupported = errors.New("UI namespace is unavailable; call ui.help()")
 	errUIReviewDenied        = errors.New("UI action review denied")
-	errUnknownActionBlocked  = errors.New("COMPUTER_ACTION_UNKNOWN: UI action outcome is unknown; this Operation cannot send further writes to this server")
-	errUnknownActionOutcome  = errors.New("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown")
+	errUnknownActionBlocked  = codedError("COMPUTER_ACTION_UNKNOWN", "UI action outcome is unknown; this Operation cannot send further writes to this server")
+	errUnknownActionOutcome  = codedError("COMPUTER_ACTION_UNKNOWN", "UI tool outcome is unknown")
 )
 
 type classifiedUIError struct {
@@ -1877,6 +1879,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	defer func() {
 		if err != nil && !skipDriverFailed {
 			u.driverFailed = true
+			u.lastDriverCallID = call.ID
 			u.lastDriverErr = err
 			u.lastDriverOccluder = structuredOccluder
 			if structuredCode != "" {
@@ -2047,6 +2050,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	fullName := "mcp__" + endpoint.Name + "__" + name
 	write := !permission.ReadOnlyLocalTool(fullName, string(call.Arguments)) || isBlockedOnUnknownDesktopTool(endpoint.Name, name)
 	if write && u.blocked[endpoint.Name] {
+		structuredCode = "COMPUTER_ACTION_UNKNOWN"
 		return nil, errUnknownActionBlocked
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
@@ -2103,7 +2107,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			return nil, err
 		}
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: fmt.Errorf("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; do not replay: %w", err), sentinels: []error{errUnknownActionOutcome}}
+		structuredCode = "COMPUTER_ACTION_UNKNOWN"
+		return nil, classifiedUIError{err: codedErrorf("COMPUTER_ACTION_UNKNOWN", "UI tool outcome is unknown; do not replay: %w", err), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var envelope struct {
 		IsError bool `json:"isError"`
@@ -2118,7 +2123,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	if json.Unmarshal(result, &envelope) != nil || envelope.Content == nil {
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
+		structuredCode = "COMPUTER_ACTION_UNKNOWN"
+		return nil, classifiedUIError{err: codedError("COMPUTER_ACTION_UNKNOWN", "UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
 		Outcome     string             `json:"outcome"`
@@ -2132,7 +2138,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	coordinate := name == "browser_mouse_click_xy"
 	if structured.Outcome == "unknown" || (coordinate && structured.Outcome != "confirmed" && structured.Outcome != "not_dispatched") {
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; inspect the current state"), sentinels: []error{errUnknownActionOutcome}}
+		structuredCode = "COMPUTER_ACTION_UNKNOWN"
+		return nil, classifiedUIError{err: codedError("COMPUTER_ACTION_UNKNOWN", "UI tool outcome is unknown; inspect the current state"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	if coordinate && structured.Outcome == "confirmed" && envelope.IsError {
 		// The driver finished input before the post-action observation failed.

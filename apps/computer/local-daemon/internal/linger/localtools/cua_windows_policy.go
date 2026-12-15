@@ -39,19 +39,19 @@ var windowsRefusedResultCodes = map[string]bool{"background_unavailable": true, 
 // whether the call's window belongs to a Chromium browser or Electron app.
 func windowsInputRefusal(name string, arguments map[string]any, chromium func() bool) error {
 	if windowsHiddenTools[name] {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: %s takes the user's foreground or pointer and is not available on Windows: %w", name, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%s takes the user's foreground or pointer and is not available on Windows: %w", name, errNotSent)
 	}
 	if !inputTools[name] {
 		return nil
 	}
 	if mode, ok := arguments["delivery_mode"]; ok && mode != "background" {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: on Windows the Computer sends input only in the background, because foreground input reaches whichever app the user brings forward. Do not retry with foreground delivery; omit delivery_mode, try another control or route, or tell the user what you could not do: %w", errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "on Windows the Computer sends input only in the background, because foreground input reaches whichever app the user brings forward. Do not retry with foreground delivery; omit delivery_mode, try another control or route, or tell the user what you could not do: %w", errNotSent)
 	}
 	if scope, ok := arguments["scope"]; ok && scope != "window" {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: on Windows input goes to one window named by pid and window_id, never to a desktop point. Omit scope and target a window with pid and window_id from list_windows, or tell the user what you could not do: %w", errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "on Windows input goes to one window named by pid and window_id, never to a desktop point. Omit scope and target a window with pid and window_id from list_windows, or tell the user what you could not do: %w", errNotSent)
 	}
 	if windowsChromiumPointerTools[name] && chromium() {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: %s in a Chrome, Edge or Electron window uses the user's real mouse on Windows; click the element, or use the page's own buttons and menus: %w", name, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%s in a Chrome, Edge or Electron window uses the user's real mouse on Windows; click the element, or use the page's own buttons and menus: %w", name, errNotSent)
 	}
 	return nil
 }
@@ -66,13 +66,13 @@ func windowsRestore(name string, pid, window int64, restore func(pid, window int
 	}
 	restored, err := restore(pid, window)
 	if err != nil && inputTools[name] {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: %w; tell the user what you could not do: %w", err, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%w; tell the user what you could not do: %w", err, errNotSent)
 	}
 	if err != nil {
 		return err
 	}
 	if restored && inputTools[name] {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window %d was minimized; the Computer restored it behind the window in front without taking the user's focus. Read it with get_window_state, then send the input again: %w", window, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "window %d was minimized; the Computer restored it behind the window in front without taking the user's focus. Read it with get_window_state, then send the input again: %w", window, errNotSent)
 	}
 	return nil
 }
@@ -96,6 +96,14 @@ func windowsRefusedResult(name string, result json.RawMessage) json.RawMessage {
 		return result
 	}
 	fields["content"] = []any{map[string]any{"type": "text", "text": text}}
+	sc, _ := fields["structuredContent"].(map[string]any)
+	if sc == nil {
+		sc = map[string]any{}
+	}
+	sc["outcome"] = "not_dispatched"
+	sc["code"] = "COMPUTER_INPUT_NOT_SENT"
+	sc["error"] = map[string]string{"code": reply.Structured.Code, "message": text}
+	fields["structuredContent"] = sc
 	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return result
@@ -444,7 +452,7 @@ func (c *cuaSession) openWindowsURL(args json.RawMessage) (json.RawMessage, erro
 		URL string `json:"url"`
 	}
 	if json.Unmarshal(args, &params) != nil {
-		return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: invalid open_url arguments: %w", errNotSent)
+		return nil, codedErrorf("COMPUTER_INPUT_NOT_SENT", "invalid open_url arguments: %w", errNotSent)
 	}
 	if err := c.op.refuseOtherBrowserOnChromeSite([]string{params.URL}); err != nil {
 		return nil, err
@@ -452,7 +460,7 @@ func (c *cuaSession) openWindowsURL(args json.RawMessage) (json.RawMessage, erro
 	homeDir, _ := os.UserHomeDir()
 	target, err := validateWindowsOpenURL(params.URL, c.op.spec.WorkingDirectory, homeDir)
 	if err != nil {
-		return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: %w: %w", err, errNotSent)
+		return nil, codedErrorf("COMPUTER_INPUT_NOT_SENT", "%w: %w", err, errNotSent)
 	}
 	if err := launchWindowsURL(target); err != nil {
 		return nil, err

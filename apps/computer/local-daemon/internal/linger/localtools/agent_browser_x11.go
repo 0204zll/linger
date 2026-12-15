@@ -243,10 +243,10 @@ func pickLinuxAgentBrowser(selector string, env []string) (linuxAgentBrowser, er
 			return b, nil
 		}
 		if want != "" {
-			return linuxAgentBrowser{}, fmt.Errorf("COMPUTER_BROWSER_UNAVAILABLE: %s is not installed on this Linux machine", b.Name)
+			return linuxAgentBrowser{}, codedErrorf("COMPUTER_BROWSER_UNAVAILABLE", "%s is not installed on this Linux machine", b.Name)
 		}
 	}
-	return linuxAgentBrowser{}, errors.New("COMPUTER_BROWSER_UNAVAILABLE: neither Chrome/Chromium nor Firefox was found; ask the user to install one")
+	return linuxAgentBrowser{}, codedError("COMPUTER_BROWSER_UNAVAILABLE", "neither Chrome/Chromium nor Firefox was found; ask the user to install one")
 }
 
 func linuxAgentBrowserArgs(b linuxAgentBrowser, isolatedDir string, url string) []string {

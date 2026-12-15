@@ -1,8 +1,6 @@
 package localtools
 
 import (
-	"errors"
-	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -25,7 +23,7 @@ func interactiveSession() error {
 		return err
 	}
 	if session == 0 {
-		return errors.New("COMPUTER_SESSION_NONINTERACTIVE: the Computer runs outside a signed-in Windows desktop (session 0); start it from the signed-in user's desktop")
+		return codedError("COMPUTER_SESSION_NONINTERACTIVE", "the Computer runs outside a signed-in Windows desktop (session 0); start it from the signed-in user's desktop")
 	}
 	return nil
 }
@@ -62,4 +60,4 @@ func desktopReady() error {
 	return nil
 }
 
-var errDesktopLocked = fmt.Errorf("COMPUTER_DESKTOP_LOCKED: Windows shows the lock screen or a secure desktop; ask the user to unlock it, then retry: %w", errNotSent)
+var errDesktopLocked = codedErrorf("COMPUTER_DESKTOP_LOCKED", "Windows shows the lock screen or a secure desktop; ask the user to unlock it, then retry: %w", errNotSent)

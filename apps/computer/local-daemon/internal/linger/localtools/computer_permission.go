@@ -67,7 +67,8 @@ type ComputerPermissionError struct {
 	Retryable     bool
 }
 
-func (e *ComputerPermissionError) Error() string { return e.Code + ": " + e.Message }
+func (e *ComputerPermissionError) Error() string     { return e.Code + ": " + e.Message }
+func (e *ComputerPermissionError) ErrorCode() string { return e.Code }
 
 // LingerPermission is one permission the Desktop app reports for itself.
 type LingerPermission struct {

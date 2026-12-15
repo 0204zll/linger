@@ -33,7 +33,7 @@ var (
 // errNoManagedBrowser fails a browser call before anything ran: the
 // Computer has no browser the Agent profile can run in. It names only the
 // browsers BrowserCandidates looks for on this platform.
-var errNoManagedBrowser = errors.New("BROWSER_UNAVAILABLE: install " + managedBrowserChoices(runtime.GOOS) + " to use the managed browser")
+var errNoManagedBrowser = codedError("BROWSER_UNAVAILABLE", "install "+managedBrowserChoices(runtime.GOOS)+" to use the managed browser")
 
 func managedBrowserChoices(goos string) string {
 	if goos == "linux" {
@@ -100,7 +100,7 @@ func (m *Manager) nativeBrowserFor(ctx context.Context, agentID string) (*native
 		return nil, err
 	}
 	if err := reclaimProfile(profile); err != nil {
-		return nil, errors.New("BROWSER_UNAVAILABLE: " + err.Error())
+		return nil, codedError("BROWSER_UNAVAILABLE", err.Error())
 	}
 	portFile := filepath.Join(profile, "DevToolsActivePort")
 	// A surviving Chrome from an earlier daemon must not be adopted using a
@@ -156,7 +156,7 @@ func (m *Manager) awaitNativeBrowser(ctx context.Context, agentID string, browse
 	for {
 		select {
 		case <-browser.done:
-			err := errors.New("BROWSER_UNAVAILABLE: managed Chrome exited; close an older Computer-owned Chrome before retrying")
+			err := codedError("BROWSER_UNAVAILABLE", "managed Chrome exited; close an older Computer-owned Chrome before retrying")
 			if cleanupErr := browser.cleanupError(); cleanupErr != nil {
 				m.publishBrowser(agentID, browser)
 				return browser, errors.Join(err, cleanupErr)
@@ -184,7 +184,7 @@ func (m *Manager) awaitNativeBrowser(ctx context.Context, agentID string, browse
 		}
 		select {
 		case <-readyCtx.Done():
-			err := errors.New("BROWSER_UNAVAILABLE: managed Chrome did not become ready")
+			err := codedError("BROWSER_UNAVAILABLE", "managed Chrome did not become ready")
 			if cleanupErr := browser.close(); cleanupErr != nil {
 				m.publishBrowser(agentID, browser)
 				return browser, errors.Join(err, cleanupErr)

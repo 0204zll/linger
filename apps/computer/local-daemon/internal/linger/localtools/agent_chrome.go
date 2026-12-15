@@ -265,11 +265,11 @@ func (c *cuaSession) agentChromeOpenTab(ctx context.Context, b agentBrowser, pid
 		return errAgentChromeOffSpace
 	}
 	if before == 0 {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: the Computer's own browser tab strip could not be read, so no tab was opened: %w", errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "the Computer's own browser tab strip could not be read, so no tab was opened: %w", errNotSent)
 	}
 	step := func(result json.RawMessage, err error) error {
 		if err == nil && failed(result) {
-			err = fmt.Errorf("COMPUTER_INPUT_NOT_SENT: the Computer's own browser refused a step of opening a tab: %s: %w", strings.TrimSpace(string(result)), errNotSent)
+			err = codedErrorf("COMPUTER_INPUT_NOT_SENT", "the Computer's own browser refused a step of opening a tab: %s: %w", strings.TrimSpace(string(result)), errNotSent)
 		}
 		return err
 	}
@@ -277,7 +277,7 @@ func (c *cuaSession) agentChromeOpenTab(ctx context.Context, b agentBrowser, pid
 		return err
 	}
 	if after := c.agentChromeTabsUntil(ctx, pid, window, 4*time.Second, func(n int) bool { return n == before+1 }); after != before+1 {
-		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: no new tab opened in the Computer's own browser (%d tab(s) before, %d after), so no URL was opened: %w", before, after, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "no new tab opened in the Computer's own browser (%d tab(s) before, %d after), so no URL was opened: %w", before, after, errNotSent)
 	}
 	return c.agentChromeLoad(ctx, b, pid, window, elsewhere, url)
 }
@@ -286,7 +286,7 @@ func (c *cuaSession) agentChromeOpenTab(ctx context.Context, b agentBrowser, pid
 func (c *cuaSession) agentChromeLoad(ctx context.Context, b agentBrowser, pid int, window float64, _ bool, url string) error {
 	step := func(result json.RawMessage, err error) error {
 		if err == nil && failed(result) {
-			err = fmt.Errorf("COMPUTER_INPUT_NOT_SENT: the Computer's own browser refused a step of opening a URL: %s: %w", strings.TrimSpace(string(result)), errNotSent)
+			err = codedErrorf("COMPUTER_INPUT_NOT_SENT", "the Computer's own browser refused a step of opening a URL: %s: %w", strings.TrimSpace(string(result)), errNotSent)
 		}
 		return err
 	}
@@ -308,7 +308,7 @@ func (c *cuaSession) agentChromeLoad(ctx context.Context, b agentBrowser, pid in
 // while the user saw it stays readable from another Space; one that never was
 // reads as empty there, and Cua refuses keys to it. Covered by other windows
 // on the user's Space is fine.
-var errAgentChromeOffSpace = fmt.Errorf("COMPUTER_WINDOW_OFF_SPACE: the Computer's own browser window is on another desktop (Space) than the one the user is on, and macOS gives the tools no view of it there; nothing was sent. Ask the user to move that window to the desktop they are on, for example by dragging it in Mission Control; it may stay behind other windows, and Chrome keeps it on that desktop after a restart: %w", errNotSent)
+var errAgentChromeOffSpace = codedErrorf("COMPUTER_WINDOW_OFF_SPACE", "the Computer's own browser window is on another desktop (Space) than the one the user is on, and macOS gives the tools no view of it there; nothing was sent. Ask the user to move that window to the desktop they are on, for example by dragging it in Mission Control; it may stay behind other windows, and Chrome keeps it on that desktop after a restart: %w", errNotSent)
 
 func offSpace(window listedWindow) bool {
 	return window.OnCurrentSpace != nil && !*window.OnCurrentSpace
@@ -483,7 +483,7 @@ func (c *cuaSession) ownBrowserPIDs(ctx context.Context) ([]int, error) {
 		}
 		pid, _, err := agentChromePID(ctx, c.agentBrowserDirectory(b))
 		if err != nil {
-			return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: could not tell whether the Computer's own browser runs: %w: %w", err, errNotSent)
+			return nil, codedErrorf("COMPUTER_INPUT_NOT_SENT", "could not tell whether the Computer's own browser runs: %w: %w", err, errNotSent)
 		}
 		if pid > 0 {
 			own = append(own, pid)
@@ -801,7 +801,7 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 		return nil
 	}
 	if held.unread {
-		return fmt.Errorf("COMPUTER_TAB_CHANGED: the tabs of the Computer's own browser changed and this task has not read the window since, so the tab in front may not be this task's. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", errNotSent)
+		return codedErrorf("COMPUTER_TAB_CHANGED", "the tabs of the Computer's own browser changed and this task has not read the window since, so the tab in front may not be this task's. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", errNotSent)
 	}
 	if title != "" && c.agentChromeWindowTitle(ctx, number, id) == title {
 		// The front tab still shows what this task's last input left. A
@@ -812,7 +812,7 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 	got, front, _, raw := c.agentChromeTabsAndTitleRaw(ctx, number, id, 0)
 	if len(raw) > 0 {
 		if sig, hint := c.inspectAgentBrowserBotWall(pid, window, raw, false); sig != nil {
-			return fmt.Errorf("%s: %w", hint, errNotSent)
+			return uiruntime.WithErrorCode(fmt.Errorf("%s: %w", hint, errNotSent), "COMPUTER_BOT_WALL")
 		}
 	} else {
 		c.setAgentChromeAddrIdx(pid, window, "")
@@ -834,7 +834,7 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 	prev := c.op.chromeHeld[id]
 	c.op.chromeHeld[id] = heldTabs{count: got, title: front, unread: true, addrIdx: prev.addrIdx}
 	c.op.mu.Unlock()
-	return fmt.Errorf("COMPUTER_TAB_CHANGED: the Computer's own browser had %d tab(s) after this task's last input and has %d now, with %q in front; a tab may have opened late after that input, or someone else changed the tabs. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", want, got, front, errNotSent)
+	return codedErrorf("COMPUTER_TAB_CHANGED", "the Computer's own browser had %d tab(s) after this task's last input and has %d now, with %q in front; a tab may have opened late after that input, or someone else changed the tabs. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", want, got, front, errNotSent)
 }
 
 // readAgentChromeWindow takes the Agent's own read of a window it opened
