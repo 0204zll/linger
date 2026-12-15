@@ -105,6 +105,20 @@ export function roomTeamMdQueryKey(tenantId: string, roomId: string) {
   return [...teamHubQueryRoot, tenantId, "room", roomId, "team-md"] as const;
 }
 
+export function roomBackgroundTasksQueryKey(tenantId: string, roomId: string) {
+  return [...teamHubQueryRoot, tenantId, roomId, "background-tasks"] as const;
+}
+
+/** The recording whose quick notes a completion Message shows. */
+export function captureQuickNotesQueryKey(captureId: string) {
+  return [
+    ...teamHubQueryRoot,
+    "voice-capture",
+    captureId,
+    "quick-notes",
+  ] as const;
+}
+
 export function roomRunStatusesQueryKey(tenantId: string, roomId: string) {
   return [
     ...teamHubQueryRoot,

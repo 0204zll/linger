@@ -1,8 +1,6 @@
 import type { TeamHubRoom } from "@/features/teamhub/teamhub-types";
 import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import { refreshQueriesInBackground } from "@/features/teamhub/background-query-refresh";
-import { captureQuickNotesQueryKey } from "./message-meeting-notes";
-import { roomBackgroundTasksQueryKey } from "./use-room-background-tasks";
 import type {
   InfiniteData,
   QueryClient,
@@ -21,6 +19,8 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { tenantWorkItemsDashboardQueryKey } from "@/features/work-items/work-item-queries";
 
 import {
+  captureQuickNotesQueryKey,
+  roomBackgroundTasksQueryKey,
   roomDocumentsQueryKey,
   roomDocumentCommentThreadsQueryKey,
   roomMembersQueryKey,

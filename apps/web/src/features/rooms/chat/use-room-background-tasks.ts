@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { refreshQueriesInBackground } from "@/features/teamhub/background-query-refresh";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubRoomBackgroundTask } from "@/features/teamhub/teamhub-types";
+import {
+  roomBackgroundTasksQueryKey,
+  tenantRoomActivityQueryKey,
+} from "../room-queries";
 
 const EMPTY_BACKGROUND_TASKS: readonly TeamHubRoomBackgroundTask[] = [];
-
-export function roomBackgroundTasksQueryKey(tenantId: string, roomId: string) {
-  return ["teamhub", tenantId, roomId, "background-tasks"] as const;
-}
 
 /**
  * The background Tasks this Room's Meta delegated that are still running. A
@@ -60,6 +61,9 @@ export function useCancelRoomBackgroundTask({
         params: { path: { roomId, taskId } },
       }),
     );
+    void refreshQueriesInBackground(queryClient, {
+      queryKey: tenantRoomActivityQueryKey(tenantId),
+    });
     await queryClient.invalidateQueries({
       queryKey: roomBackgroundTasksQueryKey(tenantId, roomId),
     });

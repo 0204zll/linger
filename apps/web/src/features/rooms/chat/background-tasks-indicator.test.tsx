@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import {
   fireEvent,
   render,
@@ -12,6 +16,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import type { TestRouteRequest } from "@/test/teamhub-test-server";
 import type { TeamHubRoomBackgroundTask } from "@/features/teamhub/teamhub-types";
 import { translate } from "@/i18n/language";
+import { tenantRoomActivityQueryKey } from "../room-queries";
 import {
   BackgroundTasksIndicator,
   BackgroundTasksPill,
@@ -137,12 +142,11 @@ describe("BackgroundTasksIndicator", () => {
       "/v0/rooms/{roomId}/background-tasks/{taskId}/cancel",
       cancel,
     );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     const view = render(
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={queryClient}>
         <BackgroundTasksIndicator
           client={client}
           dockVisible={dockVisible}
@@ -151,7 +155,7 @@ describe("BackgroundTasksIndicator", () => {
         />
       </QueryClientProvider>,
     );
-    return { cancel, list, ...view };
+    return { cancel, list, queryClient, ...view };
   }
 
   it("shows nothing when no background Task runs", async () => {
@@ -173,8 +177,13 @@ describe("BackgroundTasksIndicator", () => {
     ).toBeVisible();
   });
 
-  it("cancels one Task and drops it from the list", async () => {
-    const { cancel } = renderIndicator(tasks);
+  it("cancels one Task and drops it from the list while invalidating room activity", async () => {
+    const { cancel, queryClient } = renderIndicator(tasks);
+    const activityKey = tenantRoomActivityQueryKey("tenant-1");
+    queryClient.setQueryData(activityKey, {
+      failed_room_ids: [],
+      running_room_ids: ["room-1"],
+    });
     fireEvent.click(
       await screen.findByRole("button", {
         name: "2 tasks running in the background",
@@ -197,6 +206,68 @@ describe("BackgroundTasksIndicator", () => {
         name: "1 task running in the background",
       }),
     ).toBeVisible();
+    expect(queryClient.getQueryState(activityKey)?.isInvalidated).toBe(true);
+  });
+
+  it("re-fetches room activity after an overlapping initial fetch settles on cancel", async () => {
+    const { cancel, queryClient } = renderIndicator(tasks.slice(0, 1));
+    const activityKey = tenantRoomActivityQueryKey("tenant-1");
+    let resolveInitialFetch!: (value: {
+      failed_room_ids: string[];
+      running_room_ids: string[];
+    }) => void;
+    const readActivity = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{
+            failed_room_ids: string[];
+            running_room_ids: string[];
+          }>((resolve) => {
+            resolveInitialFetch = resolve;
+          }),
+      )
+      .mockResolvedValue({ failed_room_ids: [], running_room_ids: [] });
+    const stop = new QueryObserver(queryClient, {
+      queryFn: readActivity,
+      queryKey: activityKey,
+      staleTime: 2_000,
+    }).subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(readActivity).toHaveBeenCalledTimes(1));
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "1 task running in the background",
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Cancel Summarize last week's competitor table",
+        }),
+      );
+      await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+      // Cancellation must not block on the slow room-activity read.
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", {
+            name: "1 task running in the background",
+          }),
+        ).toBeNull(),
+      );
+      resolveInitialFetch({
+        failed_room_ids: [],
+        running_room_ids: ["room-1"],
+      });
+      await waitFor(() => expect(readActivity).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(queryClient.getQueryData(activityKey)).toEqual({
+          failed_room_ids: [],
+          running_room_ids: [],
+        }),
+      );
+    } finally {
+      stop();
+    }
   });
 
   it("forwards dockVisible to offset the floating pill", async () => {

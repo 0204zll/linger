@@ -22,7 +22,11 @@ during an active Run. The Dock prioritizes human input,
 remote review, and recovery before provider waits or typing. The Sidebar shows
 live phases at the frontier and omits successful response and review phases
 from history. Parallel tools share a frontier row that follows the most recently
-started tool still running and shows the number still running. Unsuccessful outcomes each
+started tool still running and shows the number still running. The left Room
+navigation spinner (`useRoomActivity`) reflects both active Meta Runs and
+visible running background Tasks, refreshing on `work_item.changed` Room
+Events, `room` / `room-run-status` SSE hints, and background-task cancellation
+without issuing extra `background-tasks` requests for idle Rooms. Unsuccessful outcomes each
 get a visible row. The frontier stays mounted without shimmer between clean
 tool completions and the next call, until a narrative beat or Run stop.
 

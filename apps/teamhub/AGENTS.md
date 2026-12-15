@@ -722,3 +722,13 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   `details.existing_message_id`. Different Runs, different Rooms/Inboxes,
   distinct reply targets, distinct text, or attachment/document/fragment
   differences are not rejected.
+- Tenant Room activity (`GET /v0/tenants/{tenantId}/room-activity`,
+  `ListRunningRoomIDsForTenantAccount` and `ListFailedRoomIDsForTenantAccount`):
+  `running_room_ids` includes both active unreplied Meta Local Runs and visible
+  non-quiet `running` background Tasks (delegated Tasks via `origin` room links
+  and Voice Live Tasks via `home_room_id`, rolling Thread origins to their
+  parent Room, excluding `waiting_for_approval`, and excluding pending Tasks
+  whose Local Computer is offline unless an AlterEgo Local Run is already
+  `running`). Both `running_room_ids` and `failed_room_ids` enforce active
+  Human participation (`room_actor_participating`) and non-deleted Room/Thread
+  visibility.

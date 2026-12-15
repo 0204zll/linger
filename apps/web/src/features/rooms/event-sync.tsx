@@ -110,10 +110,12 @@ async function applyRoomEvent(
           queryKey: tenantRoomsQueryKey(tenantId),
         })
       : undefined,
-    // A message or Run status change updates the Tenant's Room activity
-    // immediately so the sidebar stays aligned with active Room Runs.
+    // A message, Run status, or Work Item change updates the Tenant's Room
+    // activity immediately so the sidebar stays aligned with active Room Runs
+    // and background Tasks.
     event.event_type === "message.created" ||
-    event.event_type === "agent_run.status_changed"
+    event.event_type === "agent_run.status_changed" ||
+    event.event_type === "work_item.changed"
       ? refreshActiveQueries(queryClient, [
           tenantRoomActivityQueryKey(tenantId),
         ])
@@ -145,6 +147,7 @@ async function applyInvalidation(
         }),
         refreshAgentStatus(queryClient, tenantId),
         refreshWorkItems(queryClient, tenantId),
+        refreshActiveBackgroundTasks(queryClient, tenantId),
       ]);
       return;
     case "directory":
@@ -234,6 +237,7 @@ async function applyInvalidation(
     case "work-items":
       await Promise.all([
         refreshWorkItems(queryClient, tenantId),
+        refreshActiveBackgroundTasks(queryClient, tenantId),
         refreshAgentStatus(queryClient, tenantId),
       ]);
       return;
@@ -273,6 +277,37 @@ function refreshWorkItems(queryClient: QueryClient, tenantId: string) {
     ["teamhub", tenantId, "work-items"],
     ["teamhub", tenantId, "tasks"],
   ]);
+}
+
+// Refresh open Room background-task pills only while they display running
+// Tasks, so Task completion/cancellation hints clear them without adding extra
+// requests to idle Rooms.
+function refreshActiveBackgroundTasks(
+  queryClient: QueryClient,
+  tenantId: string,
+) {
+  const queryKeys = queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: (query) => {
+        const { queryKey } = query;
+        if (
+          queryKey.length !== 4 ||
+          queryKey[0] !== "teamhub" ||
+          queryKey[1] !== tenantId ||
+          queryKey[3] !== "background-tasks"
+        ) {
+          return false;
+        }
+        const data = query.state.data as
+          | { items?: readonly unknown[] }
+          | undefined;
+        return Boolean(data?.items?.length);
+      },
+    })
+    .map((query) => query.queryKey);
+  if (queryKeys.length === 0) return Promise.resolve();
+  return refreshActiveQueries(queryClient, queryKeys);
 }
 
 function findQueryKeys(

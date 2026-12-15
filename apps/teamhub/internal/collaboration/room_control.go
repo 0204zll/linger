@@ -118,8 +118,9 @@ func (s *Service) AuthorizedRoom(ctx context.Context, accountID, roomID string) 
 	return s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: roomID, AccountID: textValue(accountID)})
 }
 
-// TenantRoomActivity lists the Account's Rooms with a running or failed
-// Agent Run; a Room that is running is not also reported failed.
+// TenantRoomActivity lists the Account's Rooms with a running Agent Run or
+// background Task, or with a failed latest Run; a running Room is not also
+// reported failed.
 func (s *Service) TenantRoomActivity(ctx context.Context, accountID, tenantID string) (httpapi.TenantRoomActivity, error) {
 	workingIDs, err := s.queries.ListRunningRoomIDsForTenantAccount(ctx, store.ListRunningRoomIDsForTenantAccountParams{TenantID: tenantID, AccountID: accountID})
 	if err != nil {
