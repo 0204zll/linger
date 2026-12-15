@@ -14336,3 +14336,185 @@ return v.text;
 		t.Fatalf("returning v.text on single-action no_change failed to preserve deliveredToModel, ncSince=%+v", ncSince)
 	}
 }
+
+func TestWindowReview5481MultiTurnUnnumberedAndWrapperRedaction(t *testing.T) {
+	// 1. Multi-turn raw get_window_state diffs preserve Windows unnumbered "- Text" labels
+	//    and macOS unnumbered "- AXRow" containers across unrelated intermediate diffs.
+	rawStep := 0
+	rRaw := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"windows",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "get_window_state" {
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+			rawStep++
+			switch rawStep {
+			case 1:
+				// Full tree with both Windows "- Text" inside ListItem and unnumbered "- AXRow" wrapping AXCells.
+				tree := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=sa001",
+					`- [1] Window "Secrets"`,
+					`  - [2] ListItem`,
+					`    - Text "API Key"`,
+					`    - [3] Edit = "sk-old-111"`,
+					`  - [4] AXTable`,
+					`    - AXRow`,
+					`      - [5] AXCell "API Key"`,
+					`      - [6] AXCell "ghp_old_111"`,
+					`    - AXRow`,
+					`      - [7] AXCell "Owner"`,
+					`      - [8] AXCell "Alice"`,
+					`  - [9] Button "Refresh"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			case 2:
+				// Unrelated Turn 2 diff forces host cache merge + re-serialization.
+				diff := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=sa002 since=sa001 since_status=diff",
+					`~ [9] Button "Refresh" [focused]`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			case 3:
+				// Turn 3 diff rotates both secret cells and an unrelated cell.
+				diff := strings.Join([]string{
+					"window_id=10 pid=55 snapshot_id=sa003 since=sa002 since_status=diff",
+					`~ [3] Edit = "sk-rotated-999"`,
+					`~ [6] AXCell "ghp_rotated_999"`,
+					`~ [8] AXCell "Bob"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			default:
+				return nil, fmt.Errorf("unexpected raw step %d", rawStep)
+			}
+		},
+		Limits{},
+	)
+	rawTurn3 := execute(t, rRaw, `
+await ui.computer.get_window_state({ pid: 55, window_id: 10 });
+await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa001" });
+return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa002" });
+`)
+	rawOut := string(rawTurn3.Value)
+	if strings.Contains(rawOut, "sk-rotated-999") || strings.Contains(rawOut, "ghp_rotated_999") {
+		t.Fatalf("multi-turn raw diff leaked rotated secret after intermediate diff merge: %s", rawOut)
+	}
+	if !strings.Contains(rawOut, "[REDACTED]") || !strings.Contains(rawOut, "Bob") {
+		t.Fatalf("expected rotated secrets redacted and non-sensitive sibling visible: %s", rawOut)
+	}
+
+	// 2. Same multi-turn preservation on ui.window().observe() diffs (parseRowsInto + buildExpandedTree).
+	winStep := 0
+	rWin := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"darwin",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "get_window_state" {
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+			winStep++
+			switch winStep {
+			case 1:
+				tree := strings.Join([]string{
+					"window_id=11 pid=55 snapshot_id=sb001",
+					`- [1] AXWindow "Secrets"`,
+					`  - [2] ListItem`,
+					`    - Text "API Key"`,
+					`    - [3] Edit = "sk-win-old"`,
+					`  - [4] AXTable`,
+					`    - AXRow`,
+					`      - [5] AXCell "API Key"`,
+					`      - [6] AXCell "ghp_win_old"`,
+					`  - [9] Button "Refresh"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			case 2:
+				diff := strings.Join([]string{
+					"window_id=11 pid=55 snapshot_id=sb002 since=sb001 since_status=diff",
+					`~ [9] Button "Refresh" [focused]`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			case 3:
+				diff := strings.Join([]string{
+					"window_id=11 pid=55 snapshot_id=sb003 since=sb002 since_status=diff",
+					`~ [3] Edit = "sk-win-rotated"`,
+					`~ [6] AXCell "ghp_win_rotated"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			default:
+				return nil, fmt.Errorf("unexpected win step %d", winStep)
+			}
+		},
+		Limits{},
+	)
+	_ = execute(t, rWin, `return await ui.window(55, 11).observe();`)
+	_ = execute(t, rWin, `return await ui.window(55, 11).observe();`)
+	winTurn3 := execute(t, rWin, `return await ui.window(55, 11).observe();`)
+	winOut := string(winTurn3.Value)
+	if strings.Contains(winOut, "sk-win-rotated") || strings.Contains(winOut, "ghp_win_rotated") {
+		t.Fatalf("multi-turn ui.window().observe() diff leaked rotated secret: %s", winOut)
+	}
+	if !strings.Contains(winOut, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in ui.window().observe() diff: %s", winOut)
+	}
+
+	// 3. Unnamed wrapper inside a row carrying attached unnumberedSubLines must not be pruned in
+	//    formatCompactWindowTreeDetailed, and sensitive-row wrappers in slimWindowDiffText must
+	//    not clear lastItemSensitive before a trailing secret subline.
+	wrapStep := 0
+	rWrap := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"darwin",
+		map[string]bool{"mask": true},
+		func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "get_window_state" {
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+			wrapStep++
+			if wrapStep == 1 {
+				lines := []string{
+					"window_id=12 pid=55 elements=20 snapshot_id=sc001",
+					"element_token for row [N] = sc001:N",
+					`- [1] AXWindow "Tokens" [actions=[raise]]`,
+					`  - [2] AXTable`,
+					`    - [3] AXRow`,
+					`      - [4] AXGroup`,
+					`        - AXStaticText "API Key"`,
+					`      - [5] AXCell "ghp_AbCdEf1234567890"`,
+				}
+				for i := 6; i <= 20; i++ {
+					lines = append(lines, fmt.Sprintf(`  - [%d] AXButton "Item %d" [id=_NS:%d actions=[press]]`, i, i, i))
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
+			}
+			diff := strings.Join([]string{
+				"window_id=12 pid=55 snapshot_id=sc002 since=sc001 since_status=diff",
+				`+ [30] AXRow "API Key"`,
+				`+ [31] AXGroup`,
+				`  - AXStaticText "ghp_DiffWrapperSecret999"`,
+				`+ [32] AXRow "Display Name"`,
+				`+ [33] AXCell "Carol"`,
+			}, "\n")
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+		},
+		Limits{},
+	)
+	wrapFull := execute(t, rWrap, `return await ui.window(55, 12).observe();`)
+	wrapFullOut := string(wrapFull.Value)
+	if strings.Contains(wrapFullOut, "ghp_AbCdEf1234567890") {
+		t.Fatalf("pruning unnamed row wrapper leaked sibling cell secret: %s", wrapFullOut)
+	}
+	if !strings.Contains(wrapFullOut, "API Key") || !strings.Contains(wrapFullOut, "[REDACTED]") {
+		t.Fatalf("expected attached unnumbered API Key label preserved and sibling cell redacted: %s", wrapFullOut)
+	}
+	wrapDiff := execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc001" });`)
+	wrapDiffOut := string(wrapDiff.Value)
+	if strings.Contains(wrapDiffOut, "ghp_DiffWrapperSecret999") {
+		t.Fatalf("sensitive-row wrapper in slimWindowDiffText cleared lastItemSensitive and leaked secret: %s", wrapDiffOut)
+	}
+	if !strings.Contains(wrapDiffOut, "[REDACTED]") || !strings.Contains(wrapDiffOut, "Carol") {
+		t.Fatalf("expected diff wrapper secret redacted and next non-sensitive row preserved: %s", wrapDiffOut)
+	}
+}

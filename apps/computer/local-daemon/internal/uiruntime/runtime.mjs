@@ -823,8 +823,6 @@ const HOST_ROW_CONTAINER_ROLES = new Set([
 ]);
 function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
   const windowItemRegex = HOST_PARSE_WINDOW_ITEM_RE;
-  const unnumberedTextRe =
-    /^(\s*)-\s+AXStaticText(?:\s+("(?:[^"\\]|\\.)*"))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(.*)$/;
   const rows = [];
   const removedRanges = [];
   const removedIds = [];
@@ -836,6 +834,7 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
   let contentViewIndent = -1;
   const activeRowStack = [];
   const keepRaw = Boolean(isDiffView || includeRawLine);
+  let pendingLeading = [];
   for (const line of String(sourceText || "").split("\n")) {
     if (isDiffView) {
       const removedRange = /^\s*-\s+\[(\d+)\.\.(\d+)\](?:\s|$)/.exec(line);
@@ -851,28 +850,81 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
           removedRanges.push([start, end]);
         }
         lastRow = null;
+        pendingLeading = [];
         continue;
       }
     }
     const match = windowItemRegex.exec(line);
     if (!match) {
-      if (lastRow) {
-        const um = unnumberedTextRe.exec(line);
-        if (um && um[1].length > lastIndent) {
-          const textVal = unquoteRowField(um[2] || um[3] || "").trim();
-          if (textVal) {
-            if (!lastRow[10]) lastRow[10] = [];
-            lastRow[10].push(textVal);
-            if (keepRaw) {
-              if (!lastRow[11]) lastRow[11] = [];
-              lastRow[11].push(line.trimEnd());
-            }
-            if (isSensitiveField("AXStaticText", textVal, line)) {
-              lastRow[9] |= 32;
-              if (activeRowStack.length > 0) {
-                activeRowStack[activeRowStack.length - 1].sensitive = true;
+      const um = HOST_UNNUMBERED_ROLE_RE.exec(line);
+      if (um) {
+        const uIndent = um[1].length;
+        const uRole = um[2].trim();
+        const uRoleCompact = uRole.toLowerCase().replace(/[\s_-]+/g, "");
+        const uTail = um[3] || "";
+        const uNameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+        const uAfterN = uNameM ? uTail.slice(uNameM[0].length) : uTail;
+        const uEq = findWindowEqValueSpan(uAfterN);
+        const uAttrVal = extractCompactAttrs(uAfterN).attrValue;
+        const textVal = unquoteRowField(
+          (uNameM ? uNameM[1] : "") || (uEq ? uEq.rawVal : "") || uAttrVal,
+        ).trim();
+        const trimmedEnd = line.trimEnd();
+        if (desktopListRowRoles.has(uRoleCompact)) {
+          while (
+            activeRowStack.length > 0 &&
+            activeRowStack[activeRowStack.length - 1].indent >= uIndent
+          ) {
+            const closed = activeRowStack.pop();
+            if (closed.sensitive) {
+              for (const memberTuple of closed.members) {
+                memberTuple[9] |= 32;
               }
             }
+          }
+          activeRowStack.push({
+            indent: uIndent,
+            sensitive: isSensitiveField(uRole, textVal, line),
+            members: [],
+          });
+          if (keepRaw) {
+            pendingLeading.push(trimmedEnd);
+          }
+          lastRow = null;
+          lastIndent = uIndent;
+          continue;
+        }
+        const isStaticTextRole =
+          uRoleCompact === "axstatictext" ||
+          uRoleCompact === "statictext" ||
+          uRoleCompact === "text" ||
+          uRoleCompact === "label";
+        const uDirectSens = isSensitiveField(uRole, textVal, line);
+        if (lastRow && uIndent > lastIndent) {
+          if (isStaticTextRole && textVal) {
+            if (!lastRow[10]) lastRow[10] = [];
+            lastRow[10].push(textVal);
+          }
+          if (keepRaw && (isStaticTextRole || textVal || uDirectSens)) {
+            if (!lastRow[11]) lastRow[11] = [];
+            lastRow[11].push(trimmedEnd);
+          }
+          if (uDirectSens) {
+            lastRow[9] |= 32;
+            if (activeRowStack.length > 0) {
+              activeRowStack[activeRowStack.length - 1].sensitive = true;
+            }
+          }
+        } else {
+          if (
+            uDirectSens &&
+            activeRowStack.length > 0 &&
+            uIndent > activeRowStack[activeRowStack.length - 1].indent
+          ) {
+            activeRowStack[activeRowStack.length - 1].sensitive = true;
+          }
+          if (keepRaw && (isStaticTextRole || textVal || uDirectSens)) {
+            pendingLeading.push(trimmedEnd);
           }
         }
       }
@@ -881,6 +933,7 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
     if (isDiffView && match[2] === "-") {
       removedIds.push(match[3]);
       lastRow = null;
+      pendingLeading = [];
       continue;
     }
     const indent = match[1].length;
@@ -952,6 +1005,9 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
       (attrs.checkedFalse ? 512 : 0) |
       (attrs.checkedMixed ? 1024 : 0);
     // Compact positional tuple keeps QuickJS JSON.parse payload tiny on 500+ row trees.
+    const leading =
+      keepRaw && pendingLeading.length > 0 ? pendingLeading : null;
+    if (pendingLeading.length > 0) pendingLeading = [];
     const tuple = [
       match[3],
       match[2] || "",
@@ -966,6 +1022,7 @@ function hostParseWindowRowsData(sourceText, isDiffView, includeRawLine) {
       null,
       null,
       normalizedLine,
+      leading,
     ];
     if (HOST_ROW_CONTAINER_ROLES.has(role)) {
       activeRowStack.push({
@@ -1183,8 +1240,9 @@ function foldDesktopEntryRuns(entries, denseMode) {
   }
   return { items: out, anyFolded };
 }
-const WINDOW_WIRE_ITEM_HEAD_RE =
-  /^(\s*(?:[-+~]\s+)?\[\d+\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?))(.*)$/;
+const WINDOW_WIRE_ITEM_HEAD_RE = new RegExp(
+  `^(\\s*(?:[-+~]\\s+)?\\[\\d+\\]\\*?\\s+(${DESKTOP_ROLE_TOKEN_SRC}))(.*)$`,
+);
 const WINDOW_HEADER_WRAPPER_RE = /^-\s+([A-Za-z0-9_]+)\s*$/;
 function findWindowEqValueSpan(afterName) {
   if (!afterName) return null;
@@ -1327,7 +1385,10 @@ function collectSensitiveRowIdsFromTree(treeText) {
         if (
           flatCells.length > 0 &&
           uIndent > 0 &&
-          (uRoleCompact === "axstatictext" || uRoleCompact === "label")
+          (uRoleCompact === "axstatictext" ||
+            uRoleCompact === "statictext" ||
+            uRoleCompact === "text" ||
+            uRoleCompact === "label")
         ) {
           if (isSensitiveField(um[2], um[3] || "", trimmed)) {
             const curCell = flatCells[flatCells.length - 1];
@@ -1737,6 +1798,7 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
         outsideRootWindow,
         rawLine: t[12] || "",
         subLines: Array.isArray(t[11]) ? t[11].slice() : null,
+        leadingLines: Array.isArray(t[13]) ? t[13].slice() : null,
       });
     }
   }
@@ -1745,12 +1807,20 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
   const removedRanges = diffParsed[1];
   const removedIds = diffParsed[2];
   let sawDeltaOp = removedRanges.length > 0 || removedIds.length > 0;
+  const orphanedLeading = [];
+  const deleteWithOrphan = (remId) => {
+    const existing = rowMap.get(remId);
+    if (existing && existing.leadingLines && existing.leadingLines.length > 0) {
+      orphanedLeading.push({ id: remId, lines: existing.leadingLines });
+    }
+    rowMap.delete(remId);
+  };
   if (hasPrev) {
     for (const rng of removedRanges) {
-      for (let id = rng[0]; id <= rng[1]; id++) rowMap.delete(id);
+      for (let id = rng[0]; id <= rng[1]; id++) deleteWithOrphan(id);
     }
     for (const remId of removedIds) {
-      rowMap.delete(Number(remId));
+      deleteWithOrphan(Number(remId));
     }
   }
   const prevById = hasPrev ? new Map(rowMap) : null;
@@ -1765,6 +1835,7 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
     let outsideRootWindow = (t[9] & 64) !== 0;
     let rawLine = t[12] || "";
     let subLines = Array.isArray(t[11]) ? t[11].slice() : null;
+    let leadingLines = Array.isArray(t[13]) ? t[13].slice() : null;
     if (
       role === "AXMenuBar" ||
       role === "MenuBar" ||
@@ -1794,6 +1865,9 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
       if (op === "~" && !subLines && prevEntry.subLines) {
         subLines = prevEntry.subLines.slice();
       }
+      if (!leadingLines && prevEntry.leadingLines) {
+        leadingLines = prevEntry.leadingLines.slice();
+      }
     }
     if (!outsideRootWindow && firstOutsideId !== null && id >= firstOutsideId) {
       outsideRootWindow = true;
@@ -1815,6 +1889,7 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
       outsideRootWindow,
       rawLine,
       subLines,
+      leadingLines,
     });
   }
   if (!sawDeltaOp) {
@@ -1828,6 +1903,20 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
   }
   if (rowMap.size === 0) return { mergedFull: "", scanText: "" };
   const ordered = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
+  if (orphanedLeading.length > 0) {
+    for (const orphan of orphanedLeading) {
+      const leadIndent =
+        orphan.lines[0].length - orphan.lines[0].trimStart().length;
+      const nextEnt = ordered.find((e) => e.id > orphan.id);
+      if (
+        nextEnt &&
+        (!nextEnt.leadingLines || nextEnt.leadingLines.length === 0) &&
+        nextEnt.indent > leadIndent
+      ) {
+        nextEnt.leadingLines = orphan.lines.slice();
+      }
+    }
+  }
   let prevSorted = null;
   let prevRowIndent = -1;
   for (const ent of ordered) {
@@ -1886,6 +1975,9 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
   }
   const outLines = [headerLine];
   for (const ent of ordered) {
+    if (ent.leadingLines) {
+      for (const ln of ent.leadingLines) outLines.push(ln);
+    }
     if (ent.rawLine) outLines.push(ent.rawLine);
     if (ent.subLines) {
       for (const ln of ent.subLines) outLines.push(ln);
@@ -2024,8 +2116,13 @@ function slimWindowDiffText(
     const isDialogControlId = Boolean(
       attrs.elemId && DESKTOP_PRESERVED_CONTROL_IDS.has(attrs.elemId),
     );
+    const rowInheritedSensitive = sensitiveIds.has(itemNum);
+    const wrapperInSensitiveContext =
+      rowInheritedSensitive ||
+      (lastItemSensitive && desktopWrapperRoles.has(roleCompact));
     if (
       op === "+" &&
+      !wrapperInSensitiveContext &&
       isPrunableUnnamedWrapper(
         roleCompact,
         quotedName,
@@ -2049,8 +2146,8 @@ function slimWindowDiffText(
       attrs.elemId,
       flatLine,
     );
-    const rowInheritedSensitive = sensitiveIds.has(itemNum);
-    const itemSensitive = directSensitive || rowInheritedSensitive;
+    const itemSensitive =
+      directSensitive || rowInheritedSensitive || wrapperInSensitiveContext;
     lastItemSensitive = itemSensitive;
     lastItemHasQuotedName = Boolean(quotedName);
     if (itemSensitive) {
@@ -2462,6 +2559,7 @@ function formatCompactWindowTreeDetailed(
       !n.isDialogControlId
     ) {
       if (
+        (!n.unnumberedSubLines || n.unnumberedSubLines.length === 0) &&
         isPrunableUnnamedWrapper(
           n.roleCompact,
           n.quotedName,
@@ -4087,6 +4185,14 @@ const bridgeBytecode =
           targetMap.delete(remId);
         }
       }
+      const orphanedLeading = [];
+      if (isDiffView && prevById) {
+        for (const [pidStr, pEnt] of prevById.entries()) {
+          if (!targetMap.has(pidStr) && Array.isArray(pEnt.leadingLines) && pEnt.leadingLines.length > 0) {
+            orphanedLeading.push({ id: Number(pidStr), lines: pEnt.leadingLines });
+          }
+        }
+      }
       const zeroIndentAdded = new Set();
       for (let i = 0; i < rawRows.length; i++) {
         const t = rawRows[i];
@@ -4113,6 +4219,7 @@ const bridgeBytecode =
           subTexts: t[10] || null,
           subLines: t[11] || null,
           rawLine: t[12] || '',
+          leadingLines: Array.isArray(t[13]) ? t[13].slice() : null,
         };
         if (isDiffView && (entry.op === '~' || entry.op === '+')) {
           const numId = Number(entry.id);
@@ -4146,6 +4253,9 @@ const bridgeBytecode =
             if (entry.op === '~' && identityUnchanged && !entry.subLines && prevEntry.subLines) {
               entry.subLines = prevEntry.subLines;
               entry.subTexts = prevEntry.subTexts;
+            }
+            if (!entry.leadingLines && Array.isArray(prevEntry.leadingLines)) {
+              entry.leadingLines = prevEntry.leadingLines.slice();
             }
           }
           if (!entry.outsideRootWindow && firstOutsideId !== null && numId >= firstOutsideId) {
@@ -4190,6 +4300,20 @@ const bridgeBytecode =
           targetMap.set(id, ent);
           prevSorted = ent;
         }
+        if (orphanedLeading.length > 0) {
+          for (let oi = 0; oi < orphanedLeading.length; oi++) {
+            const orphan = orphanedLeading[oi];
+            const leadIndent = orphan.lines[0].length - orphan.lines[0].trimStart().length;
+            for (const [survId, survEnt] of targetMap.entries()) {
+              if (Number(survId) > orphan.id) {
+                if ((!survEnt.leadingLines || survEnt.leadingLines.length === 0) && survEnt.indent > leadIndent) {
+                  survEnt.leadingLines = orphan.lines.slice();
+                }
+                break;
+              }
+            }
+          }
+        }
       }
       return targetMap;
     };
@@ -4212,6 +4336,9 @@ const bridgeBytecode =
       if (!rowMap || rowMap.size === 0) return '';
       const lines = [];
       for (const entry of rowMap.values()) {
+        if (Array.isArray(entry.leadingLines)) {
+          for (const leadLn of entry.leadingLines) lines.push(leadLn);
+        }
         if (entry.rawLine) lines.push(entry.rawLine);
         if (Array.isArray(entry.subLines)) {
           for (const subLn of entry.subLines) lines.push(subLn);
