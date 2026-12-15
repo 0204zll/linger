@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -62,16 +63,21 @@ async function awaitBounded<T>(
 
 /**
  * The proxy URL for Chromium's first choice in a resolveProxy answer such as
- * "PROXY 127.0.0.1:7890; DIRECT". DIRECT and SOCKS give none: the services'
- * proxy support tunnels through HTTP proxies only.
+ * "PROXY 127.0.0.1:7890; DIRECT". Only the daemon relay can tunnel through SOCKS.
  */
-export function proxyUrlFromResolution(resolution: string): string | undefined {
+export function proxyUrlFromResolution(
+  resolution: string,
+  allowSocks = false,
+): string | undefined {
   const [scheme, address] = (resolution.split(";")[0] ?? "")
     .trim()
     .split(/\s+/);
   if (!address) return undefined;
   if (scheme === "PROXY") return `http://${address}`;
   if (scheme === "HTTPS") return `https://${address}`;
+  if (allowSocks && scheme === "SOCKS5") return `socks5h://${address}`;
+  if (allowSocks && (scheme === "SOCKS" || scheme === "SOCKS4"))
+    return `socks4://${address}`;
   return undefined;
 }
 
@@ -173,15 +179,6 @@ export async function systemProxy(
     : { env: {}, source: "none" };
 }
 
-export interface ProcessProxyOptions extends SystemProxyOptions {
-  /**
-   * URLs (e.g. a LAN/corporate Linger gateway or server) that must stay direct
-   * when OS proxy resolution marks them `DIRECT`, merging their hosts into
-   * `NO_PROXY`. Loopback hosts are already bypassed and skipped without probing.
-   */
-  readonly directUrls?: readonly string[];
-}
-
 function isDirectResolution(resolution: string): boolean {
   return (resolution.split(";")[0] ?? "").trim().toUpperCase() === "DIRECT";
 }
@@ -211,66 +208,86 @@ function nonLoopbackProxyHost(rawUrl: string):
   return { url: parsed.href, host };
 }
 
-/**
- * Resolves standard `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` overrides for a
- * child process (such as `linger-computer-daemon`) from the OS system proxy
- * when the process environment does not already configure an HTTPS proxy.
- * Loopback addresses and any `directUrls` hosts that resolve to `DIRECT` under
- * the OS proxy are merged into `NO_PROXY`.
- */
-export async function processProxyEnv(
+interface DaemonProxy {
+  readonly env: Record<string, string>;
+  readonly source: "environment" | "system";
+  readonly close?: () => void;
+}
+
+// A Runtime can reach multiple providers and custom gateways in one process.
+// A single proxy URL in its environment must therefore route each connection
+// independently. CONNECT carries the authority only; TLS stays end to end.
+export async function openDaemonProxy(
   env: Readonly<Record<string, string | undefined>>,
-  resolveProxy: ((url: string) => Promise<string>) | undefined,
-  options?: ProcessProxyOptions,
-): Promise<SystemProxy> {
-  const resolved = await systemProxy(env, resolveProxy, options);
-  const proxyUrl = resolved.env[SYSTEM_PROXY_VARIABLE];
-  if (!proxyUrl) return { env: {}, source: resolved.source };
+  resolveProxy: (url: string) => Promise<string>,
+  directUrls: readonly string[],
+  timeoutMs = RESOLVE_TIMEOUT_MS,
+): Promise<DaemonProxy> {
+  if (hasEnvValue(env, "HTTPS_PROXY") || hasEnvValue(env, "ALL_PROXY"))
+    return { env: {}, source: "environment" };
 
-  const extraNoProxy: string[] = [];
-  if (
-    resolved.source === "system" &&
-    resolveProxy &&
-    options?.directUrls?.length
-  ) {
-    const timeoutMs = options.timeoutMs ?? RESOLVE_TIMEOUT_MS;
-    const targetsByHost = new Map<string, string>();
-    for (const raw of options.directUrls) {
-      const target = nonLoopbackProxyHost(raw);
-      if (target && !targetsByHost.has(target.host)) {
-        targetsByHost.set(target.host, target.url);
-      }
-    }
-    const checks = await Promise.all(
-      [...targetsByHost.entries()].map(async ([host, url]) => {
-        let promise: Promise<string>;
-        try {
-          promise = resolveProxy(url);
-        } catch {
-          return undefined;
-        }
-        const outcome = await awaitBounded(promise, timeoutMs);
-        return outcome.status === "resolved" &&
-          isDirectResolution(outcome.value)
-          ? host
-          : undefined;
-      }),
+  const lookup = (url: string) =>
+    awaitBounded(
+      Promise.resolve().then(() => resolveProxy(url)),
+      timeoutMs,
     );
-    for (const host of checks) {
-      if (host) extraNoProxy.push(host);
-    }
+  const targets = new Map<string, string>();
+  for (const raw of directUrls) {
+    const target = nonLoopbackProxyHost(raw);
+    if (target) targets.set(target.host, target.url);
   }
+  const bypass = await Promise.all(
+    [...targets].map(async ([host, url]) => {
+      const result = await lookup(url);
+      return result.status === "resolved" && isDirectResolution(result.value)
+        ? host
+        : undefined;
+    }),
+  );
 
-  // Pass only the freshly resolved LINGER_SYSTEM_* values so a stale ambient
-  // LINGER_SYSTEM_NO_PROXY on `env` cannot leak into the child.
-  const proxyInput: NodeJS.ProcessEnv = {
-    ...env,
-    [SYSTEM_PROXY_VARIABLE]: proxyUrl,
-    [SYSTEM_NO_PROXY_VARIABLE]: resolved.env[SYSTEM_NO_PROXY_VARIABLE],
-  };
+  const { RequestError, Server } = await import("proxy-chain");
+  const password = randomBytes(24).toString("hex");
+  const server = new Server({
+    host: "127.0.0.1",
+    port: 0,
+    async prepareRequestFunction({
+      request,
+      username,
+      password: supplied,
+      hostname,
+      port,
+      isHttp,
+    }) {
+      if (username !== "linger" || supplied !== password)
+        return { requestAuthentication: true };
+      const origin = new URL(
+        `${isHttp ? "http" : "https"}://${hostname}:${port}`,
+      ).origin;
+      const result = await lookup(origin);
+      if (request.socket.destroyed || result.status !== "resolved")
+        throw new RequestError("System proxy lookup failed", 502);
+      if (isDirectResolution(result.value)) return {};
+      const upstreamProxyUrl = proxyUrlFromResolution(result.value, true);
+      if (!upstreamProxyUrl)
+        throw new RequestError("Unsupported system proxy", 502);
+      return { upstreamProxyUrl };
+    },
+  });
+  await server.listen();
+  const proxy = `http://linger:${password}@127.0.0.1:${server.port}`;
   return {
-    env: childProcessProxyEnv(proxyInput, extraNoProxy),
-    source: resolved.source,
+    env: childProcessProxyEnv(
+      {
+        ...env,
+        [SYSTEM_PROXY_VARIABLE]: proxy,
+        [SYSTEM_NO_PROXY_VARIABLE]: undefined,
+      },
+      bypass.filter((host) => host !== undefined),
+    ),
+    source: "system",
+    close: () => {
+      void server.close(true);
+    },
   };
 }
 

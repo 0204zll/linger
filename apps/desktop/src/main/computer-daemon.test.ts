@@ -8,6 +8,8 @@ import {
 } from "node:fs";
 import * as fs from "node:fs";
 import * as childProcess from "node:child_process";
+import { createServer, request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -27,6 +29,7 @@ import {
 } from "./computer-daemon.js";
 import { ConfigStore } from "./config.js";
 import { EventBus, type ModuleContext } from "./modules.js";
+import { openDaemonProxy } from "./system-proxy.js";
 import type {
   SystemPermission,
   SystemPermissionId,
@@ -1170,6 +1173,115 @@ describe("ComputerDaemonModule Computer Use tracking", () => {
 
     await daemon.stop();
   });
+});
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+function tunnel(
+  proxy: URL,
+  target: string,
+  authenticated = true,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const auth = Buffer.from(`${proxy.username}:${proxy.password}`).toString(
+      "base64",
+    );
+    const req = request({
+      hostname: proxy.hostname,
+      port: proxy.port,
+      method: "CONNECT",
+      path: target,
+      headers: authenticated ? { "Proxy-Authorization": "Basic " + auth } : {},
+      agent: false,
+    });
+    req.on("error", reject);
+    req.on("connect", (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode!);
+    });
+    req.end();
+  });
+}
+
+describe("ComputerDaemonModule system proxy", () => {
+  it("routes each new connection using the requested origin, including after a PAC change", async () => {
+    const targets: string[] = [];
+    const upstreams = [createServer(), createServer()];
+    for (const [index, server] of upstreams.entries()) {
+      server.on("connect", (req, socket) => {
+        targets.push(`${index}:${req.url}`);
+        expect(req.headers["proxy-authorization"]).toBeUndefined();
+        socket.end("HTTP/1.1 200 Connection Established\r\n\r\n");
+      });
+    }
+    const [first, second] = await Promise.all(upstreams.map(listen));
+    const direct = createServer();
+    const directPort = await listen(direct);
+    let providerPort = first;
+    const resolveProxy = vi.fn(async (url: string) => {
+      if (url.startsWith("wss:")) return "SOCKS5 127.0.0.1:1";
+      if (url === "https://provider.example")
+        return `PROXY 127.0.0.1:${providerPort}`;
+      if (url === "https://custom.example:8443")
+        return `PROXY 127.0.0.1:${second}`;
+      return "DIRECT";
+    });
+    const { daemon, ctx, children, bus } = setup({ resolveProxy });
+    try {
+      await daemon.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1));
+      const proxy = new URL(children[0]!.env.HTTPS_PROXY!);
+      expect(proxy.hostname).toBe("127.0.0.1");
+      expect(proxy.password).not.toBe("");
+      expect(await tunnel(proxy, "provider.example:443", false)).toBe(407);
+      expect(
+        await Promise.all([
+          tunnel(proxy, "provider.example:443"),
+          tunnel(proxy, "custom.example:8443"),
+        ]),
+      ).toEqual([200, 200]);
+      providerPort = second;
+      expect(await tunnel(proxy, "provider.example:443")).toBe(200);
+      expect(await tunnel(proxy, `127.0.0.1:${directPort}`)).toBe(200);
+      expect(targets.sort()).toEqual([
+        "0:provider.example:443",
+        "1:custom.example:8443",
+        "1:provider.example:443",
+      ]);
+      bus.emit("computer.runtime");
+      await vi.waitFor(() => expect(children).toHaveLength(2));
+      await expect(tunnel(proxy, "provider.example:443")).rejects.toThrow();
+      expect(children[1]!.env.HTTPS_PROXY).not.toBe(proxy.href);
+    } finally {
+      await daemon.stop();
+      direct.close();
+      for (const server of upstreams) server.close();
+    }
+  });
+
+  it("does not bypass PAC on errors or cache a failed lookup", async () => {
+    const resolve = vi
+      .fn<(url: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("no session"))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce("UNKNOWN proxy.invalid:1234")
+      .mockResolvedValue("DIRECT");
+    const target = createServer();
+    const port = await listen(target);
+    const relay = await openDaemonProxy({}, resolve, [], 25);
+    try {
+      const proxy = new URL(relay.env.HTTPS_PROXY!);
+      const host = `127.0.0.1:${port}`;
+      for (let i = 0; i < 3; i++) expect(await tunnel(proxy, host)).toBe(502);
+      expect(await tunnel(proxy, host)).toBe(200);
+    } finally {
+      relay.close?.();
+      target.close();
+    }
+  });
 
   it("propagates OS system proxy to the spawned daemon and bypasses OS-DIRECT LAN gateway/server hosts", async () => {
     const resolveProxy = vi.fn(async (url: string) =>
@@ -1189,8 +1301,8 @@ describe("ComputerDaemonModule Computer Use tracking", () => {
     });
     await daemon.start(ctx);
     await vi.waitFor(() => expect(children).toHaveLength(1));
-    expect(children[0]!.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
-    expect(children[0]!.env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+    expect(children[0]!.env.HTTPS_PROXY).toMatch(/^http:\/\/.+@127\.0\.0\.1:/);
+    expect(children[0]!.env.HTTP_PROXY).toBe(children[0]!.env.HTTPS_PROXY);
     expect(children[0]!.env.No_Proxy).toBe(
       "corp.internal,localhost,127.0.0.1,::1,192.168.1.2,linger.corp.internal",
     );

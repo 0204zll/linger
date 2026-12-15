@@ -5,7 +5,7 @@ import {
   type ProxyFetchSession,
   chromiumProxyConfigFromEnv,
   createProxiedFetch,
-  processProxyEnv,
+  openDaemonProxy,
   proxyUrlFromResolution,
   systemProxy,
 } from "./system-proxy.js";
@@ -28,6 +28,18 @@ describe("system proxy", () => {
     ["", undefined],
   ])("reads %j as %s", (resolution, expected) => {
     expect(proxyUrlFromResolution(resolution)).toBe(expected);
+  });
+
+  it("keeps SOCKS routes scoped to the daemon relay", () => {
+    expect(proxyUrlFromResolution("SOCKS5 proxy:1080; DIRECT", true)).toBe(
+      "socks5h://proxy:1080",
+    );
+    expect(proxyUrlFromResolution("SOCKS proxy:1080", true)).toBe(
+      "socks4://proxy:1080",
+    );
+    expect(
+      proxyUrlFromResolution("DIRECT; PROXY proxy:7890", true),
+    ).toBeUndefined();
   });
 
   it("passes the system proxy under its own name", async () => {
@@ -182,85 +194,50 @@ describe("system proxy", () => {
     ).resolves.toEqual({ env: {}, source: "unavailable" });
   });
 
-  it("maps OS system proxy into standard process proxy vars with loopback NO_PROXY and honors targetUrl", async () => {
-    const resolve = vi.fn(async (url: string) =>
-      url.startsWith("http://127.0.0.1") ? "DIRECT" : "PROXY 127.0.0.1:7890",
-    );
-
-    await expect(
-      processProxyEnv({}, resolve, { targetUrl: "https://api.openai.com" }),
-    ).resolves.toEqual({
-      env: {
-        HTTP_PROXY: "http://127.0.0.1:7890",
-        HTTPS_PROXY: "http://127.0.0.1:7890",
-        NO_PROXY: "localhost,127.0.0.1,::1",
-      },
-      source: "system",
-    });
-    expect(resolve).toHaveBeenCalledWith("https://api.openai.com");
-
-    await expect(
-      processProxyEnv({}, resolve, { targetUrl: "http://127.0.0.1:11434" }),
-    ).resolves.toEqual({ env: {}, source: "none" });
-
-    // Existing HTTP_PROXY and NO_PROXY entries are preserved.
-    await expect(
-      processProxyEnv(
-        { HTTP_PROXY: "http://127.0.0.1:9999", no_proxy: "intranet.corp" },
-        resolve,
-      ),
-    ).resolves.toEqual({
-      env: {
-        HTTPS_PROXY: "http://127.0.0.1:7890",
-        no_proxy: "intranet.corp,localhost,127.0.0.1,::1",
-      },
-      source: "system",
-    });
-
-    // Existing HTTPS_PROXY in any case wins without querying resolveProxy.
-    resolve.mockClear();
-    await expect(
-      processProxyEnv({ Https_Proxy: "http://explicit:1" }, resolve),
-    ).resolves.toEqual({ env: {}, source: "environment" });
+  it("keeps explicit proxy settings ahead of system routing", async () => {
+    const resolve = vi.fn(async () => "PROXY proxy.example:7890");
+    for (const name of ["Https_Proxy", "https_proxy", "ALL_PROXY"]) {
+      expect(
+        await openDaemonProxy({ [name]: "http://explicit:1" }, resolve, []),
+      ).toEqual({
+        env: {},
+        source: "environment",
+      });
+    }
     expect(resolve).not.toHaveBeenCalled();
+  });
 
-    // A stale LINGER_SYSTEM_HTTPS_PROXY in env must not leak on DIRECT.
-    await expect(
-      processProxyEnv(
-        { LINGER_SYSTEM_HTTPS_PROXY: "http://stale:7890" },
-        async () => "DIRECT",
-        { targetUrl: "http://127.0.0.1:11434" },
-      ),
-    ).resolves.toEqual({ env: {}, source: "none" });
-
-    // Non-loopback directUrls resolving to DIRECT are added to NO_PROXY;
-    // loopback URLs are skipped and proxied hosts are not bypassed.
-    const seenUrls: string[] = [];
-    const resolveWithBypass = vi.fn(async (url: string) => {
-      seenUrls.push(url);
-      if (url.includes("192.168.1.2") || url.includes("linger.corp.internal")) {
-        return "DIRECT";
-      }
-      return "PROXY 127.0.0.1:7890";
-    });
-    await expect(
-      processProxyEnv({}, resolveWithBypass, {
-        directUrls: [
-          "ws://127.0.0.1:3000/v1/runner-gateway",
-          "ws://192.168.1.2:3000/v1/runner-gateway",
-          "https://linger.corp.internal",
-          "wss://cloud.linger.example/v1/runner-gateway",
-        ],
-      }),
-    ).resolves.toEqual({
-      env: {
-        HTTP_PROXY: "http://127.0.0.1:7890",
-        HTTPS_PROXY: "http://127.0.0.1:7890",
-        NO_PROXY: "localhost,127.0.0.1,::1,192.168.1.2,linger.corp.internal",
+  it("preserves HTTP and NO_PROXY overrides and only bypasses direct service hosts", async () => {
+    const resolve = vi.fn(async (url: string) =>
+      url.includes("cloud.") ? "PROXY example:8888" : "DIRECT",
+    );
+    const proxy = await openDaemonProxy(
+      {
+        HTTP_PROXY: "http://explicit:1",
+        no_proxy: "intranet.corp",
+        LINGER_SYSTEM_HTTPS_PROXY: "http://stale:1",
+        LINGER_SYSTEM_NO_PROXY: "stale.example",
       },
-      source: "system",
-    });
-    expect(seenUrls.some((url) => url.includes("127.0.0.1"))).toBe(false);
+      resolve,
+      [
+        "ws://127.0.0.1:3000/v1/runner-gateway",
+        "https://linger.corp.internal",
+        "wss://cloud.linger.example/v1/runner-gateway",
+      ],
+    );
+    try {
+      expect(proxy.env.HTTP_PROXY).toBeUndefined();
+      expect(new URL(proxy.env.HTTPS_PROXY!).hostname).toBe("127.0.0.1");
+      expect(proxy.env.no_proxy).toBe(
+        "intranet.corp,localhost,127.0.0.1,::1,linger.corp.internal",
+      );
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(resolve).not.toHaveBeenCalledWith(
+        expect.stringContaining("127.0.0.1"),
+      );
+    } finally {
+      proxy.close?.();
+    }
   });
 });
 

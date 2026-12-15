@@ -197,7 +197,9 @@ the active Codex custom provider's `base_url`, else Codex's `chatgpt.com` and
 them; Claude's `ANTHROPIC_BASE_URL`, else `api.anthropic.com`; for Pi, the base
 URL of the custom provider in `models.json` that its default model is on. The
 call is unavailable only when none of them, nor the proxy `HTTPS_PROXY`,
-`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. For Pi,
+`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. With Desktop's authenticated
+loopback proxy, a successful CONNECT to the model host is required. The check
+sends no model request and runs only after a failed or timed-out call. For Pi,
 `modelNetworkUnavailable` branches on the requested model prefix first: a local
 library model (`localmodels-lib-*`, or legacy `localmodels/` /
 `localmodels-library/`) needs nothing, while a BYOK model (`localmodels-byok/*`)

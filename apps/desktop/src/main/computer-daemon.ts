@@ -32,7 +32,7 @@ import {
   SYSTEM_PERMISSION_IDS,
   type SystemPermissions,
 } from "./system-permissions.js";
-import { processProxyEnv } from "./system-proxy.js";
+import { openDaemonProxy } from "./system-proxy.js";
 
 // The child process seam; tests use a fake child.
 export interface DaemonChild {
@@ -565,6 +565,7 @@ export class ComputerDaemonModule implements Module {
     const ctx = this.#ctx!;
     let child: DaemonChild;
     let startingDriver: HostDriver | undefined;
+    let closeProxy: (() => void) | undefined;
     try {
       const config = ctx.config.get();
       if (!config.computerId || !config.tenantId) {
@@ -587,9 +588,12 @@ export class ComputerDaemonModule implements Module {
           credential.gatewayUrl,
           ...(config.serverUrl ? [config.serverUrl] : []),
         ];
-        const proxy = await processProxyEnv(env, this.#options.resolveProxy, {
+        const proxy = await openDaemonProxy(
+          env,
+          this.#options.resolveProxy,
           directUrls,
-        });
+        );
+        closeProxy = proxy.close;
         if (
           this.#stopping ||
           this.#child ||
@@ -644,6 +648,8 @@ export class ComputerDaemonModule implements Module {
         ...env,
         [TOKEN_ENV]: credential.token,
       });
+      if (closeProxy) child.onExit(closeProxy);
+      closeProxy = undefined;
     } catch (error) {
       if (startingDriver && this.#driver !== startingDriver) return;
       void this.#closeDriver();
@@ -663,6 +669,9 @@ export class ComputerDaemonModule implements Module {
         }),
       );
       return;
+    } finally {
+      // Until spawn succeeds, even a superseded launch owns its listener.
+      closeProxy?.();
     }
     this.#child = child;
     if (this.#options.permissions)

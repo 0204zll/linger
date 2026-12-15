@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -82,7 +84,7 @@ func (d *Daemon) modelNetworkUnavailable(ctx context.Context, runtimeType, model
 		return !d.routeAvailable(ctx)
 	}
 	for _, endpoint := range endpoints {
-		if d.dial(ctx, "tcp", endpointAddress(endpoint)) == nil {
+		if d.modelEndpointReachable(ctx, endpoint) {
 			return false
 		}
 	}
@@ -99,14 +101,35 @@ func (d *Daemon) routeAvailable(ctx context.Context) bool {
 	return false
 }
 
-// endpointAddress is where a request to endpoint first connects: the proxy
-// HTTPS_PROXY, HTTP_PROXY and NO_PROXY choose for it, or the endpoint's own
-// host and port.
-func endpointAddress(endpoint *url.URL) string {
-	address := url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host}
-	if proxy, err := httpproxy.FromEnvironment().ProxyFunc()(&address); err == nil && proxy != nil && proxy.Hostname() != "" {
-		address = *proxy
+func (d *Daemon) modelEndpointReachable(ctx context.Context, endpoint *url.URL) bool {
+	proxy, _ := httpproxy.FromEnvironment().ProxyFunc()(endpoint)
+	if proxy == nil || proxy.Hostname() == "" {
+		return d.dial(ctx, "tcp", endpointAddress(endpoint)) == nil
 	}
+	// Desktop's per-daemon listener accepts TCP even when the selected
+	// upstream is offline. Probe the tunnel without sending a model request.
+	if proxy.Scheme != "http" || proxy.Hostname() != "127.0.0.1" || proxy.User.Username() != "linger" {
+		return d.dial(ctx, "tcp", endpointAddress(proxy)) == nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, modelNetworkProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "http://"+proxy.Host, nil)
+	if err != nil {
+		return false
+	}
+	req.Host = endpointAddress(endpoint)
+	password, _ := proxy.User.Password()
+	req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(proxy.User.Username()+":"+password)))
+	transport := &http.Transport{DisableKeepAlives: true}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func endpointAddress(address *url.URL) string {
 	port := address.Port()
 	if port == "" {
 		switch address.Scheme {

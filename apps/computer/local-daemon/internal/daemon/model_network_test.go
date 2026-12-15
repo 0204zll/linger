@@ -2,9 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -279,8 +283,30 @@ func TestModelNetworkCheckConnectsThroughTheConfiguredProxy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := endpointAddress(endpoint); got != tc.want {
-				t.Fatalf("address = %q, want %q", got, tc.want)
+			dials := &recordedDials{reachable: func(string, string) bool { return true }}
+			d := &Daemon{dialNetwork: dials.dial}
+			if !d.modelEndpointReachable(t.Context(), endpoint) || !slices.Equal(dials.snapshot(), []string{"tcp " + tc.want}) {
+				t.Fatalf("dials = %v, want tcp %q", dials.snapshot(), tc.want)
+			}
+		})
+	}
+}
+
+func TestDesktopProxyRequiresAReachableTunnel(t *testing.T) {
+	clearProxyEnvironment(t)
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodConnect || r.Host != "model.example:8443" || r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte("linger:test")) {
+					t.Errorf("unexpected tunnel request: %s %s", r.Method, r.Host)
+				}
+				w.WriteHeader(status)
+			}))
+			defer proxy.Close()
+			t.Setenv("HTTPS_PROXY", strings.Replace(proxy.URL, "http://", "http://linger:test@", 1))
+			d := &Daemon{modelInvoker: endpointModelInvoker{endpoints: []string{"https://model.example:8443"}}}
+			if got := d.modelNetworkUnavailable(t.Context(), "claude", ""); got != (status != http.StatusOK) {
+				t.Fatalf("unavailable = %t on CONNECT status %d", got, status)
 			}
 		})
 	}

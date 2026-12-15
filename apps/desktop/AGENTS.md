@@ -496,18 +496,21 @@ Gateway and runs Agents. The daemon exits with the app.
   `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub, node-services,
   and daemon `model-source` commands (including `#byokCommand`, which resolves
   against the BYOK endpoint URL so local/bypassed hosts stay direct).
-  `ComputerDaemonModule` resolves the same OS proxy via `processProxyEnv` on
-  launch (after reading the computer credential, when the daemon environment
-  has no explicit `HTTPS_PROXY`), setting `HTTP_PROXY`, `HTTPS_PROXY`, and
-  `NO_PROXY` merged with loopback plus any non-loopback `gatewayUrl`/`serverUrl`
-  host that the OS proxy resolves to `DIRECT`, logging
-  `computer_daemon.system_proxy` (`source`, `ms`) without the address. `DIRECT`,
-  SOCKS, a failure or a timeout pass none. It logs
-  `local_server.system_proxy` (`source`, `ms`), never the address. A
-  system proxy changed while the app runs applies at the next launch. A
-  launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a
-  PAC server not up yet) passes none, so TeamHub and node-services restart
-  without the proxy, and the next launch that resolves it restarts them with
+  For the Computer daemon, an explicit `HTTPS_PROXY` or `ALL_PROXY` wins.
+  Otherwise Desktop opens an authenticated HTTP proxy on a random IPv4
+  loopback port per daemon, with fresh credentials passed only in the child
+  environment. The proxy asks Chromium for the actual HTTP or CONNECT origin
+  on each new request or tunnel, independent of the Runtime and model vendor.
+  The first DIRECT, HTTP(S) or SOCKS route wins. A rejected, unsupported or
+  timed-out (1.5 s) lookup fails that request without silently going direct.
+  TLS stays end to end. Existing tunnels keep their route. An existing
+  `HTTP_PROXY` is preserved. `NO_PROXY` keeps user entries, loopback and
+  gateway/server hosts marked DIRECT at launch. The listener closes on
+  cancelled launch or daemon exit. `computer_daemon.system_proxy` logs the
+  source of routing and setup duration, never credentials or destinations.
+  The installer logs `local_server.system_proxy` and still resolves its own
+  proxy at launch. A failed lookup there starts the services without the
+  proxy, and the next successful launch restarts them with
   it again. `UpdaterModule`'s release checks and downloads use
   `createProxiedFetch` (`system-proxy.ts`), which routes through an isolated
   in-memory Electron session (`linger-outbound-proxy`, `cache: false`)
