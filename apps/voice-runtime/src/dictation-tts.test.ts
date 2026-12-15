@@ -79,6 +79,15 @@ describe("tts-text sanitizer and adaptive chunker", () => {
     }
   });
 
+  it("keeps times and grouped numbers intact before a real clause break", () => {
+    const first = "By 10:30 we counted 12,500 visitors,";
+    const rest = "and the queue still stretched all the way around the block.";
+    expect(chunkSpeechText(`${first} ${rest}`, { streaming: true })).toEqual([
+      first,
+      rest,
+    ]);
+  });
+
   it("handles dense non-ASCII scripts within the conservative WAV weight ceiling", () => {
     // Escaped CJK prose separated by comma and full stop.
     const sentence =

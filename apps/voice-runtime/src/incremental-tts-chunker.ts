@@ -1,6 +1,7 @@
 import {
   codePointSpeechWeight,
   interSegmentPauseMs,
+  isNumericSeparator,
   isUnspacedScriptCodePoint,
   joinSpeechSegments,
   sanitizeTextForSpeech,
@@ -302,7 +303,7 @@ export class IncrementalTtsChunker {
         }
         i = endIdx;
         continue;
-      } else if (CLAUSE_PUNCT.has(ch)) {
+      } else if (CLAUSE_PUNCT.has(ch) && !isNumericSeparator(buffer, i)) {
         if (ch === ":" && isHttpSchemeColon(buffer, i, nextIdx)) {
           i = nextIdx;
           continue;

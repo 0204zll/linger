@@ -97,6 +97,39 @@ describe("IncrementalTtsChunker", () => {
     expect(out[0]?.text).toBe("The latency dropped to 0.65 seconds today.");
   });
 
+  it.each([
+    ["The train leaves at 10:", "30 today."],
+    ["Attendance reached 12,", "500 people."],
+    ["Doors open at \u{1d7d9}\u{1d7d8}:", "\u{1d7db}\u{1d7d8}."],
+  ])("keeps digits together in %s%s", (head, tail) => {
+    const text = head + tail;
+    for (const deltas of [[text], [head, tail], [...text]]) {
+      const chunker = new IncrementalTtsChunker();
+      const clauses = deltas.flatMap((delta) => chunker.push(delta));
+      expect(clauses.map((clause) => clause.text)).toEqual([text]);
+      expect(chunker.flush()).toEqual([]);
+    }
+  });
+
+  it("releases a comma after a number as soon as a space follows", () => {
+    const chunker = new IncrementalTtsChunker();
+    const opening = "The train leaves at 10,";
+    expect(chunker.push(opening)).toEqual([]);
+    expect(chunker.push(" ").map((clause) => clause.text)).toEqual([opening]);
+  });
+
+  it("uses the preceding space when the force limit falls on a time separator", () => {
+    const prefix = "The train leaves at ";
+    const chunker = new IncrementalTtsChunker({
+      firstClauseForceWeight: (prefix + "10:").length,
+    });
+    const clauses = chunker.push(prefix + "10:30 today.");
+    expect(clauses.map((clause) => clause.text)).toEqual([prefix.trim()]);
+    expect(chunker.flush().map((clause) => clause.text)).toEqual([
+      "10:30 today.",
+    ]);
+  });
+
   it("smoothly crossfades boundary samples", () => {
     const prev = new Int16Array([1000, 1000, 1000, 1000]);
     const next = new Int16Array([-1000, -1000, -1000, -1000]);
