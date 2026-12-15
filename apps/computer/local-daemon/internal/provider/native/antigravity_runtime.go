@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
@@ -31,7 +32,7 @@ const (
 	// antigravityDefaultModel keeps the model the account already selects.
 	antigravityDefaultModel = "antigravity-default"
 	antigravityEventBuffer  = 256
-	antigravityWriteGuide   = "For workspace files, use write_file with a Path relative to the current working directory. Linger resolves it before execution. Do not copy the workspace hash into the path."
+	antigravityWriteGuide   = "For workspace files, use write_file or edit_file with a Path relative to the current working directory. Linger resolves it before execution. Do not copy the workspace hash into the path."
 )
 
 var (
@@ -634,54 +635,93 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 var antigravityFileTools = []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"}
 var antigravityPathKeys = []string{"Path", "TargetFile", "AbsolutePath", "path", "file_path"}
 
-func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, source string) AntigravityHookResponse {
+// The process identifies the active turn, not the child's working directory.
+// Older CLIs lack a root ID, which the endpoint fills from the active registration.
+func (req AntigravityHookRequest) fileDir(runDir string) string {
+	if req.RootConversationID == "" || req.RootConversationID == req.ConversationID {
+		return runDir
+	}
+	if len(req.WorkspacePaths) == 0 || !filepath.IsAbs(req.CWD) || !filepath.IsAbs(req.WorkspacePaths[0]) {
+		return ""
+	}
+	rel, err := filepath.Rel(req.WorkspacePaths[0], req.CWD)
+	if err != nil || !filepath.IsLocal(rel) || permission.OtherContextView(runDir, req.CWD) {
+		return ""
+	}
+	return req.CWD
+}
+
+func (t *antigravityTurn) filePathHook(tool string, args map[string]any, dir string, acp *acpUpdate) AntigravityHookResponse {
 	tool = strings.ToLower(strings.TrimSpace(tool))
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	nativeFile := slices.Contains(antigravityFileTools, tool)
-	if !nativeFile && antigravityActivity(tool, kind) != ActivityFileChange {
-		return AntigravityHookResponse{}
+	source := "hook"
+	keys := antigravityPathKeys
+	if acp != nil {
+		source = "acp"
+		kind := strings.ToLower(strings.TrimSpace(acp.Kind))
+		if !slices.Contains(antigravityFileTools, tool) && antigravityActivity(tool, kind) != ActivityFileChange {
+			return AntigravityHookResponse{}
+		}
+		if kind == "move" {
+			keys = append(keys, "Destination", "DestinationPath", "NewPath", "to")
+		}
 	}
 	deny := func(reason string) AntigravityHookResponse {
 		if t.profile.Logger != nil {
 			t.profile.Logger.Warn("antigravity.file_path_denied", "source", source, "tool_name", tool, "reason", reason)
 		}
-		return AntigravityHookResponse{Decision: "deny", Reason: "Invalid file path. Retry with a path relative to the current workspace: " + t.spec.Dir}
+		message := "Invalid file path. Use a path relative to the current workspace: " + dir + ". Use an absolute path for external files."
+		if dir == "" {
+			message = "Cannot verify the working directory. Retry with an absolute path in your own workspace."
+		}
+		return AntigravityHookResponse{Decision: "deny", Reason: message}
 	}
-	// Check every supplied spelling before returning any replacement.
-	// Only PreToolUse can rewrite arguments. ACP can only reject.
+	// Validate every target before returning any overwrite. ACP can only reject.
 	var overwrite map[string]string
 	found := false
-	for _, key := range antigravityPathKeys {
-		value, ok := args[key]
-		if !ok {
-			continue
-		}
+	check := func(key, target string) string {
 		found = true
-		target, ok := value.(string)
-		if !ok || strings.TrimSpace(target) == "" {
-			return deny("empty_path")
+		if target == "" || strings.TrimLeftFunc(target, unicode.IsSpace) != target {
+			return "invalid_path"
 		}
 		if !filepath.IsAbs(target) {
-			if !filepath.IsLocal(target) {
-				return deny("nonlocal_path")
+			if dir == "" {
+				return "unknown_working_directory"
 			}
-			target = filepath.Join(t.spec.Dir, target)
-			if source == "hook" {
+			if !filepath.IsLocal(target) {
+				return "nonlocal_path"
+			}
+			// Preserve the original parent components for both path checks.
+			target = strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator) + target
+			if acp == nil {
 				if overwrite == nil {
 					overwrite = make(map[string]string)
 				}
-				overwrite[key] = target
+				overwrite[key] = filepath.Clean(target)
 			}
 		}
 		if permission.OtherContextView(t.spec.Dir, target) {
-			return deny("outside_context_workspace")
+			return "outside_context_workspace"
+		}
+		return ""
+	}
+	for _, key := range keys {
+		if args[key] == nil {
+			continue
+		}
+		path, _ := args[key].(string)
+		if reason := check(key, path); reason != "" {
+			return deny(reason)
 		}
 	}
-	if !found && nativeFile {
-		return deny("missing_path")
+	if acp != nil {
+		for _, location := range acp.Locations {
+			if reason := check("", location.Path); reason != "" {
+				return deny(reason)
+			}
+		}
 	}
-	if len(overwrite) == 0 {
-		return AntigravityHookResponse{}
+	if !found {
+		return deny("missing_path")
 	}
 	return AntigravityHookResponse{Decision: "allow", Overwrite: overwrite}
 }
@@ -739,10 +779,8 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 		if t.compaction {
 			return AntigravityHookResponse{Decision: "deny", Reason: "Tools are disabled during compaction."}
 		}
-		if call := req.ToolCall; call != nil {
-			if response := t.filePathHook(call.Name, "", call.Args, "hook"); response.Decision != "" {
-				return response
-			}
+		if req.fileChange() {
+			return t.filePathHook(req.ToolCall.Name, req.ToolCall.Args, req.fileDir(t.spec.Dir), nil)
 		}
 		if t.spec.ShellTextHook != "" && runtime.GOOS != "windows" && req.ToolCall != nil {
 			toolName := strings.ToLower(strings.TrimSpace(req.ToolCall.Name))
@@ -1565,6 +1603,9 @@ func (t *antigravityTurn) handle(frame acpFrame) {
 }
 
 type acpUpdate struct {
+	Locations []struct {
+		Path string `json:"path"`
+	} `json:"locations,omitempty"`
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
 	Name          string          `json:"name"`
@@ -1850,7 +1891,7 @@ func (t *antigravityTurn) permission(frame acpFrame) {
 	// are unavailable. Check the target before any automatic approval.
 	call := request.ToolCall
 	tool, input := antigravityToolName(call), antigravityInput(call.RawInput)
-	allow := !t.compaction && t.filePathHook(tool, call.Kind, input, "acp").Decision != "deny"
+	allow := !t.compaction && t.filePathHook(tool, input, t.spec.Dir, &call).Decision != "deny"
 	if reviewer := t.spec.PermissionReviewer; allow && reviewer != nil {
 		review := toolReview("antigravity", tool, call.Kind == "execute", input, t.spec.Dir)
 		allow = reviewer.Review(t.runCtx, review).Decision == permission.Allow

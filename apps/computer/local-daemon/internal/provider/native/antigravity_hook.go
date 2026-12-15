@@ -53,6 +53,9 @@ type AntigravityHookToolCall struct {
 type AntigravityHookRequest struct {
 	HookEventName      string                   `json:"hookEventName"`
 	ConversationID     string                   `json:"conversationId"`
+	RootConversationID string                   `json:"rootConversationId,omitempty"`
+	CWD                string                   `json:"cwd,omitempty"`
+	WorkspacePaths     []string                 `json:"workspacePaths,omitempty"`
 	InvocationNum      int                      `json:"invocationNum"`
 	ExecutionNum       int                      `json:"executionNum"`
 	FullyIdle          *bool                    `json:"fullyIdle,omitempty"`
@@ -94,6 +97,7 @@ type AntigravityHookEndpoint struct {
 }
 
 type antigravityHookRegistration struct {
+	sessionID string
 	processID string
 	handler   AntigravityHookHandler
 }
@@ -267,7 +271,7 @@ func (e *AntigravityHookEndpoint) Register(sessionID, processID string, handler 
 	if e == nil || sessionID == "" || handler == nil {
 		return func() {}
 	}
-	entry := &antigravityHookRegistration{handler: handler, processID: processID}
+	entry := &antigravityHookRegistration{sessionID: sessionID, handler: handler, processID: processID}
 	e.mu.Lock()
 	e.handlers[sessionID] = entry
 	e.mu.Unlock()
@@ -353,10 +357,15 @@ func (e *AntigravityHookEndpoint) serve(w http.ResponseWriter, r *http.Request) 
 			req.HookEventName = meta.HookEventName
 		}
 	}
+	query := r.URL.Query()
+	matcher := query.Get("tool")
 	if req.HookEventName == "" {
-		req.HookEventName = r.URL.Query().Get("event")
+		req.HookEventName = query.Get("event")
+		if matcher != "" {
+			req.HookEventName = "PreToolUse"
+		}
 	}
-	if req.invalidFileHook(r.URL.Query().Get("tool"), decodeErr) {
+	if req.invalidFileHook(matcher, decodeErr) {
 		denyUnverifiedWrite(w)
 		return
 	}
@@ -370,6 +379,14 @@ func (e *AntigravityHookEndpoint) serve(w http.ResponseWriter, r *http.Request) 
 		slog.Warn("antigravity.hook.unmatched", "hook_event_name", req.HookEventName, "conversation_id", req.ConversationID)
 		writeAntigravityHookFallback(w, req)
 		return
+	}
+	if req.fileChange() {
+		// A process may be reused. Newer CLIs also identify the root turn.
+		if req.RootConversationID != "" && req.RootConversationID != entry.sessionID {
+			denyUnverifiedWrite(w)
+			return
+		}
+		req.RootConversationID = entry.sessionID
 	}
 	resp := entry.handler(r.Context(), req)
 	if req.HookEventName == "PreToolUse" && resp.Decision == "" {
@@ -411,7 +428,7 @@ func antigravityHooksDocument(goos, daemonExecutable, endpointURL string) map[st
 	}
 	var hooks []any
 	for _, tool := range tools {
-		preToolUseCmd := antigravityHookCommandForOS(goos, daemonExecutable, endpointURL+"?event=PreToolUse&tool="+tool)
+		preToolUseCmd := antigravityHookCommandForOS(goos, daemonExecutable, endpointURL+"?tool="+tool)
 		hooks = append(hooks, map[string]any{
 			"matcher": tool,
 			"hooks": []any{map[string]any{
@@ -482,8 +499,8 @@ func AntigravityRunHook(stdin io.Reader, stdout io.Writer, endpointURL string, e
 	if parsed, err := url.Parse(endpointURL); err == nil {
 		query = parsed.Query()
 	}
-	preTool := query.Get("event") == "PreToolUse"
 	matcher := query.Get("tool")
+	preTool := matcher != "" || query.Get("event") == "PreToolUse"
 	limit := maxAntigravityHookBytes
 	if preTool {
 		// The provider sends the entire file on stdin. Bound local decoding
@@ -492,17 +509,19 @@ func AntigravityRunHook(stdin io.Reader, stdout io.Writer, endpointURL string, e
 	}
 	input, readErr := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
 	if preTool && (readErr != nil || len(input) > limit) {
-		if matcher == "run_command" {
-			_, _ = io.WriteString(stdout, `{"decision":"allow"}`+"\n")
+		if slices.Contains(antigravityFileTools, matcher) {
+			denyUnverifiedWrite(stdout)
 		} else {
-			_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Linger could not read the tool request."}`+"\n")
+			writeAntigravityHookFallback(stdout, AntigravityHookRequest{HookEventName: "PreToolUse"})
 		}
 		return 0
 	}
 	var hook AntigravityHookRequest
 	if preTool {
 		readErr = json.Unmarshal(input, &hook)
-		hook.HookEventName = "PreToolUse"
+		if hook.HookEventName == "" {
+			hook.HookEventName = "PreToolUse"
+		}
 		if hook.invalidFileHook(matcher, readErr) {
 			denyUnverifiedWrite(stdout)
 			return 0

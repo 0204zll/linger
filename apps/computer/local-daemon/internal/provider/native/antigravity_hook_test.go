@@ -49,12 +49,12 @@ func TestAntigravityHookEndpointWritesHooksConfigAndRoutesBySession(t *testing.T
 			t.Fatalf("unexpected PreToolUse hooks: %v", hook)
 		}
 		cmd, _ := nested[0].(map[string]any)["command"].(string)
-		if !strings.Contains(cmd, ep.URL()+"?event=PreToolUse") {
-			t.Fatalf("PreToolUse hook command=%q missing ?event=PreToolUse", cmd)
+		if !strings.Contains(cmd, ep.URL()+"?tool="+hook["matcher"].(string)) {
+			t.Fatalf("PreToolUse hook command=%q missing tool matcher", cmd)
 		}
 	}
 	cmd, _ := entry["PreInvocation"][0]["command"].(string)
-	if !strings.Contains(cmd, "antigravity-hook") || !strings.Contains(cmd, ep.URL()) || strings.Contains(cmd, "?event=PreToolUse") {
+	if !strings.Contains(cmd, "antigravity-hook") || !strings.Contains(cmd, ep.URL()) || strings.Contains(cmd, "?tool=") {
 		t.Fatalf("hook command=%q unexpected for PreInvocation URL %q", cmd, ep.URL())
 	}
 
@@ -281,9 +281,9 @@ func TestAntigravityHookCommandForOS(t *testing.T) {
 		t.Fatalf("windows standard command would have quotes stripped by cmd /c: %q", winStandard)
 	}
 
-	fileURL := endpointURL + "?event=PreToolUse&tool=write_file"
-	if got := antigravityHookCommandForOS("windows", "daemon.exe", fileURL); got != `""daemon.exe" antigravity-hook "`+fileURL+`""` {
-		t.Fatalf("unquoted Windows file matcher: %s", got)
+	fileURL := endpointURL + "?tool=write_file"
+	if got := antigravityHookCommandForOS("windows", `C:\Program Files\Linger\linger-computer-daemon.exe`, fileURL); got != wantWinStandard+"?tool=write_file" {
+		t.Fatalf("unsafe Windows file matcher: %s", got)
 	}
 	for _, specialExe := range []string{
 		`C:\Program Files (x86)\Linger\linger-computer-daemon.exe`,
@@ -385,8 +385,8 @@ func TestAntigravityPreToolUseMatchers(t *testing.T) {
 			hook := entry.(map[string]any)
 			got = append(got, hook["matcher"].(string))
 			cmd := hook["hooks"].([]any)[0].(map[string]any)["command"].(string)
-			if !strings.Contains(cmd, "http://127.0.0.1:12345/hook?event=PreToolUse&tool="+hook["matcher"].(string)) {
-				t.Errorf("%s missing event in hook command %q", goos, cmd)
+			if !strings.Contains(cmd, "http://127.0.0.1:12345/hook?tool="+hook["matcher"].(string)) {
+				t.Errorf("%s missing matcher in hook command %q", goos, cmd)
 			}
 		}
 		want := []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"}
@@ -465,6 +465,7 @@ func TestAntigravityContextViewWrites(t *testing.T) {
 		{"absolute alias", "write_file", "AbsolutePath", filepath.Join(other, "file"), "deny"},
 		{"normalized name", " WRITE_FILE ", "Path", filepath.Join(other, "file"), "deny"},
 		{"blank", "write_file", "Path", "  ", "deny"},
+		{"padded absolute", "write_file", "Path", " " + filepath.Join(other, "bad"), "deny"},
 		{"relative escape", "write_file", "path", "../../another/workspace/args.json", "deny"},
 		{"prefix", "write_file", "Path", filepath.Dir(dir) + "-other/workspace/args.json", "deny"},
 		{"nested", "write_file", "Path", filepath.Join(dir, "playground", "new", "args.json"), "allow"},
@@ -479,7 +480,7 @@ func TestAntigravityContextViewWrites(t *testing.T) {
 				t.Errorf("hook response = %+v, want %s", resp, tc.decision)
 			}
 
-			if tc.decision == "deny" && !strings.Contains(resp.Reason, "relative") {
+			if tc.decision == "deny" && (!strings.Contains(resp.Reason, "relative") || strings.HasPrefix(tc.path, "..") && !strings.Contains(resp.Reason, "absolute")) {
 				t.Errorf("missing retry guidance: %q", resp.Reason)
 			}
 			checkFilePermission(t, dir, map[string]any{"name": call.Name, "rawInput": call.Args}, tc.decision)
@@ -624,7 +625,7 @@ func TestAntigravityRelativeWriteThroughDirectoryLink(t *testing.T) {
 }
 
 func TestAntigravityFileMatcherFailures(t *testing.T) {
-	const url = "http://127.0.0.1:1/unused?event=PreToolUse&tool="
+	const url = "http://127.0.0.1:1/unused?tool="
 	for _, tc := range []struct{ tool, input, want string }{
 		{"write_file", "{", "deny"},
 		{"edit_file", `{"toolCall":{"toolName":"edit_file"}}`, "deny"},
@@ -637,9 +638,13 @@ func TestAntigravityFileMatcherFailures(t *testing.T) {
 			t.Errorf("%s %s => %q", tc.tool, tc.input, out.String())
 		}
 	}
-	for tool, want := range map[string]string{"write_file": "deny", "run_command": "allow"} {
+	for tool, want := range map[string]string{"write_file": "deny", "run_command": "allow", "": "allow"} {
 		var out bytes.Buffer
-		AntigravityRunHook(io.LimitReader(zeroReader{}, frameLimit+1), &out, url+tool, nil)
+		endpoint := url + tool
+		if tool == "" {
+			endpoint = "http://127.0.0.1:1/unused?event=PreToolUse"
+		}
+		AntigravityRunHook(io.LimitReader(zeroReader{}, frameLimit+1), &out, endpoint, nil)
 		var resp AntigravityHookResponse
 		if !strings.HasSuffix(out.String(), "\n") || json.Unmarshal(out.Bytes(), &resp) != nil || resp.Decision != want {
 			t.Errorf("%s oversized response: %q", tool, out.String())
@@ -675,7 +680,11 @@ func TestAntigravityChildFileHooksFollowActiveProcess(t *testing.T) {
 	write := func(sessionID, processID, path, want string) {
 		t.Helper()
 		call := &AntigravityHookToolCall{Name: "write_file", Args: map[string]any{"Path": path}}
-		raw, err := json.Marshal(AntigravityHookRequest{HookEventName: "PreToolUse", ConversationID: sessionID, ToolCall: call})
+		cwd := first
+		if processID == "process-2" {
+			cwd = second
+		}
+		raw, err := json.Marshal(map[string]any{"hookEventName": "PreToolUse", "conversationId": sessionID, "toolCall": call, "cwd": cwd, "workspacePaths": []string{cwd}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -730,4 +739,89 @@ func TestAntigravityChildWriteInheritsProcessRoute(t *testing.T) {
 	if outcome.Status != statusCompleted || outcome.Output != "allow "+filepath.Join(h.dir, "child.txt") {
 		t.Fatalf("child write outcome = %+v", outcome)
 	}
+}
+
+func TestAntigravityFileRequestMetadata(t *testing.T) {
+	ep, err := newAntigravityHookEndpoint("daemon", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ep.Close() })
+	views := filepath.Join(t.TempDir(), "context-views")
+	parent := filepath.Join(views, "first", "workspace")
+	sibling := filepath.Join(views, "second", "workspace")
+	child := t.TempDir()
+	sub := filepath.Join(child, "sub")
+	for _, d := range []string{parent, sibling, sub} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := antigravityTurn{spec: RunSpec{Dir: parent}, proc: &acpProcess{sessionID: "parent"}}
+	t.Cleanup(ep.Register("parent", "live", turn.onHook))
+	for _, tc := range []struct{ label, session, root, cwd, primary, event, path, want string }{
+		{"parent uses run dir", "parent", "parent", child, child, "PreToolUse", "a", parent},
+		{"child workspace", "child", "parent", child, child, "PreToolUse", "a", child},
+		{"legacy child", "child", "", child, child, "PreToolUse", "a", child},
+		{"workflow cwd", "child", "parent", sub, child, "PreToolUse", "a", sub},
+		{"old parent", "child", "retired", child, child, "PreToolUse", "a", ""},
+		{"no cwd", "child", "parent", "", child, "PreToolUse", "a", ""},
+		{"no workspace", "child", "parent", child, "", "PreToolUse", "a", ""},
+		{"unrelated cwd", "child", "parent", parent, child, "PreToolUse", "a", ""},
+		{"sibling", "child", "parent", sibling, sibling, "PreToolUse", "a", ""},
+		{"child absolute retry", "child", "parent", "", "", "PreToolUse", filepath.Join(child, "a"), "absolute"},
+		{"wrong event", "parent", "parent", parent, parent, "Stop", "a", ""},
+		{"omitted event", "parent", "parent", parent, parent, "", "a", parent},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"hookEventName": tc.event, "conversationId": tc.session, "rootConversationId": tc.root,
+				"cwd": tc.cwd, "workspacePaths": []string{tc.primary},
+				"toolCall": map[string]any{"name": "edit_file", "args": map[string]any{"Path": tc.path, "TargetFile": nil}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			AntigravityRunHook(bytes.NewReader(raw), &out, ep.URL()+"?tool=edit_file", map[string]string{antigravityHookProcessEnv: "live"})
+			var got AntigravityHookResponse
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.want {
+			case "":
+				if got.Decision != "deny" || len(got.Overwrite) != 0 {
+					t.Errorf("expected denial, got %s", out.String())
+				}
+				if tc.cwd == "" && !strings.Contains(got.Reason, "absolute") {
+					t.Errorf("missing absolute retry guidance: %s", out.String())
+				}
+			case "absolute":
+				if got.Decision != "allow" || len(got.Overwrite) > 0 {
+					t.Errorf("absolute retry: %s", out.String())
+				}
+			default:
+				if got.Decision != "allow" || got.Overwrite["Path"] != filepath.Join(tc.want, tc.path) || len(got.Overwrite) != 1 {
+					t.Errorf("wrong target: %s", out.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAntigravityFileLocations(t *testing.T) {
+	views := filepath.Join(t.TempDir(), "context-views")
+	dir := filepath.Join(views, "current", "workspace")
+	local := filepath.Join(dir, "ok")
+	other := filepath.Join(views, "other", "workspace", "bad")
+	for _, key := range []string{"Destination", "DestinationPath", "NewPath", "to"} {
+		checkFilePermission(t, dir, map[string]any{"kind": "move", "rawInput": map[string]any{"Path": local, key: other}}, "deny")
+	}
+	for _, kind := range []string{"edit", "delete", "move"} {
+		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}, map[string]string{"path": other}}}, "deny")
+		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}}}, "allow")
+	}
+	checkFilePermission(t, dir, map[string]any{"name": "edit_file", "rawInput": map[string]any{"Path": local, "TargetFile": nil}}, "allow")
+	checkFilePermission(t, dir, map[string]any{"name": "edit_file", "rawInput": map[string]any{"Path": nil}}, "deny")
+	checkFilePermission(t, dir, map[string]any{"name": "read_file", "kind": "read", "locations": []any{map[string]string{"path": other}}}, "allow")
 }

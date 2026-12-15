@@ -76,17 +76,41 @@ func TestContextViewMissingLeafAfterTaskLinkParent(t *testing.T) {
 	dir := filepath.Join(views, "current", "workspace")
 	task := filepath.Join(root, "task-workspaces", "task")
 	other := filepath.Join(views, "other", "workspace")
-	for _, path := range []string{dir, task, other} {
+	for _, path := range []string{filepath.Join(dir, "playground"), task, other} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	link := filepath.Join(dir, "task")
+	link := filepath.Join(dir, "playground", "task")
 	if err := createTestDirectoryLink(task, link); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("relative link inside task", func(t *testing.T) {
+		dest := filepath.FromSlash("../../context-views/other/workspace/new.json")
+		if err := os.Symlink(dest, filepath.Join(task, "pending")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("file symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if !OtherContextView(dir, filepath.Join(link, "pending")) {
+			t.Error("resolved a relative link against the logical task path")
+		}
+	})
+	// A writer that cleans first reaches playground/alias. Resolving the
+	// task link first would reach the ordinary task-workspaces/alias.
+	if err := createTestDirectoryLink(other, filepath.Join(dir, "playground", "alias")); err != nil {
+		t.Fatal(err)
+	}
+	mixed := link + filepath.FromSlash("/../alias/new.json")
+	if !OtherContextView(dir, mixed) {
+		t.Error("missed alias after cleaning the task path")
+	}
 	// Keep the original order of the link and parent components.
 	parent := link + string(filepath.Separator) + filepath.FromSlash("../../context-views/other/workspace")
+	if !inContextDir(dir, parent) {
+		t.Fatal("test must reach physical resolution")
+	}
 	actual, err := os.Stat(parent)
 	if err != nil && runtime.GOOS == "windows" {
 		t.Skip("Windows resolves parent components before opening a junction")
@@ -109,6 +133,22 @@ func TestContextWriteThroughMissingFileLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := createTestDirectoryLink(other, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	raw := dir + filepath.FromSlash("/missing-dir/../alias/new.txt")
+	if !OtherContextView(dir, raw) {
+		t.Error("missed link after missing component")
+	}
+	if OtherContextView(dir, dir+filepath.FromSlash("/missing-dir/../new.txt")) {
+		t.Error("rejected ordinary local file")
+	}
+	external := filepath.Join(filepath.Dir(views), "loop")
+	if err := os.Symlink("loop", external); err == nil && OtherContextView(dir, external) {
+		t.Error("classified an unrelated external cycle as a managed view")
+	} else if err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, dest string
 		deny       bool
@@ -116,6 +156,7 @@ func TestContextWriteThroughMissingFileLinks(t *testing.T) {
 		{"absolute", filepath.Join(other, "missing"), true},
 		{"relative", filepath.FromSlash("../../other/workspace/missing"), true},
 		{"chain", "relative", true},
+		{"pending", filepath.FromSlash("missing-dir/../alias/new.txt"), true},
 		{"inside", "missing", false},
 		{"loop", "loop", true},
 	} {

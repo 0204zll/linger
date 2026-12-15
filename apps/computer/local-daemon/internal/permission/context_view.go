@@ -30,8 +30,19 @@ func OtherContextView(workspace, target string) bool {
 	if err != nil {
 		return false
 	}
-	resolved := resolveWriteTarget(target)
-	return resolved == "" || (inContextDir(resolvedViews, resolved) && !inContextDir(resolvedWorkspace, resolved))
+	// Native writers may clean the argument before opening it. A parent
+	// component after a link has different meanings in those two orders.
+	outside := func(path string) bool {
+		resolved := resolveWriteTarget(path)
+		if resolved == "" {
+			// Keep unresolved links in managed views closed. An unrelated
+			// external loop belongs to the native writer's error handling.
+			return inContextDir(views, path) || inContextDir(resolvedViews, path)
+		}
+		return inContextDir(resolvedViews, resolved) && !inContextDir(resolvedWorkspace, resolved)
+	}
+	clean := filepath.Clean(target)
+	return outside(target) || (clean != target && outside(clean))
 }
 
 func inContextDir(root, target string) bool {
@@ -52,40 +63,51 @@ func inContextDir(root, target string) bool {
 	}
 }
 
-// An empty result means the link chain could not be verified.
+// Walk in filesystem order, including through a missing component followed by
+// "..". A relative link starts at its physical parent, even inside a junction.
 func resolveWriteTarget(target string) string {
-	prefix := target
-	for links := 0; links < 40; {
-		info, err := os.Lstat(prefix)
-		if err != nil {
-			// Split without cleaning. After a Task link, ".." belongs to the
-			// destination, even when the final file does not exist yet.
-			parent, _ := filepath.Split(prefix)
-			if len(parent) <= len(filepath.VolumeName(prefix))+1 {
-				return target
-			}
-			prefix = parent[:len(parent)-1]
+	const sep = string(filepath.Separator)
+	volume := filepath.VolumeName(target)
+	dir, rest := volume+sep, target[len(volume):]
+	links := 0
+	for rest != "" {
+		var part string
+		part, rest, _ = strings.Cut(rest, sep)
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
 			continue
 		}
-		if resolved, err := finalpath.Resolve(prefix); err == nil {
-			return filepath.Join(resolved, target[len(prefix):])
+		next := filepath.Join(dir, part)
+		info, err := os.Lstat(next)
+		if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			if os.IsNotExist(err) && !strings.Contains(rest, "..") {
+				return filepath.Join(next, rest)
+			}
+			dir = next
+			continue
 		}
-		// A dangling link still redirects a write that creates its target.
-		if info.Mode()&os.ModeSymlink == 0 {
-			return ""
-		}
-		dest, err := os.Readlink(prefix)
+		dest, err := os.Readlink(next)
 		if err != nil {
+			// A Windows reparse point need not be a name surrogate.
+			if info.Mode()&os.ModeSymlink == 0 {
+				dir = next
+				continue
+			}
 			return ""
 		}
-		dest = finalpath.TrimExtendedPrefix(dest)
-		if !filepath.IsAbs(dest) {
-			parent, _ := filepath.Split(prefix)
-			dest = parent + dest
-		}
-		target = dest + target[len(prefix):]
-		prefix = target
 		links++
+		if links > 40 {
+			return ""
+		}
+		dest = finalpath.TrimExtendedPrefix(filepath.FromSlash(dest))
+		if filepath.IsAbs(dest) {
+			volume = filepath.VolumeName(dest)
+			dir, dest = volume+sep, dest[len(volume):]
+		}
+		rest = dest + sep + rest
 	}
-	return ""
+	return dir
 }

@@ -750,7 +750,9 @@ func (f *agyFakeProcess) prompt(id json.RawMessage, sessionID, promptText string
 	}
 
 	if f.mode == "child-write" {
+		cwd, _ := os.Getwd()
 		resp := f.callHook(map[string]any{
+			"cwd": cwd, "workspacePaths": []string{cwd},
 			"hookEventName": "PreToolUse", "conversationId": sessionID + "-child",
 			"toolCall": map[string]any{"name": "write_file", "args": map[string]any{"Path": "child.txt"}},
 		})
