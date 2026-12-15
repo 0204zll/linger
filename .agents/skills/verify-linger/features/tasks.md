@@ -131,7 +131,7 @@ Connecting Composio-backed apps needs a Composio API key from `COMPOSIO_API_KEY`
 **Journey:** Connect the account from the app's card through the provider popup.
 Pending authorization reconciles immediately when the popup lands on `/oauth/composio-complete` (`POST /v0/external-connection-completions`), with a 5-second fallback poll for the first 3 minutes and a 1-minute poll thereafter.
 The first active connection grants only the owner's active `anotherme` Agent(s) by default; general Agents are not auto-granted and require an explicit grant or authorization card.
-Inspect and toggle Agent grants in `Agent info` → `Connectors`; the Connectors manage dialog (`AppManageDialog`) does not toggle Agent access on/off, but does own `Auto reminders` (for app-listening triggers) and an expandable `Write permissions` section setting each granted Agent's 3-tier `write_policy` (`auto`, `always_allow`, `always_ask`, mirrored in `Agent info → Connectors`).
+Inspect and toggle Agent grants in `Agent info` → `Connectors` (which exposes only the grant switch; toggling off and back on resets `write_policy` to `auto`); the Connectors manage dialog (`AppManageDialog`) does not toggle Agent access on/off and only owns `Auto reminders` (for app-listening triggers).
 Ask the product Agent for a bounded read of a known supplier object.
 Gmail, Outlook (`outlook` + `outlook-calendar`), Feishu Mail (`feishu-mail`), Slack, Google Calendar, Notion, Google Drive, Figma and GitHub have dedicated `teamhub` commands, and `fal` / `higgsfield` use `teamhub image-gen` and `teamhub video-gen`; other apps use `teamhub apps search` and `teamhub apps execute`.
 An Outlook Calendar connection exposes only calendar tools; Outlook mail tools under it return `tool_not_found`.
