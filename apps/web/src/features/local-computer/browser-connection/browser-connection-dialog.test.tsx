@@ -265,22 +265,63 @@ describe("BrowserConnectionDialog", () => {
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
   });
 
-  it("shows a single install link without an info banner when the extension is not installed", async () => {
-    setup(async () => ({
+  it("prompts to install the extension and opens Chrome Web Store instead of starting pairing when not installed", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    let installed = false;
+    const pairingPending: TeamHubBrowserConnectionStatus = {
       ...isolatedPairingReady,
-      extension_installed: false,
-    }));
+      pairing: {
+        code: "4821",
+        expires_at: "2026-10-22T10:05:00.000Z",
+        request_id: "pair-after-install",
+        state: "pending",
+      },
+    };
+    const { queryClient, route } = setup(async (method, _body, suffix) => {
+      if (suffix === "/pairing" && method === "POST") return pairingPending;
+      return {
+        ...isolatedPairingReady,
+        extension_installed: installed,
+      };
+    });
 
-    expect(
-      await screen.findByRole("link", {
-        name: /Install Linger Chrome Extension/,
-      }),
-    ).toHaveAttribute(
-      "href",
-      "https://chromewebstore.google.com/detail/linger/iimfdanpgnpccnaobfpiiofkegjeckjh",
-    );
-    expect(screen.queryByText(/Linger Browser Bridge/i)).toBeNull();
-    expect(screen.queryByText(/Playwright/i)).toBeNull();
+    try {
+      expect(
+        await screen.findByText("Install Linger Extension first"),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Connect Chrome" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("link", { name: /Install Linger Chrome Extension/ }),
+      ).toBeNull();
+      expect(screen.queryByText(/Linger Browser Bridge/i)).toBeNull();
+      expect(screen.queryByText(/Playwright/i)).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://chromewebstore.google.com/detail/linger/iimfdanpgnpccnaobfpiiofkegjeckjh",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(route).not.toHaveBeenCalledWith(
+        "POST",
+        expect.anything(),
+        "/pairing",
+      );
+      expect(screen.queryByText("Confirmation code")).toBeNull();
+
+      installed = true;
+      await queryClient.refetchQueries();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Connect Chrome" }),
+      );
+      expect(await screen.findByText("4821")).toBeVisible();
+      expect(route).toHaveBeenCalledWith("POST", {}, "/pairing");
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it("keeps Disconnect visible when a replacement pairing failed on an active connection", async () => {
