@@ -16,7 +16,10 @@ import {
   VoiceControlContext,
   type VoiceControlContextValue,
 } from "@/features/rooms/voice-control/voice-control-context";
-import { deviceStorageKey } from "@/features/rooms/voice-control/voice-control-storage";
+import {
+  deviceStorageKey,
+  readCloudLiveProvider,
+} from "@/features/rooms/voice-control/voice-control-storage";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalSpeechModel,
@@ -303,7 +306,10 @@ function sourcePanel(source: "cloud" | "local"): HTMLElement | null {
   return document.querySelector(`[data-voice-source-panel="${source}"]`);
 }
 
-function providerKeyRow(keys: HTMLElement, provider: "soniox" | "xai") {
+function providerKeyRow(
+  keys: HTMLElement,
+  provider: "soniox" | "xai" | "openai",
+) {
   return keys.querySelector(
     `[data-voice-provider-key="${provider}"]`,
   ) as HTMLElement;
@@ -372,6 +378,9 @@ describe("VoiceSettingsPage", () => {
     const soniox = providerKeyRow(meetingSection, "soniox");
     expect(providerKeyRow(liveSection, "soniox")).toBeNull();
     expect(providerKeyRow(meetingSection, "xai")).toBeNull();
+    expect(within(xai).getByRole("radio")).toBeChecked();
+    expect(within(xai).queryByText("In use")).toBeNull();
+    expect(within(soniox).queryByRole("radio")).toBeNull();
     expect(
       within(xai).getByRole("button", { name: "Replace key" }),
     ).toBeEnabled();
@@ -403,19 +412,179 @@ describe("VoiceSettingsPage", () => {
     );
   });
 
-  it.each(["xai", "soniox"] as const)(
+  it("groups Live keys together and marks only the available model after saving", async () => {
+    const fixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+      policy: {
+        active_speech_provider: "cloud",
+        live_supported: false,
+        openai_key: { source: "none", can_save: true },
+      },
+    });
+    fixture.runtime.server.on(
+      "PUT",
+      "/v0/voice-provider-keys/{provider}",
+      ({ params }) => {
+        expect(params.provider).toBe("openai");
+        fixture.policy.openai_key = { source: "stored", can_save: true };
+        fixture.policy.live_supported = true;
+        return { ok: true };
+      },
+    );
+    renderVoicePage(fixture);
+    const section = await screen.findByRole("region", {
+      name: "Live voice calls",
+    });
+    const grok = providerKeyRow(section, "xai");
+    const gpt = providerKeyRow(section, "openai");
+    expect(gpt.parentElement).toBe(grok.parentElement);
+    expect(within(grok).getByText("Grok")).toBeVisible();
+    expect(within(gpt).getByText("GPT-Live 1.1")).toBeVisible();
+    expect(
+      within(section).getAllByText("Real-time voice chat with agents."),
+    ).toHaveLength(2);
+    expect(
+      within(section).getAllByRole("button", { name: "Add key" }),
+    ).toHaveLength(2);
+    expect(within(section).queryByText("In use")).toBeNull();
+    for (const radio of within(section).getAllByRole("radio")) {
+      expect(radio).toBeDisabled();
+      expect(radio).not.toBeChecked();
+    }
+    fireEvent.click(within(gpt).getByRole("button", { name: "Add key" }));
+    const dialog = await screen.findByRole("dialog", { name: "OpenAI key" });
+    expect(
+      within(dialog).getByText(
+        "Saving checks model access. Calls use your OpenAI API credits.",
+      ),
+    ).toBeVisible();
+    fireEvent.change(within(dialog).getByLabelText("OpenAI API key"), {
+      target: { value: "openai-test-key" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+    expect(
+      await within(gpt).findByRole("button", { name: "Replace key" }),
+    ).toBeVisible();
+    expect(within(gpt).getByRole("radio")).toBeChecked();
+    expect(within(grok).getByRole("radio")).toBeDisabled();
+    expect(within(section).queryByText("In use")).toBeNull();
+    expect(within(section).queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps the OpenAI draft and distinguishes rate limiting from budget errors", async () => {
+    const fixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+      policy: { openai_key: { source: "none", can_save: true } },
+    });
+    fixture.runtime.server.on("PUT", "/v0/voice-provider-keys/{provider}", () =>
+      teamHubErrorResponse(
+        429,
+        "VOICE_PROVIDER_RATE_LIMITED",
+        "unrelated server prose",
+      ),
+    );
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice?provider=openai`,
+    });
+    const dialog = await screen.findByRole("dialog", { name: "OpenAI key" });
+    const input = within(dialog).getByLabelText("OpenAI API key");
+    fireEvent.change(input, { target: { value: "test-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+    expect(
+      await within(dialog).findByText(
+        "OpenAI is limiting requests. Wait a moment and try again.",
+      ),
+    ).toBeVisible();
+    expect(input).toHaveValue("test-key");
+  });
+
+  it("keeps server-managed Live keys read-only with the same short description", async () => {
+    const fixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+      policy: {
+        active_speech_provider: "cloud",
+        live_supported: true,
+        openai_key: { source: "environment", can_save: false },
+      },
+    });
+    renderVoicePage(fixture);
+    const section = await screen.findByRole("region", {
+      name: "Live voice calls",
+    });
+    const gpt = providerKeyRow(section, "openai");
+    expect(
+      within(gpt).getByText("Real-time voice chat with agents."),
+    ).toBeVisible();
+    expect(within(gpt).getByText("Set by your server")).toBeVisible();
+    expect(within(gpt).queryByRole("button")).toBeNull();
+    expect(within(gpt).getByRole("radio")).toBeChecked();
+    expect(within(section).queryByText("In use")).toBeNull();
+    expect(section).not.toHaveTextContent("OPENAI_LIVE_API_KEY");
+  });
+
+  it("chooses a cloud Live provider on this device without changing transcription or another tenant", async () => {
+    const fixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+      policy: {
+        active_speech_provider: "cloud",
+        live_supported: true,
+        openai_key: { source: "stored", can_save: true },
+        xai_key: { source: "stored", can_save: true },
+      },
+    });
+    renderVoicePage(fixture);
+    const section = await screen.findByRole("region", {
+      name: "Live voice calls",
+    });
+    const group = within(section).getByRole("radiogroup", {
+      name: "Live voice on this device",
+    });
+    expect(within(section).queryByRole("combobox")).toBeNull();
+    const grok = within(group).getByRole("radio", { name: "xAI Grok" });
+    const gpt = within(group).getByRole("radio", {
+      name: "OpenAI GPT-Live 1.1",
+    });
+    const gptRow = within(providerKeyRow(section, "openai"));
+    expect(grok).toBeChecked();
+    expect(gpt).not.toBeChecked();
+    expect(within(group).queryByText("In use")).toBeNull();
+
+    fireEvent.click(gptRow.getByRole("button", { name: "Replace key" }));
+    const dialog = await screen.findByRole("dialog", { name: "OpenAI key" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(grok).toBeChecked();
+    expect(readCloudLiveProvider(tenantId)).toBe("xai");
+
+    fireEvent.click(gpt);
+    expect(gpt).toBeChecked();
+    expect(grok).not.toBeChecked();
+    expect(within(group).queryByText("In use")).toBeNull();
+    expect(readCloudLiveProvider(tenantId)).toBe("openai");
+    expect(readCloudLiveProvider("another-tenant")).toBe("xai");
+    expect(fixture.settingsUpdates).toHaveLength(0);
+  });
+
+  it.each(["xai", "soniox", "openai"] as const)(
     "deep-links ?provider=%s directly to the Cloud provider panel even when saved source is Local, without mutating speech_provider",
     async (provider) => {
       const fixture = setupFixture({
         settings: { speech_provider: "local" },
-        policy: { active_speech_provider: "local" },
+        policy: {
+          active_speech_provider: "local",
+          openai_key: { source: "none", can_save: true },
+        },
       });
       renderVoicePage(fixture, {
         initialEntry: `/t/${tenantId}/settings/voice?provider=${provider}`,
       });
       const sectionName =
-        provider === "xai" ? "Live voice calls" : "Meeting recording";
-      const name = provider === "xai" ? "xAI" : "Soniox";
+        provider === "soniox" ? "Meeting recording" : "Live voice calls";
+      const name =
+        provider === "xai"
+          ? "xAI"
+          : provider === "openai"
+            ? "OpenAI"
+            : "Soniox";
       const section = await screen.findByRole("region", { name: sectionName });
       const target = providerKeyRow(section, provider);
       expect(sourceTab("cloud")).toHaveAttribute("aria-selected", "true");

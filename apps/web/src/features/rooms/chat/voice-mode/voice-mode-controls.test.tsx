@@ -485,6 +485,31 @@ describe("Voice Mode right after Linger starts", () => {
     active_speech_provider: "local" as const,
   };
 
+  it("shows the agent hint for cascaded Live even when Grok is available", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        ...localReady,
+        speech_provider: "local",
+        live_supported: true,
+        cascaded_live_supported: true,
+        xai_key: { source: "stored", can_save: true },
+      }),
+    );
+    renderControls(runtime);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Voice Mode: a live conversation with your agent",
+      ),
+    );
+  });
+
   it("waits for a saved local speech choice instead of asking for a cloud key", async () => {
     const runtime = createTestTeamHubRuntime();
     let reported = false;

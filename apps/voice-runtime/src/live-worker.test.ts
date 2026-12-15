@@ -142,12 +142,25 @@ import {
   withoutRepeat,
 } from "./live-worker.js";
 
+import { OpenAILiveSession } from "./openai-live.js";
+import {
+  audio,
+  begin,
+  call,
+  complete,
+  heard,
+  socket,
+} from "../test/openai-socket.js";
+
+vi.mock("ws", () => import("../test/openai-socket.js"));
+
 const sessionId = "voice_session_test";
 const publisher = { identity: `publisher-${sessionId}` };
 const turnA = liveTurnId(sessionId, "item-a");
 const turnB = liveTurnId(sessionId, "item-b");
 
 class FakeSession {
+  playbackBuffer?: { targetMs: number; maxWaitMs: number };
   private queue: LiveEvent[] = [];
   private waiters: Array<() => void> = [];
   private failure?: Error;
@@ -1551,6 +1564,152 @@ describe("LiveVoiceWorker", () => {
     expect(test.session().cancel).not.toHaveBeenCalled();
     await test.shutdown();
   });
+
+  it.each(["pending update", "silent delegation"])(
+    "keeps a GPT-Live request when the user interrupts a %s before audio",
+    async (kind) => {
+      const test = await harness({
+        openSession: (setup) =>
+          OpenAILiveSession.open({
+            apiKey: "test",
+            setup: Promise.resolve(setup),
+          }),
+      });
+      try {
+        const creates = () =>
+          socket.sent.filter((event) => event.type === "response.create");
+        if (kind === "pending update") {
+          test.setAlerts([{ alert_id: "a1", text: "Room alert" }]);
+          await vi.waitFor(() => expect(creates()).toHaveLength(1));
+        } else {
+          heard("First");
+          begin("old");
+          await vi.waitFor(
+            () => expect(test.ofType("user_turn")).toHaveLength(1),
+            { timeout: 2500 },
+          );
+        }
+        // Deliver the delegation before the worker dequeues speech_started.
+        heard("Speak faster");
+        begin("speed");
+        call("speed", "set_speed", "change", '{"speed":1.2}');
+        complete("speed");
+        await vi.waitFor(() =>
+          expect(socket.sent).toContainEqual(
+            expect.objectContaining({
+              item: expect.objectContaining({
+                call_id: "change",
+                output: expect.stringContaining("speed_changed"),
+              }),
+            }),
+          ),
+        );
+        expect(creates()).toHaveLength(kind === "pending update" ? 2 : 1);
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Faster",
+        });
+        audio(1400, 9);
+        audio(0, 9);
+        await vi.waitFor(() =>
+          expect(test.source().frames.some((frame) => frame[0] === 1400)).toBe(
+            true,
+          ),
+        );
+        expect(test.ofType("user_turn").at(-1)?.text).toBe("Speak faster");
+        expect(test.ofType("reply_delta").at(-1)).toMatchObject({
+          text: "Faster",
+          turn_id: test.ofType("user_turn").at(-1)!.turn_id,
+        });
+      } finally {
+        const closing = test.shutdown();
+        socket.receive({ type: "session.closed" });
+        await closing;
+      }
+    },
+  );
+
+  it.each(["provider", "early provider", "local"])(
+    "keeps a GPT-Live tool turn intact after %s interruption",
+    async (source) => {
+      const test = await harness({
+        openSession: (setup) =>
+          OpenAILiveSession.open({
+            apiKey: "test",
+            setup: Promise.resolve(setup),
+          }),
+        openDetector:
+          source !== "local"
+            ? async () => {
+                throw new Error("Unavailable");
+              }
+            : undefined,
+      });
+      try {
+        test.source().queueFrames = true;
+        heard("First");
+        audio(800, source === "early provider" ? 4 : 9);
+        // Finish the transcript and generation while audio is still draining.
+        if (source === "provider") audio(0, 8);
+        await vi.waitFor(() => expect(test.source().queued).toBeGreaterThan(0));
+        if (source === "local") {
+          for (let i = 0; i < 22; i++) test.track.frame(1);
+          await vi.waitFor(() =>
+            expect(test.ofType("reply_interrupted")).toHaveLength(1),
+          );
+        }
+        heard(source === "local" ? "Speak faster" : "Speak");
+        if (source !== "local") {
+          // The delegation starts before the worker sees speech_started.
+          begin("speed");
+          await vi.waitFor(() =>
+            expect(test.ofType("reply_interrupted")).toHaveLength(1),
+          );
+          if (source === "early provider")
+            expect(test.ofType("reply_done")).toHaveLength(0);
+          heard(" faster");
+        } else begin("speed");
+        call("speed", "set_speed", "change", '{"speed":1.2}');
+        complete("speed");
+        await vi.waitFor(() =>
+          expect(test.ofType("user_turn").map((e) => e.text)).toEqual([
+            "First",
+            "Speak faster",
+          ]),
+        );
+        await vi.waitFor(() =>
+          expect(socket.sent).toContainEqual(
+            expect.objectContaining({
+              item: expect.objectContaining({
+                call_id: "change",
+                output: expect.stringContaining("speed_changed"),
+              }),
+            }),
+          ),
+        );
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Done",
+        });
+        audio(1400, 9);
+        audio(0, 9);
+        await vi.waitFor(() =>
+          expect(test.source().frames.some((frame) => frame[0] === 1400)).toBe(
+            true,
+          ),
+        );
+        expect(test.ofType("reply_delta").at(-1)).toMatchObject({
+          text: "Done",
+          turn_id: test.ofType("user_turn")[1]!.turn_id,
+        });
+      } finally {
+        test.source().queued = 0;
+        const closing = test.shutdown();
+        socket.receive({ type: "session.closed" });
+        await closing;
+      }
+    },
+  );
 
   it("allows provider interruption when local speech detection is unavailable", async () => {
     const test = await harness({
@@ -3565,6 +3724,24 @@ describe("LiveVoiceWorker background work", () => {
     expect(test.source().frames).toHaveLength(0);
     // Reaching 200 ms (4,800 samples total) flushes immediately without waiting for timeout.
     test.session().emit({ type: "audio_delta", pcm: pcm(4_320) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
+    await test.shutdown();
+  });
+
+  it("respects a streaming provider's initial buffer but flushes a short finished utterance immediately", async () => {
+    const test = await harness();
+    test.session().playbackBuffer = { targetMs: 500, maxWaitMs: 260 };
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(4_800) },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(test.source().frames).toHaveLength(0);
+    test.session().emit({ type: "audio_done" });
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
     await test.shutdown();
   });
@@ -5689,6 +5866,15 @@ describe("createDetectorResampler", () => {
 });
 
 describe("clientTools", () => {
+  it("keeps the same client tools and restrictions on both cloud engines", () => {
+    for (const client of ["web", "mobile", undefined] as const) {
+      expect(clientTools(client, "openai")).toEqual(clientTools(client, "xai"));
+    }
+    expect(clientTools("mobile", "openai").map((tool) => tool.name)).toEqual([
+      "end_voice_mode",
+    ]);
+  });
+
   it("keeps full page_action for xAI and returns a compact lossless version for cascaded live", () => {
     expect(clientTools("mobile", "cascaded").map((t) => t.name)).toEqual([
       "end_voice_mode",

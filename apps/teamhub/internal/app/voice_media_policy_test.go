@@ -23,6 +23,7 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 		},
 		sonioxNone,
 		xaiStored,
+		xaiStored,
 		"",
 	)
 	if localPolicy.SpeechProvider == nil || *localPolicy.SpeechProvider != httpapi.VoiceSpeechProviderLocal {
@@ -44,6 +45,7 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 		},
 		sonioxNone,
 		xaiStored,
+		sonioxNone,
 		"",
 	)
 	if cloudPolicy.SpeechProvider == nil || *cloudPolicy.SpeechProvider != httpapi.VoiceSpeechProviderCloud {

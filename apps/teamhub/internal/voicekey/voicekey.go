@@ -1,4 +1,4 @@
-// Package voicekey resolves the Soniox and xAI keys voice runs on: a
+// Package voicekey resolves the Soniox, xAI and OpenAI Live keys from a
 // deployment's environment key, else one saved in the product, sealed with the
 // secret box. Keys are read from the database at each use, so a save takes
 // effect at once on every TeamHub replica without a restart.
@@ -21,14 +21,15 @@ import (
 // Provider names one voice provider; the values are the contract's.
 type Provider string
 
-// The providers: Soniox transcribes, xAI runs Live.
+// Soniox transcribes. xAI and OpenAI run cloud Live.
 const (
 	Soniox Provider = "soniox"
 	XAI    Provider = "xai"
+	OpenAI Provider = "openai"
 )
 
 // Valid reports whether p is a known provider.
-func (p Provider) Valid() bool { return p == Soniox || p == XAI }
+func (p Provider) Valid() bool { return p == Soniox || p == XAI || p == OpenAI }
 
 // Where a provider's effective key comes from.
 const (
@@ -49,6 +50,7 @@ var (
 	ErrRejected            = errors.New("the voice provider rejected the API key")
 	ErrNoBalance           = errors.New("the voice provider account has no balance or budget left")
 	ErrNoRealtime          = errors.New("the voice provider API key may not use realtime transcription")
+	ErrRateLimited         = errors.New("the voice provider rate limit was reached")
 	ErrProviderUnavailable = errors.New("the voice provider could not be reached")
 )
 
@@ -60,7 +62,7 @@ type Status struct {
 }
 
 // Checker asks a provider whether it accepts key, with cheap authenticated
-// requests. It returns ErrRejected, ErrNoBalance, ErrNoRealtime or
+// requests. It returns ErrRejected, ErrNoBalance, ErrNoRealtime, ErrRateLimited or
 // ErrProviderUnavailable.
 type Checker interface {
 	Check(ctx context.Context, provider Provider, key string) error

@@ -72,7 +72,7 @@ credentials. A failed owner command, other login errors, or an unprovisioned
 account whose login fails must not be treated as a changed password.
 
 Each instance directory holds `user.env` (0600), the only file a person edits:
-`COMPOSIO_API_KEY`, `SONIOX_API_KEY`, `XAI_API_KEY` and `TZ`
+`COMPOSIO_API_KEY`, `SONIOX_API_KEY`, `XAI_API_KEY`, `OPENAI_LIVE_API_KEY` and `TZ`
 (`user-environment.ts`). Every mode merges it into the generated
 `compose.env` / `native.env` over a developer checkout's `.env` and under the
 installer's own values; other names are ignored with a warning, and the file
@@ -87,7 +87,7 @@ the key pair and ports in the instance's `livekit.env`, with or without a
 voice key; without them, or when they fail to prepare or LiveKit cannot
 reserve a local port, services get `TEAMHUB_VOICE_MEDIA=off` and
 `LINGER_LOCAL_SPEECH=off` and the install continues. On cold first installs (no provisioned account, no `SONIOX_API_KEY`
-or `XAI_API_KEY`, and an unextracted, undamaged voice-tools archive) when an
+or either cloud Live key, and an unextracted, undamaged voice-tools archive) when an
 explicit `launchVoiceToolsBackground` callback is supplied (such as
 `createVoiceToolsBackgroundLauncher(installerScript)` from
 `apps/linger-installer`), Native reserves LiveKit's loopback HTTP port before
@@ -115,7 +115,7 @@ to `linger-computer-daemon model-source` commands so BYOK checks, model listing,
 and setup apply honor OS proxies. TeamHub then sends every
 https call to the outside through it (voice key checks and file
 transcription, Composio, web search, connected-app file transfers), and the
-node-services voice workers tunnel Soniox and xAI through it. Native records
+node-services voice workers tunnel Soniox, xAI and OpenAI through it. Native records
 the proxy (and any non-default `noProxy`) in their settings, so a changed or
 removed proxy or bypass list restarts them on the next start; without a proxy
 their settings are unchanged. The installer's own commands, LiveKit, the local

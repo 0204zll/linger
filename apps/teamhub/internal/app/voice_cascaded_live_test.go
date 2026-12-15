@@ -56,7 +56,35 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 		wantErrorCode  string
 		wantLiveEngine string
 		wantTtsEngine  string
+		openAIKey      string
 	}{
+		{
+			name:           "OpenAI dispatch persists the selected engine without TTS",
+			body:           `{"purpose":"chat_live","live_engine":"openai"}`,
+			openAIKey:      "voice-test",
+			wantStatus:     http.StatusCreated,
+			wantLiveEngine: voicemedia.LiveEngineOpenAI,
+		},
+		{
+			name:           "default selects the only configured cloud engine",
+			body:           `{"purpose":"chat_live"}`,
+			openAIKey:      "voice-test",
+			wantStatus:     http.StatusCreated,
+			wantLiveEngine: voicemedia.LiveEngineOpenAI,
+		},
+		{
+			name:       "explicit xAI never falls through to OpenAI",
+			body:       `{"purpose":"chat_live","live_engine":"xai"}`,
+			openAIKey:  "voice-test",
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "local speech excludes GPT-Live",
+			body:       `{"purpose":"chat_live","live_engine":"openai"}`,
+			openAIKey:  "voice-test",
+			resolution: voice.SpeechResolution{ActiveSpeechProvider: "local"},
+			wantStatus: http.StatusServiceUnavailable,
+		},
 		{
 			name: "rejects unknown live_engine with INVALID_VOICE_LIVE_ENGINE",
 			body: `{"purpose":"chat_live","live_engine":"bogus"}`,
@@ -124,7 +152,7 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 				// Deliberately omit xAI key to prove cascaded live does not require it.
 				voiceKeys: voicekey.New(nil, nil, voicekey.Config{
 					Enabled:     true,
-					Environment: map[voicekey.Provider]string{voicekey.Soniox: "soniox-key"},
+					Environment: map[voicekey.Provider]string{voicekey.Soniox: "soniox-key", voicekey.OpenAI: tc.openAIKey},
 				}, nil),
 				resolveRoomSpeech: func(_ context.Context, _, _ string, _ bool) (voice.SpeechResolution, error) {
 					return tc.resolution, nil
@@ -173,6 +201,12 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 			}
 			if decoded.LiveEngine != tc.wantLiveEngine {
 				t.Fatalf("speech_config.live_engine = %q, want %q", decoded.LiveEngine, tc.wantLiveEngine)
+			}
+			if tc.wantLiveEngine == voicemedia.LiveEngineOpenAI {
+				if decoded.Provider != "cloud" || decoded.Tts != nil || strings.Contains(string(plane.created[0].SpeechConfig), tc.openAIKey) {
+					t.Fatal("expected cloud dispatch without local TTS or secrets")
+				}
+				return
 			}
 			if decoded.Tts == nil || decoded.Tts.Engine != tc.wantTtsEngine {
 				t.Fatalf("speech_config.tts = %+v, want engine %q", decoded.Tts, tc.wantTtsEngine)
@@ -366,7 +400,7 @@ func TestBuildVoiceMediaPolicyCascadedLiveSupported(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, tc.speech, noKey, tc.xai, "")
+			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, tc.speech, noKey, tc.xai, noKey, "")
 			if policy.CascadedLiveSupported == nil || *policy.CascadedLiveSupported != tc.wantCascadedLive {
 				t.Fatalf("CascadedLiveSupported = %v, want %t", policy.CascadedLiveSupported, tc.wantCascadedLive)
 			}

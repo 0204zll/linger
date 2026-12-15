@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildWindowsProcessListScript,
@@ -79,6 +79,33 @@ const skillsScriptDir = path.join(
   "skills",
   "verify-linger",
   "scripts",
+);
+
+it.each(["VERIFY_VOICE", "VERIFY_MODELS_SETUP"])(
+  "isolates %s servers from inherited speech keys",
+  async (flag) => {
+    vi.resetModules();
+    vi.stubEnv("PLAYWRIGHT_SKIP_WEB_SERVER", undefined);
+    vi.stubEnv("TEST_DATABASE_URL", undefined);
+    vi.stubEnv("VERIFY_LINGER_EVIDENCE", tmpdir());
+    vi.stubEnv(flag, "1");
+    vi.stubEnv("OPENAI_LIVE_API_KEY", "inherited-test-value");
+    try {
+      const { default: config } =
+        await import("../.agents/skills/verify-linger/playwright.config.js");
+      const servers = Array.isArray(config.webServer) ? config.webServer : [];
+      expect(servers.length).toBeGreaterThan(0);
+      for (const server of servers)
+        expect(server.env).toMatchObject({
+          SONIOX_API_KEY: "",
+          XAI_API_KEY: "",
+          OPENAI_LIVE_API_KEY: "",
+        });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  },
 );
 
 const tempDirs: string[] = [];

@@ -37,6 +37,8 @@ func (a *App) saveVoiceProviderKey(c *gin.Context) {
 		a.writeError(c, http.StatusServiceUnavailable, string(httpapi.VoiceProviderKeyErrorCodeVoiceMediaOff), "Voice is off in this deployment")
 	case errors.Is(err, voicekey.ErrStorageMissing):
 		a.writeError(c, http.StatusServiceUnavailable, string(httpapi.VoiceProviderKeyErrorCodeVoiceKeyStorageUnavailable), "This deployment cannot store a voice provider API key")
+	case errors.Is(err, voicekey.ErrRateLimited):
+		a.writeError(c, http.StatusTooManyRequests, string(httpapi.VoiceProviderKeyErrorCodeVoiceProviderRateLimited), "The voice provider is rate limiting key checks. Try again later.")
 	case errors.Is(err, voicekey.ErrProviderUnavailable):
 		a.writeError(c, http.StatusServiceUnavailable, string(httpapi.VoiceProviderKeyErrorCodeVoiceProviderUnavailable), "The voice provider could not be reached; try again")
 	case err != nil:
@@ -87,7 +89,11 @@ func voiceProviderKeyModel(status voicekey.Status) httpapi.VoiceProviderKeyStatu
 func (a *App) getVoiceProviderKeys(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var keys teamhubinternal.VoiceRuntimeProviderKeys
-	for provider, target := range map[voicekey.Provider]**string{voicekey.Soniox: &keys.SonioxApiKey, voicekey.XAI: &keys.XaiApiKey} {
+	for provider, target := range map[voicekey.Provider]**string{
+		voicekey.Soniox: &keys.SonioxApiKey,
+		voicekey.XAI:    &keys.XaiApiKey,
+		voicekey.OpenAI: &keys.OpenaiApiKey,
+	} {
 		key, err := a.voiceKeys.Effective(c.Request.Context(), provider)
 		if err != nil {
 			a.logger.Error("voice.provider_keys_read_failed", "provider", string(provider), "error", err)

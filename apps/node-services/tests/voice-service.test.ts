@@ -190,6 +190,35 @@ describe("voice worker reconcile", () => {
     await shutdown();
   });
 
+  it("isolates the OpenAI worker and rotates only its key", async () => {
+    const { spawned, teamHub, service, shutdown, of } = await harness({
+      env: { OPENAI_LIVE_API_KEY: "inherited" },
+      keys: { openai_api_key: "live-test" },
+    });
+    await service.reconcile();
+    expect(spawned.map(({ worker }) => worker)).toEqual(["openai-live"]);
+    const first = of("openai-live")[0]!;
+    expect(first.spec.args).toContain("--openai-live");
+    expect(first.spec.env.XAI_API_KEY).toBe("");
+    expect(first.spec.env.OPENAI_LIVE_API_KEY).toBe("live-test");
+    teamHub.keys = {
+      soniox_api_key: SONIOX,
+      xai_api_key: XAI,
+      openai_api_key: "rotated",
+    };
+    await service.reconcile();
+    expect(first.child.kill).toHaveBeenCalledWith("SIGTERM");
+    first.child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(of("openai-live")[1]!.spec.env.OPENAI_LIVE_API_KEY).toBe("rotated");
+    expect(of("openai-live")[1]!.spec.env.SONIOX_API_KEY).toBe("");
+    expect(of("live")[0]!.spec.env.OPENAI_LIVE_API_KEY).toBe("");
+    expect(of("live")[0]!.spec.env.XAI_API_KEY).toBe(XAI);
+    expect(of("asr")[0]!.spec.env.OPENAI_LIVE_API_KEY).toBe("");
+    expect(of("recorder")[0]!.spec.env.OPENAI_LIVE_API_KEY).toBe("");
+    await shutdown();
+  });
+
   it("never passes an inherited key to a worker", async () => {
     const { spawned, teamHub, service, shutdown, of } = await harness({
       env: { SONIOX_API_KEY: "inherited", XAI_API_KEY: "inherited" },

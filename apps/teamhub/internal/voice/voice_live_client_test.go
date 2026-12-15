@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -252,5 +253,20 @@ func TestQueryVoiceLiveMemoryDoesNotCacheFallbackOnUnrelatedHTTP400(t *testing.T
 	}
 	if budget, ok := requests[2]["output_budget_chars"].(float64); !ok || int(budget) != voicelive.RecallBudgetChars {
 		t.Fatalf("subsequent good recall lost output_budget_chars after unrelated 400: %#v", requests[2])
+	}
+}
+
+func TestOpenAILiveToolParity(t *testing.T) {
+	tools := append([]voicelive.Tool{voicelive.BrowserTool}, voicelive.Tools...)
+	tools = append(tools, voicelive.AppTools...)
+	want := voiceLiveToolsForEngine(tools, voicemedia.LiveEngineXAI)
+	got := voiceLiveToolsForEngine(tools, voicemedia.LiveEngineOpenAI)
+	if len(got) != len(tools) || !reflect.DeepEqual(got, want) {
+		t.Fatal("cloud engines must receive identical tool names, descriptions and schemas")
+	}
+	session := voicelive.Session{LiveEngine: voicemedia.LiveEngineOpenAI}
+	result := buildLiveContextBase(session, "Room", voicelive.UserMemory{}, nil, nil)
+	if result.LiveEngine == nil || *result.LiveEngine != teamhubinternal.Openai {
+		t.Fatal("lost OpenAI engine in live context")
 	}
 }

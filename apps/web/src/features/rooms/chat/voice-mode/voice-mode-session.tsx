@@ -60,7 +60,7 @@ export interface VoiceModeModes {
   dictation: boolean;
   live: boolean;
   /** Selected live backend engine when `live` is enabled; omitted uses xAI. */
-  liveEngine?: "xai" | "cascaded";
+  liveEngine?: "xai" | "openai" | "cascaded";
 }
 
 /** Present while the live model answers by voice. */

@@ -219,6 +219,8 @@ type VoiceConfig struct {
 	// XaiAPIKey is the deployment's xAI key for Live. It wins over a key saved
 	// in the product, which then cannot be saved.
 	XaiAPIKey string
+	// OpenAILiveAPIKey is scoped to cloud Live. Never reuse an Agent's key.
+	OpenAILiveAPIKey string
 	// SonioxAPIKey is the deployment's Soniox key for transcription:
 	// Recording, Voice Mode dictation and Pocket Notes dictation, with archive
 	// recovery for recordings. It wins over a key saved in the product.
@@ -416,6 +418,7 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.WriteFenceFile, "TEAMHUB_WRITE_FENCE_FILE")
 	setNonemptyEnvironment(&cfg.Voice.SonioxAPIKey, "SONIOX_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.XaiAPIKey, "XAI_API_KEY")
+	setNonemptyEnvironment(&cfg.Voice.OpenAILiveAPIKey, "OPENAI_LIVE_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_RELAY_URL"); ok {

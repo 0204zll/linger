@@ -19,7 +19,11 @@ export const userEnvironmentFile = (home: string, instance: string): string =>
 
 // Voice keys a person may still write into user.env by hand; the page does
 // not take them, but diagnostics must redact them.
-const HAND_EDITED_KEYS = ["SONIOX_API_KEY", "XAI_API_KEY"];
+const HAND_EDITED_KEYS = [
+  "SONIOX_API_KEY",
+  "XAI_API_KEY",
+  "OPENAI_LIVE_API_KEY",
+];
 
 // user.env in `home`; unreadable counts as empty.
 function readUserEnvironment(

@@ -23,6 +23,26 @@ const proxyEnv: NodeJS.ProcessEnv = {
 
 describe("runWorkerMain", () => {
   it.each([
+    ["--live", "linger-live-runtime"],
+    ["--openai-live", "linger-openai-live-runtime"],
+  ])(
+    "registers %s on its own LiveKit dispatch name",
+    async (flag, agentName) => {
+      const runApp = vi.fn<(options: ServerOptions) => void>();
+      await runWorkerMain({
+        argv: ["node", "main.js", "start", flag],
+        env: { ...agentBaseEnv },
+        registerProcessHandlers: false,
+        runApp,
+      });
+      expect(runApp.mock.calls[0]![0]).toMatchObject({
+        agentName,
+        agent: expect.stringMatching(/live-agent\.[jt]s$/),
+      });
+    },
+  );
+
+  it.each([
     ["asr", [], "ws://127.0.0.1:17880", "1", true],
     ["recorder", ["--recorder"], "ws://localhost:17880", "1", true],
     ["live", ["--live"], "ws://[::1]:17880", "1", true],

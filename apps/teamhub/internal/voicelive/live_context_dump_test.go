@@ -17,7 +17,9 @@ func TestDumpLiveContext(t *testing.T) {
 		t.Skip("LIVE_CONTEXT_OUT is not set")
 	}
 	tools := make([]map[string]any, 0, len(Tools))
-	for _, tool := range Tools {
+	catalog := append([]Tool{BrowserTool}, Tools...)
+	catalog = append(catalog, AppTools...)
+	for _, tool := range catalog {
 		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "parameters": tool.Parameters})
 	}
 	// Shaped like a maintained memory.md, which is what the live voice reads.

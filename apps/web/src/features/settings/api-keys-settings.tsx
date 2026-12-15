@@ -1,6 +1,6 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -72,29 +72,43 @@ export function ProviderKeySettingRow({
   canSave,
   dataProvider,
   detail,
+  footer,
+  label,
   logoUrl,
   name,
   onOpen,
+  selector,
   source,
 }: {
   canSave: boolean;
   dataProvider?: string;
   detail: string;
+  footer?: ReactNode;
+  label?: ReactNode;
   logoUrl?: string;
   name: string;
   onOpen: () => void;
+  selector?: ReactNode;
   source?: "environment" | "stored" | "none";
 }) {
   const t = useT();
   return (
     <SettingRow
+      className={selector ? "relative" : undefined}
       data-voice-provider-key={dataProvider}
       description={detail}
-      label={name}
+      footer={footer}
+      label={label ?? name}
       leading={<AppLogo name={name} url={logoUrl} />}
+      selector={selector}
     >
       {canSave ? (
-        <Button onClick={onOpen} size="compact" tone="subtle">
+        <Button
+          className={selector ? "z-10" : undefined}
+          onClick={onOpen}
+          size="compact"
+          tone="subtle"
+        >
           {source === "stored"
             ? t(accountSettingsMessages.replaceKey)
             : t(accountSettingsMessages.addKey)}

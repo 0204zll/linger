@@ -17,6 +17,7 @@ const (
 	DefaultSonioxBaseURL     = "https://api.soniox.com"
 	DefaultSonioxRealtimeURL = "wss://stt-rt.soniox.com/transcribe-websocket"
 	DefaultXAIBaseURL        = "https://api.x.ai"
+	DefaultOpenAIBaseURL     = "https://api.openai.com"
 	checkTimeout             = 10 * time.Second
 	// realtimeProbeTimeout bounds the whole Soniox stream probe, handshake
 	// included, so a save never waits on an unresponsive Soniox for long.
@@ -26,13 +27,14 @@ const (
 	sonioxRealtimeModel = "stt-rt-v6"
 )
 
-// HTTPChecker checks a key with one authenticated read: Soniox lists one
-// uploaded file, xAI describes the key itself. Neither costs usage. A Soniox
-// key is then also probed on the realtime stream voice runs on.
+// HTTPChecker checks a key with an authenticated read. Soniox lists one
+// uploaded file, xAI describes the key and OpenAI checks model visibility.
+// Soniox also probes the realtime stream used for transcription.
 type HTTPChecker struct {
 	SonioxBaseURL     string
 	SonioxRealtimeURL string
 	XAIBaseURL        string
+	OpenAIBaseURL     string
 	Client            *http.Client
 }
 
@@ -40,6 +42,7 @@ type HTTPChecker struct {
 func NewHTTPChecker() *HTTPChecker {
 	return &HTTPChecker{
 		SonioxBaseURL: DefaultSonioxBaseURL, SonioxRealtimeURL: DefaultSonioxRealtimeURL, XAIBaseURL: DefaultXAIBaseURL,
+		OpenAIBaseURL: DefaultOpenAIBaseURL,
 		// A key never follows a redirect to another host.
 		Client: &http.Client{Timeout: checkTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -49,7 +52,7 @@ func NewHTTPChecker() *HTTPChecker {
 
 // Check returns nil when provider accepts key; ErrRejected when it refuses it,
 // ErrNoBalance when the account cannot pay for usage, ErrNoRealtime when a
-// Soniox key may not stream, and ErrProviderUnavailable otherwise. Errors
+// Soniox key may not stream, ErrRateLimited on OpenAI throttling, and ErrProviderUnavailable otherwise. Errors
 // never carry the key or the provider's response.
 func (c *HTTPChecker) Check(ctx context.Context, provider Provider, key string) error {
 	var endpoint string
@@ -58,6 +61,8 @@ func (c *HTTPChecker) Check(ctx context.Context, provider Provider, key string) 
 		endpoint = strings.TrimRight(c.SonioxBaseURL, "/") + "/v1/files?limit=1"
 	case XAI:
 		endpoint = strings.TrimRight(c.XAIBaseURL, "/") + "/v1/api-key"
+	case OpenAI:
+		endpoint = strings.TrimRight(c.OpenAIBaseURL, "/") + "/v1/models/gpt-live-1.1"
 	default:
 		return ErrInvalid
 	}
@@ -94,6 +99,27 @@ func (c *HTTPChecker) read(ctx context.Context, provider Provider, endpoint, key
 		return ErrRejected
 	case response.StatusCode == http.StatusPaymentRequired:
 		return ErrNoBalance
+	case provider == OpenAI && response.StatusCode == http.StatusTooManyRequests:
+		// Quota and temporary throttling share HTTP 429. Never forward the
+		// provider's message, which may contain account or key details.
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+				Type string `json:"type"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &payload) == nil {
+			switch payload.Error.Code {
+			case "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded":
+				return ErrNoBalance
+			}
+			if payload.Error.Type == "insufficient_quota" {
+				return ErrNoBalance
+			}
+		}
+		return ErrRateLimited
+	case provider == OpenAI && response.StatusCode == http.StatusNotFound:
+		return ErrRejected
 	default:
 		return ErrProviderUnavailable
 	}

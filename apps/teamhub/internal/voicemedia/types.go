@@ -30,6 +30,7 @@ const (
 // Live voice backend engines selected for a chat_live session.
 const (
 	LiveEngineXAI      = "xai"
+	LiveEngineOpenAI   = "openai"
 	LiveEngineCascaded = "cascaded"
 )
 

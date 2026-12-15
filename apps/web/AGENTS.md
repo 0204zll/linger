@@ -286,26 +286,34 @@ computer` group. An absent model is downloadable unless the Computer refuses
   TeamHub dispatches to, preferring Local on cold start when an online Computer
   is available and no cloud key is active). TeamHub's `VoiceMediaPolicy` is the
   single source of truth for Voice Mode routing (no browser `localStorage`
-  live-mode flag): Cloud uses xAI Live when `live_supported` is true (else
+  live-mode flag): Cloud uses Grok or GPT-Live when `live_supported` is true (else
   cascaded Live or dictation), while Local (`speech_provider === "local"` or
-  `active_speech_provider === "local"`) never starts xAI Live and uses cascaded
+  `active_speech_provider === "local"`) never starts cloud Live and uses cascaded
   Live or dictation. Local is offered only when the Voice media policy reports
   `local_speech_enabled: true`; otherwise the page is Cloud only and reads no
   Computers. Switching to Local waits for the Computers list and forwards
   `configure` to local speech and local TTS. Sections are labelled regions built
   from `voice-settings-layout.tsx`:
-  1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
-     `Meeting recording` (`Soniox`) — each with its own card using the same
-     `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
-     Settings › Services, rendered through `SettingRow`: provider brand logo,
-     one-line description
-     (including the server environment variable when set by the server, or
-     `Not set on this server.` when storage is unavailable), and an `Add key` /
+  1. Cloud: `Live voice calls` groups xAI (Grok) and, when supported,
+     OpenAI (GPT-Live 1.1) in one card with the same short description.
+     The card is a radio group. Each configured row selects the device
+     preference per tenant independently of its key button. A single
+     configured provider is selected automatically. With both configured
+     the default is Grok. A checked radio alone marks the selected cloud
+     model. Server-managed Live keys show `Set by your server` without
+     exposing environment variable names. The OpenAI dialog explains the model
+     access check and API credit usage. Throttling and exhausted credit have
+     separate messages. Cascaded Live uses an agent hint without a cloud
+     provider name. Local model rows retain their separate `In use` label.
+     `Meeting recording` (Soniox) has its own card. All keys use
+     `ProviderKeySettingRow` (`api-keys-settings.tsx`) as in Settings › Services,
+     rendered through `SettingRow`: provider brand logo, one-line description
+     (`Not set on this server.` when storage is unavailable), and an `Add key` /
      `Replace key` button when `can_save` is true. Clicking the button opens a
      `ModalDialog` backed by `useProviderKeyForm` (`PUT
 /v0/voice-provider-keys/{provider}`), with a `Get a key` link to the
      provider's console and a draft visibility toggle. Missing cloud keys lead
-     here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
+     here from `VoiceKeyDialog` through `?provider=xai`, `?provider=openai` or `?provider=soniox`,
      which shows the Cloud panel and opens that provider's key dialog when
      editable even if `speech_provider` is `local`, without a banner and
      without mutating the saved source on navigation. `ApiKeysSettings` manages only Composio; voice keys have no

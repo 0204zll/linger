@@ -16,6 +16,16 @@ describe("loadConfig", () => {
   });
 
   it("reads each provider key on its own", () => {
+    expect(
+      loadConfig({ ...base, OPENAI_API_KEY: "agent" }).openaiLiveApiKey,
+    ).toBe("");
+    expect(
+      loadConfig({ ...base, OPENAI_LIVE_API_KEY: " voice " }),
+    ).toMatchObject({
+      openaiLiveApiKey: "voice",
+      xaiApiKey: "",
+      sonioxApiKey: "",
+    });
     expect(loadConfig(base)).toMatchObject({ sonioxApiKey: "", xaiApiKey: "" });
     expect(
       loadConfig({ ...base, SONIOX_API_KEY: " soniox ", XAI_API_KEY: "xai" }),

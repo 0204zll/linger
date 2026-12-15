@@ -1632,6 +1632,9 @@ components:
         xai_api_key:
           type: string
           minLength: 1
+        openai_api_key:
+          type: string
+          minLength: 1
         local_asr_enabled:
           type: boolean
           description: True when local speech transcription is enabled for at least one enrolled Computer or via deployment override, so node-services starts ASR and recorder workers without a Soniox key.
@@ -1786,7 +1789,7 @@ components:
             absent means web.
         live_engine:
           type: string
-          enum: [xai, cascaded]
+          enum: [xai, cascaded, openai]
           description: Live voice backend engine selected for this session; absent means xai.
         tenant_id:
           $ref: "#/components/schemas/VoiceId"

@@ -463,11 +463,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   extraction completes and resolves `ffmpeg`/`ffprobe` lazily, preferring
   `TEAMHUB_VOICE_TOOLS_BIN` over system `PATH` (falling back to `PATH` without
   caching until the bundled binaries appear).
-  `internal/voicekey` resolves the Soniox and xAI keys at each use, the
+  `internal/voicekey` resolves the Soniox, xAI and OpenAI Live keys at each use, the
   environment key over one saved in the product (`voice_provider_keys`, sealed
   with `TEAMHUB_SECRET_ENCRYPTION_KEY`), so a save applies without a restart
   on every replica. A save wakes the Node Services voice workers best effort.
-  Only a save checks a key with its provider, never a use. A Soniox key is
+  OpenAI Live dispatches target `linger-openai-live-runtime` so a legacy Grok
+  worker cannot receive the call. Unknown explicit engines fail dispatch.
+  Only a save checks a key with its provider, never a use. OpenAI checks
+  model access without placing a call. Its 429 quota or budget codes map to
+  `VOICE_KEY_NO_BALANCE` and throttling maps to `VOICE_PROVIDER_RATE_LIMITED`. A Soniox key is
   also probed on the realtime stream (the start request, no audio, five
   seconds at most), and Soniox's HTTP status gives a refusal its code
   (`VOICE_KEY_REJECTED`, `VOICE_KEY_NO_BALANCE`,
@@ -512,7 +516,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `active_speech_provider`, `speech_provider`, `local_speech_enabled`,
   `local_speech_available`, and `local_speech_ready`, and keeps `live_supported`
   and `live_enabled` false whenever local speech is the selected or active
-  source so xAI Cloud Live never leaks past a local voice choice.
+  source so neither cloud Live provider receives local speech. Explicit cloud
+  engine choices require their own key. Legacy calls prefer Grok, then GPT-Live.
   `LINGER_LOCAL_SPEECH` (`on`/`off`, on by default) gates local speech: off,
   speech resolution reads
   no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference

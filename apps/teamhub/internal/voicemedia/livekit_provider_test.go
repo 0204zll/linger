@@ -20,6 +20,23 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestVoiceDispatchIsolatesOpenAIFromLegacyWorkers(t *testing.T) {
+	for _, tc := range []struct{ purpose, speech, want string }{
+		{PurposeChatDictation, "", voiceRuntimeAgentName},
+		{PurposeChatLive, "", "linger-live-runtime"},
+		{PurposeChatLive, `{"provider":"cloud","live_engine":"xai"}`, "linger-live-runtime"},
+		{PurposeChatLive, `{"provider":"local","live_engine":"cascaded"}`, "linger-live-runtime"},
+		{PurposeChatLive, `{"provider":"cloud","live_engine":"openai"}`, "linger-openai-live-runtime"},
+		{PurposeChatLive, `{"provider":"cloud","live_engine":"future"}`, ""},
+		{PurposeChatLive, "{", ""},
+	} {
+		got, err := voiceDispatchAgent(tc.purpose, json.RawMessage(tc.speech))
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("dispatch %s %s = %q, %v, want %q", tc.purpose, tc.speech, got, err, tc.want)
+		}
+	}
+}
+
 func TestLiveKitDictationCommitUsesReliableServerData(t *testing.T) {
 	var sent livekit.SendDataRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -24,11 +24,17 @@ export const VOICE_PROVIDER_DETAILS: Readonly<
     name: "Soniox",
     purpose: m.sonioxPurpose,
   },
+  openai: {
+    environmentVariable: "OPENAI_LIVE_API_KEY",
+    href: "https://platform.openai.com/api-keys",
+    name: "OpenAI",
+    purpose: m.openaiPurpose,
+  },
   xai: {
     environmentVariable: "XAI_API_KEY",
     href: "https://console.x.ai/",
     name: "xAI",
-    purpose: m.xaiPurpose,
+    purpose: m.livePurpose,
   },
 };
 
@@ -63,6 +69,8 @@ export function describeVoiceProviderSaveError(
       return t(m.storageUnavailable, {
         storageVariable: VOICE_KEY_STORAGE_VARIABLE,
       });
+    case "VOICE_PROVIDER_RATE_LIMITED":
+      return t(m.rateLimited, { provider: name });
     case "VOICE_PROVIDER_UNAVAILABLE":
       return t(m.providerUnreachable, { provider: name });
     case "VOICE_MEDIA_OFF":

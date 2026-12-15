@@ -15,6 +15,7 @@ export const USER_ENVIRONMENT_KEYS = [
   "TEAMHUB_COMPOSIO_BASE_URL",
   "SONIOX_API_KEY",
   "XAI_API_KEY",
+  "OPENAI_LIVE_API_KEY",
   "TEAMHUB_MOBILE_RELAY_URL",
   "TZ",
 ] as const;
@@ -36,6 +37,8 @@ TEAMHUB_COMPOSIO_BASE_URL=
 SONIOX_API_KEY=
 # Grok Live voice mode (xAI); it does not need Soniox.
 XAI_API_KEY=
+# GPT-Live-1.1 (OpenAI) with Responses tools.
+OPENAI_LIVE_API_KEY=
 # A Relay node you run yourself for paired phones away from your network,
 # added beside the official nodes, for example wss://relay.example.com.
 # Set to off (TEAMHUB_MOBILE_RELAY_URL=off) to disable Relay links.
@@ -192,6 +195,7 @@ export const USER_KEY_NAMES = [
   "COMPOSIO_API_KEY",
   "SONIOX_API_KEY",
   "XAI_API_KEY",
+  "OPENAI_LIVE_API_KEY",
 ] as const;
 export type UserKeyName = (typeof USER_KEY_NAMES)[number];
 export type UserKeys = Partial<Record<UserKeyName, string>>;

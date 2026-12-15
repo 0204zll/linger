@@ -201,6 +201,7 @@ func TestSaveVoiceProviderKeyLogsVoiceWorkersNotReady(t *testing.T) {
 func TestSaveVoiceProviderKeyErrors(t *testing.T) {
 	rejected := func(context.Context, voicekey.Provider, string) error { return voicekey.ErrRejected }
 	noBalance := func(context.Context, voicekey.Provider, string) error { return voicekey.ErrNoBalance }
+	rateLimited := func(context.Context, voicekey.Provider, string) error { return voicekey.ErrRateLimited }
 	noRealtime := func(context.Context, voicekey.Provider, string) error { return voicekey.ErrNoRealtime }
 	unreachable := func(context.Context, voicekey.Provider, string) error { return voicekey.ErrProviderUnavailable }
 	box := testSecretBox(t)
@@ -211,10 +212,11 @@ func TestSaveVoiceProviderKeyErrors(t *testing.T) {
 		status               int
 		code                 string
 	}{
-		{"unknown provider", "openai", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, nil, http.StatusBadRequest, "INVALID_REQUEST"},
+		{"unknown provider", "unknown", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, nil, http.StatusBadRequest, "INVALID_REQUEST"},
 		{"malformed body", "soniox", `{"key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, nil, http.StatusBadRequest, "INVALID_REQUEST"},
 		{"blank key", "soniox", `{"api_key":"   "}`, voicekey.Config{Enabled: true, Box: box}, nil, http.StatusBadRequest, "INVALID_REQUEST"},
 		{"rejected", "soniox", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, rejected, http.StatusBadRequest, "VOICE_KEY_REJECTED"},
+		{"rate limited", "openai", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, rateLimited, http.StatusTooManyRequests, "VOICE_PROVIDER_RATE_LIMITED"},
 		{"no balance", "soniox", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, noBalance, http.StatusBadRequest, "VOICE_KEY_NO_BALANCE"},
 		{"no realtime permission", "soniox", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, noRealtime, http.StatusBadRequest, "VOICE_KEY_NO_REALTIME_PERMISSION"},
 		{"unreachable", "xai", `{"api_key":"` + testVoiceKey + `"}`, voicekey.Config{Enabled: true, Box: box}, unreachable, http.StatusServiceUnavailable, "VOICE_PROVIDER_UNAVAILABLE"},
@@ -249,6 +251,25 @@ func getRuntimeVoiceKeys(a *App, authorization string) *httptest.ResponseRecorde
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	return response
+}
+
+func TestSaveOpenAILiveKeyAlongsideGrok(t *testing.T) {
+	a, logs := newVoiceKeyTestApp(t, voicekey.Config{
+		Enabled: true, Box: testSecretBox(t), Environment: map[voicekey.Provider]string{voicekey.XAI: "xai-env-key"},
+	}, nil)
+	saved := putVoiceKey(a, "openai", `{"api_key":"`+testVoiceKey+`"}`)
+	if saved.Code != http.StatusOK || saved.Body.String() != `{"can_save":true,"source":"stored"}` || strings.Contains(logs.String(), testVoiceKey) {
+		t.Fatal("saving the OpenAI key must return only its status and keep the key out of logs")
+	}
+	if denied := getRuntimeVoiceKeys(a, ""); denied.Code != http.StatusUnauthorized || strings.Contains(denied.Body.String(), testVoiceKey) {
+		t.Fatal("runtime keys must stay private")
+	}
+	runtime := getRuntimeVoiceKeys(a, "Bearer voice-token")
+	if runtime.Code != http.StatusOK || runtime.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(runtime.Body.String(), `"openai_api_key":"`+testVoiceKey+`"`) ||
+		!strings.Contains(runtime.Body.String(), `"xai_api_key":"xai-env-key"`) {
+		t.Fatal("the authorized worker needs both provider keys")
+	}
 }
 
 func TestGetVoiceProviderKeysReturnsEffectiveKeysToTheVoiceRuntime(t *testing.T) {

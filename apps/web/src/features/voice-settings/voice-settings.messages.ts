@@ -6,14 +6,14 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   sourceCloud: "Cloud",
   sourceLocal: "Local",
   liveVoiceHeading: "Live voice calls",
+  openaiHeading: "GPT-Live 1.1",
+  liveProvider: "Live voice on this device",
   meetingRecordingHeading: "Meeting recording",
   listeningHeading: "Speech to text",
   speakingHeading: "Text to speech",
   keyStatusReady: "Ready",
   keyStatusServer: "Set by your server",
   keyStatusMissing: "Not set",
-  xaiDetailFromEnvironment:
-    "Real-time voice chat with agents. Set with XAI_API_KEY on the server.",
   sonioxDetailFromEnvironment:
     "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
   speechModelHeading: "Speech-to-text",

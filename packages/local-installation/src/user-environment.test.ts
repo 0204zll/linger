@@ -32,6 +32,7 @@ describe("readUserEnvironment", () => {
       TEAMHUB_COMPOSIO_BASE_URL: "",
       SONIOX_API_KEY: "",
       XAI_API_KEY: "",
+      OPENAI_LIVE_API_KEY: "",
       TEAMHUB_MOBILE_RELAY_URL: "",
       TZ: "",
     });

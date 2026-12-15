@@ -80,7 +80,7 @@ type Session struct {
 	AgentType string
 	// Client publishes the microphone: voicemedia.ClientWeb or ClientMobile.
 	Client string
-	// LiveEngine is voicemedia.LiveEngineXAI or voicemedia.LiveEngineCascaded.
+	// LiveEngine carries the session's selected cloud or cascaded engine.
 	LiveEngine string
 }
 
@@ -111,8 +111,8 @@ func liveEngineFromSpeechConfig(raw []byte) string {
 		return voicemedia.LiveEngineXAI
 	}
 	var cfg voicemedia.SpeechDispatchConfig
-	if json.Unmarshal(raw, &cfg) == nil && cfg.LiveEngine == voicemedia.LiveEngineCascaded {
-		return voicemedia.LiveEngineCascaded
+	if json.Unmarshal(raw, &cfg) == nil && (cfg.LiveEngine == voicemedia.LiveEngineCascaded || cfg.LiveEngine == voicemedia.LiveEngineOpenAI) {
+		return cfg.LiveEngine
 	}
 	return voicemedia.LiveEngineXAI
 }

@@ -1,9 +1,34 @@
-import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubVoiceCapture,
+  TeamHubVoiceMediaPolicy,
+} from "@/features/teamhub/teamhub-types";
 
 import {
   isContinuityMicrophone,
   type VoiceMicrophoneBinding,
 } from "./microphone-devices";
+
+export function cloudLiveStorageKey(tenantId: string) {
+  return `linger.voice.cloud-live.${tenantId}`;
+}
+
+export function readCloudLiveProvider(tenantId: string) {
+  return readStorage(cloudLiveStorageKey(tenantId)) === "openai"
+    ? "openai"
+    : "xai";
+}
+
+/** A preference only applies when both Live providers are configured. */
+export function cloudLiveSelection(
+  policy: TeamHubVoiceMediaPolicy | undefined,
+  preferred: "xai" | "openai",
+) {
+  const xai = (policy?.xai_key?.source ?? "none") !== "none";
+  const openai = (policy?.openai_key?.source ?? "none") !== "none";
+  if (xai && openai) return { canChoose: true, selected: preferred } as const;
+  if (openai) return { canChoose: false, selected: "openai" } as const;
+  return { canChoose: false, selected: xai ? "xai" : undefined } as const;
+}
 
 export function deviceStorageKey(tenantId: string) {
   return `linger.voice.device.${tenantId}`;

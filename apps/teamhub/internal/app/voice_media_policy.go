@@ -32,6 +32,10 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "resolve xAI key status", err) {
 		return
 	}
+	openAI, err := a.voiceKeys.Status(c.Request.Context(), voicekey.OpenAI)
+	if a.writeVoiceMediaError(c, "resolve OpenAI key status", err) {
+		return
+	}
 	available := a.voiceMedia != nil && a.voiceKeys.Enabled()
 	sonioxConfigured := soniox.Source != voicekey.SourceNone
 	speech, err := a.voice.ResolveSpeechState(
@@ -42,7 +46,7 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		return
 	}
 	response := buildVoiceMediaPolicyResponse(
-		available, a.voiceLocalSpeech, speech, soniox, xai, policy.LivekitRoomID,
+		available, a.voiceLocalSpeech, speech, soniox, xai, openAI, policy.LivekitRoomID,
 	)
 	c.JSON(http.StatusOK, response)
 }
@@ -50,7 +54,7 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 func buildVoiceMediaPolicyResponse(
 	available, localSpeechEnabled bool,
 	speech voice.SpeechResolution,
-	soniox, xai voicekey.Status,
+	soniox, xai, openAI voicekey.Status,
 	activeRoomID string,
 ) httpapi.VoiceMediaPolicy {
 	activeProvider := httpapi.VoiceMediaActiveSpeechProviderNone
@@ -72,7 +76,8 @@ func buildVoiceMediaPolicyResponse(
 	usingLocalSource := localSpeechEnabled &&
 		(configuredSpeechProvider == voice.SpeechProviderLocal ||
 			(configuredSpeechProvider == voice.SpeechProviderAuto && activeProvider == httpapi.VoiceMediaActiveSpeechProviderLocal))
-	live := available && xai.Source != voicekey.SourceNone && !usingLocalSource
+	live := available && !usingLocalSource && (xai.Source != voicekey.SourceNone || openAI.Source != voicekey.SourceNone)
+	openAIStatus := voiceProviderKeyModel(openAI)
 	cascadedLive := transcription && speech.Dispatch != nil && voice.SupportsCascadedLiveTts(speech.Dispatch.Tts)
 	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
 	speechProvider := httpapi.VoiceSpeechProvider(configuredSpeechProvider)
@@ -89,6 +94,7 @@ func buildVoiceMediaPolicyResponse(
 		VoiceAvailable:        &available,
 		SonioxKey:             &sonioxStatus,
 		XaiKey:                &xaiStatus,
+		OpenaiKey:             &openAIStatus,
 	}
 	if activeRoomID != "" {
 		response.ActiveRoomId = &activeRoomID

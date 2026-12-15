@@ -66,7 +66,7 @@ export type VoiceLiveConnection = VoiceModeConnection & {
 export async function openVoiceLive(input: {
   client: TeamHubClient;
   roomId: string;
-  liveEngine?: "xai" | "cascaded";
+  liveEngine?: "xai" | "openai" | "cascaded";
   acquireMicrophone: () => Promise<() => Promise<void>>;
   deviceId?: string;
   /** Transcripts, in the dictation event shape the controller queues. */

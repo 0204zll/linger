@@ -38,7 +38,7 @@ func (e voiceReconcileStatusError) Error() string {
 // local speech (or VOICE_LOCAL_ASR_URL) while LINGER_LOCAL_SPEECH is on, or a
 // Soniox key (environment, else saved in the product) enables transcription
 // (Recording, dictation and Pocket Notes) and archive recovery for sessions
-// recorded on that provider; xAI enables Live alone.
+// recorded on that provider. Either cloud Live key enables Live on its own.
 // With voice media off voice stays off: the Voice Runtime callbacks answer not
 // found, the Voice media policy reports nothing available, and no voice
 // retention rule or job exists. With voice on and neither local speech nor any
@@ -71,6 +71,7 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 		Enabled: media != nil,
 		Environment: map[voicekey.Provider]string{
 			voicekey.Soniox: cfg.Voice.SonioxAPIKey, voicekey.XAI: cfg.Voice.XaiAPIKey,
+			voicekey.OpenAI: cfg.Voice.OpenAILiveAPIKey,
 		},
 		Box: box,
 	}, a.logger)

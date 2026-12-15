@@ -19,6 +19,7 @@ import {
   waitForASRFlush,
   voiceSessionCreatedAtFromMetadata,
   voiceSessionFromRoom,
+  voiceSpeechFromMetadata,
   voiceTrackFailureCode,
 } from "./livekit-worker.js";
 import { runCaptureRecorder } from "./recorder-agent.js";
@@ -32,6 +33,31 @@ function claimEpochs() {
 }
 
 describe("VoiceTrackWorker identities", () => {
+  it("retains the selected cloud engine through LiveKit dispatch", () => {
+    expect(
+      voiceSpeechFromMetadata(
+        JSON.stringify({
+          voice_purpose: "chat_live",
+          speech: { provider: "cloud", live_engine: "openai" },
+        }),
+      ),
+    ).toMatchObject({ provider: "cloud", liveEngine: "openai" });
+  });
+
+  it("rejects an unknown explicit Live engine while accepting legacy metadata", () => {
+    expect(() =>
+      voiceSpeechFromMetadata(
+        JSON.stringify({
+          speech: { provider: "cloud", live_engine: "future" },
+        }),
+      ),
+    ).toThrow("Live engine is invalid");
+    expect(
+      voiceSpeechFromMetadata(JSON.stringify({ speech: { provider: "cloud" } }))
+        ?.liveEngine,
+    ).toBeUndefined();
+  });
+
   it("reports the code carried by a typed failure", () => {
     expect(
       voiceTrackFailureCode(

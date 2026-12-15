@@ -40,8 +40,9 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
   const registerProcessHandlers = options.registerProcessHandlers ?? true;
   const recorder = argv.includes("--recorder");
   const live = argv.includes("--live");
+  const openaiLive = argv.includes("--openai-live");
   const bridge = argv.includes("--bridge");
-  if ([recorder, live, bridge].filter(Boolean).length > 1)
+  if ([recorder, live, openaiLive, bridge].filter(Boolean).length > 1)
     throw new Error("Worker roles are exclusive");
   const production = env.NODE_ENV === "production";
 
@@ -100,10 +101,17 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
   // The LiveKit CLI rejects options it does not define.
   if (!options.argv) {
     process.argv = process.argv.filter(
-      (argument) => argument !== "--recorder" && argument !== "--live",
+      (argument) =>
+        argument !== "--recorder" &&
+        argument !== "--live" &&
+        argument !== "--openai-live",
     );
   }
-  const agentFile = recorder ? "recorder-agent" : live ? "live-agent" : "agent";
+  const agentFile = recorder
+    ? "recorder-agent"
+    : live || openaiLive
+      ? "live-agent"
+      : "agent";
   const agentModule = import.meta.url.endsWith(".ts")
     ? `./${agentFile}.ts`
     : `./${agentFile}.js`;
@@ -116,9 +124,11 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
       apiSecret: config.livekitApiSecret,
       agentName: recorder
         ? "linger-voice-recorder"
-        : live
-          ? "linger-live-runtime"
-          : "linger-voice-runtime",
+        : openaiLive
+          ? "linger-openai-live-runtime"
+          : live
+            ? "linger-live-runtime"
+            : "linger-voice-runtime",
       loadFunc: async (worker) =>
         calculateWorkerLoad(worker.activeJobs.length, maxSessions),
       loadThreshold: 1,

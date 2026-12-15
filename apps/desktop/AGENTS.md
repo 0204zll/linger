@@ -659,7 +659,7 @@ Gateway and runs Agents. The daemon exits with the app.
   the renewal named when it never bound a Daemon Identity and has no Agents
   (the orphan that earlier Set Up Again left), in the same transaction.
   Before installing or resuming it moves the
-  `COMPOSIO_API_KEY`, `SONIOX_API_KEY`, `XAI_API_KEY` and `TZ` of an unpacked
+  `COMPOSIO_API_KEY`, `SONIOX_API_KEY`, `XAI_API_KEY`, `OPENAI_LIVE_API_KEY` and `TZ` of an unpacked
   source package's `.env` into `<home>/instances/desktop/user.env` once and
   deletes that `.env` (never a `LINGER_CHECKOUT`'s), logging only the names
   of other values it drops; the installer reads only `user.env` for the
@@ -675,7 +675,7 @@ Gateway and runs Agents. The daemon exits with the app.
   `local_server.computer_offline_after_agents`. The setup page sends no
   keys; the Composio key is set in Linger's Settings › Security › API keys.
   `local.start` still accepts it (`provider-keys.ts`); voice keys are saved in the app,
-  and a `SONIOX_API_KEY` or `XAI_API_KEY` written into `user.env` by hand
+  and a `SONIOX_API_KEY`, `XAI_API_KEY` or `OPENAI_LIVE_API_KEY` written into `user.env` by hand
   still reaches the services and overrides the app's. Keys sent with `local.start` are saved
   before the installer starts (`installer.js --instance desktop --user-keys`,
   the keys on stdin) into the owner-only `instances/desktop/user.env` of the

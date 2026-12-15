@@ -13,6 +13,51 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestOpenAILiveModelCheck(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models/gpt-live-1.1" || r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Error("unexpected Live model probe")
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	checker := NewHTTPChecker()
+	checker.OpenAIBaseURL = server.URL
+	if err := checker.Check(t.Context(), OpenAI, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenAILiveThrottlingAndBudget(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want error
+	}{
+		{`{"error":{"code":"rate_limit_exceeded","message":"private"}}`, ErrRateLimited},
+		{`{"error":{"code":"slow_down"}}`, ErrRateLimited},
+		{"invalid response", ErrRateLimited},
+		{`{"error":{"type":"insufficient_quota"}}`, ErrNoBalance},
+		{`{"error":{"code":"insufficient_quota"}}`, ErrNoBalance},
+		{`{"error":{"code":"credit_balance_exhausted"}}`, ErrNoBalance},
+		{`{"error":{"code":"organization_spend_limit_exceeded"}}`, ErrNoBalance},
+		{`{"error":{"code":"project_spend_limit_exceeded"}}`, ErrNoBalance},
+		{`{"error":{"code":"api_key_spend_limit_exceeded"}}`, ErrNoBalance},
+		{`{"error":{"code":"organization_usage_limit_exceeded"}}`, ErrNoBalance},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		checker := NewHTTPChecker()
+		checker.OpenAIBaseURL = server.URL
+		err := checker.Check(t.Context(), OpenAI, "test-key")
+		server.Close()
+		if !errors.Is(err, tc.want) {
+			t.Errorf("unexpected provider result %v, want %v", err, tc.want)
+		}
+	}
+}
+
 // fakeSonioxRealtime stands in for Soniox's realtime stream. It checks what
 // the probe sends, then answers with reply; an empty reply hangs up.
 func fakeSonioxRealtime(t *testing.T, reply string) *httptest.Server {

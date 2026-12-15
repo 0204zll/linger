@@ -28,6 +28,9 @@ import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-me
 import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import {
   deviceStorageKey,
+  cloudLiveSelection,
+  cloudLiveStorageKey,
+  readCloudLiveProvider,
   readDeviceBinding,
   removeStorage,
   writeStorage,
@@ -114,7 +117,9 @@ export function VoiceSettingsPage() {
   const [searchParams] = useSearchParams();
   const providerParam = searchParams.get("provider");
   const requestedProvider =
-    providerParam === "xai" || providerParam === "soniox"
+    providerParam === "xai" ||
+    providerParam === "openai" ||
+    providerParam === "soniox"
       ? providerParam
       : undefined;
   const [handledDeepLinkProvider, setHandledDeepLinkProvider] = useState<
@@ -174,6 +179,7 @@ export function VoiceSettingsPage() {
   const visiblePanel: VoiceSource =
     viewedSource ?? (requestedProvider && localSpeech ? "cloud" : savedSource);
   const cloudKeyConfigured =
+    (policy?.openai_key?.source ?? "none") !== "none" ||
     (policy?.xai_key?.source ?? "none") !== "none" ||
     (policy?.soniox_key?.source ?? "none") !== "none";
 
@@ -330,25 +336,26 @@ export function VoiceSettingsPage() {
               className="flex flex-col gap-8"
               data-voice-source-panel="cloud"
             >
-              <VoiceProviderKeySection
-                initiallyOpen={deepLinkOpenProvider === "xai"}
-                key={`xai:${requestedProvider ?? ""}`}
-                keyStatus={policy?.xai_key}
-                onDismissDeepLink={() => dismissDeepLink("xai")}
-                provider="xai"
+              <CloudLiveSection
+                key={tenantId}
+                initiallyOpen={deepLinkOpenProvider}
+                onDismissDeepLink={dismissDeepLink}
+                policy={policy}
+                requestedProvider={requestedProvider}
                 tenantId={tenantId}
-                title={t(m.liveVoiceHeading)}
               />
-
-              <VoiceProviderKeySection
-                initiallyOpen={deepLinkOpenProvider === "soniox"}
-                key={`soniox:${requestedProvider ?? ""}`}
-                keyStatus={policy?.soniox_key}
-                onDismissDeepLink={() => dismissDeepLink("soniox")}
-                provider="soniox"
-                tenantId={tenantId}
-                title={t(m.meetingRecordingHeading)}
-              />
+              <SettingsSection title={t(m.meetingRecordingHeading)}>
+                <SettingsCard>
+                  <VoiceProviderKeyRow
+                    initiallyOpen={deepLinkOpenProvider === "soniox"}
+                    key={`soniox:${requestedProvider ?? ""}`}
+                    keyStatus={policy?.soniox_key}
+                    onDismissDeepLink={() => dismissDeepLink("soniox")}
+                    provider="soniox"
+                    tenantId={tenantId}
+                  />
+                </SettingsCard>
+              </SettingsSection>
 
               {languageAndInputCard}
 
@@ -420,20 +427,67 @@ export function VoiceSettingsPage() {
   );
 }
 
-function VoiceProviderKeySection({
+function CloudLiveSection({
+  initiallyOpen,
+  onDismissDeepLink,
+  policy,
+  requestedProvider,
+  tenantId,
+}: {
+  initiallyOpen?: TeamHubVoiceProvider;
+  onDismissDeepLink: (provider: TeamHubVoiceProvider) => void;
+  policy: TeamHubVoiceMediaPolicy | undefined;
+  requestedProvider?: TeamHubVoiceProvider;
+  tenantId: string;
+}) {
+  const t = useT();
+  const [preferred, setPreferred] = useState<"xai" | "openai">(() =>
+    readCloudLiveProvider(tenantId),
+  );
+  const { selected } = cloudLiveSelection(policy, preferred);
+  return (
+    <SettingsSection title={t(m.liveVoiceHeading)}>
+      <SettingsCard role="radiogroup" aria-label={t(m.liveProvider)}>
+        {(["xai", "openai"] as const).map((provider) => {
+          const keyStatus = policy?.[`${provider}_key`];
+          if (provider === "openai" && !keyStatus) return null;
+          return (
+            <VoiceProviderKeyRow
+              key={`${provider}:${requestedProvider ?? ""}`}
+              initiallyOpen={initiallyOpen === provider}
+              keyStatus={keyStatus}
+              onDismissDeepLink={() => onDismissDeepLink(provider)}
+              provider={provider}
+              tenantId={tenantId}
+              checked={selected === provider}
+              onSelect={() => {
+                writeStorage(cloudLiveStorageKey(tenantId), provider);
+                setPreferred(readCloudLiveProvider(tenantId));
+              }}
+            />
+          );
+        })}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function VoiceProviderKeyRow({
+  checked,
   initiallyOpen,
   keyStatus,
   onDismissDeepLink,
+  onSelect,
   provider,
   tenantId,
-  title,
 }: {
+  checked?: boolean;
   initiallyOpen: boolean;
   keyStatus: TeamHubVoiceProviderKeyStatus | undefined;
   onDismissDeepLink: () => void;
+  onSelect?: () => void;
   provider: TeamHubVoiceProvider;
   tenantId: string;
-  title: string;
 }) {
   const t = useT();
   const details = VOICE_PROVIDER_DETAILS[provider];
@@ -443,14 +497,20 @@ function VoiceProviderKeySection({
   const [dialogOpen, setDialogOpen] = useState(initiallyOpen && canSave);
   const [keySaved, setKeySaved] = useState(false);
 
+  const model =
+    provider === "xai"
+      ? "Grok"
+      : provider === "openai"
+        ? t(m.openaiHeading)
+        : undefined;
   const detail = t(
-    fromServer
-      ? provider === "xai"
-        ? m.xaiDetailFromEnvironment
-        : m.sonioxDetailFromEnvironment
-      : keyStatus?.can_save === false
-        ? accountSettingsMessages.composioDetailCannotSave
-        : details.purpose,
+    !fromServer && keyStatus?.can_save === false
+      ? accountSettingsMessages.composioDetailCannotSave
+      : provider !== "soniox"
+        ? voiceKeyMessages.livePurpose
+        : fromServer
+          ? m.sonioxDetailFromEnvironment
+          : details.purpose,
   );
 
   function open() {
@@ -459,30 +519,61 @@ function VoiceProviderKeySection({
   }
 
   return (
-    <SettingsSection title={title}>
-      <SettingsCard>
-        <ProviderKeySettingRow
-          canSave={canSave}
-          dataProvider={provider}
-          detail={detail}
-          logoUrl={logoUrl}
-          name={details.name}
-          onOpen={open}
-          source={keyStatus?.source}
-        />
-      </SettingsCard>
-
-      {keySaved ? (
-        <p
-          className="flex items-center gap-2 text-sm text-app-success"
-          role="status"
-        >
-          <Icon icon={Tick02Icon} size={16} />
-          {t(accountSettingsMessages.providerKeySaved, {
-            provider: details.name,
-          })}
-        </p>
-      ) : null}
+    <>
+      <ProviderKeySettingRow
+        canSave={canSave}
+        dataProvider={provider}
+        detail={detail}
+        logoUrl={logoUrl}
+        name={details.name}
+        label={
+          model ? (
+            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{details.name}</span>
+              <span className="text-xs font-normal text-muted-foreground">
+                {model}
+              </span>
+              {fromServer && (
+                <span className="text-xs font-normal text-muted-foreground">
+                  {t(m.keyStatusServer)}
+                </span>
+              )}
+            </span>
+          ) : undefined
+        }
+        selector={
+          model ? (
+            // Cover the row with the radio label, keeping the key button above it.
+            <label className="flex shrink-0 after:absolute after:inset-0 after:z-[1] has-enabled:cursor-pointer">
+              <input
+                aria-label={`${details.name} ${model}`}
+                checked={checked}
+                className="relative z-10 size-4 cursor-pointer appearance-none rounded-full border-[1.5px] border-border transition-colors duration-150 checked:border-[5px] checked:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default motion-reduce:transition-none"
+                disabled={!keyStatus || keyStatus.source === "none"}
+                name="cloud-live-provider"
+                onChange={onSelect}
+                type="radio"
+                value={provider}
+              />
+            </label>
+          ) : undefined
+        }
+        onOpen={open}
+        source={keyStatus?.source}
+        footer={
+          keySaved ? (
+            <p
+              className="mt-2 flex items-center gap-2 text-sm text-app-success"
+              role="status"
+            >
+              <Icon icon={Tick02Icon} size={16} />
+              {t(accountSettingsMessages.providerKeySaved, {
+                provider: details.name,
+              })}
+            </p>
+          ) : undefined
+        }
+      />
 
       {dialogOpen ? (
         <VoiceProviderKeyDialog
@@ -500,7 +591,7 @@ function VoiceProviderKeySection({
           tenantId={tenantId}
         />
       ) : null}
-    </SettingsSection>
+    </>
   );
 }
 
@@ -552,7 +643,14 @@ function VoiceProviderKeyDialog({
         </span>
       }
     >
-      <div className="px-5 py-4 text-sm text-app-body">{form.fields}</div>
+      <div className="px-5 py-4 text-sm text-app-body">
+        {form.fields}
+        {provider === "openai" && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            {t(voiceKeyMessages.openaiCheck)}
+          </p>
+        )}
+      </div>
     </ModalDialog>
   );
 }

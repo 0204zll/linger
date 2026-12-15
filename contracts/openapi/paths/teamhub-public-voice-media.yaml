@@ -454,6 +454,8 @@ voiceProviderKey:
         $ref: "../components/common.yaml#/components/responses/Unauthenticated"
       "409":
         $ref: "../components/voice-media.yaml#/components/responses/VoiceProviderKeyRefused"
+      "429":
+        $ref: "../components/voice-media.yaml#/components/responses/VoiceProviderKeyRefused"
       "503":
         $ref: "../components/voice-media.yaml#/components/responses/VoiceProviderKeyRefused"
 

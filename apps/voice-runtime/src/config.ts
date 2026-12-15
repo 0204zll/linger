@@ -19,6 +19,7 @@ export interface VoiceRuntimeConfig {
   localAsrTurnEndMs?: number;
   sonioxApiKey: string;
   xaiApiKey: string;
+  openaiLiveApiKey: string;
   xaiLiveWebSocketUrl: string;
   xaiLiveAudioTransport?: "binary" | "json";
   providerProxy?: ProviderProxy;
@@ -90,14 +91,15 @@ export const loadConfig = (
     ...(localAsrUrl ? { localAsrUrl } : {}),
     ...(localAsrTurnEndMs === undefined ? {} : { localAsrTurnEndMs }),
     // Each provider key turns on only its own workers: Soniox or local speech
-    // transcribes, xAI runs Live.
+    // transcribes, xAI and OpenAI run cloud Live.
     sonioxApiKey: env.SONIOX_API_KEY?.trim() ?? "",
     xaiApiKey: env.XAI_API_KEY?.trim() ?? "",
+    openaiLiveApiKey: env.OPENAI_LIVE_API_KEY?.trim() ?? "",
     xaiLiveWebSocketUrl:
       env.VOICE_RUNTIME_XAI_LIVE_WEBSOCKET_URL?.trim() ||
       "wss://api.x.ai/v1/realtime",
     xaiLiveAudioTransport: audioTransport,
-    // Only the Soniox and xAI websockets use it. The Desktop's system proxy
+    // Only cloud speech provider websockets use it. The Desktop's system proxy
     // arrives as HTTPS_PROXY too, when the person set none.
     providerProxy: providerProxy(
       env.HTTPS_PROXY ?? env.https_proxy,

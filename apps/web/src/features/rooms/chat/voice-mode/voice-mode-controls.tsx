@@ -31,6 +31,7 @@ import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-ke
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { resolveLocalSpeechPolicy } from "@/features/rooms/voice-control/local-speech-policy-wait";
 import { voiceModeAvailable, voiceModes } from "./voice-mode-modes";
+import { readCloudLiveProvider } from "@/features/rooms/voice-control/voice-control-storage";
 import { useT } from "@/i18n/use-translation";
 import { voiceModeMessages } from "./voice-mode.messages";
 
@@ -65,7 +66,7 @@ export function VoiceModeControls(props: {
   const runtime = useOptionalTeamHubRuntime();
   const voice = useOptionalVoiceModeSession();
   const { roomId, tenantId } = props.target;
-  // TeamHub policy is the single source of truth for Cloud xAI Live vs Local Cascaded Live / dictation.
+  // TeamHub decides whether the current source permits cloud Live.
   // Against older TeamHub releases that omit policy.speech_provider while advertising xAI Live,
   // read voice-settings before launching xAI so an explicit Local choice never streams to Cloud.
   const policy = props.policy;
@@ -114,10 +115,15 @@ export function VoiceModeControls(props: {
       unsubscribe();
     };
   }, [needsFallbackSpeechProvider, runtime, tenantId]);
-  const modes: VoiceModeModes = voiceModes(policy, savedSpeechProvider);
+  const preferred = readCloudLiveProvider(tenantId);
+  const modes: VoiceModeModes = voiceModes(
+    policy,
+    savedSpeechProvider,
+    preferred,
+  );
   const supported = modes.dictation || modes.live;
   // A deployment that runs voice offers Voice Mode before any key exists;
-  // the click then asks for a Soniox or xAI key.
+  // the click then offers the supported providers.
   const offered = supported || policy?.voice_available === true;
   const [keyDialogOpen, setKeyDialogOpen] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -201,7 +207,7 @@ export function VoiceModeControls(props: {
           wait.signal,
         );
         if (wait.signal.aborted) return;
-        const next = voiceModes(fresh, provider);
+        const next = voiceModes(fresh, provider, preferred);
         setStarting(false);
         if (next.dictation || next.live) begin(next);
         else setKeyDialogOpen(true);
@@ -237,7 +243,7 @@ export function VoiceModeControls(props: {
           if (wait.signal.aborted) return;
           if (waiting.current === wait) waiting.current = undefined;
           setStarting(false);
-          const checked = voiceModes(resolvedPolicy, provider);
+          const checked = voiceModes(resolvedPolicy, provider, preferred);
           if (checked.dictation || checked.live) begin(checked);
           else if (offered) resolve(provider);
         })
@@ -320,11 +326,17 @@ export function VoiceModeControls(props: {
                     })
                   : t(voiceModeMessages.onInAnotherRoom)
                 : t(
-                    modes.live
-                      ? voiceModeMessages.liveHint
-                      : modes.dictation
-                        ? voiceModeMessages.dictationHint
-                        : voiceModeMessages.keyHint,
+                    modes.liveEngine === "openai"
+                      ? voiceModeMessages.gptLiveHint
+                      : modes.liveEngine === "cascaded"
+                        ? voiceModeMessages.cascadedLiveHint
+                        : modes.live
+                          ? voiceModeMessages.liveHint
+                          : modes.dictation
+                            ? voiceModeMessages.dictationHint
+                            : policy?.openai_key
+                              ? voiceModeMessages.cloudKeyHint
+                              : voiceModeMessages.keyHint,
                   ))
           }
           className="message-composer-send"
@@ -358,10 +370,14 @@ export function VoiceModeControls(props: {
                 });
               }
               setKeyDialogOpen(false);
-              enter(voiceModes(next, nextSpeechProvider), next);
+              enter(voiceModes(next, nextSpeechProvider, preferred), next);
             }}
             policy={policy}
-            providers={["xai", "soniox"]}
+            providers={
+              policy?.openai_key
+                ? ["xai", "openai", "soniox"]
+                : ["xai", "soniox"]
+            }
             tenantId={tenantId}
           />
         ) : null}

@@ -41,7 +41,7 @@ components:
           $ref: "./common.yaml#/components/schemas/Id"
         live_supported:
           type: boolean
-          description: Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox.
+          description: Whether a cloud Live provider is configured and permitted by the caller's voice source choice. Live does not need Soniox.
         cascaded_live_supported:
           type: boolean
           description: Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode.
@@ -54,6 +54,8 @@ components:
         soniox_key:
           $ref: "#/components/schemas/VoiceProviderKeyStatus"
         xai_key:
+          $ref: "#/components/schemas/VoiceProviderKeyStatus"
+        openai_key:
           $ref: "#/components/schemas/VoiceProviderKeyStatus"
     VoiceSpeechProvider:
       type: string
@@ -185,7 +187,7 @@ components:
           $ref: "#/components/schemas/VoiceTtsCoexistPolicy"
     VoiceProvider:
       type: string
-      enum: [soniox, xai]
+      enum: [soniox, xai, openai]
     SaveVoiceProviderKeyRequest:
       type: object
       additionalProperties: false
@@ -214,7 +216,8 @@ components:
         the key); VOICE_KEY_NO_BALANCE (the provider account's balance or
         monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the
         Soniox key may not use realtime transcription). 409:
-        VOICE_KEY_FROM_ENVIRONMENT. 503: VOICE_KEY_STORAGE_UNAVAILABLE,
+        VOICE_KEY_FROM_ENVIRONMENT. 429: VOICE_PROVIDER_RATE_LIMITED (retry later).
+        503: VOICE_KEY_STORAGE_UNAVAILABLE,
         VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could
         not be reached or did not answer in time).
       type: string
@@ -226,6 +229,7 @@ components:
         - VOICE_KEY_FROM_ENVIRONMENT
         - VOICE_KEY_STORAGE_UNAVAILABLE
         - VOICE_MEDIA_OFF
+        - VOICE_PROVIDER_RATE_LIMITED
         - VOICE_PROVIDER_UNAVAILABLE
       x-enum-varnames:
         - VoiceProviderKeyErrorCodeInvalidRequest
@@ -235,6 +239,7 @@ components:
         - VoiceProviderKeyErrorCodeVoiceKeyFromEnvironment
         - VoiceProviderKeyErrorCodeVoiceKeyStorageUnavailable
         - VoiceProviderKeyErrorCodeVoiceMediaOff
+        - VoiceProviderKeyErrorCodeVoiceProviderRateLimited
         - VoiceProviderKeyErrorCodeVoiceProviderUnavailable
     VoiceProviderKeyError:
       description: The common error body with error.code narrowed to VoiceProviderKeyErrorCode.
@@ -277,9 +282,10 @@ components:
         - chat_live
     VoiceLiveEngine:
       type: string
-      enum: [xai, cascaded]
-      x-enum-varnames: [VoiceLiveEngineXai, VoiceLiveEngineCascaded]
-      description: Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+      enum: [xai, cascaded, openai]
+      x-enum-varnames:
+        [VoiceLiveEngineXai, VoiceLiveEngineCascaded, VoiceLiveEngineOpenAI]
+      description: Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
     VoiceSessionCreateRequest:
       type: object
       additionalProperties: false

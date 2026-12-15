@@ -117,7 +117,7 @@ func TestSaveRefusals(t *testing.T) {
 		{"newline inside", Config{Enabled: true, Box: testBox(t, 1)}, accept, Soniox, "abc\ndef", ErrInvalid, true},
 		{"space inside", Config{Enabled: true, Box: testBox(t, 1)}, accept, Soniox, "abc def", ErrInvalid, true},
 		{"control character inside", Config{Enabled: true, Box: testBox(t, 1)}, accept, XAI, "abc\x00def", ErrInvalid, true},
-		{"unknown provider", Config{Enabled: true, Box: testBox(t, 1)}, accept, "openai", "key", ErrInvalid, true},
+		{"unknown provider", Config{Enabled: true, Box: testBox(t, 1)}, accept, "unknown", "key", ErrInvalid, true},
 		{"no encryption key", Config{Enabled: true}, accept, Soniox, "key", ErrStorageMissing, false},
 		{"voice off", Config{Box: testBox(t, 1)}, accept, Soniox, "key", ErrVoiceOff, false},
 		{"rejected", Config{Enabled: true, Box: testBox(t, 1)}, rejecting, Soniox, "key", ErrRejected, true},
@@ -147,7 +147,7 @@ func TestSavedKeyIsCheckedOnlyWhenSaved(t *testing.T) {
 	if err := New(keys, accept, Config{Enabled: true, Box: box}, nil).Save(t.Context(), Soniox, "saved-key"); err != nil {
 		t.Fatal(err)
 	}
-	for _, refusal := range []error{ErrRejected, ErrNoBalance, ErrNoRealtime, ErrProviderUnavailable} {
+	for _, refusal := range []error{ErrRejected, ErrNoBalance, ErrNoRealtime, ErrRateLimited, ErrProviderUnavailable} {
 		checks := 0
 		service := New(keys, checkerFunc(func(context.Context, Provider, string) error { checks++; return refusal }), Config{Enabled: true, Box: box}, nil)
 		if key, _ := service.Effective(t.Context(), Soniox); key != "saved-key" || checks != 0 {

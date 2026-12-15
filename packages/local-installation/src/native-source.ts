@@ -869,6 +869,7 @@ export function hasVoiceProviderKey(
   return Boolean(
     effectiveEnv.SONIOX_API_KEY?.trim() ||
     effectiveEnv.XAI_API_KEY?.trim() ||
+    effectiveEnv.OPENAI_LIVE_API_KEY?.trim() ||
     (localSpeechEnabled && effectiveEnv.VOICE_LOCAL_ASR_URL?.trim()),
   );
 }

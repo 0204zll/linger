@@ -131,9 +131,9 @@ func (p *LiveKitProvider) EnsureSession(ctx context.Context, session providerSes
 		return err
 	}
 	metadata := voiceRuntimeDispatchMetadata(session.CreatedAt, session.Purpose, session.SpeechConfig)
-	agentName := voiceRuntimeAgentName
-	if session.Purpose == PurposeChatLive {
-		agentName = "linger-live-runtime"
+	agentName, err := voiceDispatchAgent(session.Purpose, session.SpeechConfig)
+	if err != nil {
+		return err
 	}
 	if err = p.ensureAgentDispatch(ctx, session.RoomName, agentName, dispatches.AgentDispatches, metadata, participantIdentities, session.LastInputStartedAt); err != nil {
 		return err
@@ -144,6 +144,28 @@ func (p *LiveKitProvider) EnsureSession(ctx context.Context, session providerSes
 	// Only hardware Captures are recorded. The recorder consumes no ASR input,
 	// so it keeps the initial join grace rather than the ASR input evidence.
 	return p.ensureAgentDispatch(ctx, session.RoomName, voiceRecorderAgentName, dispatches.AgentDispatches, metadata, participantIdentities, time.Time{})
+}
+
+// Older Live workers default unknown engines to Grok. Give GPT-Live its
+// own dispatch target so a rolling upgrade cannot route audio to xAI.
+func voiceDispatchAgent(purpose string, speech json.RawMessage) (string, error) {
+	if purpose != PurposeChatLive {
+		return voiceRuntimeAgentName, nil
+	}
+	var config SpeechDispatchConfig
+	if len(speech) != 0 {
+		if err := json.Unmarshal(speech, &config); err != nil {
+			return "", fmt.Errorf("decode Live dispatch config: %w", err)
+		}
+	}
+	switch config.LiveEngine {
+	case "", LiveEngineXAI, LiveEngineCascaded:
+		return "linger-live-runtime", nil
+	case LiveEngineOpenAI:
+		return "linger-openai-live-runtime", nil
+	default:
+		return "", errors.New("unknown Live dispatch engine")
+	}
 }
 
 func (p *LiveKitProvider) ensureAgentDispatch(

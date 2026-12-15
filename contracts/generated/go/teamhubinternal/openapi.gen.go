@@ -2849,6 +2849,7 @@ func (e VoiceLiveContextClient) Valid() bool {
 // Defines values for VoiceLiveContextLiveEngine.
 const (
 	Cascaded VoiceLiveContextLiveEngine = "cascaded"
+	Openai   VoiceLiveContextLiveEngine = "openai"
 	Xai      VoiceLiveContextLiveEngine = "xai"
 )
 
@@ -2856,6 +2857,8 @@ const (
 func (e VoiceLiveContextLiveEngine) Valid() bool {
 	switch e {
 	case Cascaded:
+		return true
+	case Openai:
 		return true
 	case Xai:
 		return true
@@ -6370,6 +6373,7 @@ type VoiceRuntimeProviderKeys struct {
 
 	// LocalAsrUrl Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer.
 	LocalAsrUrl  *string `json:"local_asr_url,omitempty"`
+	OpenaiApiKey *string `json:"openai_api_key,omitempty"`
 	SonioxApiKey *string `json:"soniox_api_key,omitempty"`
 	XaiApiKey    *string `json:"xai_api_key,omitempty"`
 }

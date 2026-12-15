@@ -27,6 +27,7 @@ import { SonioxASRProvider } from "./soniox.js";
 import { LocalInferenceEotDetector } from "./turn-controller.js";
 import { SileroSpeechActivityDetector } from "./voice-activity.js";
 import { XaiLiveSession } from "./xai-live.js";
+import { OpenAILiveSession } from "./openai-live.js";
 
 // Local batch-segment ASR timing for Live mode: close segments after a 280 ms
 // pause so local ASR begins decoding early, start partials with adaptive
@@ -278,6 +279,21 @@ export default defineAgent({
       return;
     }
 
+    if (speech?.liveEngine === "openai") {
+      if (!config.openaiLiveApiKey)
+        throw new Error("GPT-Live requires OPENAI_LIVE_API_KEY");
+      await new LiveVoiceWorker(
+        client,
+        (setup) =>
+          OpenAILiveSession.open({
+            apiKey: config.openaiLiveApiKey,
+            proxy: config.providerProxy,
+            setup,
+          }),
+        { startedAt: Date.now() },
+      ).run(ctx);
+      return;
+    }
     if (!config.xaiApiKey) throw new Error("Live voice requires XAI_API_KEY");
     await new LiveVoiceWorker(
       client,

@@ -3,6 +3,23 @@ import { describe, expect, it } from "vitest";
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import { voiceModeAvailable, voiceModes } from "./voice-mode-modes";
 
+it("selects GPT-Live alone or by preference, respecting a local source", () => {
+  const key = { source: "stored", can_save: true } as const;
+  const policy = makePolicy({
+    openai_key: key,
+    live_supported: true,
+    speech_provider: "cloud",
+  });
+  expect(voiceModes(policy).liveEngine).toBe("openai");
+  const both = { ...policy, xai_key: key };
+  expect(voiceModes(both).liveEngine).toBe("xai");
+  expect(voiceModes(both, undefined, "openai").liveEngine).toBe("openai");
+  expect(
+    voiceModes({ ...both, speech_provider: "local" }, undefined, "openai")
+      .liveEngine,
+  ).toBe("cascaded");
+});
+
 function makePolicy(
   overrides: Partial<TeamHubVoiceMediaPolicy> = {},
 ): TeamHubVoiceMediaPolicy {

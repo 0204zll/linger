@@ -31,7 +31,8 @@ export interface LiveSetup {
   tenantId?: string;
   ownerActorId?: string;
   agentActorId?: string;
-  liveEngine?: "xai" | "cascaded";
+  agentName?: string;
+  liveEngine?: "xai" | "openai" | "cascaded";
 }
 
 export interface LiveFunctionCall {
@@ -106,6 +107,8 @@ export interface LivePlaybackPosition {
 }
 
 export interface LiveSession {
+  /** Initial audio cushion for providers streaming on a real-time clock. */
+  readonly playbackBuffer?: { targetMs: number; maxWaitMs: number };
   /** Sample delivered audio without mutating the worker's ordered turn state. */
   setPlaybackPositionReader?(
     read: () => LivePlaybackPosition | undefined,

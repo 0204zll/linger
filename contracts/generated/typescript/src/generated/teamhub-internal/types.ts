@@ -1697,6 +1697,7 @@ export interface components {
     VoiceRuntimeProviderKeys: {
       soniox_api_key?: string;
       xai_api_key?: string;
+      openai_api_key?: string;
       /** @description True when local speech transcription is enabled for at least one enrolled Computer or via deployment override, so node-services starts ASR and recorder workers without a Soniox key. */
       local_asr_enabled?: boolean;
       /** @description Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer. */
@@ -1759,7 +1760,7 @@ export interface components {
        * @description Live voice backend engine selected for this session; absent means xai.
        * @enum {string}
        */
-      live_engine?: "xai" | "cascaded";
+      live_engine?: "xai" | "cascaded" | "openai";
       tenant_id?: components["schemas"]["VoiceId"];
       owner_actor_id?: components["schemas"]["VoiceId"];
       agent_actor_id?: components["schemas"]["VoiceId"];

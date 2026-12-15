@@ -32,6 +32,7 @@ var teamhubEnvironment = []string{
 	"WEB_PUBLIC_ORIGIN",
 	"SONIOX_API_KEY",
 	"XAI_API_KEY",
+	"OPENAI_LIVE_API_KEY",
 	"TEAMHUB_COMPOSIO_BASE_URL",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
@@ -172,9 +173,13 @@ func TestLoadVoiceMediaIsOnByDefault(t *testing.T) {
 	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
 	t.Setenv("SONIOX_API_KEY", "soniox-secret")
 	t.Setenv("XAI_API_KEY", "xai-secret")
+	t.Setenv("OPENAI_LIVE_API_KEY", "live-test")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Voice.OpenAILiveAPIKey != "live-test" {
+		t.Fatal("expected the dedicated OpenAI Live key")
 	}
 	if !cfg.Voice.MediaEnabled || cfg.Voice.SonioxAPIKey != "soniox-secret" || cfg.Voice.XaiAPIKey != "xai-secret" || cfg.Voice.RuntimeToken != ServiceCredential(testSecretSeed, "voice-runtime") {
 		t.Fatalf("unexpected voice config: %+v", cfg.Voice)

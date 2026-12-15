@@ -6,7 +6,9 @@ export const voiceKeyMessages = defineMessages("voiceKey", {
   turnOnVoice: "Turn on voice",
   manageInVoiceSettings: "Manage the {provider} key in Voice → Cloud.",
   sonioxPurpose: "Speech to text for meetings, Pocket Notes, and chat.",
-  xaiPurpose: "Real-time voice chat with agents.",
+  livePurpose: "Real-time voice chat with agents.",
+  openaiPurpose:
+    "GPT-Live 1.1 voice calls with agents and tools. Uses your OpenAI API credits.",
   apiKey: "{provider} API key",
   turningOn: "Turning on voice…",
   setupFailed: "Voice could not be turned on. Try again.",
@@ -20,6 +22,8 @@ export const voiceKeyMessages = defineMessages("voiceKey", {
     "This server sets the {provider} key with {variable}, so it cannot be changed here.",
   storageUnavailable:
     "This server cannot store keys. Whoever runs it must set {storageVariable}.",
+  rateLimited: "{provider} is limiting requests. Wait a moment and try again.",
+  openaiCheck: "Saving checks model access. Calls use your OpenAI API credits.",
   providerUnreachable:
     "Could not reach {provider} to check the key. Try again in a moment.",
   voiceOff: "Voice is turned off on this server.",

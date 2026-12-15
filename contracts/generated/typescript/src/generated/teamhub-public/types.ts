@@ -8529,10 +8529,10 @@ export interface components {
      */
     VoiceSessionClient: "web" | "mobile";
     /**
-     * @description Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+     * @description Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
      * @enum {string}
      */
-    VoiceLiveEngine: "xai" | "cascaded";
+    VoiceLiveEngine: "xai" | "cascaded" | "openai";
     VoiceSessionCreateRequest: {
       purpose: components["schemas"]["VoiceSessionPurpose"];
       client?: components["schemas"]["VoiceSessionClient"];
@@ -8566,7 +8566,7 @@ export interface components {
       /** @description The selected or default owned online Local Computer has a downloaded local speech model ready for transcription. */
       local_speech_ready?: boolean;
       active_room_id?: components["schemas"]["Id"];
-      /** @description Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox. */
+      /** @description Whether a cloud Live provider is configured and permitted by the caller's voice source choice. Live does not need Soniox. */
       live_supported?: boolean;
       /** @description Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode. */
       cascaded_live_supported?: boolean;
@@ -8576,6 +8576,7 @@ export interface components {
       voice_available?: boolean;
       soniox_key?: components["schemas"]["VoiceProviderKeyStatus"];
       xai_key?: components["schemas"]["VoiceProviderKeyStatus"];
+      openai_key?: components["schemas"]["VoiceProviderKeyStatus"];
     };
     /** @enum {string} */
     VoiceTtsEngine: "local" | "system" | "cloud";
@@ -8622,12 +8623,12 @@ export interface components {
       tts_coexist_policy?: components["schemas"]["VoiceTtsCoexistPolicy"];
     };
     /** @enum {string} */
-    VoiceProvider: "soniox" | "xai";
+    VoiceProvider: "soniox" | "xai" | "openai";
     SaveVoiceProviderKeyRequest: {
       api_key: string;
     };
     /**
-     * @description error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
+     * @description error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 429: VOICE_PROVIDER_RATE_LIMITED (retry later). 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
      * @enum {string}
      */
     VoiceProviderKeyErrorCode:
@@ -8638,6 +8639,7 @@ export interface components {
       | "VOICE_KEY_FROM_ENVIRONMENT"
       | "VOICE_KEY_STORAGE_UNAVAILABLE"
       | "VOICE_MEDIA_OFF"
+      | "VOICE_PROVIDER_RATE_LIMITED"
       | "VOICE_PROVIDER_UNAVAILABLE";
     /** @description The common error body with error.code narrowed to VoiceProviderKeyErrorCode. */
     VoiceProviderKeyError: {
@@ -14218,6 +14220,7 @@ export interface operations {
       400: components["responses"]["VoiceProviderKeyRefused"];
       401: components["responses"]["Unauthenticated"];
       409: components["responses"]["VoiceProviderKeyRefused"];
+      429: components["responses"]["VoiceProviderKeyRefused"];
       503: components["responses"]["VoiceProviderKeyRefused"];
     };
   };

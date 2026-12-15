@@ -31,6 +31,7 @@ const backendEnv = {
 const voiceEnv = {
   SONIOX_API_KEY: "",
   XAI_API_KEY: "",
+  OPENAI_LIVE_API_KEY: "",
   TEAMHUB_SECRET_ENCRYPTION_KEY: "",
   VOICE_LOCAL_ASR_URL: "",
   TEAMHUB_MOBILE_RELAY_URL: "",

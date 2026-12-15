@@ -177,7 +177,7 @@ export function SettingsCard({
 }
 
 /**
- * A card row: an optional leading icon, its label (and optional description)
+ * A card row with an optional selector, icon, label and description
  * left of its control, and an optional `footer` below for notes, meters and
  * errors. The row is at least 56px tall however its control is sized.
  */
@@ -188,17 +188,20 @@ export function SettingRow({
   footer,
   label,
   leading,
+  selector,
   ...props
 }: ComponentProps<"div"> & {
   description?: ReactNode;
   footer?: ReactNode;
   label: ReactNode;
   leading?: ReactNode;
+  selector?: ReactNode;
 }) {
   return (
     <div {...props} className={cn("px-4 py-3", className)}>
       <div className="flex min-h-8 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 items-center gap-3">
+          {selector}
           {leading ? (
             <span className="flex size-8 shrink-0 items-center justify-center text-foreground/70">
               {leading}
@@ -214,7 +217,12 @@ export function SettingRow({
           </div>
         </div>
         {children ? (
-          <div className="flex min-w-0 max-w-full shrink-0 items-center gap-2">
+          <div
+            className={cn(
+              "flex min-w-0 max-w-full shrink-0 items-center gap-2",
+              selector ? "max-sm:justify-end" : undefined,
+            )}
+          >
             {children}
           </div>
         ) : null}

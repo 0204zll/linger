@@ -1133,6 +1133,9 @@ func buildLiveContextBase(
 ) teamhubinternal.VoiceLiveContext {
 	instructions := voicelive.Instructions(session.Agent.DisplayName, roomLabel, userMemory)
 	liveEngine := teamhubinternal.Xai
+	if session.LiveEngine == voicemedia.LiveEngineOpenAI {
+		liveEngine = teamhubinternal.Openai
+	}
 	if session.LiveEngine == voicemedia.LiveEngineCascaded {
 		instructions = voicelive.CascadedInstructions(session.Agent.DisplayName, roomLabel, userMemory)
 		liveEngine = teamhubinternal.Cascaded
