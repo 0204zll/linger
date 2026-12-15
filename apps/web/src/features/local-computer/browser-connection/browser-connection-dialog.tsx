@@ -1,7 +1,7 @@
 import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useReducer } from "react";
+import { useEffect, useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -125,14 +125,11 @@ export function BrowserConnectionDialog({
       ) ??
       computers.find(({ status }) => status === "online") ??
       computers[0]);
+  const computerId = computer?.computer_id;
   const online = computer?.status === "online";
   const status = useQuery({
-    ...browserConnectionQueryOptions(
-      client,
-      tenantId,
-      computer?.computer_id ?? "",
-    ),
-    enabled: Boolean(computer && online),
+    ...browserConnectionQueryOptions(client, tenantId, computerId ?? ""),
+    enabled: Boolean(computerId && online),
     refetchInterval: (query) => {
       const data = query.state.data;
       const pairingState = data?.pairing?.state;
@@ -147,7 +144,12 @@ export function BrowserConnectionDialog({
     refetchOnMount: "always",
     refetchOnWindowFocus: (query) =>
       query.state.data?.extension_installed === false ? "always" : true,
+    // Always re-check extension_installed when the dialog activates or switches
+    // Computers, even if the Computers row cached a fresh status seconds ago.
+    staleTime: 0,
   });
+
+  useRefreshMissingExtensionOnFocus(queryClient, tenantId, computerId, online);
 
   function selectComputer(computerId: string) {
     dispatch({ computerId, type: "select_computer" });
@@ -237,7 +239,10 @@ export function BrowserConnectionDialog({
   }
 
   const footer =
-    computer && (showPairing || (pairingUnavailable && editing)) ? (
+    !inventory.isPending &&
+    !inventory.isError &&
+    computer &&
+    (showPairing || (pairingUnavailable && editing)) ? (
       <BrowserConnectionFooter
         activePairing={activePairing}
         editing={editing}
@@ -647,6 +652,30 @@ function LinkedBrowser({
       ) : null}
     </div>
   );
+}
+
+// TanStack Query's default focusManager only listens to visibilitychange,
+// which does not fire in Electron Desktop or side-by-side windows when the
+// user clicks back after installing the extension in Chrome.
+function useRefreshMissingExtensionOnFocus(
+  queryClient: ReturnType<typeof useQueryClient>,
+  tenantId: string,
+  computerId: string | undefined,
+  online: boolean,
+) {
+  useEffect(() => {
+    if (!computerId || !online) return;
+    const queryKey = browserConnectionQueryKey(tenantId, computerId);
+    function handleWindowFocus() {
+      const cached =
+        queryClient.getQueryData<TeamHubBrowserConnectionStatus>(queryKey);
+      if (cached?.extension_installed === false) {
+        void queryClient.refetchQueries({ queryKey });
+      }
+    }
+    window.addEventListener("focus", handleWindowFocus);
+    return () => window.removeEventListener("focus", handleWindowFocus);
+  }, [computerId, online, queryClient, tenantId]);
 }
 
 // A user Chrome connection exists, even when the Computer reports a problem.
