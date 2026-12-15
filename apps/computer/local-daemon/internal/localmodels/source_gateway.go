@@ -16,7 +16,7 @@ const gatewayHealthTimeout = 2 * time.Second
 // byokBackfillTimeout bounds one asynchronous legacy BYOK metadata backfill
 // sequence (/props thinking control + streaming json_schema probe) off the
 // active turn critical path.
-const byokBackfillTimeout = byokLlamaPropsTimeout + byokNativeSchemaProbeTimeout + 2*time.Second
+const byokBackfillTimeout = byokLlamaPropsTimeout + 2*byokNativeSchemaProbeTimeout + 2*time.Second
 
 const (
 	// byokBackfillInitialBackoff and byokBackfillMaxBackoff bound per-endpoint
@@ -560,7 +560,7 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 		ContextWindow: snapshot.ContextWindow,
 		Private:       private,
 	}
-	detected, budget := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
+	detected, version, budget := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
 	if detected == "" {
 		m.mu.Lock()
 		if m.byokGeneration == expectedGen && m.byokNativeSchemaProbedKey == probeKey {
@@ -583,11 +583,16 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 		return false, false
 	}
 	current.NativeJSONSchema = detected
-	current.NativeJSONSchemaProbeVersion = byokSchemaProbeVersion(detected, snapshot.ThinkingControl)
+	current.NativeJSONSchemaProbeVersion = version
 	current.ReasoningBudgetSupported = budget
 	if err := SaveByokCredentials(m.stateDir, *current); err != nil {
 		slog.Warn("local_models.byok_native_json_schema_save_failed", "error", err)
 		return false, true
+	}
+	// Saving the fallback stream is progress, but a timed-out budget probe
+	// still needs the same cooldown and retry as other transient failures.
+	if needsByokNativeJSONSchemaReprobe(*current) {
+		return true, true
 	}
 	if snapshot.ThinkingControl != "" {
 		m.byokNativeSchemaProbedKey = probeKey

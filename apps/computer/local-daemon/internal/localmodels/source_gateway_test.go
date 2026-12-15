@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -1176,10 +1177,15 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 		status     int
 		wantBudget bool
 		wantCalls  int32
+		wantRetry  bool
 	}{
-		{"accepted", http.StatusOK, true, 1},
-		{"rejected", http.StatusBadRequest, false, 2},
-		{"timeout", 0, false, 1},
+		{"accepted", http.StatusOK, true, 1, false},
+		{"rejected", http.StatusBadRequest, false, 2, false},
+		{"timeout", 0, false, 2, true},
+		{"request timeout", http.StatusRequestTimeout, false, 2, true},
+		{"gateway timeout", http.StatusGatewayTimeout, false, 2, true},
+		{"rate limited", http.StatusTooManyRequests, false, 1, true},
+		{"unavailable", http.StatusServiceUnavailable, false, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -1236,10 +1242,122 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 				t.Fatalf("streaming=%v budget=%v calls=%d", ms.SupportsByokNativeJSONSchema(model, true), ms.SupportsByokReasoningBudget(model), calls.Load())
 			}
 			loaded, err := LoadByokCredentials(dir)
-			if err != nil || loaded == nil || needsByokNativeJSONSchemaReprobe(*loaded) != (tc.status == 0) {
+			if err != nil || loaded == nil || needsByokNativeJSONSchemaReprobe(*loaded) != tc.wantRetry {
 				t.Fatalf("only a transient failure should leave the probe pending: %v", err)
 			}
 		})
+	}
+}
+
+func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var requests []string
+		var acceptBudget bool
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := `{"data":[]}`
+			switch r.URL.Path {
+			case "/props":
+				body = `{"chat_template":"reasoning_effort"}`
+			case "/v1/chat/completions":
+				var req map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				if req["response_format"] == nil {
+					body = `{"choices":[]}`
+					break
+				}
+				deadline, ok := r.Context().Deadline()
+				if !ok || time.Until(deadline) != byokNativeSchemaProbeTimeout {
+					t.Errorf("schema probe %v has %v left", req["reasoning_effort"], time.Until(deadline))
+				}
+				effort, _ := req["reasoning_effort"].(string)
+				requests = append(requests, effort)
+				if req["reasoning_budget_tokens"] != nil && !acceptBudget {
+					if req["model"] == "strict" {
+						time.Sleep(byokNativeSchemaProbeTimeout - time.Second)
+						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				time.Sleep(byokNativeSchemaProbeTimeout - time.Second)
+				if err := r.Context().Err(); err != nil {
+					return nil, err
+				}
+				body = `data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		dir := t.TempDir()
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+		defer ms.Close()
+		check := func(model string, version int, budget bool) {
+			t.Helper()
+			saved, err := LoadByokCredentials(dir)
+			if err != nil || saved == nil || saved.ModelID != model ||
+				saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+				saved.NativeJSONSchemaProbeVersion != version || saved.ReasoningBudgetSupported != budget {
+				t.Fatalf("%s: expected streaming schema version %d with budget=%v (err=%v)", model, version, budget, err)
+			}
+			want := "low,none"
+			if budget {
+				want = "low"
+			}
+			if got := strings.Join(requests, ","); got != want {
+				t.Fatalf("schema requests = %q, want %q", got, want)
+			}
+			requests = nil
+		}
+		for _, model := range []string{"fresh", "strict", "switched"} {
+			input := wire.ByokConfigInput{
+				BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
+				Protocol: "openai-chat", ModelID: model,
+			}
+			if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
+				t.Fatal(err)
+			}
+			if model == "strict" {
+				check(model, byokNativeJSONSchemaProbeVersion, false)
+				continue
+			}
+			check(model, byokStreamingSchemaProbeVersion, false)
+		}
+		backfill := func() {
+			t.Helper()
+			if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/switched"); err != nil {
+				t.Fatal(err)
+			}
+			ms.waitByokBackfill()
+		}
+		time.Sleep(byokBackfillInitialBackoff)
+		backfill()
+		check("switched", byokStreamingSchemaProbeVersion, false)
+		acceptBudget = true
+		backfill()
+		if len(requests) != 0 {
+			t.Fatal("a successful fallback must not bypass the budget retry cooldown")
+		}
+		time.Sleep(byokBackfillInitialBackoff)
+		backfill()
+		check("switched", byokNativeJSONSchemaProbeVersion, true)
+	})
+}
+
+func TestByokBudgetProbeStopsOnParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		cancel()
+		return nil, context.DeadlineExceeded
+	})}
+	probeByokNativeJSONSchema(ctx, client, ByokEndpoint{
+		BaseURL: "http://localhost", Protocol: "openai-chat", ModelID: "demo", Private: true,
+	}, piThinkingControlReasoningEffortNone)
+	if calls != 1 {
+		t.Fatalf("schema calls = %d, want no fallback after cancellation", calls)
 	}
 }
 

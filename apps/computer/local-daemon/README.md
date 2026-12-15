@@ -688,8 +688,12 @@ records cleanly identify loaded models (or prove none are loaded).
   `reasoning_effort_none` BYOK endpoints promote to `"low"` so compact reasoning
   stays in `reasoning_content`. For this promotion the daemon also sends
   `reasoning_budget_tokens: 16` when a private endpoint accepted that budget
-  with a streaming native schema. Rejection falls back to the original schema
-  probe without the budget. The probe verifies acceptance and streaming.
+  with a streaming native schema. If the budget probe times out or the endpoint
+  rejects it, the daemon retries with `reasoning_effort: "none"` and no budget.
+  Each probe has up to six seconds within the caller's deadline. After a timeout,
+  a successful streaming fallback enables native schemas while the daemon retries
+  the budget check in the background with exponential backoff. An explicit rejection
+  ends the budget check. The probe verifies acceptance and streaming.
   The endpoint controls enforcement), lists
   `<baseUrl><path>/models` (`models`), and persists
   `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
