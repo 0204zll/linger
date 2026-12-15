@@ -8,7 +8,6 @@ import type {
   TeamHubExternalConnectionAgentAccess,
   TeamHubExternalConnectionAgentAccessList,
   TeamHubExternalConnectionList,
-  TeamHubExternalConnectionWritePolicy,
   TeamHubExternalProviderKeyStatus,
   TeamHubDiscordChannelList,
   TeamHubGoogleCalendarPage,
@@ -76,8 +75,6 @@ export interface TeamHubExternalSourceClient {
     connectionId: string,
     agentActorId: string,
     granted: boolean,
-    writePolicy?: TeamHubExternalConnectionWritePolicy,
-    options?: { requireActive?: boolean },
   ): Promise<TeamHubExternalConnectionAgentAccess>;
   setExternalConnectionAutoReminders(
     connectionId: string,
@@ -216,19 +213,13 @@ export function createHttpTeamHubExternalSourceClient(
       externalConnectionId,
       agentActorId,
       granted,
-      writePolicy,
-      options,
     ) =>
       data(
         api.PUT(
           "/v0/external-connections/{externalConnectionId}/agent-grants/{agentActorId}",
           {
             params: { path: { externalConnectionId, agentActorId } },
-            body: {
-              granted,
-              ...(writePolicy ? { write_policy: writePolicy } : {}),
-              ...(options?.requireActive ? { require_active: true } : {}),
-            },
+            body: { granted },
           },
         ),
       ),
