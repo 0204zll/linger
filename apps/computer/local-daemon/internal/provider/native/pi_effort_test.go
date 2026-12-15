@@ -218,6 +218,30 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestPiCatalogByokDefaultsToNoneWhenOffIsAllowed(t *testing.T) {
+	state := piCatalogState{
+		Model:         piCatalogModel{Provider: "localmodels-lib-other", ID: "other"},
+		ThinkingLevel: "low",
+	}
+	list, err := piCatalogList(state, []json.RawMessage{
+		json.RawMessage(`{"provider":"localmodels-byok","id":"explicit","reasoning":true,"thinkingLevelMap":{"off":"none","medium":null}}`),
+		json.RawMessage(`{"provider":"localmodels-byok","id":"implicit","reasoning":true}`),
+		json.RawMessage(`{"provider":"localmodels-byok","id":"disabled","reasoning":true,"thinkingLevelMap":{"off":null}}`),
+	})
+	if err != nil || len(list.Models) != 3 {
+		t.Fatalf("BYOK catalog = %+v, error %v", list, err)
+	}
+	for _, model := range list.Models {
+		want := "none"
+		if model.ID == "localmodels-byok/disabled" {
+			want = ""
+		}
+		if model.Default || model.Effort == nil || model.Effort.Default != want {
+			t.Errorf("%s effort = %+v, want default %q", model.ID, model.Effort, want)
+		}
+	}
+}
+
 func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 	// Realistic localmodels bifrost_models.py outputs omit "off" from
 	// thinkingLevelMap so Pi keeps "off" -> "none" alongside mapped levels.

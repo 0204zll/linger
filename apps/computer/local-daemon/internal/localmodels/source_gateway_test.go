@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,226 @@ import (
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
+
+func writeActiveByokSource(t *testing.T, dir, model string) {
+	t.Helper()
+	writeModelSourceJSON(t, dir, map[string]any{
+		"schema": modelSourceSchema, "mode": "byok", "runtime": "pi",
+		"runtime_model": byokPiProviderID + "/" + model,
+		"environment":   map[string]string{"PI_CODING_AGENT_DIR": ManagedPiDir(dir)},
+	})
+}
+
+func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		legacy     bool
+		explicit   bool
+		wantWindow uint64
+	}{
+		{"legacy saved window", true, true, 32768},
+		{"fresh automatic window", false, false, 65536},
+		{"fresh explicit window", false, true, 32768},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, byokCredentialsFileName)
+			var startup atomic.Bool
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if startup.Load() {
+					hits.Add(1)
+					if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+						t.Errorf("unexpected startup request %s %s", r.Method, r.URL.Path)
+					}
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["none","low","high"]}]}`)
+					return
+				}
+				switch r.URL.Path {
+				case "/v1/models":
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo","max_model_len":32768,"reasoning_efforts":["none","low"]}]}`)
+				case "/v1/responses":
+					_, _ = io.WriteString(w, `{"output":[]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			checkWindowFlag := func() {
+				t.Helper()
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc struct {
+					Explicit *bool `json:"explicit_context_window"`
+				}
+				if json.Unmarshal(raw, &doc) != nil || doc.Explicit == nil || *doc.Explicit != tc.explicit {
+					t.Fatalf("expected an explicit_context_window boolean of %v", tc.explicit)
+				}
+			}
+			opts := ModelSourceOptions{StateDirectory: dir, HTTPClient: srv.Client()}
+			if tc.legacy {
+				if err := writePrivateJSON(path, map[string]any{
+					"schema": byokCredentialsSchema, "base_url": srv.URL, "path": "/v1",
+					"protocol": "openai-responses", "endpoint": "/responses",
+					"model_id": "demo", "context_window": 32768,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				writeActiveByokSource(t, dir, "demo")
+			} else {
+				input := &wire.ByokConfigInput{
+					BaseURL: srv.URL, Path: "/v1", Protocol: "openai-responses", Endpoint: "/responses", ModelID: "demo",
+				}
+				if tc.explicit {
+					window := uint64(32768)
+					input.ContextWindow = &window
+				}
+				opts.OnApplied = func(context.Context) map[string][]RuntimeModelOption {
+					return map[string][]RuntimeModelOption{
+						"pi": {{ID: "localmodels-byok/demo", AllowedReasoningEffort: []string{"none", "low"}}},
+					}
+				}
+				ms := NewModelSource(opts)
+				status, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Byok: input})
+				ms.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status.ReasoningEffort != "none" {
+					t.Fatalf("BYOK default effort = %q, want none", status.ReasoningEffort)
+				}
+				checkWindowFlag()
+				saved, err := LoadByokCredentials(dir)
+				if err != nil || saved == nil || saved.ContextWindow != 32768 || !slices.Equal(saved.SupportedEfforts, []string{"none", "low"}) {
+					t.Fatalf("initial save lost model metadata, error %v", err)
+				}
+			}
+
+			startup.Store(true)
+			var updates atomic.Int32
+			for range 2 {
+				ms := NewModelSource(opts)
+				ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
+				ms.waitByokBackfill()
+				ms.Close()
+				checkWindowFlag()
+				saved, err := LoadByokCredentials(dir)
+				if err != nil || saved == nil {
+					t.Fatalf("reload failed, error %v", err)
+				}
+				if saved.ExplicitContextWindow != tc.explicit || saved.ContextWindow != tc.wantWindow ||
+					!slices.Equal(saved.SupportedEfforts, []string{"none", "low", "high"}) {
+					t.Fatalf("reloaded window %d, explicit %v, efforts %v", saved.ContextWindow, saved.ExplicitContextWindow, saved.SupportedEfforts)
+				}
+			}
+			if hits.Load() != 2 || updates.Load() != 1 {
+				t.Fatalf("got %d startup requests and %d updates, want 2 and 1", hits.Load(), updates.Load())
+			}
+			piDir := ManagedPiDir(dir)
+			model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+			levels, _ := model["thinkingLevelMap"].(map[string]any)
+			if model["contextWindow"] != float64(tc.wantWindow) || levels["off"] != "none" || levels["high"] != "high" || levels["medium"] != nil {
+				t.Fatalf("unexpected refreshed Pi model %v", model)
+			}
+			if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "off" {
+				t.Fatalf("default thinking level = %q, want off", got)
+			}
+		})
+	}
+}
+
+func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
+	for _, tc := range []struct{ mode, baseURL string }{
+		{"byok", "https://api.example.com"},
+		{"local", "http://localhost"},
+		{"subscription", "http://localhost"},
+		{"", "http://localhost"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := SaveByokCredentials(dir, ByokCredentials{
+				BaseURL: tc.baseURL, Protocol: "openai-chat", Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.mode == "byok" {
+				writeActiveByokSource(t, dir, "demo")
+			} else if tc.mode != "" {
+				writeModelSourceJSON(t, dir, map[string]any{"schema": modelSourceSchema, "mode": tc.mode, "runtime": "pi"})
+			}
+			var calls atomic.Int32
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return nil, errors.New("unexpected metadata request")
+			})}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+			defer ms.Close()
+			ms.StartStartupByokMetadataRefresh(t.Context(), func() { t.Error("unexpected metadata update") })
+			ms.waitByokBackfill()
+			if calls.Load() != 0 {
+				t.Fatalf("unexpected startup probes = %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
+	for _, change := range []string{"endpoint", "model", "generation"} {
+		t.Run(change, func(t *testing.T) {
+			dir := t.TempDir()
+			creds := ByokCredentials{
+				BaseURL: "http://192.168.1.2", Protocol: "openai-chat", Path: "/v1",
+				Endpoint: "/chat/completions", ModelID: "demo", ContextWindow: 32768,
+			}
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			writeActiveByokSource(t, dir, creds.ModelID)
+			started, release := make(chan struct{}), make(chan struct{})
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				close(started)
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-release:
+				}
+				body := `{"data":[{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["high"]}]}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+			defer ms.Close()
+			ms.StartStartupByokMetadataRefresh(t.Context(), func() { t.Error("stale update published") })
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("metadata request never started")
+			}
+			switch change {
+			case "endpoint":
+				creds.BaseURL = "http://192.168.1.3"
+			case "model":
+				creds.ModelID = "other"
+			case "generation":
+				ms.mu.Lock()
+				ms.resetByokProbeStateLocked()
+				ms.mu.Unlock()
+			}
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			ms.waitByokBackfill()
+			saved, err := LoadByokCredentials(dir)
+			if err != nil || saved == nil || saved.ModelID != creds.ModelID || saved.BaseURL != creds.BaseURL ||
+				saved.ContextWindow != 32768 || len(saved.SupportedEfforts) != 0 {
+				t.Fatalf("stale metadata overwrote the new configuration, error %v", err)
+			}
+		})
+	}
+}
 
 func TestEnsureGatewayUpgradesLegacyBifrostByokToDirectPi(t *testing.T) {
 	stateDir := t.TempDir()

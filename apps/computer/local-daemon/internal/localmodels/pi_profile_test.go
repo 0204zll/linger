@@ -1180,6 +1180,61 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 	}
 }
 
+func TestBuildByokProviderEntryOmitsOffWhenSupportedEffortsExcludeNone(t *testing.T) {
+	entry := buildByokProviderEntry(ByokCredentials{
+		ModelID:          "demo",
+		SupportedEfforts: []string{"low", "high"},
+		ThinkingControl:  piThinkingControlReasoningEffortNone,
+	}, "http://localhost:8000/v1", "openai-completions")
+	levels := entry.Models[0].ThinkingLevelMap
+	if _, present := levels["off"]; present {
+		t.Fatalf("expected off to be unmapped for low and high efforts, got %v", levels)
+	}
+}
+
+func TestWriteByokPiProfileSupportedEfforts(t *testing.T) {
+	dir := t.TempDir()
+	creds := ByokCredentials{
+		Protocol: "openai-chat", BaseURL: "http://localhost:8000", Path: "/v1",
+		Endpoint: "/chat/completions", ModelID: "demo", ContextWindow: 65536,
+		ThinkingControl: piThinkingControlNone,
+	}
+	base, api := creds.BaseURL+creds.Path, "openai-completions"
+	piDir, _, err := WriteByokPiProfile(dir, creds, base, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds.SupportedEfforts = []string{"none", "low", "high", "xhigh"}
+	if managedPiMatchesByok(dir, creds, base, api) {
+		t.Fatal("legacy thinking levels matched the newly discovered efforts")
+	}
+	if _, _, err := WriteByokPiProfile(dir, creds, base, api); err != nil {
+		t.Fatal(err)
+	}
+	model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+	levels, _ := model["thinkingLevelMap"].(map[string]any)
+	if model["reasoning"] != true || levels["off"] != "none" || levels["low"] != "low" ||
+		levels["high"] != "high" || levels["xhigh"] != "xhigh" {
+		t.Fatalf("unexpected reasoning projection %v", model)
+	}
+	for _, level := range []string{"minimal", "medium", "max"} {
+		if value, present := levels[level]; !present || value != nil {
+			t.Errorf("unsupported level %q must be explicitly null in %v", level, levels)
+		}
+	}
+	if !managedPiMatchesByok(dir, creds, base, api) {
+		t.Fatal("updated profile does not match discovered efforts")
+	}
+	creds.SupportedEfforts = []string{"off"}
+	if _, _, err := WriteByokPiProfile(dir, creds, base, api); err != nil {
+		t.Fatal(err)
+	}
+	model = readRawPiModelJSON(t, piDir, byokPiProviderID)
+	if _, present := model["thinkingLevelMap"]; present || model["reasoning"] != false {
+		t.Fatalf("none-only model retained reasoning settings %v", model)
+	}
+}
+
 func TestWriteByokPiProfileThinkingControl(t *testing.T) {
 	t.Run("reasoning_effort_none sets thinkingLevelMap.off without extra compat", func(t *testing.T) {
 		stateDir := t.TempDir()
@@ -1223,14 +1278,15 @@ func TestWriteByokPiProfileThinkingControl(t *testing.T) {
 	t.Run("qwen_chat_template sets compat.thinkingFormat and disables supportsReasoningEffort", func(t *testing.T) {
 		stateDir := t.TempDir()
 		creds := ByokCredentials{
-			Protocol:        "openai-chat",
-			BaseURL:         "http://192.168.10.118:18101",
-			Path:            "/v1",
-			Endpoint:        "/chat/completions",
-			APIKey:          "sk-local",
-			ModelID:         "qwen3-8b",
-			ContextWindow:   65536,
-			ThinkingControl: piThinkingControlQwenChatTemplate,
+			Protocol:         "openai-chat",
+			BaseURL:          "http://192.168.10.118:18101",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "qwen3-8b",
+			ContextWindow:    65536,
+			ThinkingControl:  piThinkingControlQwenChatTemplate,
+			SupportedEfforts: []string{"none", "low", "high"},
 		}
 		piDir, _, err := WriteByokPiProfile(stateDir, creds, "http://192.168.10.118:18101/v1", "openai-completions")
 		if err != nil {
@@ -1283,6 +1339,7 @@ func TestWriteByokPiProfileThinkingControl(t *testing.T) {
 
 		noneCreds := creds
 		noneCreds.ThinkingControl = piThinkingControlNone
+		noneCreds.SupportedEfforts = nil
 		if managedPiMatchesByok(stateDir, noneCreds, "http://192.168.10.118:18101/v1", "openai-completions") {
 			t.Fatal("managedPiMatchesByok = true when ThinkingControl transitioned from qwen_chat_template to none")
 		}

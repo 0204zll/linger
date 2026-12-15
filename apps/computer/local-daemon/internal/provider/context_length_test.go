@@ -12,7 +12,8 @@ import (
 const gatewayModelList = `{"object":"list","data":[
 	{"id":"qwen","context_window":131072},
 	{"id":"big","context_length":262144,"max_input_tokens":200000},
-	{"id":"tiny","max_input_tokens":32768},
+	{"id":"tiny","max_input_tokens":32768,"max_model_len":65536},
+	{"id":"vllm","max_model_len":65536},
 	{"id":"silent"},
 	{"id":"odd","context_window":"131072"},
 	{"id":"fraction","context_window":1.5e5},
@@ -111,13 +112,13 @@ wire_api = "responses"
 `)
 	models := resolveContextLengths(t, "codex",
 		map[string]string{"CODEX_HOME": home, "LAB_GATEWAY_KEY": "env-secret"},
-		runtimeModels("qwen", "big", "tiny", "silent", "odd", "fraction", "huge", "unlisted"))
+		runtimeModels("qwen", "big", "tiny", "vllm", "silent", "odd", "fraction", "huge", "unlisted"))
 	assertContextWindows(t, models, map[string]int{
-		"qwen": 131072, "big": 262144, "tiny": 32768,
+		"qwen": 131072, "big": 262144, "tiny": 32768, "vllm": 65536,
 		"silent": 0, "odd": 0, "fraction": 0, "huge": 0, "unlisted": 0,
 	})
 	assertLinks(t, models, map[string]string{
-		"qwen": linkAPI, "big": linkAPI, "tiny": linkAPI,
+		"qwen": linkAPI, "big": linkAPI, "tiny": linkAPI, "vllm": linkAPI,
 		"silent": linkAPI, "odd": linkAPI, "fraction": linkAPI, "huge": linkAPI, "unlisted": linkAPI,
 	})
 }

@@ -301,6 +301,18 @@ type localModelNativeSchemaProvider interface {
 	SupportsNativeJSONSchema(piModel string) bool
 }
 
+type byokMetadataRefresher interface {
+	StartStartupByokMetadataRefresh(ctx context.Context, onUpdated func())
+}
+
+// StartStartupByokMetadataRefresh asks the configured model source to refresh
+// private BYOK metadata once runtime discovery can accept updates.
+func (d *Daemon) StartStartupByokMetadataRefresh(ctx context.Context, onUpdated func()) {
+	if source, ok := d.modelSource.(byokMetadataRefresher); ok {
+		source.StartStartupByokMetadataRefresh(ctx, onUpdated)
+	}
+}
+
 type byokNativeSchemaProvider interface {
 	SupportsByokNativeJSONSchema(piModel string, streaming bool) bool
 }

@@ -221,9 +221,14 @@ func run(args []string) (resultErr error) {
 	currentProviderEnvironment := func() map[string]string {
 		return agentRuntimeEnvironment(baseProviderEnvironment, localModelsStateDir)
 	}
-	// A load or unload changes Pi's model list: the library asks for a
-	// full Runtime discovery.
+	// Coalesce changes to Pi's model list into a full Runtime discovery.
 	runtimeRefresh := make(chan struct{}, 1)
+	requestRuntimeRefresh := func() {
+		select {
+		case runtimeRefresh <- struct{}{}:
+		default:
+		}
+	}
 	var localDaemon *daemon.Daemon
 	var controller *controlController
 	var localModelsTool *localmodels.Tool
@@ -255,19 +260,9 @@ func run(args []string) (resultErr error) {
 		WithPiSettingsSync:  withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
-		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
-		RuntimeChanged: func() {
-			select {
-			case runtimeRefresh <- struct{}{}:
-			default:
-			}
-		},
-		CatalogChanged: func() {
-			select {
-			case runtimeRefresh <- struct{}{}:
-			default:
-			}
-		},
+		Publish:        func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
+		RuntimeChanged: requestRuntimeRefresh,
+		CatalogChanged: requestRuntimeRefresh,
 		WarmupPrefix: func(warmupCtx context.Context, target localmodels.PrefixWarmupTarget) (bool, error) {
 			if warmupPrefixFn == nil {
 				return false, nil
@@ -789,6 +784,7 @@ func run(args []string) (resultErr error) {
 	}
 	inventory.start(ctx, localDaemon)
 	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
+	localDaemon.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
 	kitUpdater.Start(ctx)
 	monitorDone := make(chan error, 1)
 	go func() {

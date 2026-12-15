@@ -435,7 +435,7 @@ func gatewayHTTPClient(base *url.URL) (*http.Client, error) {
 // gatewayContextWindows lists the gateway's models and returns every listed
 // id with the context window it states, zero when it states none. Gateways
 // name the field differently: Magpie sends context_window, Bifrost
-// context_length, others max_input_tokens.
+// context_length, others max_input_tokens or max_model_len.
 func gatewayContextWindows(ctx context.Context, endpoint gatewayEndpoint) (map[string]int, error) {
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(endpoint.baseURL), "/"))
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
@@ -488,12 +488,13 @@ func gatewayContextWindows(ctx context.Context, endpoint gatewayEndpoint) (map[s
 			ContextWindow  json.RawMessage `json:"context_window"`
 			ContextLength  json.RawMessage `json:"context_length"`
 			MaxInputTokens json.RawMessage `json:"max_input_tokens"`
+			MaxModelLen    json.RawMessage `json:"max_model_len"`
 		}
 		if json.Unmarshal(raw, &entry) != nil || entry.ID == "" {
 			continue
 		}
 		window := 0
-		for _, value := range []json.RawMessage{entry.ContextWindow, entry.ContextLength, entry.MaxInputTokens} {
+		for _, value := range []json.RawMessage{entry.ContextWindow, entry.ContextLength, entry.MaxInputTokens, entry.MaxModelLen} {
 			if stated, ok := contextWindowValue(string(value)); ok {
 				window = stated
 				break

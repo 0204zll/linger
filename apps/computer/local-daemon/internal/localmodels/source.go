@@ -1771,6 +1771,9 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 		index = max(0, slices.IndexFunc(candidates, func(model RuntimeModelOption) bool { return model.IsDefault }))
 	}
 	model := candidates[index]
+	if mode == "byok" && isByokRuntimeModel(model.ID) && strings.TrimSpace(model.DefaultReasoningEffort) == "" {
+		model.DefaultReasoningEffort = "none"
+	}
 	return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 }
 

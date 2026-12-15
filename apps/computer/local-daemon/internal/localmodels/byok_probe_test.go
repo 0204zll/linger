@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,7 +113,7 @@ func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadByokCredentials v1 error: %v", err)
 	}
-	if creds.Schema != byokCredentialsSchema || creds.BaseURL != "https://api.anthropic.com" || creds.Path != "/v1" || creds.Endpoint != "/messages" || creds.APIKey != "sk-ant-secret" {
+	if creds.Schema != byokCredentialsSchema || creds.BaseURL != "https://api.anthropic.com" || creds.Path != "/v1" || creds.Endpoint != "/messages" || creds.APIKey != "sk-ant-secret" || !creds.ExplicitContextWindow {
 		t.Fatalf("migrated v1 creds = %+v", creds)
 	}
 	summary := ByokSummaryFrom(creds)
@@ -167,7 +168,10 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"OK"}]}`)
 		case "/v1/models":
-			_, _ = io.WriteString(w, `{"data":[{"id":"zeta","name":"Zeta","context_length":262144},{"id":"alpha","context_window":131072}]}`)
+			_, _ = io.WriteString(w, `{"data":[
+				{"id":"zeta","name":"Zeta","context_length":262144,"max_model_len":65536,"reasoning_efforts":["none","high"]},
+				{"id":"alpha","max_model_len":65536,"supported_reasoning_efforts":[" OFF ","High","high",42,null,"bogus"]}
+			]}`)
 		case "/v1/missing":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -180,10 +184,11 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	for _, tc := range []struct {
 		protocol, endpoint, key, model string
 		wantWindow                     uint64
+		wantEfforts                    []string
 	}{
-		{"openai-chat", "/chat/completions", "sk-good", "alpha", 131072},
-		{"openai-responses", "/responses", "sk-good", "zeta", 262144},
-		{"anthropic", "/messages", "sk-ant", "vendor/zeta", 262144},
+		{"openai-chat", "/chat/completions", "sk-good", "alpha", 65536, []string{"none", "high"}},
+		{"openai-responses", "/responses", "sk-good", "zeta", 262144, []string{"none", "high"}},
+		{"anthropic", "/messages", "sk-ant", "vendor/zeta", defaultByokContextWindow, nil},
 	} {
 		ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
 			BaseURL: srv.URL, Path: "/v1", Endpoint: tc.endpoint, Protocol: tc.protocol, APIKey: tc.key, ModelID: tc.model,
@@ -198,11 +203,17 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 		if creds.ContextWindow != tc.wantWindow {
 			t.Fatalf("%s ContextWindow = %d, want %d", tc.protocol, creds.ContextWindow, tc.wantWindow)
 		}
+		if !slices.Equal(creds.SupportedEfforts, tc.wantEfforts) {
+			t.Fatalf("%s efforts = %v, want %v", tc.model, creds.SupportedEfforts, tc.wantEfforts)
+		}
 	}
 
 	if chatBody := receivedBody("/v1/chat/completions"); chatBody == nil {
 		t.Fatal("missing /v1/chat/completions probe body")
 	} else {
+		if chatBody["reasoning_effort"] != "none" {
+			t.Fatalf("chat reasoning_effort = %v", chatBody["reasoning_effort"])
+		}
 		if _, has := chatBody["max_tokens"]; has {
 			t.Fatalf("openai-chat probe must omit max_tokens, got %v", chatBody)
 		}
@@ -216,6 +227,9 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	if respBody := receivedBody("/v1/responses"); respBody == nil {
 		t.Fatal("missing /v1/responses probe body")
 	} else {
+		if reasoning, _ := respBody["reasoning"].(map[string]any); reasoning["effort"] != "none" {
+			t.Fatalf("responses reasoning = %v", respBody["reasoning"])
+		}
 		if _, has := respBody["max_output_tokens"]; has {
 			t.Fatalf("openai-responses probe must omit max_output_tokens, got %v", respBody)
 		}
@@ -255,6 +269,70 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	list, err := ListByokModels(t.Context(), srv.Client(), listEp)
 	if err != nil || len(list.Models) != 2 || list.Models[0].ID != "alpha" || list.Models[1].ID != "zeta" || list.Models[1].Name != "Zeta" {
 		t.Fatalf("ListByokModels = %+v, %v", list, err)
+	}
+	if window := list.Models[0].ContextWindow; window == nil || *window != 65536 {
+		t.Fatal("missing max_model_len in model list")
+	}
+}
+
+func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(`{"data":[
+		{"id":"a/demo","max_model_len":8192,"supported_reasoning_efforts":["low"]},
+		{"id":"b/demo","max_model_len":16384,"supported_reasoning_efforts":["high"]},
+		{"id":"DEMO","context_window":32768,"max_model_len":8192,"reasoning_efforts":["max"]},
+		{"id":"Demo","max_input_tokens":49152,"max_model_len":8192,"reasoning_efforts":["medium"]},
+		{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["none"],"reasoning_efforts":["low"]}
+	]}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	rows := extractByokListedModels(doc)
+	for _, tc := range []struct {
+		name    string
+		rows    []byokListedModel
+		target  string
+		window  uint64
+		efforts []string
+	}{
+		{"ambiguous suffix", rows[:2], "demo", 0, nil},
+		{"single suffix", rows[:1], "demo", 0, nil},
+		{"unique folded ID", rows[:3], "demo", 32768, []string{"max"}},
+		{"ambiguous folded ID", rows, "dEmO", 0, nil},
+		{"exact after folded IDs", rows, "demo", 65536, []string{"none"}},
+		{"exact with max input", rows, "Demo", 49152, []string{"medium"}},
+		{"qualified exact", rows, "b/demo", 16384, []string{"high"}},
+	} {
+		window, efforts := byokListedModelMetadata(tc.rows, tc.target)
+		if window != tc.window || !slices.Equal(efforts, tc.efforts) {
+			t.Errorf("%s got %d and %v, want %d and %v", tc.name, window, efforts, tc.window, tc.efforts)
+		}
+	}
+}
+
+func TestByokEffortsSanitizedAndIsolatedOnReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, byokCredentialsFileName)
+	doc := map[string]any{
+		"schema": byokCredentialsSchema, "protocol": "openai-chat", "base_url": "http://localhost",
+		"path": "/v1", "endpoint": "/chat/completions", "model_id": "demo",
+		"supported_efforts": []any{true, " Off ", 123, "none", "LOW", "ultra", "low", "xhigh"},
+	}
+	if err := writePrivateJSON(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		creds, err := LoadByokCredentials(dir)
+		if err != nil || creds == nil || !slices.Equal(creds.SupportedEfforts, []string{"none", "low", "xhigh"}) {
+			t.Fatalf("invalid or aliased cached efforts on reload, error %v", err)
+		}
+		creds.SupportedEfforts[0] = "mutated"
+	}
+	doc["supported_efforts"] = "high"
+	if err := writePrivateJSON(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	if creds, err := LoadByokCredentials(dir); err != nil || creds == nil || creds.SupportedEfforts != nil {
+		t.Fatalf("malformed effort list must be ignored, error %v", err)
 	}
 }
 
@@ -489,7 +567,7 @@ func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
-			_, _ = w.Write([]byte(`{"data":[{"id":"alpha","context_length":262144}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"alpha","max_model_len":65536,"supported_reasoning_efforts":["low","high"]}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
@@ -514,8 +592,18 @@ func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if creds.ContextWindow != 32768 {
+	if !creds.ExplicitContextWindow || creds.ContextWindow != 32768 {
 		t.Fatalf("ContextWindow = %d, want explicit 32768 (not overwritten by /models)", creds.ContextWindow)
+	}
+	if !slices.Equal(creds.SupportedEfforts, []string{"low", "high"}) {
+		t.Fatalf("efforts with pinned window = %v", creds.SupportedEfforts)
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := ResolveByokEndpoint(stateDir, nil, false, true)
+	if err != nil || !saved.ExplicitContextWindow || !slices.Equal(saved.SupportedEfforts, creds.SupportedEfforts) {
+		t.Fatalf("saved model metadata did not round trip, error %v", err)
 	}
 }
 

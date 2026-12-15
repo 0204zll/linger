@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -129,6 +131,116 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 		before.RuntimeModel != after.RuntimeModel ||
 		before.GatewayURL != after.GatewayURL ||
 		before.Environment["PI_CODING_AGENT_DIR"] != after.Environment["PI_CODING_AGENT_DIR"]
+}
+
+// StartStartupByokMetadataRefresh refreshes the active private BYOK model in
+// the background and requests runtime discovery only when its metadata changes.
+func (m *ModelSource) StartStartupByokMetadataRefresh(ctx context.Context, onUpdated func()) {
+	if m == nil || m.stateDir == "" || m.oneShot || ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed || m.bgCtx == nil {
+		m.mu.Unlock()
+		return
+	}
+	gen, bgCtx := m.byokGeneration, m.bgCtx
+	m.bgWG.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.bgWG.Done()
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(bgCtx, cancel)
+		defer stop()
+		if m.refreshByokMetadataWithGen(runCtx, gen) && onUpdated != nil {
+			onUpdated()
+		}
+	}()
+}
+
+func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGen uint64) bool {
+	ctx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
+	defer cancel()
+	if overlay := ReadOverlay(m.stateDir); overlay == nil || overlay.Mode != "byok" {
+		return false
+	}
+	endpoint, err := ResolveByokEndpoint(m.stateDir, nil, false, true)
+	if err != nil || !endpoint.Private {
+		return false
+	}
+	// A fully configured LAN endpoint with a pinned window needs no backfill.
+	if endpoint.ExplicitContextWindow && len(endpoint.SupportedEfforts) > 0 {
+		base, err := url.Parse(endpoint.BaseURL)
+		if err != nil || !isLoopbackHostname(base.Hostname()) {
+			return false
+		}
+	}
+	m.mu.Lock()
+	stale := m.closed || m.byokGeneration != expectedGen
+	m.mu.Unlock()
+	if stale || ctx.Err() != nil {
+		return false
+	}
+
+	client := m.httpClient
+	if client == nil {
+		// Private hostnames must also resolve to private addresses over HTTPS.
+		client = byokHTTPClient(nil, true, true)
+		defer client.CloseIdleConnections()
+	}
+	rows, err := fetchByokListedModels(ctx, client, endpoint)
+	if err != nil {
+		return false
+	}
+	window, efforts := byokListedModelMetadata(rows, endpoint.ModelID)
+	if window == 0 && len(efforts) == 0 {
+		return false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.byokGeneration != expectedGen || ctx.Err() != nil {
+		return false
+	}
+	// Merge into the latest saved credentials so concurrent capability probes
+	// and a newly pinned window survive the network round trip.
+	updated, err := LoadByokCredentials(m.stateDir)
+	if err != nil || updated == nil || updated.ModelID != endpoint.ModelID ||
+		updated.Protocol != endpoint.Protocol || updated.BaseURL != endpoint.BaseURL ||
+		updated.Path != endpoint.Path || updated.Endpoint != endpoint.Endpoint || updated.APIKey != endpoint.APIKey {
+		return false
+	}
+	if overlay := ReadOverlay(m.stateDir); overlay == nil || overlay.Mode != "byok" {
+		return false
+	}
+	changed := false
+	if !updated.ExplicitContextWindow && window > 0 && window != updated.ContextWindow {
+		updated.ContextWindow = window
+		changed = true
+	}
+	if len(efforts) > 0 && !slices.Equal(updated.SupportedEfforts, efforts) {
+		updated.SupportedEfforts = efforts
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	_, err = m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		if err := ctx.Err(); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		if err := SaveByokCredentials(m.stateDir, *updated); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		return m.materializeByokLocked(*updated, m.readExecutableRuntimePaths())
+	})
+	if err != nil {
+		slog.Warn("model_source.byok_metadata_refresh_failed", "error", err)
+		return false
+	}
+	return true
 }
 
 // EnsureGateway ensures the saved BYOK provider is materialized inside Pi's

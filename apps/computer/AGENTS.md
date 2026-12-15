@@ -92,6 +92,11 @@
     `service_features` declares `byok_concurrency`, and stripped from
     `runner.hello` and for older Agent Services that do not advertise the
     feature.
+    BYOK saves record `supported_efforts` and `explicit_context_window` in
+    `byok.json`. At startup the Daemon refreshes the active private BYOK
+    model from `GET /models` in the background and updates Pi on changes.
+    Automatic windows follow the server, including `max_model_len`. A positive
+    window saved without the flag stays pinned. Pi defaults to off when allowed.
   - Loaded PolyStrata models get their serving concurrency on the same status
     refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
     within the same 300 ms HTTP budget. The Daemon uses the deployment's
