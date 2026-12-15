@@ -570,6 +570,25 @@ func TestConnectionAuthorizationCardJobsPostgreSQL(t *testing.T) {
 	if got := countRows(t, env, `SELECT count(*) FROM external_connection_agent_grants WHERE connection_id='auth-settle' AND agent_actor_id='actor_acme_official' AND status='active'`); got != 1 {
 		t.Fatalf("grants=%d want 1", got)
 	}
+
+	// A pending card for an ungranted connection must NOT auto-settle.
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,toolkit_slug) VALUES('auth-ungranted','account_alice','notion','auth-ungranted','active','notion')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `UPDATE external_connections SET status='expired' WHERE id='auth-settle'`); err != nil {
+		t.Fatal(err)
+	}
+	pendingCard := create("pending-settle-job")
+	if err := cards.SettleConnectionAuthorizations(t.Context(), "auth-ungranted"); err != nil || status(pendingCard) != "pending" {
+		t.Fatalf("ungranted connection must keep pending card open: status=%s err=%v", status(pendingCard), err)
+	}
+	// Once an already-granted connection reconnects to active, the pending card auto-settles.
+	if _, err := env.pool.Exec(t.Context(), `UPDATE external_connections SET status='active' WHERE id='auth-settle'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cards.SettleConnectionAuthorizations(t.Context(), "auth-settle"); err != nil || status(pendingCard) != "succeeded" {
+		t.Fatalf("reconnected granted connection must settle pending card: status=%s err=%v", status(pendingCard), err)
+	}
 }
 
 func TestConnectionAuthorizationSettlesSupersededDuplicateRecoveryPostgreSQL(t *testing.T) {

@@ -14,8 +14,8 @@ Extend the existing Service for a new capability; split a file only for an indep
 
 ## Server changes
 
-A server change to a native Document's body (an Agent semantic edit, a History restore, a read-only commenter's
-selection anchor) is authorized here and applied by the Document Runtime's `applyDocumentChange` in the same request. The change's transaction holds the Document's advisory lock and the caller's credential row while the
+A server change to a native Document's body (an Agent semantic edit, a Human single-user Markdown replacement via `PUT /v0/documents/{documentId}/markdown`, a History restore, a read-only commenter's
+selection anchor) is authorized here and applied by the Document Runtime's `applyDocumentChange` in the same request. Single-user Markdown replacement materializes Markdown with `importDocument` (allowlisting only `status='available'` image Document Assets and refusing replacement when the live body references non-image media blocks) and applies it as an `ExpectedSeq`- and `expected_updated_at`-guarded restore, recording a manual History point and invalidating the Document. The change's transaction holds the Document's advisory lock and the caller's credential row while the
 Runtime computes, saves `document_bodies` and broadcasts; it then records the History point and saves the replay in
 `command_replays`. Nothing is queued, and there is no outbox or computation ledger: a
 Runtime failure fails the request, which the caller retries with the same idempotency key. A retry after a lost

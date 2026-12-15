@@ -4712,6 +4712,39 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Conflict'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/documents/{documentId}/markdown:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    put:
+      tags: [Documents]
+      operationId: replaceDocumentMarkdown
+      summary: Replace a native Document's body from Markdown for single-user editing.
+      description: Converts Markdown through the Document Runtime, replaces the live body with optimistic concurrency, records a History checkpoint, and optionally updates the title.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/room-documents.yaml#/components/schemas/DocumentMarkdownReplaceRequest'
+      responses:
+        '200':
+          description: The updated Document metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/room-documents.yaml#/components/schemas/Document'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/documents/{documentId}/open:
     parameters:
       - $ref: '#/components/parameters/DocumentId'

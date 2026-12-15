@@ -114,11 +114,12 @@ export async function materializeRoomDocument(input: {
   );
   if (
     input.sourceKind !== "sanitized_html" &&
+    input.sourceKind !== "markdown" &&
     allowedDocumentAssetIds.size > 0
   ) {
     throw new RoomDocumentModelError(
       "validation_failed",
-      "Document Assets are only allowed for imported HTML",
+      "Document Assets are only allowed for imported HTML or Markdown",
     );
   }
   const { blocks, warnings } = sourceToBlocks({

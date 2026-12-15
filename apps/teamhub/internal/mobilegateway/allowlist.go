@@ -105,6 +105,43 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/work-items/:"},
 	{"GET", "/v0/work-items/:/comments"},
 	{"POST", "/v0/work-items/:/comments"},
+	// Mail Canvas confirmation & single-user native Markdown editing.
+	{"GET", "/v0/documents/:/mail"},
+	{"POST", "/v0/documents/:/mail"},
+	{"POST", "/v0/documents/:/mail/decline"},
+	{"PUT", "/v0/documents/:/markdown"},
+	{"POST", "/v0/documents/:/versions"},
+	{"PATCH", "/v0/documents/:"},
+	{"PATCH", "/v0/documents/:/draft-title"},
+	// Routines full lifecycle (create, delete, run now) and Feishu setup check.
+	{"POST", "/v0/rooms/:/routines"},
+	{"DELETE", "/v0/routines/:"},
+	{"POST", "/v0/routines/:/run"},
+	{"GET", "/v0/external-apps/feishu-mail/setup"},
+	{"PUT", "/v0/external-connections/:/auto-reminders"},
+	// Library document search.
+	{"GET", "/v0/library/documents/search"},
+	// Chat enhancements: reactions, threads, forward, redelivery.
+	{"PUT", "/v0/rooms/:/messages/:/reactions/:"},
+	{"DELETE", "/v0/rooms/:/messages/:/reactions/:"},
+	{"POST", "/v0/rooms/:/messages/:/thread"},
+	{"POST", "/v0/rooms/:/messages/:/forward"},
+	{"POST", "/v0/rooms/:/runs/:/redeliver-unconfirmed-inputs"},
+	// Room management: rename, member removal, participation, room documents, collaboration protocol.
+	{"PATCH", "/v0/rooms/:"},
+	{"DELETE", "/v0/rooms/:/members/:"},
+	{"PUT", "/v0/rooms/:/participation"},
+	{"GET", "/v0/rooms/:/documents"},
+	{"GET", "/v0/rooms/:/team-md"},
+	{"GET", "/v0/tenants/:/actors"},
+	// Meetings follow-up and Personal Profile reading/editing.
+	{"DELETE", "/v0/tenants/:/me/meetings/:"},
+	{"GET", "/v0/voice-captures/:/questions"},
+	{"POST", "/v0/voice-captures/:/questions"},
+	{"POST", "/v0/voice-captures/:/questions/:/task"},
+	{"POST", "/v0/voice-captures/:/transcript-recovery/retry"},
+	{"GET", "/v0/tenants/:/personal-profile"},
+	{"POST", "/v0/tenants/:/personal-profile/revisions"},
 }
 
 func allowed(method, path string) bool {

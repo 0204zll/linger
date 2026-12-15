@@ -322,11 +322,37 @@ func (s *Service) beginConnectionAuthorization(ctx context.Context, tx pgx.Tx, a
 	}
 }
 
-// SettleConnectionAuthorizations settles the cards waiting on a Connection that
-// just became active.
+// SettleConnectionAuthorizations settles authorizing cards bound to this
+// Connection and pending cards whose requesting Agent already holds an active
+// grant on this now-active Connection (for example AnotherMe or an existing
+// granted account that was reconnected externally).
 func (s *Service) SettleConnectionAuthorizations(ctx context.Context, connectionID string) error {
-	return s.settleConnectionAuthorizations(ctx, `SELECT id FROM decisions
- WHERE kind='connection_auth' AND status='authorizing' AND answer->>'connection_id'=$1 ORDER BY id`, connectionID)
+	return s.settleConnectionAuthorizations(ctx, `SELECT decision.id FROM decisions decision
+ JOIN rooms room ON room.id=decision.room_id AND room.deletion_started_at IS NULL
+ WHERE decision.kind='connection_auth' AND (
+   (decision.status='authorizing' AND decision.answer->>'connection_id'=$1)
+   OR (
+     decision.status='pending'
+     AND decision.expires_at>clock_timestamp()
+     AND EXISTS (
+       SELECT 1
+       FROM actors human
+       JOIN external_connections conn
+         ON conn.id=$1
+        AND conn.account_id=human.account_id
+        AND conn.provider=decision.view->>'app_key'
+        AND conn.status='active'
+        AND (coalesce(decision.view->>'account','')='' OR lower(coalesce(conn.identity_label,''))=lower(decision.view->>'account'))
+       JOIN external_connection_agent_grants g
+         ON g.connection_id=conn.id
+        AND g.agent_actor_id=decision.requested_by_actor_id
+        AND g.status='active'
+       WHERE human.id=decision.decider_actor_id
+         AND human.tenant_id=decision.tenant_id
+     )
+   )
+ )
+ ORDER BY decision.id`, connectionID)
 }
 
 // ReconcileConnectionAuthorizations is the safety net for cards whose
@@ -338,7 +364,28 @@ func (s *Service) ReconcileConnectionAuthorizations(ctx context.Context) error {
 	return s.settleConnectionAuthorizations(ctx, `SELECT decision.id FROM decisions decision
  JOIN rooms room ON room.id=decision.room_id AND room.deletion_started_at IS NULL
  WHERE decision.kind='connection_auth' AND decision.status IN ('pending','authorizing')
- AND (decision.status='authorizing' OR decision.expires_at<=clock_timestamp())
+ AND (
+   decision.status='authorizing'
+   OR decision.expires_at<=clock_timestamp()
+   OR (
+     decision.status='pending'
+     AND EXISTS (
+       SELECT 1
+       FROM actors human
+       JOIN external_connections conn
+         ON conn.account_id=human.account_id
+        AND conn.provider=decision.view->>'app_key'
+        AND conn.status='active'
+        AND (coalesce(decision.view->>'account','')='' OR lower(coalesce(conn.identity_label,''))=lower(decision.view->>'account'))
+       JOIN external_connection_agent_grants g
+         ON g.connection_id=conn.id
+        AND g.agent_actor_id=decision.requested_by_actor_id
+        AND g.status='active'
+       WHERE human.id=decision.decider_actor_id
+         AND human.tenant_id=decision.tenant_id
+     )
+   )
+ )
  ORDER BY decision.decided_at NULLS FIRST,decision.id LIMIT 100`)
 }
 
@@ -442,6 +489,52 @@ func (s *Service) settleConnectionAuthorization(ctx context.Context, id string) 
 		case current != "pending" && !reauthorizing:
 			next = "failed"
 		}
+	case status == "pending":
+		eligible, err := connectionAuthParticipants(ctx, tx, tenantID, roomID, humanID, agentID)
+		if err != nil {
+			return err
+		}
+		if !eligible || s.connections == nil || !s.connections.SupportsAgentTools(view.AppKey) || accountID == "" {
+			break
+		}
+		var grantedConnectionID string
+		err = tx.QueryRow(ctx, `SELECT conn.id
+ FROM external_connections conn
+ JOIN external_connection_agent_grants g
+   ON g.connection_id=conn.id
+  AND g.agent_actor_id=$4
+  AND g.status='active'
+ WHERE conn.account_id=$1
+   AND conn.provider=$2
+   AND conn.status='active'
+   AND ($3='' OR lower(coalesce(conn.identity_label,''))=lower($3))
+ ORDER BY conn.active_since DESC NULLS LAST,conn.id
+ LIMIT 1
+ FOR SHARE OF conn`, accountID, view.AppKey, strings.TrimSpace(view.Account), agentID).Scan(&grantedConnectionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		answerJSON, err := json.Marshal(decisionAnswer{Decision: "approve", ConnectionID: grantedConnectionID})
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='succeeded', answer=$2::jsonb, decided_at=clock_timestamp(),
+     decided_by_actor_id=decider_actor_id, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, id, answerJSON)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return tx.Commit(ctx)
+		}
+		if err := endSettledDecision(ctx, tx, id, alterEgo); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if next == "" {
 		return tx.Commit(ctx)

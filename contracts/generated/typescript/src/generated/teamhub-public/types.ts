@@ -3687,6 +3687,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/documents/{documentId}/markdown": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Replace a native Document's body from Markdown for single-user editing.
+     * @description Converts Markdown through the Document Runtime, replaces the live body with optimistic concurrency, records a History checkpoint, and optionally updates the title.
+     */
+    put: operations["replaceDocumentMarkdown"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/documents/{documentId}/open": {
     parameters: {
       query?: never;
@@ -9530,6 +9552,12 @@ export interface components {
       connection_id: components["schemas"]["Id"];
       request_id: string;
       source_digest: string;
+    };
+    DocumentMarkdownReplaceRequest: {
+      markdown: string;
+      title?: string;
+      /** Format: date-time */
+      expected_updated_at?: string;
     };
     RoomDocumentCollaborationCredential: {
       document_id: components["schemas"]["Id"];
@@ -16711,6 +16739,38 @@ export interface operations {
           "application/json": components["schemas"]["MailCanvasState"];
         };
       };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  replaceDocumentMarkdown: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DocumentMarkdownReplaceRequest"];
+      };
+    };
+    responses: {
+      /** @description The updated Document metadata. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Document"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];

@@ -59,6 +59,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/documents/:documentId/mail", nil, session, a.getMailCanvas),
 		route(http.MethodPost, "/v0/documents/:documentId/mail", nil, session, a.sendMailCanvas),
 		route(http.MethodPost, "/v0/documents/:documentId/mail/decline", nil, session, a.declineMailCanvas),
+		route(http.MethodPut, "/v0/documents/:documentId/markdown", nil, session, a.replaceDocumentMarkdown),
 		route(http.MethodPatch, "/v0/documents/:documentId", nil, session, a.updateDocumentMetadata),
 		route(http.MethodGet, "/v0/documents/:documentId/agent-mention-candidates", httpapi.ListDocumentAgentMentionCandidatesParams{}, session, a.listDocumentAgentMentionCandidates),
 		route(http.MethodPost, "/v0/documents/:documentId/assets", httpapi.PlanRoomDocumentAssetParams{}, session, a.planRoomDocumentAsset),

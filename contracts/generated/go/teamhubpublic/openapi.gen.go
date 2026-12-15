@@ -7866,6 +7866,13 @@ type DocumentHistoryTrigger string
 // DocumentLinkScopeV2 defines model for DocumentLinkScopeV2.
 type DocumentLinkScopeV2 string
 
+// DocumentMarkdownReplaceRequest defines model for DocumentMarkdownReplaceRequest.
+type DocumentMarkdownReplaceRequest struct {
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
+	Markdown          string     `json:"markdown"`
+	Title             *string    `json:"title,omitempty"`
+}
+
 // DocumentMetadataUpdateRequest defines model for DocumentMetadataUpdateRequest.
 type DocumentMetadataUpdateRequest struct {
 	Title string `json:"title"`
@@ -13625,6 +13632,9 @@ type DuplicateDocumentJSONRequestBody = DocumentDuplicateRequest
 
 // SendMailCanvasJSONRequestBody defines body for SendMailCanvas for application/json ContentType.
 type SendMailCanvasJSONRequestBody = SendMailCanvasRequest
+
+// ReplaceDocumentMarkdownJSONRequestBody defines body for ReplaceDocumentMarkdown for application/json ContentType.
+type ReplaceDocumentMarkdownJSONRequestBody = DocumentMarkdownReplaceRequest
 
 // RemoveDocumentFromRoomJSONRequestBody defines body for RemoveDocumentFromRoom for application/json ContentType.
 type RemoveDocumentFromRoomJSONRequestBody = DocumentRoomBindingRemoveRequest

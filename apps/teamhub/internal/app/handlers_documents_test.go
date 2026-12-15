@@ -319,3 +319,27 @@ func TestWriteLatestDownloadContentSetsProjectionHeader(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceDocumentMarkdownRejectsMissingMarkdownField(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "empty object", body: `{}`},
+		{name: "title only without markdown", body: `{"title":"New Title"}`},
+		{name: "null markdown", body: `{"markdown":null}`},
+		{name: "unknown field", body: `{"markdown":"ok","extra":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("request_id", "replace-markdown-test")
+			c.Request = httptest.NewRequest(http.MethodPut, "/v0/documents/doc_1/markdown", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			(&App{}).replaceDocumentMarkdown(c)
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "INVALID_REQUEST") {
+				t.Fatalf("status=%d body=%s want 400 INVALID_REQUEST", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}

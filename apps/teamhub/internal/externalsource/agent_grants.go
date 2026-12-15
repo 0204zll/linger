@@ -133,6 +133,11 @@ func (s *Service) SetAgentConnectionAccessWithPolicy(
 	if err != nil {
 		return AgentConnectionAccess{}, err
 	}
+	if granted {
+		if err := jobs.InsertTx(ctx, tx, ConnectionAuthorizationSettleArgs{ConnectionID: connectionID}, nil); err != nil {
+			return AgentConnectionAccess{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return AgentConnectionAccess{}, err
 	}

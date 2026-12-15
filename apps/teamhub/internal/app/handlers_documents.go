@@ -313,6 +313,29 @@ func (a *App) updateDocumentDraftTitle(c *gin.Context) {
 	c.JSON(http.StatusOK, documentModel(result.Document))
 }
 
+func (a *App) replaceDocumentMarkdown(c *gin.Context) {
+	var request struct {
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
+		Markdown          *string    `json:"markdown"`
+		Title             *string    `json:"title,omitempty"`
+	}
+	if decodeJSON(c, &request) != nil || request.Markdown == nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Document Markdown input is invalid")
+		return
+	}
+	result, err := a.documents.ReplaceMarkdown(c.Request.Context(), document.ReplaceMarkdownInput{
+		AccountID:         currentPrincipal(c).Session.AccountID,
+		DocumentID:        c.Param("documentId"),
+		Markdown:          *request.Markdown,
+		Title:             request.Title,
+		ExpectedUpdatedAt: request.ExpectedUpdatedAt,
+	})
+	if a.writeUnifiedDocumentError(c, "replace Document Markdown", err) {
+		return
+	}
+	c.JSON(http.StatusOK, documentModel(result))
+}
+
 func (a *App) trashDocument(c *gin.Context) {
 	err := a.documents.Trash(c.Request.Context(), document.TrashDocumentInput{
 		AccountID: currentPrincipal(c).Session.AccountID, DocumentID: c.Param("documentId"),

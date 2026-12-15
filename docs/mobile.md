@@ -167,6 +167,18 @@ A paired phone can disconnect a work account through
 `POST /v0/external-connections/:id/disconnects`. This stops access to the
 same Connection on the computer.
 
+The allowlist also covers the phone's single-user editing and workspace parity
+workflows: Mail Canvas confirmation and decline (`GET`/`POST`
+`/v0/documents/{documentId}/mail`, `/mail/decline`), single-user native Markdown
+editing (`PUT /v0/documents/{documentId}/markdown`), file version uploads and
+title updates (`POST /v0/documents/{documentId}/versions`, `PATCH` document and
+draft title), Routines creation/deletion/manual runs, Feishu Mail setup checks
+and mail auto-reminders, Library document search, chat reactions, threads,
+forwarding and unconfirmed-input redelivery, Room management (rename, member
+removal, participation, Room Documents, `team-md`, tenant actors), meeting
+follow-up Q&A/deletion/transcript retry, and Personal Profile reading and
+editing (`GET /v0/tenants/{tenantId}/personal-profile`, `POST .../revisions`).
+
 A phone answers every decision card kind. Two can only be declined there,
 because what they ask happens on the computer itself: `browser_connection`
 (connecting that computer's Chrome) and `computer_permission` (granting a
@@ -176,6 +188,10 @@ When `WEB_PUBLIC_ORIGIN` is a loopback address, TeamHub omits `callback_url`
 for phone sessions so Composio renders its own completion page instead of
 redirecting the phone to an unreachable `localhost` URL; TeamHub's own checks
 of the pending Connection finish the card once the phone closes the browser.
+When an already-granted Connection becomes active again (or a Human grants an
+active Connection to the requesting Agent), TeamHub also settles pending
+`connection_auth` decisions automatically while keeping the consent boundary for
+ungranted Agents.
 
 One operation narrows further for a phone. `POST /v0/mobile/relays` refuses a host that is, or resolves to, a
 loopback, private or link-local address with 403

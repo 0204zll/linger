@@ -65,6 +65,21 @@ components:
           type: string
           minLength: 1
           maxLength: 255
+    DocumentMarkdownReplaceRequest:
+      type: object
+      additionalProperties: false
+      required: [markdown]
+      properties:
+        markdown:
+          type: string
+          maxLength: 1048576
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        expected_updated_at:
+          type: string
+          format: date-time
     DocumentUploadRequest:
       type: object
       additionalProperties: false

@@ -279,4 +279,60 @@ describe("Room Document materialization", () => {
       { type: "codeBlock" },
     ]);
   });
+
+  it("permits allowlisted Document Asset images in Markdown materialization", async () => {
+    const withImage = await materializeRoomDocument({
+      materializationId,
+      schemaVersion: 1,
+      sourceKind: "markdown",
+      sourceBytes: encoder.encode(
+        "# Notes\n\n![Diagram](document-asset:document_asset_diagram)",
+      ),
+      allowedDocumentAssetIds: ["document_asset_diagram"],
+    });
+    expect(withImage.warnings).toEqual([]);
+    expect(withImage.completeReferences.documentAssetIds).toEqual([
+      "document_asset_diagram",
+    ]);
+    expect(readRoomDocumentBlocks(withImage.stateBytes)).toMatchObject([
+      { type: "heading", props: { level: 1 } },
+      {
+        type: "image",
+        props: { url: "document-asset:document_asset_diagram" },
+      },
+    ]);
+
+    const plainTextWithAllowlist = await materializeRoomDocument({
+      materializationId,
+      schemaVersion: 1,
+      sourceKind: "markdown",
+      sourceBytes: encoder.encode("Updated text only."),
+      allowedDocumentAssetIds: ["document_asset_diagram"],
+    });
+    expect(plainTextWithAllowlist.completeReferences.documentAssetIds).toEqual(
+      [],
+    );
+
+    await expect(
+      materializeRoomDocument({
+        materializationId,
+        schemaVersion: 1,
+        sourceKind: "markdown",
+        sourceBytes: encoder.encode(
+          "![Unknown](document-asset:document_asset_unlisted)",
+        ),
+        allowedDocumentAssetIds: ["document_asset_diagram"],
+      }),
+    ).rejects.toThrow("not allowed");
+
+    await expect(
+      materializeRoomDocument({
+        materializationId,
+        schemaVersion: 1,
+        sourceKind: "plain_text",
+        sourceBytes: encoder.encode("Plain text"),
+        allowedDocumentAssetIds: ["document_asset_diagram"],
+      }),
+    ).rejects.toThrow("only allowed for imported HTML or Markdown");
+  });
 });
