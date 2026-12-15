@@ -14,6 +14,9 @@ var teamhubEnvironment = []string{
 	"TEAMHUB_MOBILE_LAN_ADDRESS",
 	"TEAMHUB_MOBILE_RELAY_URL",
 	"TEAMHUB_MOBILE_PUSH_SERVICE_URL",
+	"TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN",
+	"TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL",
+	"TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT",
 	"TEAMHUB_TRUSTED_PROXIES",
 	"TEAMHUB_HTTP_ADDRESS",
 	"TEAMHUB_DATABASE_URL",
@@ -571,6 +574,54 @@ func TestMobileRelayURLOffAndEmpty(t *testing.T) {
 	}
 	if cfg.Mobile.RelayLinksOff || cfg.Mobile.RelayURL != "wss://relay.example.com" {
 		t.Fatalf("explicit URL got RelayLinksOff=%v RelayURL=%q", cfg.Mobile.RelayLinksOff, cfg.Mobile.RelayURL)
+	}
+}
+
+func TestMobileReviewInviteConfig(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://fixture.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("default Load() err = %v", err)
+	}
+	if cfg.Mobile.ReviewInvite.Token != "" || cfg.Mobile.ReviewInvite.AccountEmail != "" || !cfg.Mobile.ReviewInvite.ExpiresAt.IsZero() {
+		t.Fatalf("review invite must default off, got %+v", cfg.Mobile.ReviewInvite)
+	}
+
+	validToken := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" // 32 zero bytes in RawURLEncoding
+	validExpires := "2027-01-15T00:00:00Z"
+
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN", validToken)
+	if _, err := Load(); err == nil {
+		t.Fatal("missing email and expires_at must fail")
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL", "review@example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("missing expires_at must fail")
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT", "not-a-date")
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid RFC3339 expires_at must fail")
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT", validExpires)
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN", "short")
+	if _, err := Load(); err == nil {
+		t.Fatal("non-32-byte token must fail")
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN", validToken)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("valid review invite Load() err = %v", err)
+	}
+	wantExpires, _ := time.Parse(time.RFC3339, validExpires)
+	if cfg.Mobile.ReviewInvite.Token != validToken || cfg.Mobile.ReviewInvite.AccountEmail != "review@example.com" || !cfg.Mobile.ReviewInvite.ExpiresAt.Equal(wantExpires) {
+		t.Fatalf("unexpected review invite config: %+v", cfg.Mobile.ReviewInvite)
 	}
 }
 

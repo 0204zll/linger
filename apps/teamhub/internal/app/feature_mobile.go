@@ -18,7 +18,20 @@ import (
 // which New builds after the features, so it resolves it per request. Its
 // Relay nodes come from the stored list once the workers start.
 func (a *App) registerMobile(cfg config.MobileConfig) {
-	a.pairedPhones = pairedphone.New(a.pool)
+	var reviewInvite *pairedphone.ReviewInvite
+	if cfg.ReviewInvite.Token != "" {
+		parsed, err := pairedphone.NewReviewInvite(
+			cfg.ReviewInvite.Token,
+			cfg.ReviewInvite.AccountEmail,
+			cfg.ReviewInvite.ExpiresAt,
+		)
+		if err != nil {
+			a.logger.Error("mobile.review_invite_invalid", "error", err)
+		} else {
+			reviewInvite = parsed
+		}
+	}
+	a.pairedPhones = pairedphone.NewWithReviewInvite(a.pool, reviewInvite)
 	a.mobileRelays = mobilerelay.New(a.pool)
 	a.mobileRelayEnvironment = cfg.RelayURL
 	a.mobileRelayLinksOff = cfg.RelayLinksOff

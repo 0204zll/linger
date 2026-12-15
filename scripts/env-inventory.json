@@ -208,6 +208,15 @@
       "description": "Per-instance key the local installer generates into the instance's private local-identity.key and passes to the TeamHub process only (not native.env, which every service and Compose load), which proves with it (POST /v0/local/identity) that it is the installation's server before the desktop app sends the owner password. Unset everywhere else, which turns the endpoint off. Not part of .env.",
       "names": ["TEAMHUB_LOCAL_IDENTITY_KEY"]
     },
+    "mobile-review": {
+      "owner": "out-of-env",
+      "description": "Optional time-bounded, reusable, auto-approving mobile pairing invite configured only on a dedicated App Store / Google Play review demo computer. Unset everywhere else, keeping standard single-use 10-minute pairing invites with desktop approval. Not part of .env.",
+      "names": [
+        "TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL",
+        "TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT",
+        "TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN"
+      ]
+    },
     "relay": {
       "owner": "docs",
       "description": "Relay and Push Service settings read only by apps/relay, which pnpm dev does not run; apps/relay/README.md documents them.",

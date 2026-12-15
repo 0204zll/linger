@@ -73,6 +73,16 @@ Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
 The Gateway accepts at most 10 pairing hellos per minute, independently of
 password login.
 
+For a dedicated App Store or Google Play review demo computer, setting all three
+of `TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN` (32 random bytes in unpadded base64url),
+`TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL`, and
+`TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT` (RFC 3339 deadline) enables a
+time-bounded, reusable, auto-approving invite for that Account only. Opening
+Settings › Phones › Pair a phone as that Account returns a pairing QR code and
+link carrying that token and deadline; phones that pair with it before the
+deadline receive `{"type":"welcome",...}` immediately without desktop approval.
+When unset or expired, TeamHub uses only standard 10-minute single-use invites.
+
 ## Session protocol
 
 - Handshake: `Noise_XK_25519_ChaChaPoly_SHA256`. The phone is the initiator

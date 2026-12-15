@@ -504,3 +504,126 @@ func TestMobileWithoutSecretSeedReportsGatewayUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func waitForPairingCode(t *testing.T, env *testEnv, session *http.Client) pairingCode {
+	t.Helper()
+	var code pairingCode
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		status, _, body := env.request(session, http.MethodPost, "/v0/me/phone-pairings", nil, "")
+		if status != http.StatusCreated {
+			t.Fatalf("pairing code status=%d body=%s", status, body)
+		}
+		var response struct {
+			PairingURI string `json:"pairing_uri"`
+		}
+		decode(t, body, &response)
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(response.PairingURI, "linger://pair?d="))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decode(t, raw, &code)
+		if len(code.LAN) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code.Version != 1 || len(code.LAN) != 1 || code.Invite == "" {
+		t.Fatalf("pairing code = %+v", code)
+	}
+	return code
+}
+
+func TestMobileReviewInviteAutoApprovesAndReuses(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	settings := config.ForTest()
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	reviewRaw := make([]byte, 32)
+	_, _ = rand.Read(reviewRaw)
+	reviewToken := base64.RawURLEncoding.EncodeToString(reviewRaw)
+	expiresAt := time.Now().UTC().Add(14 * 24 * time.Hour).Truncate(time.Second)
+	settings.Mobile = config.MobileConfig{
+		StaticKeySecret: secret,
+		LANAddress:      "127.0.0.1:0",
+		PushServiceURL:  "https://push.example.com",
+		ReviewInvite: config.MobileReviewInviteConfig{
+			Token:        reviewToken,
+			AccountEmail: "alice@example.com",
+			ExpiresAt:    expiresAt,
+		},
+	}
+	env := newPersistentSessionEnvWithConfig(t, settings)
+	alice := env.login("alice", alicePassword)
+
+	code := waitForPairingCode(t, env, alice)
+	if code.Invite != reviewToken {
+		t.Fatalf("review account pairing invite = %q, want configured review token", code.Invite)
+	}
+	if code.ExpiresAt != expiresAt.Format(time.RFC3339) {
+		t.Fatalf("review account pairing expires_at = %q, want %q", code.ExpiresAt, expiresAt.Format(time.RFC3339))
+	}
+	hostKey, err := base64.RawURLEncoding.DecodeString(code.HostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two distinct reviewer devices pair with the same invite and immediately
+	// act as the review Account without desktop approval.
+	for i, platform := range []string{"ios", "android"} {
+		static, err := noise.DH25519.GenerateKeypair(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		phone := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{
+			"type": "pair", "invite": reviewToken, "name": fmt.Sprintf("Review Device %d", i+1), "platform": platform,
+		})
+		if phone.hello["type"] != "welcome" {
+			t.Fatalf("review device %d hello = %v, want immediate welcome", i+1, phone.hello)
+		}
+		if status, body, _ := phone.do(http.MethodGet, "/v0/me", nil); status != http.StatusOK || !strings.Contains(string(body), "alice@example.com") {
+			t.Fatalf("review device %d /v0/me = %d %s", i+1, status, body)
+		}
+	}
+}
+
+func TestMobileReviewInviteExpiredFallsBackToStandardInvite(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	settings := config.ForTest()
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	reviewRaw := make([]byte, 32)
+	_, _ = rand.Read(reviewRaw)
+	reviewToken := base64.RawURLEncoding.EncodeToString(reviewRaw)
+	settings.Mobile = config.MobileConfig{
+		StaticKeySecret: secret,
+		LANAddress:      "127.0.0.1:0",
+		PushServiceURL:  "https://push.example.com",
+		ReviewInvite: config.MobileReviewInviteConfig{
+			Token:        reviewToken,
+			AccountEmail: "alice@example.com",
+			ExpiresAt:    time.Now().UTC().Add(-time.Minute),
+		},
+	}
+	env := newPersistentSessionEnvWithConfig(t, settings)
+	alice := env.login("alice", alicePassword)
+
+	code := waitForPairingCode(t, env, alice)
+	if code.Invite == reviewToken {
+		t.Fatal("expired review invite must not be returned by /v0/me/phone-pairings")
+	}
+	hostKey, err := base64.RawURLEncoding.DecodeString(code.HostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{
+		"type": "pair", "invite": reviewToken, "name": "Late Reviewer", "platform": "ios",
+	})
+	if refused.hello["code"] != "INVITE_INVALID" {
+		t.Fatalf("expired review token hello = %v, want INVITE_INVALID", refused.hello)
+	}
+}

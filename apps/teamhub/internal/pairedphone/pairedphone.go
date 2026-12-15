@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -39,15 +40,58 @@ const (
 // ErrNotFound reports a phone that is not paired with the caller's Account.
 var ErrNotFound = errors.New("paired phone not found")
 
+// ReviewInvite configures an optional time-bounded, reusable, auto-approving
+// pairing invite for a dedicated app-store review computer.
+type ReviewInvite struct {
+	Token        []byte
+	AccountEmail string
+	ExpiresAt    time.Time
+}
+
+// NewReviewInvite validates and constructs a ReviewInvite from an unpadded
+// base64url 32-byte token, Account email, and UTC expiration time.
+func NewReviewInvite(encodedToken, accountEmail string, expiresAt time.Time) (*ReviewInvite, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encodedToken))
+	if err != nil || len(decoded) != 32 {
+		return nil, errors.New("review invite token must be 32 bytes in unpadded base64url")
+	}
+	email := strings.TrimSpace(accountEmail)
+	if email == "" {
+		return nil, errors.New("review invite account email is required")
+	}
+	if expiresAt.IsZero() {
+		return nil, errors.New("review invite expiration time is required")
+	}
+	return &ReviewInvite{Token: decoded, AccountEmail: email, ExpiresAt: expiresAt.UTC()}, nil
+}
+
 // Service stores Pairing Invites and Paired Phones.
 type Service struct {
 	pool    *pgxpool.Pool
 	queries *store.Queries
+	review  *ReviewInvite
+	now     func() time.Time
 }
 
-// New builds the Service.
+// New builds the Service with standard single-use pairing invites only.
 func New(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, queries: store.New(pool)}
+	return NewWithReviewInvite(pool, nil)
+}
+
+// NewWithReviewInvite builds the Service with an optional store-review invite.
+func NewWithReviewInvite(pool *pgxpool.Pool, review *ReviewInvite) *Service {
+	return &Service{pool: pool, queries: store.New(pool), review: review, now: time.Now}
+}
+
+func (s *Service) reviewInviteActive() bool {
+	return s.review != nil && len(s.review.Token) == 32 && s.now().Before(s.review.ExpiresAt)
+}
+
+func (s *Service) matchesReviewInvite(token []byte) bool {
+	if !s.reviewInviteActive() || len(token) != 32 {
+		return false
+	}
+	return subtle.ConstantTimeCompare(token, s.review.Token) == 1
 }
 
 // Invite is a fresh pairing invite. Token is shown once, inside the pairing
@@ -57,8 +101,22 @@ type Invite struct {
 	ExpiresAt time.Time
 }
 
-// CreateInvite starts a pairing for the signed-in Account.
+// CreateInvite starts a pairing for the signed-in Account. When a live
+// ReviewInvite is configured for that Account, it returns the review invite
+// directly so the review computer can display its QR code and pairing link.
 func (s *Service) CreateInvite(ctx context.Context, accountID string) (Invite, error) {
+	if s.reviewInviteActive() {
+		account, err := s.queries.GetAccountByEmail(ctx, s.review.AccountEmail)
+		if err == nil && account.ID == accountID {
+			return Invite{
+				Token:     base64.RawURLEncoding.EncodeToString(s.review.Token),
+				ExpiresAt: s.review.ExpiresAt,
+			}, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Invite{}, fmt.Errorf("resolve review account: %w", err)
+		}
+	}
 	token := make([]byte, 32)
 	_, _ = rand.Read(token)
 	digest := sha256.Sum256(token)
@@ -73,7 +131,9 @@ func (s *Service) CreateInvite(ctx context.Context, accountID string) (Invite, e
 }
 
 // Pair spends an invite and records a pending phone with a confirmation
-// code, in one transaction. The phone acts only after the Human approves it.
+// code, in one transaction. The phone acts only after the Human approves it,
+// unless the invite matches a live ReviewInvite configured on a dedicated
+// store-review computer, in which case the phone is approved immediately.
 func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (mobilegateway.Phone, error) {
 	token, err := base64.RawURLEncoding.DecodeString(request.Invite)
 	if err != nil || len(token) != 32 {
@@ -89,23 +149,37 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 	if len(request.PublicKey) != 32 {
 		return mobilegateway.Phone{}, mobilegateway.ErrBadPairRequest
 	}
+	isReview := s.matchesReviewInvite(token)
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return mobilegateway.Phone{}, fmt.Errorf("begin pairing: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	q := store.New(tx)
-	digest := sha256.Sum256(token)
-	invite, err := q.ConsumeMobilePairingInvite(ctx, digest[:])
-	if errors.Is(err, pgx.ErrNoRows) {
-		return mobilegateway.Phone{}, mobilegateway.ErrInviteInvalid
-	}
-	if err != nil {
-		return mobilegateway.Phone{}, fmt.Errorf("spend pairing invite: %w", err)
+	var accountID string
+	if isReview {
+		account, err := q.GetAccountByEmail(ctx, s.review.AccountEmail)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mobilegateway.Phone{}, mobilegateway.ErrInviteInvalid
+		}
+		if err != nil {
+			return mobilegateway.Phone{}, fmt.Errorf("resolve review account: %w", err)
+		}
+		accountID = account.ID
+	} else {
+		digest := sha256.Sum256(token)
+		invite, err := q.ConsumeMobilePairingInvite(ctx, digest[:])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mobilegateway.Phone{}, mobilegateway.ErrInviteInvalid
+		}
+		if err != nil {
+			return mobilegateway.Phone{}, fmt.Errorf("spend pairing invite: %w", err)
+		}
+		accountID = invite.AccountID
 	}
 	code := confirmationCode()
 	phoneID, err := q.CreatePendingPairedPhone(ctx, store.CreatePendingPairedPhoneParams{
-		ID: idgen.New("phone"), AccountID: invite.AccountID, PublicKey: request.PublicKey,
+		ID: idgen.New("phone"), AccountID: accountID, PublicKey: request.PublicKey,
 		Name: name, Platform: request.Platform, ConfirmationCode: code,
 	})
 	var postgresError *pgconn.PgError
@@ -117,6 +191,22 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 	}
 	if err != nil {
 		return mobilegateway.Phone{}, fmt.Errorf("record pending phone: %w", err)
+	}
+	if isReview {
+		sessionID, digest, err := createSession(ctx, q, accountID)
+		if err != nil {
+			return mobilegateway.Phone{}, err
+		}
+		if _, err := q.ApprovePairedPhone(ctx, store.ApprovePairedPhoneParams{
+			ID: phoneID, AccountID: accountID, SessionID: pgtype.Text{String: sessionID, Valid: true},
+			PendingLifetime: interval(PendingLifetime),
+		}); err != nil {
+			return mobilegateway.Phone{}, fmt.Errorf("approve review phone: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return mobilegateway.Phone{}, fmt.Errorf("commit review pairing: %w", err)
+		}
+		return mobilegateway.Phone{ID: phoneID, SessionDigest: digest}, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return mobilegateway.Phone{}, fmt.Errorf("commit pairing: %w", err)

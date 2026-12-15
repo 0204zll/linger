@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -177,6 +178,24 @@ type MobileConfig struct {
 	// network; empty turns the listener off. A taken port falls back to a
 	// free one, because pairing codes carry the port in use.
 	LANAddress string
+	// ReviewInvite enables a time-bounded, reusable, auto-approving invite
+	// for a dedicated app-store review computer; unset everywhere else.
+	ReviewInvite MobileReviewInviteConfig
+}
+
+// MobileReviewInviteConfig configures an optional store-review pairing invite.
+// When Token is empty the review invite path stays completely disabled.
+type MobileReviewInviteConfig struct {
+	// Token is TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN: 32 random bytes encoded
+	// as unpadded base64url.
+	Token string
+	// AccountEmail is TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL: the review
+	// Account paired phones act as.
+	AccountEmail string
+	// ExpiresAt is TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT: the RFC3339
+	// deadline after which the review invite stops working.
+	ExpiresAt    time.Time
+	rawExpiresAt string
 }
 
 // VoiceConfig configures voice media.
@@ -408,6 +427,9 @@ func applyEnvironment(cfg *Config) {
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {
 		cfg.Mobile.LANAddress = strings.TrimSpace(value)
 	}
+	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.Token, "TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN")
+	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.AccountEmail, "TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL")
+	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.rawExpiresAt, "TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIURL, "LIVEKIT_API_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIKey, "LIVEKIT_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPISecret, "LIVEKIT_API_SECRET")
@@ -505,7 +527,40 @@ func validate(cfg *Config) error {
 	if cfg.RoomDocument.RuntimeURL != "" && (cfg.NodeServicesInternalToken == "" || cfg.TeamHubInternalToken == "") {
 		return errors.New("LINGER_SECRET_SEED is required when TEAMHUB_DOCUMENT_RUNTIME_URL is set")
 	}
+	if err := validateMobileReviewInvite(&cfg.Mobile.ReviewInvite); err != nil {
+		return err
+	}
 	return validateRoomDocument(&cfg.RoomDocument)
+}
+
+func validateMobileReviewInvite(review *MobileReviewInviteConfig) error {
+	review.Token = strings.TrimSpace(review.Token)
+	review.AccountEmail = strings.TrimSpace(review.AccountEmail)
+	rawExpires := strings.TrimSpace(review.rawExpiresAt)
+	if review.Token == "" && review.AccountEmail == "" && rawExpires == "" && review.ExpiresAt.IsZero() {
+		return nil
+	}
+	if review.Token == "" {
+		return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN is required when mobile review pairing is configured")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(review.Token)
+	if err != nil || len(decoded) != 32 {
+		return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN must be 32 bytes in unpadded base64url")
+	}
+	if review.AccountEmail == "" {
+		return errors.New("TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL is required when TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN is set")
+	}
+	if rawExpires != "" {
+		parsed, err := time.Parse(time.RFC3339, rawExpires)
+		if err != nil {
+			return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT must be an RFC3339 timestamp")
+		}
+		review.ExpiresAt = parsed.UTC()
+	}
+	if review.ExpiresAt.IsZero() {
+		return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT is required when TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN is set")
+	}
+	return nil
 }
 
 // validatePublicURL canonicalizes WEB_PUBLIC_ORIGIN and derives the settings
