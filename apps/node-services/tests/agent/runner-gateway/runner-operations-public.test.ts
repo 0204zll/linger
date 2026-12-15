@@ -13,7 +13,11 @@ import {
 } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { INTERACTIVE_STALL_MS } from "../../../src/agent/runner-gateway/model-queue.js";
 import { setAgentLogOptions } from "../../../src/agent/observability/agent-log.js";
-import { OPERATION_OUTCOME_UNKNOWN } from "../../../src/agent/runner-gateway/runner-operation.js";
+import {
+  OPERATION_OUTCOME_UNKNOWN,
+  type OperationEnvelope,
+  RunnerOperationState,
+} from "../../../src/agent/runner-gateway/runner-operation.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { readyContextScope } from "../test-support/ready-context-view.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
@@ -3449,6 +3453,383 @@ describe("an input still in flight at the terminal", () => {
       output.mockRestore();
       vi.useRealTimers();
       connection.disconnect();
+    }
+  });
+});
+
+describe("scheduler yields", () => {
+  it("logs outcome yielded for scheduler_yield and operation.cancelled for user cancellation on model_queue.finished", async () => {
+    vi.stubEnv("AGENT_LOG_LEVEL", "info");
+    setAgentLogOptions({ format: "json" });
+    const output = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const gateway = createTestRunnerGateway({
+      createId: sequenceIds(),
+      operationCancelTimeoutMs: 50,
+    });
+    const peer = new RecordingPeer();
+    const connection = await acceptReadyConnection(
+      gateway,
+      peer,
+      {
+        ...hello([], 1),
+        runtimes: ["pi"],
+        runtime_diagnostics: runtimeDiagnostics({
+          link: "api",
+          ready: ["pi"],
+        }),
+      },
+      { ...defaultAgentPlacement(), runtime: { type: "pi" } },
+    );
+    try {
+      const target = runTarget();
+      const piTarget = {
+        ...target,
+        request: { ...target.request, runtime: { type: "pi" as const } },
+      };
+
+      // 1. Accepted scheduler_yield retires lease with outcome: "yielded".
+      const yieldedTask = await gateway.startOperation({
+        ...piTarget,
+        runKind: "task",
+      });
+      const taskStart = peer.sent.find(
+        (command): command is OperationStart =>
+          command.type === "operation.start",
+      )!;
+      const chatPromise = gateway.startOperation({
+        ...piTarget,
+        ...readyContextScope("chat"),
+        runKind: "chat",
+      });
+      await connection.receive(
+        event(taskStart, 1, {
+          type: "operation.accepted",
+          command_id: taskStart.command_id,
+          runner_pid: 100,
+        }),
+      );
+      await connection.receive(
+        event(taskStart, 2, {
+          type: "operation.event",
+          event: {
+            type: "run.started",
+            turn_id: "turn-task",
+            session: { threadId: "pi-session-1", canYield: true },
+          },
+        }),
+      );
+      await connection.receive(
+        event(taskStart, 3, {
+          type: "operation.event",
+          event: { type: "status.changed", status: "working" },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(
+          peer.sent.find((command) => command.type === "cancel"),
+        ).toMatchObject({
+          operation_id: taskStart.operation_id,
+          reason: "scheduler_yield",
+        }),
+      );
+      const yieldedRejection = expect(yieldedTask.result).rejects.toMatchObject(
+        {
+          session: {
+            provider: "pi",
+            sessionId: "pi-session-1",
+            lingerMaterialized: true,
+          },
+        },
+      );
+      await connection.receive(
+        event(taskStart, 4, {
+          type: "operation.cancelled",
+          reason: "scheduler_yield",
+        }),
+      );
+      await yieldedRejection;
+
+      // 2. Genuine user cancellation retires lease with outcome: "operation.cancelled".
+      const chatRun = await chatPromise;
+      const chatStart = peer.sent
+        .filter(
+          (command): command is OperationStart =>
+            command.type === "operation.start",
+        )
+        .at(-1)!;
+      await connection.receive(
+        event(chatStart, 1, {
+          type: "operation.accepted",
+          command_id: chatStart.command_id,
+          runner_pid: 101,
+        }),
+      );
+      const cancelPromise = chatRun.cancel("user_stop");
+      const chatRejection = expect(chatRun.result).rejects.toMatchObject({
+        code: "cancelled",
+        message: "user_stop",
+      });
+      await connection.receive(
+        event(chatStart, 2, {
+          type: "operation.cancelled",
+          reason: "user_stop",
+        }),
+      );
+      await cancelPromise;
+      await chatRejection;
+
+      const finishedLogs = output.mock.calls
+        .map(([line]) => JSON.parse(String(line)))
+        .filter((entry) => entry.event === "model_queue.finished");
+      expect(finishedLogs).toContainEqual(
+        expect.objectContaining({
+          event: "model_queue.finished",
+          kind: "task",
+          outcome: "yielded",
+        }),
+      );
+      expect(finishedLogs).toContainEqual(
+        expect.objectContaining({
+          event: "model_queue.finished",
+          kind: "chat",
+          outcome: "operation.cancelled",
+        }),
+      );
+    } finally {
+      setAgentLogOptions();
+      vi.unstubAllEnvs();
+      output.mockRestore();
+      connection.disconnect();
+    }
+  });
+
+  it("ignores Pi prestart working, prefill and recovery until working follows run.started", async () => {
+    const target = runTarget();
+    const operation = new RunnerOperationState({
+      target: {
+        ...target,
+        request: { ...target.request, runtime: { type: "pi" } },
+        runKind: "task",
+      },
+      connectionEpoch: 1,
+      runnerRevision: 1,
+      createId: sequenceIds(),
+      send: async () => {},
+      cancelTimeoutMs: 10,
+      runtimeAssignment: {
+        registrationId: "local-runtime-pi",
+        assignmentRevision: 1,
+      },
+    });
+    let seq = 0;
+    const receive = (value: object) =>
+      operation.receive(
+        event(operation.start, ++seq, value) as OperationEnvelope,
+      );
+    await receive({
+      type: "operation.accepted",
+      command_id: operation.start.command_id,
+      runner_pid: 100,
+    });
+    const working = { type: "status.changed", status: "working" };
+    await receive({ type: "operation.event", event: working });
+    await receive({
+      type: "operation.event",
+      event: {
+        type: "run.started",
+        turn_id: "turn-pi",
+        session: { threadId: "pi-session", canYield: true },
+      },
+    });
+    expect(operation.yieldBlocker).toBe("no_native_work");
+
+    // The Daemon projects the prefill phase as a response on the wire.
+    for (const [kind, title] of [
+      ["response", "prefilling_context"],
+      ["phase", "prefilling_context"],
+      ["recovery", "retrying_model"],
+    ] as const) {
+      await receive({
+        type: "operation.event",
+        event: { type: "activity.started", activity_id: kind, kind, title },
+      });
+      expect(operation.yieldBlocker).toBe("no_native_work");
+    }
+    await receive({ type: "operation.event", event: working });
+    expect(operation.yieldBlocker).toBeUndefined();
+  });
+
+  it("lets Pi yield to chat when its first output is a streaming tool call", async () => {
+    const piGateway = createTestRunnerGateway({
+      createId: sequenceIds(),
+      operationCancelTimeoutMs: 10,
+    });
+    const piPeer = new RecordingPeer();
+    const piConnection = await acceptReadyConnection(
+      piGateway,
+      piPeer,
+      {
+        ...hello([], 1),
+        runtimes: ["pi"],
+        runtime_diagnostics: runtimeDiagnostics({
+          link: "api",
+          ready: ["pi"],
+        }),
+      },
+      { ...defaultAgentPlacement(), runtime: { type: "pi" } },
+    );
+    try {
+      const target = runTarget();
+      const piTask = await piGateway.startOperation({
+        ...target,
+        request: { ...target.request, runtime: { type: "pi" } },
+        runKind: "task",
+      });
+      void piTask.result.catch(() => undefined);
+      const piStart = piPeer.sent.find(
+        (command): command is OperationStart =>
+          command.type === "operation.start",
+      )!;
+      const piChat = piGateway.startOperation({
+        ...target,
+        ...readyContextScope("chat"),
+        request: { ...target.request, runtime: { type: "pi" } },
+        runKind: "chat",
+      });
+      piChat.then(
+        (interactive) => interactive.result.catch(() => undefined),
+        () => undefined,
+      );
+      await piConnection.receive(
+        event(piStart, 1, {
+          type: "operation.accepted",
+          command_id: piStart.command_id,
+          runner_pid: 100,
+        }),
+      );
+      await piConnection.receive(
+        event(piStart, 2, {
+          type: "operation.event",
+          event: {
+            type: "run.started",
+            turn_id: "turn-pi",
+            session: { threadId: "pi-session", canYield: true },
+          },
+        }),
+      );
+      expect(await settlesWithin(piChat, 10)).toBe(false);
+      expect(piPeer.sent.some((command) => command.type === "cancel")).toBe(
+        false,
+      );
+      await piConnection.receive(
+        event(piStart, 3, {
+          type: "operation.event",
+          event: {
+            type: "activity.started",
+            activity_id: "compose-1",
+            kind: "tool",
+            title: "compose_command",
+          },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(
+          piPeer.sent.find((command) => command.type === "cancel"),
+        ).toMatchObject({
+          operation_id: piStart.operation_id,
+          reason: "scheduler_yield",
+        }),
+      );
+    } finally {
+      piConnection.disconnect();
+    }
+  });
+
+  it("keeps Claude blocked after working until thinking starts", async () => {
+    const claudeGateway = createTestRunnerGateway({
+      createId: sequenceIds(),
+      operationCancelTimeoutMs: 10,
+    });
+    const claudePeer = new RecordingPeer();
+    const claudeConnection = await acceptReadyConnection(
+      claudeGateway,
+      claudePeer,
+      {
+        ...hello([], 1),
+        runtimes: ["claude"],
+        runtime_diagnostics: runtimeDiagnostics({
+          link: "api",
+          ready: ["claude"],
+        }),
+      },
+      { ...defaultAgentPlacement(), runtime: { type: "claude" } },
+    );
+    try {
+      const target = runTarget();
+      const claudeTask = await claudeGateway.startOperation({
+        ...target,
+        request: { ...target.request, runtime: { type: "claude" } },
+        runKind: "task",
+      });
+      void claudeTask.result.catch(() => undefined);
+      const claudeStart = claudePeer.sent.find(
+        (command): command is OperationStart =>
+          command.type === "operation.start",
+      )!;
+      const claudeChat = claudeGateway.startOperation({
+        ...target,
+        ...readyContextScope("chat"),
+        request: { ...target.request, runtime: { type: "claude" } },
+        runKind: "chat",
+      });
+      claudeChat.then(
+        (interactive) => interactive.result.catch(() => undefined),
+        () => undefined,
+      );
+      await claudeConnection.receive(
+        event(claudeStart, 1, {
+          type: "operation.accepted",
+          command_id: claudeStart.command_id,
+          runner_pid: 100,
+        }),
+      );
+      await claudeConnection.receive(
+        event(claudeStart, 2, {
+          type: "operation.event",
+          event: {
+            type: "run.started",
+            turn_id: "turn-claude",
+            session: { threadId: "claude-session", canYield: true },
+          },
+        }),
+      );
+      await claudeConnection.receive(
+        event(claudeStart, 3, {
+          type: "operation.event",
+          event: { type: "status.changed", status: "working" },
+        }),
+      );
+      // Claude must stay blocked by no_native_work after status.changed: working.
+      expect(await settlesWithin(claudeChat, 10)).toBe(false);
+      expect(claudePeer.sent.some((command) => command.type === "cancel")).toBe(
+        false,
+      );
+      await claudeConnection.receive(
+        event(claudeStart, 4, {
+          type: "operation.event",
+          event: { type: "status.changed", status: "thinking" },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(
+          claudePeer.sent.find((command) => command.type === "cancel"),
+        ).toMatchObject({
+          operation_id: claudeStart.operation_id,
+          reason: "scheduler_yield",
+        }),
+      );
+    } finally {
+      claudeConnection.disconnect();
     }
   });
 });

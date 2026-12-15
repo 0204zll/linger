@@ -318,7 +318,7 @@ interface LocalRunExecution {
   removeAbortListener: (() => void) | undefined;
   upstreamCanceled: boolean;
   providerSucceeded: boolean;
-  hasYielded: boolean;
+  yieldCount: number;
   readonly observedMessages: Message[];
   readonly stopHook: { replyConfirmed: boolean; blocked: boolean };
 }
@@ -1200,7 +1200,7 @@ export class RunLoop {
       removeAbortListener: undefined,
       upstreamCanceled: false,
       providerSucceeded: false,
-      hasYielded: false,
+      yieldCount: 0,
       observedMessages: [...messages],
       stopHook: { replyConfirmed: false, blocked: false },
     };
@@ -1293,7 +1293,7 @@ export class RunLoop {
         return;
       } catch (error) {
         if (
-          execution.hasYielded &&
+          execution.yieldCount > 0 &&
           error instanceof ProviderRunStartError &&
           error.effect === "definitely_not_started" &&
           !(error instanceof ProviderRunAdmissionUnavailableError) &&
@@ -1302,7 +1302,7 @@ export class RunLoop {
           continue;
         if (!(error instanceof ProviderRunYieldedError)) throw error;
         execution.run = null;
-        execution.hasYielded = true;
+        execution.yieldCount += 1;
         resumeStartRetries = 0;
         const active = this.#activeExecution;
         if (active?.runId === runId) {
@@ -1317,7 +1317,10 @@ export class RunLoop {
           this.#state.setRuntimeSession(this.#runtimeSession),
         );
         input = { type: "text", text: "Continue on this task." };
-        this.#logger.log("info", "local_run.yielded", { runId });
+        this.#logger.log("info", "local_run.yielded", {
+          runId,
+          yieldCount: execution.yieldCount,
+        });
       }
     }
   }
@@ -1379,7 +1382,11 @@ export class RunLoop {
     this.#firstSessionRun = false;
     this.#previousSession = undefined;
 
-    const readyStatus = this.#readyRuntimeStatus(execution, openStatusPromise);
+    const readyStatus = this.#readyRuntimeStatus(
+      execution,
+      openStatusPromise,
+      latestQueueAhead !== undefined,
+    );
 
     execution.runtimeStatusEvents = this.#consumeRuntimeStatusEvents(
       runId,
@@ -1400,6 +1407,7 @@ export class RunLoop {
       executionAttemptCount: attemptCount,
       observedAtUnixMs: Date.now(),
       providerDurationMs: providerCompletedAt - providerReadyAt,
+      ...(execution.yieldCount > 0 ? { yieldCount: execution.yieldCount } : {}),
     });
     active.acceptingSteers = false;
     await this.#settleProviderSteers(active);
@@ -1416,6 +1424,7 @@ export class RunLoop {
   async #readyRuntimeStatus(
     execution: LocalRunExecution,
     openStatusPromise: Promise<RuntimeStatusSession | null>,
+    queueAheadPublished: boolean,
   ): Promise<RuntimeStatusSession | null> {
     const { runId } = execution;
     execution.runtimeStatus ??= await openStatusPromise;
@@ -1444,7 +1453,10 @@ export class RunLoop {
           error,
         });
       }
-    } else if (hadPreStartStatus && execution.runtimeStatus) {
+    } else if (
+      (hadPreStartStatus || queueAheadPublished) &&
+      execution.runtimeStatus
+    ) {
       try {
         await execution.runtimeStatus.publish([
           { type: "status.changed", status: "working" },
@@ -1585,7 +1597,7 @@ export class RunLoop {
                 },
               }
             : {}),
-          ...(execution.hasYielded
+          ...(execution.yieldCount > 0
             ? {
                 beforeYieldResume: async () => {
                   const claim = await this.#state.getLocalRun(execution.runId);
@@ -1879,7 +1891,7 @@ export class RunLoop {
       isRecoverableSessionFailure(error) &&
       !providerCleanupFailed &&
       !controller.signal.aborted &&
-      !execution.hasYielded &&
+      execution.yieldCount === 0 &&
       !execution.startedFreshSession &&
       this.#onSessionRecoveryRequested &&
       (this.#canRecoverSession ? this.#canRecoverSession(runId) : true)
@@ -1926,7 +1938,7 @@ export class RunLoop {
       error instanceof ProviderRunStartError &&
       !(error instanceof ProviderRunAdmissionUnavailableError) &&
       error.effect === "definitely_not_started" &&
-      !execution.hasYielded &&
+      execution.yieldCount === 0 &&
       attemptCount < MAX_LOCAL_RUN_START_ATTEMPTS &&
       !controller.signal.aborted
     ) {
@@ -1952,13 +1964,13 @@ export class RunLoop {
     ) {
       await this.#settleRuntimeStatusEvents(execution);
       await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
-      if (!execution.hasYielded) this.#unstartedRequeues.add(runId);
+      if (execution.yieldCount === 0) this.#unstartedRequeues.add(runId);
       await Promise.allSettled(intent.preemptingSteers);
       intent.resolveFinished();
       this.#logger.log("info", "local_run.preempted", {
         runId,
         attemptCount,
-        yielded: execution.hasYielded,
+        yielded: execution.yieldCount > 0,
       });
       return;
     }

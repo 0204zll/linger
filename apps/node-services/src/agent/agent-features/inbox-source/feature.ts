@@ -30,10 +30,10 @@ export interface InboxSourceFeatureDeps {
 }
 
 /**
- * The Inbox is the Context's source of TeamHub input. TeamHub queues a Run or
- * a steer in the transaction that writes each Message; on Context binding
- * this feature registers the bound instance for that Context's wake hints and
- * hands each one to the host. The registration stops with the Context.
+ * Meta and AlterEgo Contexts register for wake hints and fallback waiting-Run
+ * scans when bound and unregister on release. Document Contexts stay out of
+ * inbox-source so TeamHub's CommentRunWorker remains the sole activation gate
+ * for pending-anchor comments.
  */
 export function createInboxSourceFeature(
   deps: InboxSourceFeatureDeps,
@@ -42,7 +42,7 @@ export function createInboxSourceFeature(
     throw new Error("inbox-source feature requires wakes and host");
   return defineFeature({
     id: INBOX_SOURCE_FEATURE_ID,
-    match: { contextKinds: ["meta"] },
+    match: { contextKinds: ["meta", "alter_ego"] },
     context: {
       ports: { onContextBound: {} },
       create: (context) => ({
