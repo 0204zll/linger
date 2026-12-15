@@ -354,10 +354,20 @@ func (op *operation) claimAgentChrome() error {
 // budgets. It returns how many inputs the call may still send. A script
 // reserves none up front; countScriptInputs adds what it sent.
 func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
+	return op.paceAgentChromeForSite(ctx, reserve, "")
+}
+
+// Playwright knows its target independently of the desktop browser. Keep
+// the shared input budget without claiming the site for the desktop.
+func (op *operation) paceAgentChromeForSite(ctx context.Context, reserve int, site string) (int, error) {
 	m := op.manager
 	checkBlocked := func() (int, []string, error) {
 		op.mu.Lock()
-		blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
+		blocked, sent := op.chromeBlocked, op.chromeInputs
+		sites := []string{site}
+		if site == "" {
+			sites = slices.Collect(maps.Keys(op.chromeSites))
+		}
 		op.mu.Unlock()
 		if blocked != "" {
 			return 0, nil, codedErrorf("COMPUTER_SITE_BLOCKED", "this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)

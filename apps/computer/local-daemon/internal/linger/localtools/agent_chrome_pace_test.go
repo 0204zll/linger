@@ -87,6 +87,34 @@ func TestAgentChromePaceKeepsEveryTaskOffARateLimitedSite(t *testing.T) {
 	}
 }
 
+func TestTakeoverPacesOnlyTheRequestedOrObservedSite(t *testing.T) {
+	dir := t.TempDir()
+	m := laneManager(t, dir)
+	m.options.StateDirectory = dir
+	m.takeover = &takeoverBridge{}
+	if err := m.savePace(paceRecord{Day: time.Now().Format(time.DateOnly), Cooldowns: map[string]time.Time{"example.net": time.Now().Add(time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+	op := agentBrowserOp(t, m, "agent")
+	op.pages.url = "https://www.example.net/"
+	if _, err := op.browserCall(t.Context(), "browser_click", json.RawMessage(`{}`)); !errors.Is(err, errBrowserSiteCooldown) {
+		t.Fatalf("expected cooldown for the current site, got %v", err)
+	}
+	if _, err := op.browserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://example.org/"}`)); err != nil {
+		t.Fatalf("navigation to unrelated site blocked: %v", err)
+	}
+	if _, err := op.browserCall(t.Context(), "browser_tabs", json.RawMessage(`{"action":"new","url":"https://example.org/"}`)); err != nil {
+		t.Fatalf("opening unrelated site in a new tab blocked: %v", err)
+	}
+	op.pages.url = "https://example.org/"
+	if _, err := op.browserCall(t.Context(), "browser_click", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("input on unrelated site blocked: %v", err)
+	}
+	if op.chromeInputs != 3 || len(op.chromeSites) != 0 {
+		t.Fatalf("expected three admitted inputs and no desktop browser sites, got %d, %v", op.chromeInputs, op.chromeSites)
+	}
+}
+
 func TestAgentChromePaceRefusesPastTheBudgets(t *testing.T) {
 	m, c := paceFixture(t)
 	c.op.chromeInputs = agentChromeTaskInputs

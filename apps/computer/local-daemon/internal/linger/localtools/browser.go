@@ -160,7 +160,11 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	// Keep the same action budgets when the private browser hosts a
 	// site that would ordinarily run in a native window.
 	if op.manager.takeover != nil && chrome == nil && !op.live && !browserReadTools[name] {
-		if _, err := op.paceAgentChrome(ctx, 1); err != nil {
+		targetURL := requestedURL
+		if targetURL == "" {
+			targetURL, _ = op.pages.current()
+		}
+		if _, err := op.paceAgentChromeForSite(ctx, 1, siteOf(targetURL)); err != nil {
 			return nil, err
 		}
 		defer op.finishAgentChromeInput()
@@ -1201,13 +1205,14 @@ func isChallengeProviderSite(site string) bool {
 }
 
 func requestedNavigateURL(name string, args json.RawMessage) string {
-	if name != "browser_navigate" {
+	if name != "browser_navigate" && name != "browser_tabs" {
 		return ""
 	}
 	var params struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Action string `json:"action"`
 	}
-	if json.Unmarshal(args, &params) != nil {
+	if json.Unmarshal(args, &params) != nil || (name == "browser_tabs" && params.Action != "new") {
 		return ""
 	}
 	return strings.TrimSpace(params.URL)

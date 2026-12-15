@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -53,6 +54,11 @@ func newUIRuntimeDriverFixtureForOS(t *testing.T, goos string, required bool, na
 
 func newUIRuntimeDriverFixtureWithFeatures(t *testing.T, goos string, required bool, features computerconfig.UIFeatures, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error)) *uiRuntimeFixture {
 	t.Helper()
+	return newUIRuntimeDriverFixtureForOperation(t, goos, required, features, namespace, names, callback, nil)
+}
+
+func newUIRuntimeDriverFixtureForOperation(t *testing.T, goos string, required bool, features computerconfig.UIFeatures, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error), op *operation) *uiRuntimeFixture {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +90,11 @@ func newUIRuntimeDriverFixtureWithFeatures(t *testing.T, goos string, required b
 		t.Fatal(err)
 	}
 	m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}, goos: goos, uiFeatures: features}
+	if op != nil {
+		op.manager, op.identity = m, identity
+		m.operations = map[*operation]bool{op: true}
+		m.takeover = &takeoverBridge{}
+	}
 	if err = m.BindUI(t.Context(), provider.OperationSpec{PermissionReview: required}, identity, set); err != nil {
 		t.Fatal(err)
 	}
@@ -618,6 +629,44 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 			_, err := u.help(t.Context(), "window")
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("help() error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTakeoverGuideIsScopedToEligibleSessionsAndKeepsWarmupSchema(t *testing.T) {
+	spec := provider.OperationSpec{ExecutionRunRef: "run"}
+	for _, tc := range []struct {
+		name    string
+		op      *operation
+		enabled bool
+	}{
+		{"agent browser", &operation{spec: spec}, true},
+		{"everyday chrome", &operation{spec: spec, userChrome: &browserConnection{}}, false},
+		{"live", &operation{spec: spec, live: true}, false},
+		{"missing run", &operation{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUIRuntimeDriverFixtureForOperation(t, runtime.GOOS, false, computerconfig.DefaultUIFeatures(), "browser", []string{"browser_snapshot"}, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+				return uiTextResult("ok"), nil
+			}, tc.op)
+			var list struct {
+				Tools []tool `json:"tools"`
+			}
+			if err := json.Unmarshal(f.rpc(t, t.Context(), "tools/list", nil), &list); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(list.Tools, unifiedUITools()) {
+				t.Error("session-specific tool declarations differ from warmup")
+			}
+			clear, err := f.set.RegisterToolReviewer(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear()
+			first := f.execute(t, `return await ui.browser.snapshot({});`)
+			if !strings.Contains(string(first), `"ui_guide":`) || strings.Contains(string(first), TakeoverGuide) != tc.enabled {
+				t.Fatalf("wrong takeover guidance for %s", tc.name)
 			}
 		})
 	}

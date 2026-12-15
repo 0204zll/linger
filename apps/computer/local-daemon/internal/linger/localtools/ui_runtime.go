@@ -211,9 +211,6 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	u.engine = engine
 	tools := unifiedUIToolsForOS(u.targetOS())
-	if u.phoneBrowser {
-		tools[0].Description += " " + TakeoverGuide
-	}
 	// Only the outer call may wait on the phone. The JS sandbox and all nested
 	// drivers still get their normal short execution budgets.
 	timeout := unifiedToolTimeout
