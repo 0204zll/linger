@@ -114,13 +114,15 @@ type SpeechResolution struct {
 	Settings             Settings
 	LocalSpeechAvailable bool
 	LocalSpeechReady     bool
+	PreloadLocalSpeech   bool
 	ActiveSpeechProvider string
 	Dispatch             *voicemedia.SpeechDispatchConfig
 }
 
 type speechSnapshotSummary struct {
-	Available bool `json:"available"`
-	Config    *struct {
+	ObservedAt string `json:"observed_at"`
+	Available  bool   `json:"available"`
+	Config     *struct {
 		ModelID *string `json:"model_id"`
 	} `json:"config"`
 	Models []struct {
@@ -530,6 +532,7 @@ func evaluateSpeechResolution(
 	}
 
 	var chosenComputerID, chosenModelID string
+	var chosenSnapshot speechSnapshotSummary
 	for _, computer := range computers {
 		if !computerIsOnline(computer.Status, computer.LastSeenAt, now) || len(computer.SpeechSnapshot) == 0 {
 			continue
@@ -549,6 +552,7 @@ func evaluateSpeechResolution(
 		if chosenComputerID == "" {
 			chosenComputerID = computer.ComputerID
 			chosenModelID = modelID
+			chosenSnapshot = snap
 		}
 	}
 
@@ -588,6 +592,7 @@ func evaluateSpeechResolution(
 	keepLoaded := DefaultVoiceKeepLoadedSeconds
 	switch res.ActiveSpeechProvider {
 	case "local":
+		res.PreloadLocalSpeech = chosenComputerID != "" && chosenSnapshot.canPreloadSpeech(now)
 		res.Dispatch = &voicemedia.SpeechDispatchConfig{
 			Provider:          "local",
 			ComputerID:        chosenComputerID,
@@ -605,6 +610,24 @@ func evaluateSpeechResolution(
 		}
 	}
 	return res
+}
+
+// A Computer has a single speech worker. Never preempt a load or switch
+// a resident model just to warm up a Meeting. An idle unload need not
+// publish a new snapshot, so a loaded report is only a hint for one TTL.
+func (s speechSnapshotSummary) canPreloadSpeech(now time.Time) bool {
+	for _, model := range s.Models {
+		switch model.State {
+		case "loading":
+			return false
+		case "loaded":
+			observed, err := time.Parse(time.RFC3339Nano, s.ObservedAt)
+			if err != nil || now.Sub(observed) < DefaultVoiceKeepLoadedSeconds*time.Second {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func computerIsOnline(status string, lastSeen pgtype.Timestamptz, now time.Time) bool {

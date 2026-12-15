@@ -67,6 +67,7 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	}
 	roomID := c.Param("roomId")
 	var speechConfig json.RawMessage
+	var preload *voicemedia.SpeechDispatchConfig
 	if purpose == voicemedia.PurposeChatLive {
 		requestedEngine := ""
 		if request.LiveEngine != nil {
@@ -139,6 +140,9 @@ func (a *App) createVoiceSession(c *gin.Context) {
 			a.writeVoiceMediaError(c, "resolve voice speech provider", voicemedia.ErrProviderUnavailable)
 			return
 		}
+		if purpose == voicemedia.PurposeHardwareControl && client == voicemedia.ClientWeb && speech.PreloadLocalSpeech {
+			preload = speech.Dispatch
+		}
 		encoded, err := json.Marshal(speech.Dispatch)
 		if a.writeVoiceMediaError(c, "encode voice speech dispatch config", err) {
 			return
@@ -152,6 +156,9 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	})
 	if a.writeVoiceMediaError(c, "create VoiceSession", err) {
 		return
+	}
+	if preload != nil && c.Request.Context().Err() == nil {
+		a.preloadMeetingSpeech(*preload)
 	}
 	c.JSON(http.StatusCreated, voice.VoiceSessionModel(session))
 }

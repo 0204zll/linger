@@ -10,6 +10,34 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 )
 
+func TestMeetingSpeechPreloadResolution(t *testing.T) {
+	now := time.Date(2026, 11, 26, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, models, observed string
+		cloud, want            bool
+	}{
+		{name: "idle", models: `{"id":"a","state":"idle"}`, want: true},
+		{name: "no enrolled computer"},
+		{name: "cloud", models: `{"id":"a","state":"idle"}`, cloud: true},
+		{name: "already loading", models: `{"id":"a","state":"loading"}`},
+		{name: "other load", models: `{"id":"a","state":"idle"},{"id":"b","state":"loading"}`},
+		{name: "resident", models: `{"id":"a","state":"loaded"}`, observed: "2026-11-26T13:59:59Z"},
+		{name: "older computer", models: `{"id":"a","state":"loaded"}`},
+		{name: "past idle unload", models: `{"id":"a","state":"loaded"}`, observed: "2026-11-26T13:44:59Z", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			computer := store.ListOwnedLocalSpeechComputersRow{
+				ComputerID: "computer", Status: "online", LastSeenAt: pgtype.Timestamptz{Time: now, Valid: true},
+				SpeechSnapshot: json.RawMessage(`{"available":true,"observed_at":"` + tc.observed + `","models":[` + tc.models + `]}`),
+			}
+			res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{computer}, "tenant", "owner", tc.cloud, true, "http://localhost", now)
+			if res.PreloadLocalSpeech != tc.want {
+				t.Fatalf("preload = %v, want %v", res.PreloadLocalSpeech, tc.want)
+			}
+		})
+	}
+}
+
 func TestEvaluateSpeechResolution(t *testing.T) {
 	now := time.Date(2026, 11, 26, 14, 0, 0, 0, time.UTC)
 	fresh := pgtype.Timestamptz{Time: now.Add(-10 * time.Second), Valid: true}

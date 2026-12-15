@@ -14,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -198,6 +199,25 @@ func (a *App) actOnLocalComputerSpeech(c *gin.Context) {
 			ComputerId: computerID,
 			Action:     httpapi.LocalSpeechActionAcceptedAction(request.Action),
 			ModelId:    request.ModelId,
+		})
+	})
+}
+
+// Use the authorized session target while the publisher connects. The
+// track still opens ASR on demand, so a late hint is useless and never retried.
+func (a *App) preloadMeetingSpeech(speech voicemedia.SpeechDispatchConfig) {
+	gateway, ok := a.localComputers.(roomagent.LocalSpeechManagement)
+	if !ok || a.workerContext == nil || a.workerContext.Err() != nil || speech.Provider != voice.SpeechProviderLocal || speech.ComputerID == "" || speech.ModelID == "" {
+		return
+	}
+	deadline := time.Now().UTC().Add(5 * time.Second)
+	a.workerWG.Go(func() {
+		ctx, cancel := context.WithDeadline(a.workerContext, deadline)
+		defer cancel()
+		_, _ = gateway.ActOnLocalSpeech(ctx, roomagent.LocalSpeechActionCommand{
+			TenantID: speech.TenantID, OwnerActorID: speech.OwnerActorID, ComputerID: speech.ComputerID,
+			RequestID: ids.New("local_speech_action"), ExpiresAt: deadline,
+			Action: "load", ModelID: speech.ModelID, UseGPU: speech.UseGPU,
 		})
 	})
 }
