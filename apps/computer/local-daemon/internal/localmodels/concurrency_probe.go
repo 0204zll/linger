@@ -454,31 +454,7 @@ func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, ba
 }
 
 func (p *concurrencyProber) readSlotsJSON(ctx context.Context, targetURL, apiKey string) (map[string]any, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes+1))
-	if err != nil || len(raw) > maxProbeResponseBytes {
-		return nil, err
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
+	return readLoopbackJSON(ctx, p.client, targetURL, apiKey)
 }
 
 type probeChatRequest struct {

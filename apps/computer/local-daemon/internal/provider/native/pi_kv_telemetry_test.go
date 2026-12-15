@@ -525,7 +525,7 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			},
 		}
 		pin := StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: "ram"}
-		if err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", pin, nil); err != nil {
+		if err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", "", pin, nil); err != nil {
 			t.Fatalf("WarmupPiPrefix: %v", err)
 		}
 		records := parsePiKVCacheLogs(t, logs.String())

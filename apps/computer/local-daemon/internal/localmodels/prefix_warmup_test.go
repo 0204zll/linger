@@ -477,3 +477,206 @@ func TestPrefixWarmupMacOSUnifiedDualEngine(t *testing.T) {
 		return len(library.prefixWarmups) == 0 && polyDone && !llamaDone
 	})
 }
+
+func TestProbePolyStrataReasoningEffortAndTargetWaitIdle(t *testing.T) {
+	// Non-loopback URL is rejected fail-closed without issuing HTTP traffic.
+	if got := ProbePolyStrataReasoningEffort(t.Context(), nil, "https://example.com/v1", "secret"); got.EffortPosition != "" {
+		t.Fatalf("non-loopback probe = %+v, want empty", got)
+	}
+
+	var mode atomic.Int32 // 0 = status, 1 = props fallback, 2 = legacy empty
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer key-123" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/status":
+			if mode.Load() == 0 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"reasoning_effort": map[string]any{
+						"effort_position":   "start",
+						"default_effort":    "low",
+						"supported_efforts": []string{"none", "low", "high", "xhigh"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"service": "strata"})
+		case "/props":
+			if mode.Load() == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"reasoning_effort": map[string]any{
+						"effort_position":   "end",
+						"default_effort":    "high",
+						"supported_efforts": []string{"low", "high"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_slots": 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	got := ProbePolyStrataReasoningEffort(t.Context(), server.Client(), server.URL+"/v1", "key-123")
+	if got.EffortPosition != "start" || got.DefaultEffort != "low" || len(got.SupportedEfforts) != 4 {
+		t.Fatalf("status probe = %+v, want start/low/4 efforts", got)
+	}
+
+	mode.Store(1)
+	got = ProbePolyStrataReasoningEffort(t.Context(), server.Client(), server.URL+"/v1", "key-123")
+	if got.EffortPosition != "end" || got.DefaultEffort != "high" || len(got.SupportedEfforts) != 2 {
+		t.Fatalf("props fallback probe = %+v, want end/high/2 efforts", got)
+	}
+
+	mode.Store(2)
+	got = ProbePolyStrataReasoningEffort(t.Context(), server.Client(), server.URL+"/v1", "key-123")
+	if got.EffortPosition != "" || len(got.SupportedEfforts) != 0 {
+		t.Fatalf("legacy empty probe = %+v, want empty", got)
+	}
+
+	// Redirects must be refused even when caller injects a custom *http.Client.
+	var redirectTargetHits atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectTargetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"reasoning_effort": map[string]any{"effort_position": "start"},
+		})
+	}))
+	defer redirectTarget.Close()
+	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirectServer.Close()
+	customClient := &http.Client{}
+	if got := ProbePolyStrataReasoningEffort(t.Context(), customClient, redirectServer.URL+"/v1", "key-123"); got.EffortPosition != "" {
+		t.Fatalf("redirect probe = %+v, want empty", got)
+	}
+	if redirectTargetHits.Load() != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", redirectTargetHits.Load())
+	}
+
+	// Endpoint credential isolation: mismatched BaseURL must never return another server's API key.
+	wrongKeyFile := filepath.Join(t.TempDir(), "other-api-key")
+	if err := os.WriteFile(wrongKeyFile, []byte("other-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gotKey := resolveWarmupEndpointAPIKey("", "qwen4:Q4", server.URL+"/v1", redirectTarget.URL+"/v1", wrongKeyFile); gotKey != "" {
+		t.Fatalf("mismatched spec BaseURL leaked api key %q, want empty", gotKey)
+	}
+
+	// Verify reconcilePrefixWarmups forwards Efforts, DefaultEffort, EndpointAPIKey,
+	// WaitIdle, and BeginIdleStep (blocks while lease active and preempts mid-step).
+	fake := newFakeTool(t)
+	keyPath := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyPath, []byte("key-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mPoly := model("qwen4:Q4", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["concurrency"] = 1
+	mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "qwen4"}
+	mPoly["pi_spec"] = map[string]any{
+		"provider":       "localmodels-lib-qwen4",
+		"model":          "qwen4",
+		"pi_model":       "localmodels-lib-qwen4/qwen4",
+		"api":            "openai-completions",
+		"base_url":       server.URL + "/v1",
+		"context_tokens": 65536,
+		"efforts":        []string{"low", "high", "xhigh"},
+		"default_effort": "low",
+		"api_key_file":   keyPath,
+	}
+	mPoly["pi_model"] = "localmodels-lib-qwen4/qwen4"
+	fake.write("status.json", status(mPoly))
+
+	gotTargetCh := make(chan PrefixWarmupTarget, 2)
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		ProgressInterval: time.Second,
+		WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+			gotTargetCh <- target
+			return true, nil
+		},
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	var target PrefixWarmupTarget
+	select {
+	case target = <-gotTargetCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for prefix warmup target")
+	}
+	if target.EndpointAPIKey != "key-123" || target.DefaultEffort != "low" || len(target.Efforts) != 3 {
+		t.Fatalf("target = %+v, want apiKey=key-123 default=low efforts=[low high xhigh]", target)
+	}
+	if target.WaitIdle == nil || target.BeginIdleStep == nil {
+		t.Fatal("target.WaitIdle or target.BeginIdleStep is nil")
+	}
+
+	release := library.AcquireUse("localmodels-lib-qwen4/qwen4")
+	unblocked := make(chan error, 1)
+	go func() {
+		unblocked <- target.WaitIdle(t.Context())
+	}()
+	select {
+	case err := <-unblocked:
+		t.Fatalf("WaitIdle returned early while lease active: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-unblocked:
+		if err != nil {
+			t.Fatalf("WaitIdle after lease release returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("WaitIdle did not wake after AcquireUse lease release")
+	}
+
+	// BeginIdleStep immediately cancels stepCtx and marks preempted when a lease is acquired mid-step.
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), time.Second)
+	stepCtx, isPreempted, releaseStep, err := target.BeginIdleStep(t.Context(), waitCtx)
+	cancelWait()
+	if err != nil {
+		t.Fatalf("BeginIdleStep when idle: %v", err)
+	}
+	defer releaseStep()
+	if stepCtx.Err() != nil {
+		t.Fatalf("stepCtx cancelled after waitCtx cancel: %v", stepCtx.Err())
+	}
+	release2 := library.AcquireUse("localmodels-lib-qwen4/qwen4")
+	defer release2()
+	select {
+	case <-stepCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("BeginIdleStep stepCtx was not cancelled on AcquireUse")
+	}
+	if !isPreempted() {
+		t.Fatal("BeginIdleStep isPreempted = false after AcquireUse, want true")
+	}
+
+	// StopAll fence: reconcilePrefixWarmups with stale stopGen must not launch warmups.
+	library.mu.Lock()
+	staleStopGen := library.stopGen
+	library.stopGen++
+	clear(library.prefixWarmed)
+	library.mu.Unlock()
+	snap := library.Snapshot()
+	library.reconcilePrefixWarmups(snap, staleStopGen)
+	select {
+	case extra := <-gotTargetCh:
+		t.Fatalf("stale stopGen launched warmup for %+v", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+}

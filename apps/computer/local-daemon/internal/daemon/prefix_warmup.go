@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 const (
 	defaultPrefixWarmupTimeout = 2 * time.Minute
 	defaultPrefixFetchTimeout  = 15 * time.Second
+	defaultDiskIdleWaitTimeout = 10 * time.Minute
+	maxDiskPinPreemptions      = 5
 	maxStaticPrefixBundleBytes = 4 << 20
 )
 
@@ -61,14 +64,21 @@ type PrefixWarmupRunner struct {
 	WindowsGitBashReport func() *bool
 	TempBase             string
 	HTTPClient           *http.Client
+	EndpointHTTPClient   *http.Client
 	Timeout              time.Duration
+	DiskIdleWaitTimeout  time.Duration
 	WarmupMCPServers     func(ctx context.Context) (json.RawMessage, func(), error)
-	RunWarmup            func(ctx context.Context, profile native.Profile, dir, instructionsFile, model string, pin native.StrataPinSpec, mcpConfig json.RawMessage) error
+	ProbeEffortMeta      func(ctx context.Context, target localmodels.PrefixWarmupTarget) localmodels.PolyStrataReasoningEffortMeta
+	RunWarmup            func(ctx context.Context, profile native.Profile, dir, instructionsFile, model, effort string, pin native.StrataPinSpec, mcpConfig json.RawMessage) error
 }
 
 // Warmup fetches the deployment's static prefix bundle and runs one-shot
-// prefill-only Pi warm-ups for both Meta and AlterEgo contexts. It returns
-// (false, nil) when prerequisites like ContentURL or Pi are not ready yet.
+// prefill-only Pi warm-ups for both Meta and AlterEgo contexts. It prioritizes
+// the default reasoning effort into RAM ("ram") first; when PolyStrata reports
+// effort_position == "start", it follows up at low priority (yielding while
+// active user leases hold the model) to persist each additional supported
+// effort as an SSD-only lazy pin ("disk"). It returns (false, nil) when
+// prerequisites like ContentURL or Pi are not ready yet.
 func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.PrefixWarmupTarget) (bool, error) {
 	if strings.TrimSpace(r.ManagedMCPExtension) == "" || strings.TrimSpace(target.PiModel) == "" {
 		return true, nil
@@ -108,6 +118,12 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		return true, nil
 	}
 
+	effortMeta := r.probeEffortMeta(ctx, target)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	ramEffort, diskEfforts := resolvePrefixWarmupEfforts(target, effortMeta)
+
 	useMinimal := bundle.MinimalMaxContextTokens > 0 && target.ContextTokens > 0 &&
 		target.ContextTokens <= uint64(bundle.MinimalMaxContextTokens) &&
 		strings.TrimSpace(bundle.Prefixes.Meta.Minimal) != "" &&
@@ -139,13 +155,40 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	if timeout <= 0 {
 		timeout = defaultPrefixWarmupTimeout
 	}
-	warmupCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+
+	type preparedPrefix struct {
+		pinBase          string
+		instructionsPath string
+	}
+	prepared := make([]preparedPrefix, 0, 2)
+	for _, entry := range []struct {
+		pinBase string
+		prefix  string
+	}{
+		{pinBase: "linger-meta", prefix: metaPrefix},
+		{pinBase: "linger-alter-ego", prefix: alterEgoPrefix},
+	} {
+		assembled := lingercontext.AssembleWarmupSystemPrompt(entry.prefix, guides)
+		if assembled == "" {
+			continue
+		}
+		instructionsPath := filepath.Join(workDir, entry.pinBase+".md")
+		if err := os.WriteFile(instructionsPath, []byte(assembled), 0o600); err != nil {
+			return false, fmt.Errorf("write prefix warm-up instructions: %w", err)
+		}
+		prepared = append(prepared, preparedPrefix{
+			pinBase:          entry.pinBase,
+			instructionsPath: instructionsPath,
+		})
+	}
+	if len(prepared) == 0 {
+		return true, nil
+	}
 
 	var mcpConfig json.RawMessage
 	if r.WarmupMCPServers != nil {
 		var closeMCP func()
-		mcpConfig, closeMCP, err = r.WarmupMCPServers(warmupCtx)
+		mcpConfig, closeMCP, err = r.WarmupMCPServers(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -166,32 +209,208 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		run = native.WarmupPiPrefix
 	}
 
-	for _, entry := range []struct {
-		pinName string
-		prefix  string
-	}{
-		{pinName: "linger-meta", prefix: metaPrefix},
-		{pinName: "linger-alter-ego", prefix: alterEgoPrefix},
-	} {
-		assembled := lingercontext.AssembleWarmupSystemPrompt(entry.prefix, guides)
-		if assembled == "" {
-			continue
-		}
-		instructionsPath := filepath.Join(workDir, entry.pinName+".md")
-		if err := os.WriteFile(instructionsPath, []byte(assembled), 0o600); err != nil {
-			return false, fmt.Errorf("write prefix warm-up instructions: %w", err)
-		}
+	// Warm the default effort into host RAM first so interactive default
+	// sessions get immediate KV prefix reuse before background SSD pins run.
+	ramCtx, ramCancel := context.WithTimeout(ctx, timeout)
+	for _, item := range prepared {
 		pin := native.StrataPinSpec{
-			Name:        entry.pinName,
+			Name:        item.pinBase,
 			PrefillOnly: true,
 			Resident:    "ram",
 			Anchor:      bundle.Marker,
 		}
-		if err := run(warmupCtx, profile, workDir, instructionsPath, target.PiModel, pin, mcpConfig); err != nil {
+		if err := run(ramCtx, profile, workDir, item.instructionsPath, target.PiModel, ramEffort, pin, mcpConfig); err != nil {
+			ramCancel()
 			return false, err
 		}
 	}
+	ramCancel()
+
+	// When reasoning effort sits in the prompt prefix, warm each remaining
+	// supported effort into SSD-only disk pins at low priority, yielding to
+	// active user leases before and during each step.
+	idleWaitTimeout := r.DiskIdleWaitTimeout
+	if idleWaitTimeout <= 0 {
+		idleWaitTimeout = defaultDiskIdleWaitTimeout
+	}
+	for _, effort := range diskEfforts {
+		for _, item := range prepared {
+			pin := native.StrataPinSpec{
+				Name:        item.pinBase + "-" + effort,
+				PrefillOnly: true,
+				Resident:    "disk",
+				Anchor:      bundle.Marker,
+			}
+			for attempt := 0; attempt <= maxDiskPinPreemptions; attempt++ {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				baseStepCtx := ctx
+				var isPreempted func() bool
+				var releaseIdle func()
+				idleWaitCtx, idleWaitCancel := context.WithTimeout(ctx, idleWaitTimeout)
+				if target.BeginIdleStep != nil {
+					var idleErr error
+					baseStepCtx, isPreempted, releaseIdle, idleErr = target.BeginIdleStep(ctx, idleWaitCtx)
+					idleWaitCancel()
+					if idleErr != nil {
+						if ctx.Err() != nil {
+							return false, ctx.Err()
+						}
+						slog.Warn("local_models.prefix_warmup_disk_idle_wait_timed_out",
+							"model", target.ModelID,
+							"pi_model", target.PiModel,
+							"effort", effort,
+							"pin", pin.Name,
+							"error", idleErr,
+						)
+						break
+					}
+				} else if target.WaitIdle != nil {
+					idleErr := target.WaitIdle(idleWaitCtx)
+					idleWaitCancel()
+					if idleErr != nil {
+						if ctx.Err() != nil {
+							return false, ctx.Err()
+						}
+						slog.Warn("local_models.prefix_warmup_disk_idle_wait_timed_out",
+							"model", target.ModelID,
+							"pi_model", target.PiModel,
+							"effort", effort,
+							"pin", pin.Name,
+							"error", idleErr,
+						)
+						break
+					}
+				} else {
+					idleWaitCancel()
+				}
+				stepCtx, stepCancel := context.WithTimeout(baseStepCtx, timeout)
+				stepErr := run(stepCtx, profile, workDir, item.instructionsPath, target.PiModel, effort, pin, mcpConfig)
+				stepCancel()
+				preemptedByLease := isPreempted != nil && isPreempted()
+				if releaseIdle != nil {
+					releaseIdle()
+				}
+				if stepErr == nil {
+					break
+				}
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if preemptedByLease && attempt < maxDiskPinPreemptions {
+					slog.Info("local_models.prefix_warmup_disk_effort_preempted",
+						"model", target.ModelID,
+						"pi_model", target.PiModel,
+						"effort", effort,
+						"pin", pin.Name,
+						"attempt", attempt+1,
+					)
+					continue
+				}
+				slog.Warn("local_models.prefix_warmup_disk_effort_failed",
+					"model", target.ModelID,
+					"pi_model", target.PiModel,
+					"effort", effort,
+					"pin", pin.Name,
+					"error", stepErr,
+				)
+				break
+			}
+		}
+	}
 	return true, nil
+}
+
+func (r *PrefixWarmupRunner) probeEffortMeta(ctx context.Context, target localmodels.PrefixWarmupTarget) localmodels.PolyStrataReasoningEffortMeta {
+	if r.ProbeEffortMeta != nil {
+		return r.ProbeEffortMeta(ctx, target)
+	}
+	if strings.TrimSpace(target.EndpointBaseURL) == "" {
+		return localmodels.PolyStrataReasoningEffortMeta{}
+	}
+	return localmodels.ProbePolyStrataReasoningEffort(ctx, r.EndpointHTTPClient, target.EndpointBaseURL, target.EndpointAPIKey)
+}
+
+func isSupportedWarmupEffort(effort string) bool {
+	switch effort {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolvePrefixWarmupEfforts(target localmodels.PrefixWarmupTarget, meta localmodels.PolyStrataReasoningEffortMeta) (ramEffort string, diskEfforts []string) {
+	modelEfforts := make([]string, 0, len(target.Efforts))
+	for _, raw := range target.Efforts {
+		effort := localmodels.CanonicalReasoningEffort(raw)
+		if isSupportedWarmupEffort(effort) && !slices.Contains(modelEfforts, effort) {
+			modelEfforts = append(modelEfforts, effort)
+		}
+	}
+	if len(modelEfforts) > 0 {
+		ramEffort = localmodels.ResolveLocalDefaultEffort(modelEfforts, target.DefaultEffort)
+	}
+	if strings.ToLower(strings.TrimSpace(meta.EffortPosition)) != "start" {
+		return ramEffort, nil
+	}
+
+	serverEfforts := make([]string, 0, len(meta.SupportedEfforts))
+	for _, raw := range meta.SupportedEfforts {
+		effort := localmodels.CanonicalReasoningEffort(raw)
+		if isSupportedWarmupEffort(effort) && !slices.Contains(serverEfforts, effort) {
+			serverEfforts = append(serverEfforts, effort)
+		}
+	}
+	serverDefault := localmodels.CanonicalReasoningEffort(meta.DefaultEffort)
+	if !isSupportedWarmupEffort(serverDefault) {
+		serverDefault = ""
+	}
+
+	if len(modelEfforts) > 0 {
+		candidates := modelEfforts
+		if len(serverEfforts) > 0 {
+			common := make([]string, 0, len(modelEfforts))
+			for _, effort := range modelEfforts {
+				if slices.Contains(serverEfforts, effort) {
+					common = append(common, effort)
+				}
+			}
+			if len(common) == 0 {
+				// Disjoint model and server capabilities: avoid passing unsupported
+				// explicit thinking levels or speculative disk warm-ups.
+				return "", nil
+			}
+			if !slices.Contains(common, ramEffort) {
+				if serverDefault != "" && slices.Contains(common, serverDefault) {
+					ramEffort = serverDefault
+				} else {
+					ramEffort = common[0]
+				}
+			}
+			candidates = common
+		}
+		for _, effort := range candidates {
+			if effort == "" || effort == ramEffort || slices.Contains(diskEfforts, effort) {
+				continue
+			}
+			diskEfforts = append(diskEfforts, effort)
+		}
+		return ramEffort, diskEfforts
+	}
+
+	// When model efforts are absent, only warm server-advertised disk efforts if
+	// the server also declared its default_effort so we never duplicate it.
+	if len(serverEfforts) > 0 && serverDefault != "" {
+		for _, effort := range serverEfforts {
+			if effort == "" || effort == "none" || effort == serverDefault || slices.Contains(diskEfforts, effort) {
+				continue
+			}
+			diskEfforts = append(diskEfforts, effort)
+		}
+	}
+	return ramEffort, diskEfforts
 }
 
 func (r *PrefixWarmupRunner) httpClient() *http.Client {

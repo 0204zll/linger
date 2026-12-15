@@ -39,7 +39,8 @@ func init() {
 		os.Exit(piFakeCatalog())
 	case "invoke-clamp":
 		os.Exit(piFakeInvokeClamp(os.Args[1:]))
-	case "prefix-warmup", "prefix-warmup-cancel", "prefix-warmup-length", "prefix-warmup-error":
+	case "prefix-warmup", "prefix-warmup-cancel", "prefix-warmup-length", "prefix-warmup-error",
+		"prefix-warmup-reasoning", "prefix-warmup-clamped", "prefix-warmup-bad-state", "prefix-warmup-non-reasoning":
 		os.Exit(piFakePrefixWarmup(mode, os.Args[1:]))
 	case "resident":
 		os.Exit(piResidentFake(os.Args[1:]))
@@ -792,6 +793,7 @@ func piFakePrefixWarmup(mode string, args []string) int {
 	if path := os.Getenv(piFakeArgvEnv); path != "" {
 		_ = os.WriteFile(path, []byte(strings.Join(args, "\n")), 0o600)
 	}
+	var setThinkingLevel string
 	writeRecord := func(prompt string) {
 		path := os.Getenv(piFakeRecordEnv)
 		if path == "" {
@@ -816,12 +818,17 @@ func piFakePrefixWarmup(mode string, args []string) int {
 			"mcp_config_path":     mcpConfigPath,
 			"mcp_config":          mcpConfig,
 			"mcp_config_mode":     mcpConfigMode,
+			"set_thinking_level":  setThinkingLevel,
 		})
 		_ = os.WriteFile(path, encoded, 0o600)
 	}
 	send := func(value any) {
 		encoded, _ := json.Marshal(value)
 		_, _ = os.Stdout.Write(append(encoded, '\n'))
+	}
+	currentThinking := "off"
+	if mode == "prefix-warmup-reasoning" || mode == "prefix-warmup-clamped" {
+		currentThinking = "low"
 	}
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -836,19 +843,58 @@ func piFakePrefixWarmup(mode string, args []string) int {
 			ID      string `json:"id"`
 			Type    string `json:"type"`
 			Message string `json:"message"`
+			Level   string `json:"level"`
 		}
 		if json.Unmarshal(line, &command) != nil {
 			return 22
 		}
 		switch command.Type {
 		case "get_state":
+			if mode == "prefix-warmup-bad-state" {
+				send(map[string]any{
+					"type": "response", "id": command.ID, "command": "get_state", "success": true,
+					"data": "not-an-object",
+				})
+				continue
+			}
+			modelData := map[string]any{"provider": "localmodels", "id": "test-qwen"}
+			switch mode {
+			case "prefix-warmup-reasoning":
+				modelData["reasoning"] = true
+				modelData["thinkingLevelMap"] = map[string]any{
+					"off":     nil,
+					"minimal": nil,
+					"low":     "low",
+					"medium":  nil,
+					"high":    "high",
+					"xhigh":   "xhigh",
+					"max":     nil,
+				}
+			case "prefix-warmup-clamped":
+				modelData["reasoning"] = true
+				modelData["thinkingLevelMap"] = map[string]any{
+					"off":     nil,
+					"minimal": nil,
+					"low":     "low",
+					"medium":  nil,
+					"high":    "high",
+					"xhigh":   nil,
+					"max":     nil,
+				}
+			case "prefix-warmup-non-reasoning":
+				modelData["reasoning"] = false
+			}
 			send(map[string]any{
 				"type": "response", "id": command.ID, "command": "get_state", "success": true,
 				"data": map[string]any{
-					"model":         map[string]any{"provider": "localmodels", "id": "test-qwen"},
-					"thinkingLevel": "off",
+					"model":         modelData,
+					"thinkingLevel": currentThinking,
 				},
 			})
+		case "set_thinking_level":
+			setThinkingLevel = command.Level
+			currentThinking = command.Level
+			send(map[string]any{"type": "response", "id": command.ID, "command": "set_thinking_level", "success": true})
 		case "prompt":
 			writeRecord(command.Message)
 			send(map[string]any{

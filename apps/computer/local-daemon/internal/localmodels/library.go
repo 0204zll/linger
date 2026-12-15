@@ -197,6 +197,12 @@ type Library struct {
 	// counts those changes.
 	changed chan struct{}
 	commits uint64
+	// leaseChanged is closed and replaced whenever a model's active use leases
+	// drop to zero so low-priority background prefix warm-ups wake cleanly.
+	leaseChanged chan struct{}
+	// idlePreempt holds cancellation handles for low-priority idle warm-up steps
+	// (such as background SSD disk pins) so AcquireUse interrupts them immediately.
+	idlePreempt map[string][]*idleWarmupHandle
 	// jobEnded holds, by model, commits at the moment its last supervised
 	// job ended; only a later change reflects that job's outcome.
 	jobEnded map[string]uint64
@@ -327,7 +333,7 @@ func New(options Options) *Library {
 		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
-		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
+		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
 		piInstances:           make(map[string]*PiModelInstance),
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
@@ -1443,7 +1449,7 @@ func (l *Library) finishRefreshLocked(
 				syncProfile()
 			}
 		}
-		l.reconcilePrefixWarmups(&snapshot)
+		l.reconcilePrefixWarmups(&snapshot, startStopGen)
 	} else {
 		l.cancelAllProbes()
 		l.cancelAllPrefixWarmups()
@@ -3653,6 +3659,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 			l.mu.Lock()
 		}
 	}
+	var preemptCancels []context.CancelFunc
 	for _, id := range ids {
 		act := l.activity[id]
 		if act == nil {
@@ -3660,8 +3667,12 @@ func (l *Library) AcquireUse(piModel string) func() {
 			l.activity[id] = act
 		}
 		act.activeLeases++
+		preemptCancels = append(preemptCancels, l.takeIdlePreemptLocked(id)...)
 	}
 	l.mu.Unlock()
+	for _, cancel := range preemptCancels {
+		cancel()
+	}
 	if len(ids) == 0 {
 		return func() {}
 	}
@@ -3681,6 +3692,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 				}
 				if current.activeLeases == 0 {
 					current.lastUsedAt = l.now()
+					l.broadcastLeaseIdleLocked()
 					if pending, ok := l.pendingEngineUpgrades[id]; ok && !l.closed && l.stoppingCount == 0 {
 						delete(l.pendingEngineUpgrades, id)
 						if launch := l.prepareDeferredEngineUpgradeLocked(id, pending); launch != nil {

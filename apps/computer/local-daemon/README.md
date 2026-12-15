@@ -495,17 +495,25 @@ before a Run, the downloaded model that Run's Agent names.
   configured concurrency skip generation probing.
   After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
   `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
-  prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens a
-  temporary schema-only `computer` MCP server when computer UI tools are
-  enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
-  to prefill and pin RAM-resident KV prefixes (`linger-meta` and
-  `linger-alter-ego`, selecting minimal, compact, or full instructions from the
-  model's effective `effective_posture.context_tokens` when loaded; roughly 0.5 GiB of host RAM per pinned prefix on typical
-  4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
-  non-PolyStrata engines, defers cleanly when runtime prerequisites
-  (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
-  404 (unsupported), or failed warm-ups as settled so a failed attempt does not
-  retry until the model unloads and reloads.
+  prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, queries
+  loopback `GET /v1/status` (with `GET /props` fallback) for PolyStrata's
+  `reasoning_effort.effort_position`, opens a temporary schema-only `computer`
+  MCP server when computer UI tools are enabled, and runs one-shot
+  `--no-session` Pi turns with `LINGER_PI_STRATA_PIN` to prefill and pin
+  RAM-resident (`resident: "ram"`) KV prefixes for the default effort
+  (`linger-meta` and `linger-alter-ego`, selecting minimal, compact, or full
+  instructions from the model's effective `effective_posture.context_tokens`).
+  When PolyStrata reports `effort_position == "start"`, the Daemon then warms
+  each remaining supported non-default effort at low priority (yielding whenever
+  active user leases hold the model) as SSD-only lazy pins (`resident: "disk"`,
+  named `linger-meta-<effort>` and `linger-alter-ego-<effort>`) so non-default
+  effort sessions hit SSD cache on demand without growing resident RAM. When
+  `effort_position != "start"` or an older server omits the field, only the
+  single default RAM pair is warmed. Warm-up leaves the model's snapshot
+  `state` as `loaded`, skips non-PolyStrata engines, defers cleanly when runtime
+  prerequisites (`contentURL` or Pi installation) are not ready yet, and marks
+  completed, HTTP 404 (unsupported), or failed warm-ups as settled so a failed
+  attempt does not retry until the model unloads and reloads.
   Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
   `requested_posture`, `effective_posture`, `degradation_reason`,
   `memory_pressure_warning`, `oom_retries`, `forced` on `LocalModel`, plus

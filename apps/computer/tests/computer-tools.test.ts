@@ -2807,6 +2807,20 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "ram", persist: true })), /Unsupported strata_pin field/);
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "../bad", prefill_only: true })), /Invalid strata_pin\\.name/);
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: "yes" })), /Invalid strata_pin\\.prefill_only/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "spill" })), /Invalid strata_pin\\.resident/);
+
+      const parsedDisk = mod.parseStrataPinConfig(JSON.stringify({
+        name: "linger-meta-xhigh",
+        prefill_only: true,
+        resident: "disk",
+        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
+      }));
+      assert.deepEqual(parsedDisk, {
+        name: "linger-meta-xhigh",
+        prefill_only: true,
+        resident: "disk",
+        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
+      });
 
       const parsed = mod.parseStrataPinConfig(JSON.stringify({
         name: "meta",

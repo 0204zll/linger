@@ -1250,7 +1250,7 @@ export function parseStrataPinConfig(raw) {
     throw new Error("Invalid strata_pin.prefill_only");
   }
   const resident = parsed.resident ?? "ram";
-  if (resident !== "ram" && resident !== "spill") {
+  if (resident !== "ram" && resident !== "disk") {
     throw new Error("Invalid strata_pin.resident");
   }
   if (
