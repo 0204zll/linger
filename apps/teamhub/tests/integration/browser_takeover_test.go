@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -71,23 +72,22 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 		}
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&req) != nil || req.Kind != "decision" || req.Handle.HostID != "host" || req.Handle.RoomID != testRuntimeInboxRoom || req.Handle.EventID == "" || req.Handle.EventID == submitted.RunID {
+		if decoder.Decode(&req) != nil || req.Kind != "verification" || req.Handle.HostID != "host" || req.Handle.RoomID != testRuntimeInboxRoom || !strings.HasPrefix(req.Handle.EventID, "verification_") || strings.Contains(req.Handle.EventID, submitted.RunID) {
 			t.Error("invalid or overbroad push payload")
 		}
 		delivered.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	if err := phones.SetPushGrant(ctx, phone.ID, "test", server.URL); err != nil {
-		t.Fatal(err)
-	}
 	present := false
 	worker := mobilepush.NewWorker(env.pool, "host", server.Client(), slog.Default(), func(accountID, roomID string) bool {
 		return present && accountID == account && roomID == testRuntimeInboxRoom
 	})
+	alerts := worker.VerificationAlerts(server.URL, func(string, string) bool { return false })
+	requestID := "first"
 	alert := func(pending bool, want int32) {
 		t.Helper()
-		if err := worker.BrowserTakeover(ctx, submitted.RunID, func() bool { return pending }); err != nil {
+		if err := alerts.BrowserTakeover(ctx, requestID, submitted.RunID, func() bool { return pending }); err != nil {
 			t.Fatal(err)
 		}
 		if got := delivered.Load(); got != want {
@@ -100,20 +100,48 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(args, 1)
+	alert(true, 0)
+	if err := phones.SetPushGrant(ctx, phone.ID, "test", server.URL); err != nil {
+		t.Fatal(err)
+	}
 	alert(false, 0)
 	present = true
 	alert(true, 0)
 	present = false
 	alert(true, 1)
+	alert(true, 1)
+	// A second phone approved while the same request is pending gets
+	// its own alert. The first phone must not get a second one.
+	secondInvite, err := phones.CreateInvite(ctx, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rand.Read(key)
+	second, err := phones.Pair(ctx, mobilegateway.PairRequest{Invite: secondInvite.Token, Platform: "ios", PublicKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phones.Approve(ctx, account, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := phones.SetPushGrant(ctx, second.ID, "second", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	alert(true, 2)
+	alert(true, 2)
+	if err := phones.Remove(ctx, account, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	requestID = "next"
 	if err := phones.SetPushPreferences(ctx, phone.ID, pairedphone.PushPreferences{}); err != nil {
 		t.Fatal(err)
 	}
-	alert(true, 1)
+	alert(true, 2)
 	if err := phones.SetPushPreferences(ctx, phone.ID, pairedphone.PushPreferences{Decisions: true, WhenActive: true}); err != nil {
 		t.Fatal(err)
 	}
 	present = true
-	alert(true, 2)
+	alert(true, 3)
 	wrong := args
 	wrong.RoomID = "other"
 	check(wrong, 0)
@@ -124,5 +152,6 @@ func TestBrowserTakeoverRechecksRunAndPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(args, 0)
-	alert(true, 2)
+	requestID = "after-remove"
+	alert(true, 3)
 }

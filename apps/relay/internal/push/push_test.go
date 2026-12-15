@@ -113,6 +113,34 @@ func TestAGrantDeliversAGenericAlertForItsComputerOnly(t *testing.T) {
 	}
 }
 
+func TestVerificationAlertsKeepDecisionsAndPageDataSeparate(t *testing.T) {
+	now := time.Now()
+	_, expo, server := newService(t, &now)
+	for _, tc := range []struct{ lang, want string }{
+		{"zh-CN", "\u4efb\u52a1\u5df2\u6682\u505c\uff0c\u70b9\u6309\u9a8c\u8bc1\u540e\u7ee7\u7eed\u3002"},
+		{"en", "Task paused. Tap to verify and continue."},
+	} {
+		status, body := post(t, server, "/v1/push/grants", map[string]string{"expo_token": token, "host_id": host, "language": tc.lang})
+		if status != 200 {
+			t.Fatalf("grant status %d", status)
+		}
+		status, _ = post(t, server, "/v1/push/send", map[string]any{
+			"grant": body["grant"], "kind": "verification",
+			"handle": map[string]string{"host_id": host, "room_id": "room_1", "event_id": "verification_123", "origin": "private.example"},
+		})
+		if status != http.StatusAccepted {
+			t.Fatalf("send status %d", status)
+		}
+		msg := expo.requests[len(expo.requests)-1]
+		data := msg["data"].(map[string]any)
+		if msg["body"] != tc.want || msg["collapseId"] != "verification:room_1" || msg["tag"] != msg["collapseId"] ||
+			msg["ttl"] != (12*time.Hour).Seconds() || msg["interruptionLevel"] != "time-sensitive" ||
+			len(data) != 4 || data["kind"] != "verification" || data["event_id"] != "verification_123" || data["room_id"] != "room_1" || data["host_id"] != host {
+			t.Fatalf("unexpected verification alert: %v", msg)
+		}
+	}
+}
+
 func TestAlertsFollowTheGrantsLanguage(t *testing.T) {
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	_, expo, server := newService(t, &now)

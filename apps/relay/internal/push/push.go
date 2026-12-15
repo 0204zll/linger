@@ -63,6 +63,10 @@ var alerts = map[string]struct {
 		"en":    "Linger needs your decision",
 		"zh-CN": "Linger \u9700\u8981\u4f60\u505a\u51b3\u5b9a",
 	}},
+	"verification": {"time-sensitive", map[string]string{
+		"en":    "Task paused. Tap to verify and continue.",
+		"zh-CN": "\u4efb\u52a1\u5df2\u6682\u505c\uff0c\u70b9\u6309\u9a8c\u8bc1\u540e\u7ee7\u7eed\u3002",
+	}},
 }
 
 const alertTitle = "Linger"
@@ -242,12 +246,17 @@ func (s *Service) deliver(ctx context.Context, token, title, body, level string,
 	// One notification per Room and kind: a new one replaces the last on
 	// iOS (collapseId) and Android (tag), and a Room's alerts group together.
 	room := data["kind"] + ":" + data["room_id"]
-	payload, err := json.Marshal([]map[string]any{{
+	message := map[string]any{
 		"to": token, "title": title, "body": body, "data": data,
 		"sound": "default", "priority": "high",
 		"collapseId": room, "tag": room, "threadId": data["room_id"],
 		"interruptionLevel": level,
-	}})
+	}
+	if data["kind"] == "verification" {
+		// Do not let a provider queue the alert beyond the maximum page wait.
+		message["ttl"] = int((12 * time.Hour).Seconds())
+	}
+	payload, err := json.Marshal([]map[string]any{message})
 	if err != nil {
 		return 0, err
 	}

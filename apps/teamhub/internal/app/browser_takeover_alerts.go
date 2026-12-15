@@ -22,8 +22,7 @@ func pendingTakeover(ctx context.Context, cfg config.MobileConfig) takeoverNotic
 	return notice
 }
 
-// A Daemon can retain only one request at a time. Remember it across a
-// release or a failed delivery, so an unknown receipt cannot repeat a push.
+// The Gateway also runs without River. Keep the poller on its lifecycle.
 func (a *App) startBrowserTakeoverAlerts(push *mobilepush.Worker) {
 	cfg := a.cfg.Mobile
 	if cfg.BrowserTakeoverSocket == "" || len(cfg.BrowserTakeoverSecret) < 32 || cfg.PushServiceURL == "" {
@@ -34,28 +33,29 @@ func (a *App) startBrowserTakeoverAlerts(push *mobilepush.Worker) {
 		defer a.workerWG.Done()
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		var last takeoverNotice
+		alerts := push.VerificationAlerts(cfg.PushServiceURL, func(phoneID, roomID string) bool {
+			return a.phoneRoomPresence.presentFor(phoneID, roomID, time.Now())
+		})
 		for {
 			select {
 			case <-a.workerContext.Done():
 				return
 			case <-ticker.C:
-				last = a.pollTakeoverNotice(last, push.BrowserTakeover)
+				a.pollTakeoverNotice(alerts.BrowserTakeover)
 			}
 		}
 	}()
 }
 
-func (a *App) pollTakeoverNotice(last takeoverNotice, alert func(context.Context, string, func() bool) error) takeoverNotice {
+func (a *App) pollTakeoverNotice(alert func(context.Context, string, string, func() bool) error) {
 	ctx, cfg := a.workerContext, a.cfg.Mobile
 	notice := pendingTakeover(ctx, cfg)
-	if notice.ID == "" || notice.RunID == "" || notice == last {
-		return last
+	if notice.ID == "" || notice.RunID == "" {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := alert(ctx, notice.RunID, func() bool { return notice == pendingTakeover(ctx, cfg) }); err != nil && ctx.Err() != context.Canceled {
+	if err := alert(ctx, notice.ID, notice.RunID, func() bool { return notice == pendingTakeover(ctx, cfg) }); err != nil && ctx.Err() != context.Canceled {
 		a.logger.Warn("mobile.takeover_push_failed")
 	}
-	return notice
 }

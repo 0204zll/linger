@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
@@ -34,6 +36,7 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
+	checked := make(chan struct{}, 1)
 	var notice atomic.Value
 	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
 	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +45,10 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/browser-takeover/pending" && r.Method == http.MethodGet {
+			select {
+			case checked <- struct{}{}:
+			default:
+			}
 			_ = json.NewEncoder(w).Encode(notice.Load())
 			return
 		}
@@ -79,30 +86,49 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 		}
 	}
 	a := &App{cfg: config.Config{Mobile: cfg}, workerContext: t.Context()}
-	var sends int
-	alert := func(_ context.Context, runID string, pending func() bool) error {
+	var checks []string
+	alert := func(_ context.Context, id, runID string, pending func() bool) error {
 		if runID != "run" || !pending() {
 			t.Fatal("missing pending notice")
 		}
-		sends++
+		checks = append(checks, id)
 		notice.Store(takeoverNotice{})
 		if pending() {
 			t.Fatal("stale request still eligible")
 		}
 		return nil
 	}
-	last := a.pollTakeoverNotice(takeoverNotice{}, alert)
-	last = a.pollTakeoverNotice(last, alert)
+	a.pollTakeoverNotice(alert)
+	a.pollTakeoverNotice(alert)
 	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
-	last = a.pollTakeoverNotice(last, alert)
-	if sends != 1 {
-		t.Fatal("reopened request caused duplicate alert")
-	}
+	a.pollTakeoverNotice(alert)
 	notice.Store(takeoverNotice{ID: "second", RunID: "run"})
-	a.pollTakeoverNotice(last, alert)
-	if sends != 2 {
-		t.Fatal("new check on same run did not alert")
+	a.pollTakeoverNotice(alert)
+	if len(checks) != 3 || checks[0] != "first" || checks[1] != "first" || checks[2] != "second" {
+		t.Fatal("missing check for a late phone or a new request")
 	}
+	t.Run("gateway polls without job queue", func(t *testing.T) {
+		notice.Store(takeoverNotice{})
+		<-checked
+		mobile := cfg
+		mobile.RelayLinksOff = true
+		mobile.PushServiceURL = "https://relay.invalid"
+		mobile.StaticKeySecret = make([]byte, 32)
+		_, _ = rand.Read(mobile.StaticKeySecret)
+		ctx, stop := context.WithCancel(t.Context())
+		gateway := &App{cfg: config.Config{Mobile: mobile}, workerContext: ctx, logger: slog.Default()}
+		gateway.registerMobile(mobile)
+		defer gateway.workerWG.Wait()
+		defer stop()
+		if err := gateway.StartWorkers(ctx, JobQueue, SkillInstall, SkillPackageProbe, PresentationLoop); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-checked:
+		case <-time.After(6 * time.Second):
+			t.Fatal("no pending check from Gateway")
+		}
+	})
 	req.ID = ""
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)

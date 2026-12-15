@@ -24,7 +24,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -45,8 +44,9 @@ func (Args) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: Queue
 
 // Kinds of push a phone may receive; docs/mobile.md lists their alert text.
 const (
-	KindMessage  = "message"
-	KindDecision = "decision"
+	KindMessage      = "message"
+	KindDecision     = "decision"
+	KindVerification = "verification"
 )
 
 // Handle tells the phone what to open; it names no content.
@@ -131,40 +131,10 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 			return river.JobSnooze(runRecheck)
 		}
 	}
-	return w.deliver(ctx, facts, nil)
+	return w.deliver(ctx, facts)
 }
 
-// BrowserTakeover alerts only a phone that could claim the waiting page. The
-// public event ID is independent of the private request, Run and browser.
-func (w *Worker) BrowserTakeover(ctx context.Context, runID string, pending func() bool) error {
-	room, err := w.queries.GetBrowserTakeoverAlertRoom(ctx, runID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	facts := store.GetMobilePushMessageRow{
-		RoomID: room.RoomID, TenantID: room.TenantID, EventID: ids.New("event"),
-		DeciderActorIds: []string{room.OwnerActorID},
-	}
-	return w.deliver(ctx, facts, func(target store.ListPushTargetsForRoomRow) (bool, error) {
-		runs, err := w.queries.ListBrowserTakeoverRuns(ctx, store.ListBrowserTakeoverRunsParams{
-			PhoneID: target.ID, SessionID: target.SessionID, AccountID: target.AccountID, RoomID: room.RoomID,
-		})
-		if err != nil {
-			return false, err
-		}
-		for _, run := range runs {
-			if run.RunID == runID {
-				return pending(), nil
-			}
-		}
-		return false, nil
-	})
-}
-
-func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRow, eligible func(store.ListPushTargetsForRoomRow) (bool, error)) error {
+func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRow) error {
 	targets, err := w.queries.ListPushTargetsForRoom(ctx, store.ListPushTargetsForRoomParams{TenantID: facts.TenantID, RoomID: facts.RoomID})
 	if err != nil {
 		return fmt.Errorf("list push targets: %w", err)
@@ -175,25 +145,15 @@ func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRo
 		if kind == "" || (!target.PushWhenActive && w.present(target.AccountID, facts.RoomID)) {
 			continue
 		}
-		if eligible != nil {
-			ok, err := eligible(target)
-			if err != nil {
-				failed = errors.Join(failed, err)
-			}
-			if !ok {
-				continue
-			}
-		}
 		request := sendRequest{Grant: target.PushGrant, Kind: kind, Handle: Handle{HostID: w.hostID, RoomID: facts.RoomID, EventID: facts.EventID}}
 		status, err := w.send(ctx, target.PushServiceUrl, request)
 		switch {
 		case err != nil:
 			failed = errors.Join(failed, err)
 		case status == http.StatusGone || status == http.StatusUnauthorized:
-			if err := w.queries.ClearPairedPhonePushGrant(ctx, store.ClearPairedPhonePushGrantParams{ID: target.ID, PushGrant: pgtype.Text{String: target.PushGrant, Valid: true}}); err != nil {
+			if err := w.dropGrant(ctx, target, status); err != nil {
 				failed = errors.Join(failed, err)
 			}
-			w.logger.Info("mobile.push_grant_dropped", "phone_id", target.ID, "status", status)
 		case status == http.StatusTooManyRequests:
 			// The phone's quota is spent; the alert is dropped, not retried.
 			w.logger.Info("mobile.push_rate_limited", "phone_id", target.ID)
@@ -202,6 +162,12 @@ func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRo
 		}
 	}
 	return failed
+}
+
+func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForRoomRow, status int) error {
+	err := w.queries.ClearPairedPhonePushGrant(ctx, store.ClearPairedPhonePushGrantParams{ID: target.ID, PushGrant: pgtype.Text{String: target.PushGrant, Valid: true}})
+	w.logger.Info("mobile.push_grant_dropped", "phone_id", target.ID, "status", status)
+	return err
 }
 
 // Classify decides which alert, if any, one phone gets for a Message: a

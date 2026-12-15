@@ -614,10 +614,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   the running context and Room in `ListBrowserTakeoverRuns` on every call.
   The optional same-host Daemon socket only carries transient commands and
   bounded responses. Never persist requests, frames, or leases in a command
-  ledger, log, or Room. The job queue polls for pending requests and sends
-  content-free decision alerts through `internal/mobilepush`. A notification
-  handle never contains a Run or takeover ID. See `docs/mobile.md` for the
-  protocol.
+  ledger, log, or Room. The Mobile Gateway checks pending requests even
+  when the job queue is disabled. `internal/mobilepush` rechecks each
+  phone's grant, decision preference and presence until it sends a
+  content-free verification alert or the request ends. A desktop left
+  open defers the alert for at most 30 seconds. Notification handles
+  never contain Run or takeover IDs. See `docs/mobile.md` for the protocol.
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

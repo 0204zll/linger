@@ -218,17 +218,27 @@ Room. The owner must participate in the work Room in either case. The query
 excludes cancelled, retired and finished Runs. The request is transient and
 does not create a Message or persistent Decision.
 
-With both the job queue and Mobile Gateway running, TeamHub polls the
-authenticated private socket every two seconds. `GET /browser-takeover/pending`
-returns only the pending request and Run IDs, or an empty object. Each
-TeamHub process makes one delivery attempt per request. Before each send,
-it verifies that the same request is still pending and that this phone can
-assist the active Run. The standard decision alert respects notification
-preferences and recent Room presence. Its handle contains the Host ID, the
-original chat Room ID (the work Room when no origin exists), and a fresh
-random event ID. No request ID, Run ID or website information leaves the
-computer in the alert. Tapping the alert opens the Room and reads the live
-request. A missed alert does not prevent access through the Room.
+The Mobile Gateway polls the authenticated private socket every two seconds,
+even without a job queue. `GET /browser-takeover/pending` returns only the
+pending request and Run IDs, or an empty object. Before each send, TeamHub
+verifies that the same request is pending and that this phone can assist
+the active Run. A late push grant can still receive the alert. The decision
+preference covers approvals and web verification. Unless the phone opts
+into alerts while active, a recent visit from that phone defers delivery
+while it keeps viewing the chat. A desktop left open can defer the alert
+for at most 30 seconds.
+
+The Gateway tracks delivery per phone and request in memory. Leaving and
+reopening the same request does not alert again. Explicit failures and dial
+failures retry with backoff while pending. An unknown delivery is not replayed.
+A Gateway restart loses this record. A Relay that rejects `verification` with
+400 receives the generic `decision` kind with the same handle instead.
+The handle names the Host ID, the original chat Room ID (the work Room when
+no origin exists), and a fresh random event ID prefixed with `verification_`.
+No request ID, Run ID or website information leaves the computer in the alert.
+Tapping opens the Room and reads the live request. It never claims the page.
+The phone clears matching verification alerts on hand-back, cancellation
+or a successful Room check that finds no outstanding request.
 
 `POST /v0/rooms/{roomId}/browser-takeover/{id}` takes a
 `BrowserTakeoverCommand` and a fresh Idempotency-Key. The Computer grants
@@ -480,12 +490,15 @@ does not need it: every phone uses the official Push Service.
    `RELAY_PUSH_SEAL_KEY` and `RELAY_PUSH_EXPO_ACCESS_TOKEN`
    (`apps/relay/README.md`).
 
-| Kind       | When                                                                                                             | Alert text (English)         |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `message`  | An Agent's turn ends with a reply in the Human's direct chat with it, or a group message that mentions the Human | "You have a new reply"       |
-| `decision` | A decision card for the Human is created                                                                         | "Linger needs your decision" |
+| Kind           | When                                                                                                             | Alert text (English)                       |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `message`      | An Agent's turn ends with a reply in the Human's direct chat with it, or a group message that mentions the Human | "You have a new reply"                     |
+| `decision`     | A decision card for the Human is created                                                                         | "Linger needs your decision"               |
+| `verification` | A task is waiting for its owner to verify a web page                                                             | "Task paused. Tap to verify and continue." |
 
-The Push Service also holds the same two texts in Simplified Chinese
+Verification alerts request time-sensitive delivery and set a maximum provider
+queue lifetime of 12 hours. A stopped task can still have a delivered alert.
+The Push Service also holds the same texts in Simplified Chinese
 (`zh-CN`) and picks by the grant's language.
 
 Android alerts travel through Firebase Cloud Messaging, so a phone without

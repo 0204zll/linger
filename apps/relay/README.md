@@ -44,7 +44,10 @@ Logs are JSON lines on standard output.
 
 The same binary runs the Push Service when these are set. A self-hosted Relay
 leaves them empty: every Mobile App uses the official Push Service, because
-only it holds the app's push credentials.
+only it holds the app's push credentials. Verification alerts have a separate
+collapse key from approvals and contain no task or site details. Upgrade
+the Push Service to show the verification text. Older services reject the
+new kind and the Gateway falls back to a generic decision alert.
 
 | Variable                       | Default                                | Meaning                                                                                       |
 | ------------------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------- |

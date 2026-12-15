@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 )
 
 const (
@@ -89,6 +90,11 @@ func (a *App) notifyRoomPresence(c *gin.Context) {
 	_, err := a.collaboration.AuthorizedRoom(ctx, accountID, roomID)
 	if a.notFoundOrError(c, "authorize Room presence", err) {
 		return
+	}
+	// A desktop can keep sending hints after its Human walks away. Track the
+	// phone separately, before the shared throttle can discard its heartbeat.
+	if phoneID, ok := mobilegateway.PhoneID(ctx); ok {
+		a.phoneRoomPresence.allow(phoneID+"\x00"+roomID, time.Now())
 	}
 	throttleKey := accountID + "\x00" + roomID
 	if !a.roomPresence.allow(throttleKey, time.Now()) {
