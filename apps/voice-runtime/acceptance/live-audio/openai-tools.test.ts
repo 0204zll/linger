@@ -18,9 +18,11 @@ vi.mock("ws", () => import("../../test/openai-socket.js"));
 // Use a real context's schemas, but never execute its tools or make a network
 // connection. A local fixture can include optional providers and client tools.
 const fixture = process.env.LIVE_CONTEXT_FILE;
-it.skipIf(!fixture || process.env.LIVE_AUDIO_ENGINE !== "openai")(
-  "round-trips every enabled Grok tool through GPT-Live",
-  async () => {
+it
+  .skipIf(!fixture || process.env.LIVE_AUDIO_ENGINE !== "openai")
+  .each(["web", "mobile"] as const)(
+  "round-trips every enabled Grok tool through GPT-Live on %s",
+  async (client) => {
     const context = JSON.parse(readFileSync(fixture!, "utf8")) as Pick<
       LiveSetup,
       "tools"
@@ -28,12 +30,12 @@ it.skipIf(!fixture || process.env.LIVE_AUDIO_ENGINE !== "openai")(
     expect(context.tools.length).toBeGreaterThan(0);
     const tools = [
       ...context.tools,
-      ...clientTools("web", "openai"),
+      ...clientTools(client, "openai"),
       xaiSpeedTool,
     ];
     expect(tools).toEqual([
       ...context.tools,
-      ...clientTools("web", "xai"),
+      ...clientTools(client, "xai"),
       xaiSpeedTool,
     ]);
     expect(new Set(tools.map((t) => t.name)).size).toBe(tools.length);

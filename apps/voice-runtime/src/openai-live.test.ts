@@ -148,137 +148,165 @@ describe("GPT-Live 1.1", () => {
     await closing;
   });
 
-  it.each([
-    ["\u55ef\uff0c\u518d\u89c1\uff0c\u4f60\u5148\u8d70\u5427\u3002", true],
-    ["\u518d\u89c1\u3002", true],
-    ["\u55ef\u89c1\u4f60\u5148\u8d70\u5427", true],
-    ["Bye!", true],
-    ["\u628a\u518d\u89c1\u5199\u8fdb\u90ae\u4ef6", false],
-    ["\u4e0d\u8981\u6302\u65ad", false],
-    ["\u518d\u89c1\uff1f", false],
-    ["How do I say goodbye?", false],
-    ["Close the panel", false],
-    ["Don't hang up.", false],
-  ])(
-    "ends only a clear, complete voice-only goodbye (%s)",
-    async (line, shouldEnd) => {
+  it("requires a structured tool call even when a farewell or draft is mentioned", async () => {
+    const { events, close } = await open(["open_email_canvas"]);
+    for (const text of ["Goodbye", "Write an email to a friend"]) {
+      heard(text);
+      audio(700, 5);
+      audio(0, 10);
+    }
+    await close();
+    expect(events.filter((e) => e.type === "function_calls")).toEqual([]);
+    expect(socket.sent.map((e) => e.type)).toEqual([
+      "session.start",
+      "session.close",
+    ]);
+  });
+
+  it("keeps prerequisite lookups available for a new draft across tool rounds", async () => {
+    const { session, events, close } = await open([
+      "search_meetings",
+      "open_email_canvas",
+    ]);
+    heard("Write an email summarizing the meeting");
+    audio(700, 5);
+    begin("lookup");
+    call("lookup", "search_meetings", "meeting");
+    complete("lookup");
+    await setImmediate();
+    session.sendToolResults([{ callId: "meeting", output: "ok" }]);
+    backend("lookup", {
+      type: "response.created",
+      response: { id: "res-lookup" },
+    });
+    call("lookup", "open_email_canvas", "draft");
+    complete("lookup");
+    await setImmediate();
+    expect(
+      events.flatMap((e) => (e.type === "function_calls" ? e.calls : [])),
+    ).toMatchObject([{ callId: "meeting" }, { callId: "draft" }]);
+    await close();
+  });
+
+  it.each(["continued", "discarded"])(
+    "keeps overlapping opening words in sync with %s audio",
+    async (kind) => {
       const { session, events, close } = await open();
-      heard(line);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        socket.receive({
+          type: "session.input_transcript.delta",
+          delta: "Hello",
+          start_ms: 0,
+          end_ms: 200,
+        });
+        session.appendAudio(new Int16Array(480), {
+          pcm16k: new Int16Array(320),
+          vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
+        });
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Good",
+          end_ms: 400,
+        });
+        audio(501);
+        vi.setSystemTime(Date.now() + 200);
+        if (kind === "discarded") audio(0);
+        audio(800);
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: " morning.",
+          end_ms: 600,
+        });
+        audio(0, 10);
+        await setImmediate();
+        const text = events
+          .flatMap((e) => (e.type === "text_delta" ? [e.text] : []))
+          .join("");
+        expect(text).toBe(kind === "continued" ? "Good morning." : " morning.");
+        expect(
+          events.some((e) => e.type === "audio_delta" && e.pcm.includes(501)),
+        ).toBe(kind === "continued");
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
+
+  it.each(["empty", "hangup", "interrupted"])(
+    "checks a voice-only answer once and respects its original turn (%s)",
+    async (kind) => {
+      const { events, close } = await open();
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta: "A test turn",
+        start_ms: 0,
+        end_ms: 200,
+      });
       socket.receive({
         type: "session.output_transcript.delta",
-        delta: "Bye!",
+        delta: "Done",
+        end_ms: 800,
       });
-      audio(700, 5);
+      audio(500, 5);
+      expect(socket.sent).toHaveLength(1);
+      audio(0, 18);
       await setImmediate();
-      expect(events.some((e) => e.type === "function_calls")).toBe(false);
-      audio(0, 10);
-      await setImmediate();
-      const calls = events.flatMap((e) =>
-        e.type === "function_calls" ? e.calls : [],
-      );
-      expect(calls).toHaveLength(shouldEnd ? 1 : 0);
-      if (shouldEnd) {
-        expect(calls[0]).toMatchObject({
-          name: "end_voice_mode",
-          arguments: "{}",
-        });
-        session.sendToolResults([{ callId: calls[0]!.callId, output: "done" }]);
-        expect(socket.sent).toHaveLength(1);
-      }
-      await close();
-    },
-  );
-
-  it("never ends twice or hangs up from a canceled or automated goodbye", async () => {
-    const { session, events, close } = await open();
-    heard("Bye");
-    audio(600, 5);
-    session.cancel();
-    audio(0, 10);
-    session.tell("Bye", false, "update");
-    backend("", { type: "response.created", response: { id: "res-" } });
-    complete("");
-    audio(600, 5);
-    audio(0, 10);
-    heard("Goodbye");
-    begin("end");
-    call("end", "end_voice_mode", "bye");
-    complete("end");
-    await setImmediate();
-    session.sendToolResults([{ callId: "bye", output: "done" }], {
-      reply: false,
-    });
-    audio(600, 5);
-    audio(0, 10);
-    await close();
-    expect(
-      events.flatMap((e) => (e.type === "function_calls" ? e.calls : [])),
-    ).toMatchObject([{ callId: "bye" }]);
-  });
-
-  it("asks the backend once for a missed draft and limits recovery to one canvas", async () => {
-    const { session, events, close } = await open([
-      "open_email_canvas",
-      "send_email_canvas",
-      "save_email_draft",
-    ]);
-    const request =
-      "\u8bf7\u4f60\u5e2e\u6211\u5199\u4e00\u5c01\u90ae\u4ef6\u8349\u7a3f";
-    heard(request);
-    audio(800, 5);
-    audio(0, 12);
-    expect(socket.sent.slice(-2)).toMatchObject([
-      {
-        type: "response.item.create",
-        item: { type: "message", role: "user", content: request },
-      },
-      { type: "response.create" },
-    ]);
-    backend("", { type: "response.created", response: { id: "res-" } });
-    call("", "send_email_canvas", "send");
-    call("", "open_email_canvas", "open");
-    call("", "open_email_canvas", "duplicate");
-    call("", "save_email_draft", "save");
-    complete("");
-    await setImmediate();
-    expect(
-      events.flatMap((e) => (e.type === "function_calls" ? e.calls : [])),
-    ).toMatchObject([{ callId: "open" }]);
-    session.sendToolResults([{ callId: "open", output: "opened" }], {
-      reply: false,
-    });
-    audio(0, 10);
-    await close();
-    expect(
-      socket.sent.filter((e) => e.type === "response.create"),
-    ).toHaveLength(1);
-  });
-
-  it.each(["delegated", "canceled", "negated", "unavailable"])(
-    "skips draft recovery for a %s request",
-    async (kind) => {
-      const { session, close } = await open(
-        kind === "unavailable" ? [] : ["open_email_canvas"],
-      );
-      heard(
-        kind === "negated"
-          ? "Do not write an email"
-          : "Write an email to a friend",
-      );
-      if (kind === "delegated") {
-        begin("mail");
-        complete("mail");
-      }
-      audio(800);
-      if (kind === "canceled") session.cancel();
-      audio(800, 6);
-      audio(0, 36);
-      await close();
+      expect(events.at(-1)?.type).toBe("audio_done");
       expect(
         socket.sent.filter((e) => e.type === "response.create"),
-      ).toHaveLength(0);
+      ).toHaveLength(1);
+      if (kind === "interrupted") heard("New request");
+      backend("", { type: "response.created", response: { id: "res-" } });
+      if (kind !== "empty") call("", "end_voice_mode", "end");
+      complete("");
+      await setImmediate();
+      expect(events.filter((e) => e.type === "function_calls")).toHaveLength(
+        kind === "hangup" ? 1 : 0,
+      );
+      if (kind === "empty")
+        expect(events.at(-1)).toEqual({
+          type: "response_finished",
+          canceled: false,
+        });
+      if (kind === "interrupted")
+        expect(socket.sent.at(-1)).toMatchObject({
+          item: {
+            call_id: "end",
+            output: JSON.stringify({ error: "tool_not_available" }),
+          },
+        });
+      await close();
     },
   );
+
+  it("reconnects if a voice-only action check is never acknowledged", async () => {
+    const { done } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta: "A test turn",
+        start_ms: 0,
+        end_ms: 200,
+      });
+      socket.receive({
+        type: "session.output_transcript.delta",
+        delta: "Done",
+        end_ms: 800,
+      });
+      audio(500, 5);
+      audio(0, 12);
+      vi.advanceTimersByTime(15_000);
+      await expect(done).rejects.toMatchObject({
+        code: "live_action_check_timeout",
+        transient: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps timed speech together across a cut-off answer and residual audio", async () => {
     const { events, close } = await open();
@@ -448,6 +476,36 @@ describe("GPT-Live 1.1", () => {
       }
     },
   );
+
+  it("drains queued timed fragments before a delayed input timeout", async () => {
+    const { events, close } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const word = (delta: string, start_ms: number) =>
+        socket.receive({
+          type: "session.input_transcript.delta",
+          delta,
+          start_ms,
+          end_ms: start_ms + 200,
+        });
+      word("Can you", 0);
+      clock.mockReturnValue(now + 1900);
+      vi.advanceTimersByTime(1100);
+      word(" help?", 200);
+      clock.mockReturnValue(now + 3000);
+      vi.advanceTimersByTime(1200);
+      await setImmediate();
+      expect(
+        events.filter((e) => e.type === "transcript_completed"),
+      ).toMatchObject([{ text: "Can you help?" }]);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+      await close();
+    }
+  });
 
   it("bounds partial caption delay without holding back ordinary first audio", async () => {
     const { events, close } = await open();

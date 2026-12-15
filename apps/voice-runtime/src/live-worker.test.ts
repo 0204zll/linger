@@ -145,6 +145,7 @@ import {
 import { OpenAILiveSession } from "./openai-live.js";
 import {
   audio,
+  backend,
   begin,
   call,
   complete,
@@ -4461,7 +4462,7 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
-  it("sends a GPT-Live goodbye to the client once before playout drains", async () => {
+  it("ends GPT-Live after a delegated hangup with an unpunctuated farewell", async () => {
     const test = await harness({
       openSession: (setup) =>
         OpenAILiveSession.open({
@@ -4470,14 +4471,10 @@ describe("LiveVoiceWorker background work", () => {
         }),
     });
     try {
-      heard("\u55ef\uff0c\u518d\u89c1\uff0c");
-      heard("\u4f60\u5148\u8d70\u5427\u3002");
-      socket.receive({
-        type: "session.output_transcript.delta",
-        delta: "Bye!",
-      });
-      audio(900, 6);
-      audio(0, 10);
+      heard("Goodbye");
+      begin("finish");
+      call("finish", "end_voice_mode", "leave");
+      complete("finish");
       await vi.waitFor(() =>
         expect(test.ofType("tool_request")).toHaveLength(1),
       );
@@ -4492,12 +4489,22 @@ describe("LiveVoiceWorker background work", () => {
         text: '{"status":"done"}',
       });
       await vi.waitFor(() =>
+        expect(socket.sent.at(-1)).toEqual({ type: "response.create" }),
+      );
+      backend("finish", {
+        type: "response.created",
+        response: { id: "res-finish" },
+      });
+      complete("finish");
+      socket.receive({ type: "session.output_transcript.delta", delta: "Bye" });
+      audio(900, 6);
+      audio(0, 10);
+      await vi.waitFor(() =>
         expect(test.ofType("playout_done")).toHaveLength(1),
       );
       expect(test.ofType("playout_done")[0]!.turn_id).toBe(request.turn_id);
-      expect(
-        socket.sent.filter((e) => e.type === "response.item.create"),
-      ).toHaveLength(0);
+      expect(test.ofType("reply_done")).toHaveLength(1);
+      expect(test.ofType("tool_request")).toHaveLength(1);
     } finally {
       const closing = test.shutdown();
       socket.receive({ type: "session.closed" });
