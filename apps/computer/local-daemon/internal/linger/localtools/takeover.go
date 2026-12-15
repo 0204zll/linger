@@ -59,9 +59,17 @@ type takeoverCommand struct {
 }
 
 type handoffPage interface {
-	frame(context.Context) ([]byte, int, int, error)
+	frame(context.Context) (takeoverFrame, error)
 	input(context.Context, string, float64, float64, float64, float64, string) error
 	validate(context.Context) error
+}
+
+type takeoverFrame struct {
+	Image   []byte `json:"image"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Focus   string `json:"focus"`
+	Version uint64 `json:"version"`
 }
 
 type handoff struct {
@@ -78,6 +86,7 @@ type handoff struct {
 	hasDesktop               bool
 	version                  uint64
 	digest                   [32]byte
+	focus                    string
 	ready                    bool
 }
 
@@ -141,6 +150,7 @@ func (h *handoff) clear() {
 		h.hasDesktop = false
 	}
 	h.lease, h.phone, h.session = "", "", ""
+	h.focus = ""
 	h.ready = false
 }
 
@@ -396,17 +406,17 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	case "frame":
 		wasReady := h.ready
 		h.ready = false
-		var image []byte
-		var width, height int
-		image, width, height, err = h.page.frame(work)
+		var frame takeoverFrame
+		frame, err = h.page.frame(work)
 		if err == nil {
-			sum := sha256.Sum256(image)
-			if !wasReady || sum != h.digest {
+			sum := sha256.Sum256(frame.Image)
+			if !wasReady || sum != h.digest || frame.Focus != h.focus {
 				h.version++
-				h.digest = sum
+				h.digest, h.focus = sum, frame.Focus
 			}
 			h.ready = true
-			return map[string]any{"image": image, "width": width, "height": height, "version": h.version}, 200
+			frame.Version = h.version
+			return frame, 200
 		}
 	default:
 		if !h.ready || c.Version != h.version {

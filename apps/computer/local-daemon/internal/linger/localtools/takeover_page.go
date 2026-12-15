@@ -3,6 +3,7 @@ package localtools
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"image/jpeg"
@@ -65,7 +66,10 @@ type takeoverPage struct {
 	seen                        takeoverView
 	viewportWidth               int
 	measured                    takeoverView
-	layoutContext               int
+	worldID                     int
+	worldLoader                 string
+	editor                      float64
+	focus                       string
 }
 
 type takeoverView struct {
@@ -246,7 +250,8 @@ func (p *takeoverPage) call(ctx context.Context, method string, params any, resu
 			Result            json.RawMessage
 			Error             json.RawMessage
 			Params            struct {
-				Frame struct{ ParentID, URL string }
+				Frame   struct{ ParentID, URL string }
+				FrameID string
 			}
 		}
 		if p.ws.ReadJSON(&response) != nil || ctx.Err() != nil {
@@ -259,6 +264,10 @@ func (p *takeoverPage) call(ctx context.Context, method string, params any, resu
 			case "Page.frameNavigated":
 				if f := response.Params.Frame; f.ParentID == "" && takeoverOrigin(f.URL) != p.origin {
 					return errTakeoverPageLost
+				}
+			case "Page.navigatedWithinDocument":
+				if response.Params.FrameID == p.targetID {
+					p.focus = ""
 				}
 			}
 			continue
@@ -349,6 +358,11 @@ func (p *takeoverPage) setPhoneViewport(ctx context.Context) error {
 		return err
 	}
 	v, err = p.resizeViewport(ctx, v, phoneViewportWidth, 680)
+	// Background tabs otherwise suppress blur events. Emulate document
+	// focus for this session without activating a window on the desktop.
+	if err == nil {
+		err = p.call(ctx, "Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": true}, nil)
+	}
 	if err == nil {
 		_, err = p.fitDesktop(ctx, v)
 	}
@@ -415,14 +429,59 @@ func (p *takeoverPage) dialogWidth(ctx context.Context, loader string) (float64,
 		}
 		return width;
 	})()`
-	if p.measured.loader != loader || p.layoutContext == 0 {
+	return p.measure(ctx, loader, measure, 1024)
+}
+
+// The isolated world keeps DOM identity local to the document. An editor
+// that blurs and regains focus between frames starts a fresh generation.
+// No selector, value, DOM ID or generation number goes to the phone.
+func (p *takeoverPage) currentFocus(ctx context.Context, loader string) (string, error) {
+	const focusedEditor = `(() => {
+		const state = globalThis[Symbol.for("linger-editor")] ??= {generation: 0};
+		let node = document.hasFocus() ? document.activeElement : null;
+		for (let depth = 0; node && depth < 12; depth++) {
+			const child = node.shadowRoot?.activeElement ??
+				(node.localName === "iframe" ? node.contentDocument?.activeElement : null);
+			if (!child) break;
+			node = child;
+		}
+		const editable = node && (node.localName === "input" || node.localName === "textarea"
+			? !node.readOnly && !node.matches(":disabled") &&
+				["text","search","tel","url","email","password","number","textarea"].includes(node.type)
+			: node.isContentEditable);
+		if (!editable) {
+			state.node = null;
+			return 0;
+		}
+		if (state.node !== node) {
+			state.node = node;
+			state.generation++;
+			node.addEventListener("blur", () => { state.node = null; }, {once: true});
+		}
+		return state.generation;
+	})()`
+	editor, err := p.measure(ctx, loader, focusedEditor, 0)
+	if err != nil {
+		return "", err
+	}
+	if editor == 0 {
+		p.focus = ""
+	} else if p.focus == "" || p.editor != editor {
+		p.focus = rand.Text()
+	}
+	p.editor = editor
+	return p.focus, nil
+}
+
+func (p *takeoverPage) measure(ctx context.Context, loader, expression string, fallback float64) (float64, error) {
+	if p.worldLoader != loader || p.worldID == 0 {
 		var world struct{ ExecutionContextID int }
 		if p.call(ctx, "Page.createIsolatedWorld", map[string]any{
 			"frameId": p.targetID, "worldName": "linger-viewport",
 		}, &world) != nil || world.ExecutionContextID <= 0 {
 			return 0, errTakeoverPageLost
 		}
-		p.layoutContext = world.ExecutionContextID
+		p.worldID, p.worldLoader, p.focus = world.ExecutionContextID, loader, ""
 	}
 	var response struct {
 		Result struct {
@@ -431,23 +490,27 @@ func (p *takeoverPage) dialogWidth(ctx context.Context, loader string) (float64,
 		}
 	}
 	if p.call(ctx, "Runtime.evaluate", map[string]any{
-		"expression": measure, "contextId": p.layoutContext, "returnByValue": true,
+		"expression": expression, "contextId": p.worldID, "returnByValue": true,
 		"silent": true, "timeout": 250, "allowUnsafeEvalBlockedByCSP": false,
 	}, &response) != nil {
 		return 0, errTakeoverPageLost
 	}
 	if response.Result.Type != "number" {
-		return 1024, nil
+		return fallback, nil
 	}
 	return response.Result.Value, nil
 }
 
 func (p *takeoverPage) clearViewport(ctx context.Context) error {
 	p.seen, p.measured = takeoverView{}, takeoverView{}
+	p.focus = ""
 	if p.viewportWidth == 0 {
 		return nil
 	}
 	if err := p.call(ctx, "Emulation.clearDeviceMetricsOverride", nil, nil); err != nil {
+		return err
+	}
+	if err := p.call(ctx, "Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": false}, nil); err != nil {
 		return err
 	}
 	p.viewportWidth = 0
@@ -471,42 +534,53 @@ func (p *takeoverPage) validate(ctx context.Context) error {
 	return err
 }
 
-func (p *takeoverPage) frame(ctx context.Context) ([]byte, int, int, error) {
+func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.seen = takeoverView{}
 	v, err := p.view(ctx)
 	if err != nil {
-		return nil, 0, 0, err
+		return takeoverFrame{}, err
 	}
 	v, err = p.fitDesktop(ctx, v)
 	if err != nil {
-		return nil, 0, 0, err
+		return takeoverFrame{}, err
+	}
+	focus, err := p.currentFocus(ctx, v.loader)
+	if err != nil {
+		return takeoverFrame{}, err
 	}
 	var shot struct{ Data []byte }
 	params := map[string]any{"format": "jpeg", "quality": 84, "fromSurface": true, "captureBeyondViewport": false}
 	if p.call(ctx, "Page.captureScreenshot", params, &shot) != nil || len(shot.Data) > 2<<20 {
-		return nil, 0, 0, errTakeoverPageLost
+		return takeoverFrame{}, errTakeoverPageLost
 	}
 	dim, err := jpeg.DecodeConfig(bytes.NewReader(shot.Data))
 	if err != nil || dim.Width < 1 || dim.Height < 1 || dim.Width > 8192 || dim.Height > 8192 {
-		return nil, 0, 0, errTakeoverPageLost
+		return takeoverFrame{}, errTakeoverPageLost
 	}
 	after, err := p.view(ctx)
 	if err != nil {
-		return nil, 0, 0, err
+		return takeoverFrame{}, err
 	}
 	if v != after {
-		return nil, 0, 0, errTakeoverStale
+		return takeoverFrame{}, errTakeoverStale
+	}
+	current, err := p.currentFocus(ctx, v.loader)
+	if err != nil {
+		return takeoverFrame{}, err
+	}
+	if current != focus {
+		return takeoverFrame{}, errTakeoverStale
 	}
 	p.seen = v
-	return shot.Data, dim.Width, dim.Height, nil
+	return takeoverFrame{Image: shot.Data, Width: dim.Width, Height: dim.Height, Focus: focus}, nil
 }
 
 func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY float64, text string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	seen := p.seen
+	seen, focus := p.seen, p.focus
 	p.seen = takeoverView{}
 	v, err := p.view(ctx)
 	if err != nil {
@@ -514,6 +588,15 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 	}
 	if v != seen {
 		return errTakeoverStale
+	}
+	if action == "text" || action == "backspace" || action == "enter" {
+		current, err := p.currentFocus(ctx, v.loader)
+		if err != nil {
+			return err
+		}
+		if focus == "" || current != focus {
+			return errTakeoverStale
+		}
 	}
 	for _, n := range []float64{x, y, toX, toY} {
 		if n < 0 || n > 1 || math.IsNaN(n) {

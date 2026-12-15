@@ -101,7 +101,9 @@ components:
     BrowserTakeoverResult:
       type: object
       additionalProperties: false
-      description: A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object.
+      description: |
+        A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
+        Other successful commands return an empty object.
       properties:
         lease:
           type: string
@@ -113,3 +115,8 @@ components:
           type: integer
         version:
           type: integer
+        focus:
+          type: string
+          description: |
+            An opaque, transient identifier for the focused editable control.
+            An empty string means no editable control has focus. Older computers omit this field.

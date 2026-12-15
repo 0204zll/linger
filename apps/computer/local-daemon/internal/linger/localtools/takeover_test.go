@@ -14,14 +14,15 @@ import (
 type handoffFixture struct {
 	writes int
 	lost   bool
+	focus  string
 }
 
 func (f *handoffFixture) input(context.Context, string, float64, float64, float64, float64, string) error {
 	f.writes++
 	return nil
 }
-func (f *handoffFixture) frame(context.Context) ([]byte, int, int, error) {
-	return []byte("same frame"), 1024, 768, nil
+func (f *handoffFixture) frame(context.Context) (takeoverFrame, error) {
+	return takeoverFrame{Image: []byte("same frame"), Width: 1024, Height: 768, Focus: f.focus}, nil
 }
 func (f *handoffFixture) validate(context.Context) error {
 	if f.lost {
@@ -104,6 +105,33 @@ func TestTakeoverConsumeFrame(t *testing.T) {
 	b.revoke()
 	if h.status != "returned" || h.page != nil || h.lease != "" {
 		t.Fatal("revocation replaced a confirmed return")
+	}
+}
+
+func TestTakeoverFocusChangesVersionEvenWithIdenticalImage(t *testing.T) {
+	b, page, r := testHandoff(t)
+	if _, code := b.handle(t.Context(), r); code != 200 {
+		t.Fatal("claim failed")
+	}
+	r.Command = &takeoverCommand{Lease: b.current.lease, Action: "frame"}
+	for _, step := range []struct {
+		focus   string
+		version uint64
+	}{{"", 1}, {"first", 2}, {"first", 2}, {"second", 3}, {"", 4}} {
+		page.focus = step.focus
+		reply, code := b.handle(t.Context(), r)
+		frame, ok := reply.(takeoverFrame)
+		if code != 200 || !ok || frame.Version != step.version || frame.Focus != step.focus {
+			t.Fatalf("wrong focus or version for frame %d", step.version)
+		}
+		encoded, _ := json.Marshal(frame)
+		if !bytes.Contains(encoded, []byte(`"focus":"`+step.focus+`"`)) {
+			t.Fatal("a blank focus must be distinguishable from an older daemon")
+		}
+	}
+	r.Command = &takeoverCommand{Lease: b.current.lease, Action: "text", Text: "one", Version: 3}
+	if _, code := b.handle(t.Context(), r); code != 409 || page.writes != 0 {
+		t.Fatal("accepted an input for a previous editor")
 	}
 }
 

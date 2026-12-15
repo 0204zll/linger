@@ -242,13 +242,21 @@ or a successful Room check that finds no outstanding request.
 
 `POST /v0/rooms/{roomId}/browser-takeover/{id}` takes a
 `BrowserTakeoverCommand` and a fresh Idempotency-Key. The Computer grants
-one `claim` lease bound to the phone and current Noise connection. A
-`frame` request fetches a base64 JPEG, width, height and version. Each
-input consumes that version once. Coordinates are normalized to the page
-viewport. The phone reads a new frame after input, including after a missing
-receipt. It never replays input. The request can wait up to 12 hours while the original operation remains
-active. A `release`, five minutes without page input or 15 seconds without
-contact allows a new claim. Frame reads count as contact but never extend
+one `claim` lease bound to the phone and current Noise connection.
+
+A `frame` response contains a base64 JPEG, width, height and version.
+The optional `focus` string identifies the focused editable control.
+A nonempty value is an opaque, transient marker. An empty string means
+no editable control has focus. Older computers omit the field, leaving
+focus unknown. The marker contains no field contents or labels. The
+phone can use it to show the keyboard. It never sends it in commands.
+
+Each input consumes the frame version once. Coordinates are normalized
+to the page viewport. The phone reads a new frame after input, including
+after a missing receipt. It never replays input. The request can wait up
+to 12 hours while the original operation remains active. A `release`,
+five minutes without page input or 15 seconds without contact allows
+a new claim. Frame reads count as contact but never extend
 the input deadline. A reconnect requires a new claim too. A `return`
 hands the page back for verification. A `cancel` ends the request.
 

@@ -3,10 +3,12 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,10 +46,16 @@ func TestTakeoverChrome(t *testing.T) {
 				http.Error(w, "unexpected input", 400)
 				return
 			}
-			_, _ = io.WriteString(w, `<html><body><form role="dialog" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:840px"><h1>Same page resumed</h1></form><script>window.onload = () => fetch("/ready")</script></body></html>`)
+			_, _ = io.WriteString(w, `<html><body><form role="dialog" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:840px"><h1>Same page resumed</h1><input autofocus></form><script>window.onload = () => { document.querySelector('input').focus(); fetch("/ready") }</script></body></html>`)
 			return
 		}
-		_, _ = io.WriteString(w, `<html><body style="display:grid;place-items:center;height:90vh;"><form method=post action=/done><input style="height:200px;width:300px" name=q></form></body></html>`)
+		_, _ = io.WriteString(w, `<html><body style="display:grid;place-items:center;height:90vh;">
+		<form method=post action=/done><input style="height:200px;width:300px" name=q type=password></form>
+		<div style="position:fixed;top:0;left:0;width:360px">
+		  <input id=readonly readonly><input id=checkbox type=checkbox><textarea id=area></textarea>
+		  <div id=editor contenteditable=true>Editor</div>
+		  <input id=first type=tel maxlength=1 oninput="this.nextElementSibling.focus()"><input id=second type=tel maxlength=1>
+		</div></body></html>`)
 	}))
 	defer landing.Close()
 	state := t.TempDir()
@@ -127,12 +135,12 @@ func TestTakeoverChrome(t *testing.T) {
 	}
 	takeFrame := func(p *takeoverPage) (int, int) {
 		t.Helper()
-		_, width, height, err := p.frame(ctx)
+		frame, err := p.frame(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("frame: %dx%d", width, height)
-		return width, height
+		checkChromeFrame(t, frame, p)
+		return frame.Width, frame.Height
 	}
 	send := func(action, text string) {
 		if err := p.input(ctx, action, .5, .5, .5, .5, text); err != nil {
@@ -160,13 +168,22 @@ func TestTakeoverChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	takeFrame(p)
+	testChromeEditors(t, ctx, p)
+	takeFrame(p)
 	send("tap", "")
 	if err := p.input(ctx, "text", 0, 0, 0, 0, "stale"); !errors.Is(err, errTakeoverStale) {
 		t.Fatal("stale frame accepted")
 	}
 	takeFrame(p)
+	password := p.focus
+	if password == "" {
+		t.Fatal("tapped password input was not recognized")
+	}
 	send("text", "phone")
 	takeFrame(p)
+	if p.focus != password {
+		t.Fatal("typing changed the editor token")
+	}
 	send("enter", "")
 	select {
 	case <-loaded:
@@ -175,6 +192,9 @@ func TestTakeoverChrome(t *testing.T) {
 	}
 	if w, _ := takeFrame(p); w < 840 {
 		t.Fatal("a fixed desktop dialog was clipped")
+	}
+	if p.focus == "" || p.focus == password {
+		t.Fatal("navigation did not bind a new editor")
 	}
 	if err := p.validate(ctx); err != nil {
 		t.Fatal(err)
@@ -213,4 +233,94 @@ func TestTakeoverChrome(t *testing.T) {
 	if _, err := op.nativeBrowserCall(ctx, "browser_snapshot", json.RawMessage(`{}`)); !errors.Is(err, errTakeoverPageLost) || !op.takeoverStopped {
 		t.Fatal("reopened a lost target")
 	}
+}
+
+func checkChromeFrame(t *testing.T, frame takeoverFrame, p *takeoverPage) {
+	t.Helper()
+	if frame.Focus != p.focus {
+		t.Fatal("editor not bound to the captured frame")
+	}
+	image, err := jpeg.Decode(bytes.NewReader(frame.Image))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, _ := image.At(frame.Width-10, frame.Height-10).RGBA(); r < 0xf000 {
+		t.Fatal("expected the white page background")
+	}
+}
+
+func testChromeEditors(t *testing.T, ctx context.Context, p *takeoverPage) {
+	t.Helper()
+	evaluate := func(expression string) {
+		t.Helper()
+		var result struct{ ExceptionDetails json.RawMessage }
+		if p.call(ctx, "Runtime.evaluate", map[string]any{"expression": expression}, &result) != nil || len(result.ExceptionDetails) != 0 {
+			t.Fatal("test page script failed")
+		}
+	}
+	frameFocus := func() string {
+		t.Helper()
+		f, err := p.frame(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkChromeFrame(t, f, p)
+		return f.Focus
+	}
+	key := func(action, text string, want error) {
+		t.Helper()
+		if err := p.input(ctx, action, 0, 0, 0, 0, text); !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", action, err, want)
+		}
+	}
+	for _, selector := range []string{"readonly", "checkbox"} {
+		evaluate("document.getElementById('" + selector + "').focus()")
+		if frameFocus() != "" {
+			t.Fatal("reported a non-editable target")
+		}
+		key("enter", "", errTakeoverStale)
+	}
+	evaluate("area.focus()")
+	area := frameFocus()
+	if area == "" || frameFocus() != area {
+		t.Fatal("unstable textarea focus")
+	}
+	evaluate("if (!document.hasFocus()) throw Error();area.blur();area.focus()")
+	key("text", "x", errTakeoverStale)
+	if again := frameFocus(); again == "" || again == area {
+		t.Fatal("reused a blurred editor")
+	}
+	evaluate("editor.focus()")
+	key("backspace", "", errTakeoverStale)
+	if frameFocus() == "" {
+		t.Fatal("missed contenteditable")
+	}
+	evaluate("editor.blur()")
+	key("enter", "", errTakeoverStale)
+	if frameFocus() != "" {
+		t.Fatal("retained a blurred editor")
+	}
+	evaluate("first.focus()")
+	first := frameFocus()
+	key("text", "1", nil)
+	second := frameFocus()
+	if first == "" || second == "" || first == second {
+		t.Fatal("one-time code did not advance to a new input")
+	}
+	key("text", "2", nil)
+	evaluate("if (first.value !== '1' || second.value !== '2') throw Error()")
+	if frameFocus() != second {
+		t.Fatal("unexpected focus after second digit")
+	}
+	key("backspace", "", nil)
+	evaluate("if (second.value) throw Error();location.hash = 'next'")
+	if current := frameFocus(); current == "" || current == second {
+		t.Fatal("same-document navigation retained focus identity")
+	}
+	evaluate("second.readOnly = true")
+	key("text", "3", errTakeoverStale)
+	if frameFocus() != "" {
+		t.Fatal("read-only editor still accepted input")
+	}
+	evaluate("second.blur()")
 }

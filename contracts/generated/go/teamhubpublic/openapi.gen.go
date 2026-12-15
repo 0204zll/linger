@@ -6995,8 +6995,12 @@ type BrowserTakeoverCommand struct {
 // BrowserTakeoverCommandAction defines model for BrowserTakeoverCommand.Action.
 type BrowserTakeoverCommandAction string
 
-// BrowserTakeoverResult A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object.
+// BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
+// Other successful commands return an empty object.
 type BrowserTakeoverResult struct {
+	// Focus An opaque, transient identifier for the focused editable control.
+	// An empty string means no editable control has focus. Older computers omit this field.
+	Focus   *string `json:"focus,omitempty"`
 	Height  *int    `json:"height,omitempty"`
 	Image   *string `json:"image,omitempty"`
 	Lease   *string `json:"lease,omitempty"`

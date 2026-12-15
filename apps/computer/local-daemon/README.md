@@ -1935,10 +1935,20 @@ before the outer UI tool waits. The original operation and browser tab can
 wait up to 12 hours within the Run deadline. The shared desktop remains free
 while waiting. HTTP whitespace keeps the single tool response alive.
 One paired connection at a time can request frames and send input. Claiming
-temporarily resizes the same tab to a portrait viewport. Wide dialogs use a
-desktop layout. Release restores the original viewport. Five minutes without
+temporarily resizes the same tab to a portrait viewport and emulates page
+focus so background tabs report editor changes. Wide dialogs use a desktop
+layout. Release clears both overrides. Five minutes without
 page input or 15 seconds without contact releases control, leaving the
 request available.
+
+Each frame includes an opaque `focus` token for the active editable input,
+textarea or contenteditable element. An empty string means no editor has
+focus. Older Daemons omit the field. The token contains no form values or
+element identifiers. Blurring, changing editors or navigating invalidates
+it even when the image is unchanged. Text, Backspace and Enter consume
+the frame version and require the same editor at dispatch. When a code
+field advances automatically, the next digit needs a fresh frame.
+
 After return the Agent must read the original tab without navigating,
 verify the check cleared and observe actual results after submission.
 Cancellation, expiry or a lost target stops this attempt. Restarting the

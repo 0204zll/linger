@@ -62,6 +62,12 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			return
 		}
 		switch req.ID {
+		case "focused":
+			_, _ = w.Write([]byte(`{"version":1,"focus":"opaque"}`))
+		case "blurred":
+			_, _ = w.Write([]byte(`{"version":1,"focus":""}`))
+		case "legacy":
+			_, _ = w.Write([]byte(`{"version":1}`))
 		case "stale":
 			w.WriteHeader(http.StatusConflict)
 		case "redirect":
@@ -85,6 +91,20 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", id, status, want)
 		}
 	}
+	t.Run("frame preserves focus including explicit blur and legacy omission", func(t *testing.T) {
+		frame := req
+		frame.Command = &httpapi.BrowserTakeoverCommand{Action: httpapi.BrowserTakeoverFrame}
+		for id, want := range map[string]string{"focused": `"opaque"`, "blurred": `""`, "legacy": ""} {
+			frame.ID = id
+			result, status := callTakeover(t.Context(), cfg, frame)
+			body, err := json.Marshal(result)
+			var fields map[string]json.RawMessage
+			if status != http.StatusOK || err != nil || json.Unmarshal(body, &fields) != nil ||
+				string(fields["version"]) != "1" || string(fields["focus"]) != want {
+				t.Errorf("%s: did not preserve the frame response", id)
+			}
+		}
+	})
 	a := &App{cfg: config.Config{Mobile: cfg}, workerContext: t.Context()}
 	var checks []string
 	alert := func(_ context.Context, id, runID string, pending func() bool) error {

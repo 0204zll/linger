@@ -8278,13 +8278,21 @@ export interface components {
       /** @description Up to 1024 UTF-8 bytes for a single insertion. */
       text?: string;
     };
-    /** @description A claim returns a lease, a frame returns a base64 JPEG with dimensions and version, and other successful commands return an empty object. */
+    /**
+     * @description A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
+     *     Other successful commands return an empty object.
+     */
     BrowserTakeoverResult: {
       lease?: string;
       image?: string;
       width?: number;
       height?: number;
       version?: number;
+      /**
+       * @description An opaque, transient identifier for the focused editable control.
+       *     An empty string means no editable control has focus. Older computers omit this field.
+       */
+      focus?: string;
     };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];
