@@ -116,9 +116,10 @@ func TestAGrantDeliversAGenericAlertForItsComputerOnly(t *testing.T) {
 func TestVerificationAlertsKeepDecisionsAndPageDataSeparate(t *testing.T) {
 	now := time.Now()
 	_, expo, server := newService(t, &now)
-	for _, tc := range []struct{ lang, want string }{
-		{"zh-CN", "\u4efb\u52a1\u5df2\u6682\u505c\uff0c\u70b9\u6309\u9a8c\u8bc1\u540e\u7ee7\u7eed\u3002"},
-		{"en", "Task paused. Tap to verify and continue."},
+	for _, tc := range []struct{ lang, title, want string }{
+		{"zh-CN", "\u8bf7\u63a5\u7ba1\u7f51\u9875\u5b8c\u6210\u9a8c\u8bc1", "\u4efb\u52a1\u5df2\u6682\u505c\u3002\u70b9\u6309\u8fd4\u56de\u539f\u804a\u5929\u3002"},
+		{"en", "Take over the web page to verify", "Your task is paused. Tap to return to the chat."},
+		{"", "Take over the web page to verify", "Your task is paused. Tap to return to the chat."},
 	} {
 		status, body := post(t, server, "/v1/push/grants", map[string]string{"expo_token": token, "host_id": host, "language": tc.lang})
 		if status != 200 {
@@ -133,7 +134,7 @@ func TestVerificationAlertsKeepDecisionsAndPageDataSeparate(t *testing.T) {
 		}
 		msg := expo.requests[len(expo.requests)-1]
 		data := msg["data"].(map[string]any)
-		if msg["body"] != tc.want || msg["collapseId"] != "verification:room_1" || msg["tag"] != msg["collapseId"] ||
+		if msg["title"] != tc.title || msg["body"] != tc.want || msg["collapseId"] != "verification:room_1" || msg["tag"] != msg["collapseId"] ||
 			msg["ttl"] != (12*time.Hour).Seconds() || msg["interruptionLevel"] != "time-sensitive" ||
 			len(data) != 4 || data["kind"] != "verification" || data["event_id"] != "verification_123" || data["room_id"] != "room_1" || data["host_id"] != host {
 			t.Fatalf("unexpected verification alert: %v", msg)

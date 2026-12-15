@@ -490,12 +490,14 @@ does not need it: every phone uses the official Push Service.
    `RELAY_PUSH_SEAL_KEY` and `RELAY_PUSH_EXPO_ACCESS_TOKEN`
    (`apps/relay/README.md`).
 
-| Kind           | When                                                                                                             | Alert text (English)                       |
-| -------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `message`      | An Agent's turn ends with a reply in the Human's direct chat with it, or a group message that mentions the Human | "You have a new reply"                     |
-| `decision`     | A decision card for the Human is created                                                                         | "Linger needs your decision"               |
-| `verification` | A task is waiting for its owner to verify a web page                                                             | "Task paused. Tap to verify and continue." |
+| Kind           | When                                                                                                             | Alert text (English)                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `message`      | An Agent's turn ends with a reply in the Human's direct chat with it, or a group message that mentions the Human | "You have a new reply"                            |
+| `decision`     | A decision card for the Human is created                                                                         | "Linger needs your decision"                      |
+| `verification` | A task is waiting for its owner to verify a web page                                                             | "Your task is paused. Tap to return to the chat." |
 
+Verification alerts use the title "Take over the web page to verify" instead
+of the generic app name. Both title and body follow the grant language.
 Verification alerts request time-sensitive delivery and set a maximum provider
 queue lifetime of 12 hours. A stopped task can still have a delivered alert.
 The Push Service also holds the same texts in Simplified Chinese

@@ -64,12 +64,20 @@ var alerts = map[string]struct {
 		"zh-CN": "Linger \u9700\u8981\u4f60\u505a\u51b3\u5b9a",
 	}},
 	"verification": {"time-sensitive", map[string]string{
-		"en":    "Task paused. Tap to verify and continue.",
-		"zh-CN": "\u4efb\u52a1\u5df2\u6682\u505c\uff0c\u70b9\u6309\u9a8c\u8bc1\u540e\u7ee7\u7eed\u3002",
+		"en":    "Your task is paused. Tap to return to the chat.",
+		"zh-CN": "\u4efb\u52a1\u5df2\u6682\u505c\u3002\u70b9\u6309\u8fd4\u56de\u539f\u804a\u5929\u3002",
 	}},
 }
 
-const alertTitle = "Linger"
+func alertTitle(kind, language string) string {
+	if kind != "verification" {
+		return "Linger"
+	}
+	if language == "zh-CN" {
+		return "\u8bf7\u63a5\u7ba1\u7f51\u9875\u5b8c\u6210\u9a8c\u8bc1"
+	}
+	return "Take over the web page to verify"
+}
 
 // alertBody is the kind's text in the grant's language, or in English.
 func alertBody(kind, language string) string {
@@ -221,7 +229,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
-	status, err := s.deliver(r.Context(), grant.Token, alertTitle, alertBody(request.Kind, grant.Language), alert.level, map[string]string{
+	status, err := s.deliver(r.Context(), grant.Token, alertTitle(request.Kind, grant.Language), alertBody(request.Kind, grant.Language), alert.level, map[string]string{
 		"kind": request.Kind, "host_id": request.Handle.HostID, "room_id": request.Handle.RoomID, "event_id": request.Handle.EventID,
 	})
 	switch {
