@@ -368,9 +368,10 @@
   transient retry error. An explicit login requirement takes precedence over
   model options and cleanup errors. Local failure logs include the probe
   stage, elapsed time and effective budget.
-- Antigravity background calls retire the process as soon as an oversized
-  frame is detected, even without a newline. Output-limit logs identify the
-  frame, stream or final result without logging reply content.
+- Antigravity background calls and resident Claude model sessions retire the
+  process as soon as a frame exceeds 4 MiB, even without a newline. The
+  newline counts toward the limit. Antigravity output-limit logs identify
+  the frame, stream or final result without logging reply content.
 - Antigravity publishes non-terminal tool updates as redacted progress on the
   open activity. The adapter caps detail at 200 Unicode characters and skips
   empty and repeated detail. Terminal updates finish the activity once.

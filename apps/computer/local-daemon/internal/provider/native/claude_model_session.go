@@ -29,7 +29,6 @@ const (
 	claudeModelSessionMaxInput = defaultModelSessionMaxInput
 	claudeModelSessionMaxProcs = defaultModelSessionMaxProcs
 
-	claudeModelSessionMaxLineBytes = 4 << 20
 	claudeModelSessionMaxBuffer    = modelSessionMaxBuffer
 	claudeModelSessionPartialBytes = modelSessionPartialBytes
 	claudeModelSessionBlankRun     = modelSessionBlankRun
@@ -587,24 +586,6 @@ type claudeSessionTurnStream struct {
 	finalResult *ClaudeStreamResult
 }
 
-func readClaudeSessionStreamLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
-	var buf []byte
-	for {
-		chunk, err := r.ReadSlice('\n')
-		if len(buf)+len(chunk) > maxBytes {
-			return nil, true, nil
-		}
-		buf = append(buf, chunk...)
-		if err == nil {
-			return bytes.TrimRight(buf, "\r\n"), false, nil
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		return bytes.TrimRight(buf, "\r\n"), false, err
-	}
-}
-
 func readClaudeSessionTurnStream(
 	reader *bufio.Reader,
 	structured bool,
@@ -618,7 +599,7 @@ func readClaudeSessionTurnStream(
 		parser  = NewClaudeStreamParser(structured)
 	)
 	for {
-		line, oversized, readErr := readClaudeSessionStreamLine(reader, claudeModelSessionMaxLineBytes)
+		line, oversized, readErr := readModelStreamLine(reader, modelStreamMaxLineBytes)
 		if oversized {
 			out.overflowed = true
 			onOverflow()

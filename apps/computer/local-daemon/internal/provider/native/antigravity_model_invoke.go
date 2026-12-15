@@ -26,7 +26,6 @@ import (
 
 const (
 	antigravityModelInvokeMaxBuffer = modelSessionMaxBuffer
-	antigravityModelMaxLineBytes    = 4 << 20
 	antigravityModelPartialBytes    = modelSessionPartialBytes
 	antigravityModelBlankRun        = modelSessionBlankRun
 )
@@ -299,38 +298,6 @@ func antigravityLooksLikeAuthPrompt(text string) bool {
 		strings.Contains(lower, "accounts.google.com/o/oauth2/auth")
 }
 
-// An oversized frame retires the process. Never wait for its delimiter:
-// the producer may keep the stream open indefinitely.
-func readAntigravityStreamLine(reader *bufio.Reader, limit int) (line []byte, oversized bool, err error) {
-	for {
-		if limit-len(line) >= reader.Size() {
-			chunk, readErr := reader.ReadSlice('\n')
-			line = append(line, chunk...)
-			if errors.Is(readErr, bufio.ErrBufferFull) {
-				continue
-			}
-			err = readErr
-		} else {
-			// ReadSlice could wait for a full buffer past the first excess byte.
-			var b byte
-			b, err = reader.ReadByte()
-			if err == nil {
-				if len(line) >= limit {
-					return nil, true, nil
-				}
-				line = append(line, b)
-				if b != '\n' {
-					continue
-				}
-			}
-		}
-		if errors.Is(err, io.EOF) && len(line) > 0 {
-			err = nil
-		}
-		return bytes.TrimRight(line, "\r\n"), false, err
-	}
-}
-
 var antigravityPrintResidents = newResidentTable[*antigravityPrintProcess]("antigravity_print")
 
 type antigravityPrintProcess struct {
@@ -563,9 +530,9 @@ func readAntigravityTurnStream(
 		tracker = newOutputLimitTracker(antigravityModelInvokeMaxBuffer, maxOutputChars, antigravityModelBlankRun)
 	)
 	for {
-		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
+		line, oversized, readErr := readModelStreamLine(reader, modelStreamMaxLineBytes)
 		if oversized {
-			logger.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", antigravityModelMaxLineBytes)
+			logger.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", modelStreamMaxLineBytes)
 			out.overflowed = true
 			onOverflow()
 			break

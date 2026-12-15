@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -35,38 +34,9 @@ func seedFakeAntigravityHome(t *testing.T, base string) string {
 	return userHome
 }
 
-func TestAntigravityStopsReadingOversizedLineBeforeNewline(t *testing.T) {
-	for _, limit := range []int{10, 30, 32} {
-		r, w := io.Pipe()
-		// Keep the producer open after the first excess byte.
-		timeout := time.AfterFunc(2*time.Second, func() { _ = w.CloseWithError(context.DeadlineExceeded) })
-		go func() {
-			_, _ = io.WriteString(w, strings.Repeat("x", limit+1))
-		}()
-		_, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(r, 16), limit)
-		stopped := timeout.Stop()
-		_ = r.Close()
-		_ = w.Close()
-		if !stopped || !oversized || err != nil {
-			t.Fatalf("limit %d: oversized=%v timeout=%v err=%v", limit, oversized, !stopped, err)
-		}
-	}
-}
-
-func TestAntigravityAcceptsFrameAtLimit(t *testing.T) {
-	for _, limit := range []int{10, 30, 32} {
-		for _, frame := range []string{strings.Repeat("x", limit), strings.Repeat("x", limit-1) + "\n", strings.Repeat("x", limit) + "\n"} {
-			line, oversized, err := readAntigravityStreamLine(bufio.NewReaderSize(strings.NewReader(frame), 16), limit)
-			if err != nil || oversized != (len(frame) > limit) || (!oversized && string(line) != strings.TrimSuffix(frame, "\n")) {
-				t.Fatalf("limit=%d frame=%q line=%q oversized=%v err=%v", limit, frame, line, oversized, err)
-			}
-		}
-	}
-}
-
 func TestAntigravityOutputLimitLogs(t *testing.T) {
 	for _, tc := range []struct{ stage, wire, field string }{
-		{"frame", "private-reply" + strings.Repeat("x", antigravityModelMaxLineBytes), "max_bytes=4194304"},
+		{"frame", "private-reply" + strings.Repeat("x", modelStreamMaxLineBytes), "max_bytes=4194304"},
 		{"stream", `{"event":"step_update","step_update":{"text_delta":"private-reply"}}`, "max_output_chars=4"},
 	} {
 		var logs strings.Builder

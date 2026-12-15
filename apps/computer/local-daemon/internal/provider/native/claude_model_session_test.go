@@ -182,6 +182,14 @@ func claudeModelSessionFixture(args []string) int {
 			}
 			time.Sleep(5 * time.Second)
 			return 0
+		case "oversized-second-turn":
+			if turn == 2 {
+				// Keep stdout open without sending a newline or another byte.
+				if _, err := os.Stdout.WriteString(strings.Repeat("x", modelStreamMaxLineBytes+1)); err != nil {
+					return 2
+				}
+				continue
+			}
 		case "overflow-pipe-full":
 			emit(map[string]any{
 				"type": "stream_event",
@@ -598,6 +606,36 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 		}
 		if remaining := sessions.pool.count(); remaining != 0 {
 			t.Fatalf("expected canceled session to retire, remaining=%d", remaining)
+		}
+	})
+
+	t.Run("oversized_unterminated_frame_retires_session", func(t *testing.T) {
+		sessions := &ClaudeModelSessions{}
+		defer sessions.Close()
+		rt := ClaudeModelRuntime{
+			Executable: program,
+			Version:    "2.1.335",
+			Environment: map[string]string{
+				fixtureEnvKey:               "claude-model-session",
+				claudeSessionFixtureModeEnv: "oversized-second-turn",
+			},
+			Dir:  workDir,
+			Root: rootDir,
+		}
+		call := ClaudeModelCall{Session: "oversized", Instructions: "Rules.", Input: "hello"}
+		first, err := sessions.Run(t.Context(), rt, call)
+		if err != nil || !first.SessionRetained {
+			t.Fatalf("first turn = (%+v, %v), want retained session", first, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		answer, err := sessions.Run(ctx, rt, call)
+		if !errors.Is(err, ErrClaudeModelOutputLimit) || answer.SessionRetained || sessions.pool.count() != 0 {
+			t.Fatalf("oversized turn = (%+v, %v), want output limit and retired session", answer, err)
+		}
+		next, err := sessions.Run(t.Context(), rt, call)
+		if err != nil || !next.SessionRetained || next.SessionInstanceID == first.SessionInstanceID || next.Text != "reply 1: hello" {
+			t.Fatalf("next turn = (%+v, %v), want reply from a fresh session", next, err)
 		}
 	})
 
