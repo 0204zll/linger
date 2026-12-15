@@ -233,3 +233,36 @@ func TestNotionCodeBlocksUseDynamicBacktickFences(t *testing.T) {
 		})
 	}
 }
+
+func TestNotionDatabasePreservesStatusAndTags(t *testing.T) {
+	data := json.RawMessage(`{"results":[
+        {"id":"row","properties":{
+            "Task":{"type":"title","title":[{"plain_text":"Send invoice"}]},
+            "Status":{"type":"status","status":{"id":"123","name":"Ready","color":"blue"}},
+            "Tags":{"type":"multi_select","multi_select":[
+                {"id":"3","name":"June","color":"green"},
+                {"id":"4","name":"   ","color":"gray"},
+                {"id":"2","name":"Billing","color":"red"}
+            ]}
+        }},
+        {"id":"empty","properties":{
+            "Status":{"type":"status","status":null},
+            "Tags":{"type":"multi_select","multi_select":[]}
+        }}
+    ]}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+	c, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := c.GetNotionDatabase(t.Context(), "account", NotionResource{ID: "db", Kind: "notion_database"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "- Status: Ready · Tags: June, Billing · Task: Send invoice\n"; snap.Markdown != want {
+		t.Fatalf("got %q, want %q", snap.Markdown, want)
+	}
+}
