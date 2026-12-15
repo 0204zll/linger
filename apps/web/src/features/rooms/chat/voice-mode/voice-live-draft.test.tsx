@@ -443,6 +443,49 @@ describe("buildVoiceLiveTimelineEntries", () => {
     expect(settledBeforeQueue.hasLeadingReplies).toBe(false);
   });
 
+  it("keeps the same question row above its reply while a timed partial becomes final", () => {
+    const question = { id: "lt_1", text: "Draft an email" };
+    const reply = {
+      actor: agentActor,
+      id: "lt_1:reply",
+      text: "Sure.",
+      pending: true,
+    };
+    const draft = {
+      actor,
+      live: true,
+      text: question.text,
+      statusLabel: "Listening",
+      turns: [],
+      speakingTurnId: question.id,
+      speakingText: question.text,
+    };
+    const snapshots = [
+      buildVoiceLiveTimelineEntries({ draft, replies: [reply] }),
+      buildVoiceLiveTimelineEntries({
+        draft,
+        replies: [{ ...reply, pending: false }],
+      }),
+      buildVoiceLiveTimelineEntries({
+        draft: {
+          actor,
+          live: true,
+          text: question.text,
+          statusLabel: "Listening",
+          turns: [question],
+        },
+        replies: [{ ...reply, pending: false }],
+      }),
+    ];
+    for (const snapshot of snapshots) {
+      expect(snapshot.entries.map((entry) => entry.key)).toEqual([
+        "voice-live-turn:lt_1",
+        "lt_1:reply",
+      ]);
+      expect(snapshot.hasLeadingReplies).toBe(false);
+    }
+  });
+
   it("keeps a new spoken turn in its own bubble below the active turn and reply instead of merging them", () => {
     const result = buildVoiceLiveTimelineEntries({
       draft: {

@@ -4461,6 +4461,30 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("reconnects GPT-Live before retrying an unacknowledged report", async () => {
+    const test = await harness({
+      openSession: (setup) =>
+        OpenAILiveSession.open({
+          apiKey: "test",
+          setup: Promise.resolve(setup),
+        }),
+    });
+    try {
+      const first = socket;
+      const requests = (connection: typeof socket) =>
+        connection.sent.filter((e) => e.type === "response.create");
+      test.setAlerts([{ alert_id: "a1", text: "Room alert" }]);
+      await vi.waitFor(() => expect(requests(first)).toHaveLength(1));
+      await vi.waitFor(() => expect(socket).not.toBe(first));
+      expect(requests(first)).toHaveLength(1);
+      await vi.waitFor(() => expect(requests(socket)).toHaveLength(1));
+    } finally {
+      const closing = test.shutdown();
+      socket.receive({ type: "session.closed" });
+      await closing;
+    }
+  });
+
   it("replaces a session that never took up an update and tells it there", async () => {
     const test = await harness();
     test.setAlerts([{ alert_id: "a1", text: "Lisa @you" }]);

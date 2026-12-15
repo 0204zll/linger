@@ -159,6 +159,9 @@ export async function openVoiceLive(input: {
     if (event.type === "user_partial") {
       input.receive({
         kind: "partial",
+        ...(input.liveEngine === "openai" && event.turn_id
+          ? { id: event.turn_id }
+          : {}),
         text: event.text ?? "",
         endOffsetMs: turns * 2 + 1,
       });

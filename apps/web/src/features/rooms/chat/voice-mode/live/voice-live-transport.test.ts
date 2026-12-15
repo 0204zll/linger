@@ -302,6 +302,25 @@ describe("live Voice Mode transport", () => {
     expect(f.release).toHaveBeenCalledOnce();
   });
 
+  it("preserves the GPT-Live turn ID on partial captions", async () => {
+    const f = fixture();
+    const connection = await openVoiceLive({
+      ...f.options,
+      liveEngine: "openai",
+    });
+    emit(
+      "data",
+      packet({ type: "user_partial", turn_id: "lt_1", text: "Draft" }),
+      participant("agent-runtime"),
+      undefined,
+      voiceLiveTopic,
+    );
+    expect(f.options.receive).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "partial", id: "lt_1", text: "Draft" }),
+    );
+    await connection.close();
+  });
+
   it("turns runtime data packets into transcripts and runtime events", async () => {
     const f = fixture();
     const connection = await openVoiceLive(f.options);

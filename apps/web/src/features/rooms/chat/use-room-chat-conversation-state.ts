@@ -392,6 +392,7 @@ export function useRoomChatConversationState({
       errorCode: presentation.errorCode,
       turns: presentation.heardTurns,
       speakingText: presentation.speakingText,
+      speakingTurnId: presentation.speakingTurnId,
       startedAt: previous?.startedAt ?? Date.now(),
       statusLabel,
       text: presentation.text,

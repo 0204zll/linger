@@ -105,6 +105,173 @@ describe("GPT-Live 1.1", () => {
     expect(socket.sent.at(-1)).toEqual({ type: "session.close" });
   });
 
+  it("requires a canvas for draft requests only when that tool is available", async () => {
+    const first = await open();
+    const settings = () =>
+      socket.sent[0]!.session as {
+        instructions: string;
+        delegation: { responses: { instructions: string } };
+      };
+    expect(settings().instructions).not.toContain("email canvas");
+    await first.close();
+    const session = await OpenAILiveSession.open({
+      apiKey: "test",
+      setup: Promise.resolve({
+        ...setup,
+        tools: [
+          ...setup.tools,
+          {
+            name: "open_email_canvas",
+            description: "Write an email",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+    expect(settings().instructions).toContain("editable email canvas");
+    expect(settings().delegation.responses.instructions).toContain(
+      "open_email_canvas first",
+    );
+    const closing = session.close();
+    socket.receive({ type: "session.closed" });
+    await closing;
+  });
+
+  it("keeps timed speech together across a cut-off answer and residual audio", async () => {
+    const { events, close } = await open();
+    const input = (start_ms: number, delta: string) =>
+      socket.receive({
+        type: "session.input_transcript.delta",
+        start_ms,
+        end_ms: start_ms + 200,
+        delta,
+      });
+    const reply = (start_ms: number, delta: string) =>
+      socket.receive({
+        type: "session.output_transcript.delta",
+        start_ms,
+        end_ms: start_ms + 200,
+        delta,
+      });
+    input(1000, "Tell a story");
+    reply(1800, "Once upon");
+    audio(1000, 5);
+    reply(2400, " a time");
+    audio(1000, 6);
+    // A trailing voice burst from the old reply must not end each word.
+    input(6600, "Please");
+    audio(500, 1);
+    input(6800, " write");
+    audio(0, 9);
+    input(7400, " an");
+    audio(500, 4);
+    input(8000, " email");
+    audio(500, 4);
+    input(8600, " draft");
+    audio(800, 5);
+    input(9400, " for me.");
+    begin("draft");
+    call("draft", "read_page", "lookup");
+    complete("draft");
+    await setImmediate();
+    expect(
+      events.filter((e) => e.type === "transcript_completed"),
+    ).toMatchObject([
+      { text: "Tell a story" },
+      { text: "Please write an email draft for me." },
+    ]);
+    expect(events.filter((e) => e.type === "speech_started")).toHaveLength(2);
+    expect(events.filter((e) => e.type === "audio_started")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "function_calls")).toHaveLength(1);
+    await close();
+  });
+
+  it("groups tiny timed captions without flicker, stale punctuation or lost words", async () => {
+    const { events, close } = await open();
+    const fragment = (speaker: string, start_ms: number, delta: string) =>
+      socket.receive({
+        type: "session." + speaker + "_transcript.delta",
+        start_ms,
+        end_ms: start_ms + 200,
+        delta,
+      });
+    fragment("input", 0, "\u5e2e");
+    fragment("input", 200, "\u6211");
+    fragment("input", 400, "\u5199");
+    fragment("input", 600, "\u90ae");
+    fragment("input", 800, "\u4ef6");
+    fragment("output", 1000, "\u597d");
+    audio(700, 2);
+    fragment("input", 1000, "\u8349\u7a3f");
+    fragment("output", 1200, "\u7684");
+    fragment("output", 1400, "\u3002");
+    audio(700, 5);
+    audio(0, 10);
+    fragment("output", 3000, "\u3002");
+    audio(0, 10);
+    await close();
+    const texts = events.flatMap((e) =>
+      e.type === "text_delta" ? [e.text] : [],
+    );
+    expect(texts.join("")).toBe("\u597d\u7684\u3002");
+    expect(texts.length).toBeLessThan(3);
+    const partials = events.filter((e) => e.type === "transcript_delta");
+    expect(partials.length).toBeGreaterThan(0);
+    expect(partials.length).toBeLessThan(5);
+    expect(
+      events.filter((e) => e.type === "transcript_completed"),
+    ).toMatchObject([{ text: "\u5e2e\u6211\u5199\u90ae\u4ef6\u8349\u7a3f" }]);
+    expect(events.filter((e) => e.type === "response_finished")).toHaveLength(
+      1,
+    );
+  });
+
+  it("bounds partial caption delay without holding back ordinary first audio", async () => {
+    const { events, close } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta: "Hi",
+        start_ms: 0,
+        end_ms: 200,
+      });
+      audio(700);
+      await setImmediate();
+      expect(events.some((e) => e.type === "audio_started")).toBe(true);
+      expect(events.some((e) => e.type === "transcript_delta")).toBe(false);
+      socket.receive({
+        type: "session.output_transcript.delta",
+        delta: "Hey",
+        start_ms: 400,
+        end_ms: 600,
+      });
+      vi.advanceTimersByTime(360);
+      await setImmediate();
+      expect(events.filter((e) => e.type === "transcript_delta")).toMatchObject(
+        [{ text: "Hi" }],
+      );
+      expect(events.filter((e) => e.type === "text_delta")).toMatchObject([
+        { text: "Hey" },
+      ]);
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta: "Next",
+        start_ms: 2100,
+        end_ms: 2300,
+      });
+      vi.advanceTimersByTime(1500);
+      await setImmediate();
+      expect(
+        events.filter((e) => e.type === "transcript_completed"),
+      ).toMatchObject([{ text: "Hi" }, { text: "Next" }]);
+      expect(events.filter((e) => e.type === "text_delta")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await close();
+    }
+  });
+
   it("groups trailing input fragments and suppresses idle audio without clipping an internal pause", async () => {
     const { events, close } = await open();
     audio(0, 20);
@@ -403,6 +570,116 @@ describe("GPT-Live 1.1", () => {
         { update: false, calls: [{ callId: "start" }] },
       ]);
       await close();
+    },
+  );
+
+  it("matches a task report after a voice-only turn and leaves the next direct request aligned", async () => {
+    const { session, events, close } = await open();
+    heard("Check prices");
+    begin("research");
+    call("research", "start_task", "start");
+    complete("research");
+    await setImmediate();
+    session.sendToolResults([{ callId: "start", output: "started" }], {
+      reply: false,
+    });
+    audio(500, 4);
+    audio(0, 10);
+    heard("Thanks");
+    socket.receive({ type: "session.output_transcript.delta", delta: "Sure." });
+    audio(500, 4);
+    audio(0, 10);
+    for (const [id, updateId] of [
+      ["research", "report"],
+      ["", "next"],
+    ] as const) {
+      session.tell("Report the result", true, updateId);
+      backend(id, { type: "response.created", response: { id: "res-" + id } });
+      call(id, "read_page", updateId);
+      complete(id);
+      await setImmediate();
+      expect(events.at(-1)).toMatchObject({
+        type: "function_calls",
+        update: true,
+        calls: [{ callId: updateId }],
+      });
+      session.sendToolResults([{ callId: updateId, output: "ok" }], {
+        reply: false,
+      });
+      audio(500, 4);
+      audio(0, 10);
+      await setImmediate();
+      expect(events.at(-1)).toEqual({
+        type: "response_finished",
+        canceled: false,
+        updateId,
+      });
+    }
+    await close();
+  });
+
+  it("does not acknowledge an update until the matching response arrives", async () => {
+    const { session, events, close } = await open();
+    session.tell("Report", false, "update");
+    await setImmediate();
+    expect(events).toEqual([]);
+    backend("unknown", {
+      type: "response.created",
+      response: { id: "res-unknown" },
+    });
+    complete("unknown");
+    await setImmediate();
+    expect(events).toEqual([]);
+    backend("", { type: "response.created", response: { id: "res-" } });
+    await setImmediate();
+    expect(events).toEqual([{ type: "update_accepted", id: "update" }]);
+    complete("");
+    audio(600);
+    await close();
+    expect(events.filter((e) => e.type === "update_accepted")).toHaveLength(1);
+  });
+
+  it("accepts direct update speech just once before its backend acknowledgement", async () => {
+    const { session, events, close } = await open();
+    session.tell("Report", false, "direct");
+    await setImmediate();
+    expect(events).toEqual([]);
+    socket.receive({ type: "session.output_transcript.delta", delta: "Ready" });
+    audio(500);
+    await setImmediate();
+    expect(events[0]).toEqual({ type: "update_accepted", id: "direct" });
+    backend("", { type: "response.created", response: { id: "res-" } });
+    complete("");
+    await close();
+    expect(events.filter((e) => e.type === "update_accepted")).toHaveLength(1);
+  });
+
+  it.each(["waiting", "created"])(
+    "preserves an in-flight human tool request across a context note (%s)",
+    async (stage) => {
+      const { session, events, close } = await open();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        heard("Read the page");
+        vi.advanceTimersByTime(1200);
+        await setImmediate();
+        expect(events.at(-1)?.type).toBe("transcript_completed");
+        session.respond();
+        if (stage === "waiting") session.note("Context only");
+        backend("", { type: "response.created", response: { id: "res-" } });
+        if (stage === "created") session.note("Context only");
+        call("", "read_page", "page");
+        complete("");
+        await setImmediate();
+        expect(events.at(-1)).toMatchObject({
+          type: "function_calls",
+          update: false,
+          calls: [{ callId: "page" }],
+        });
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
     },
   );
 

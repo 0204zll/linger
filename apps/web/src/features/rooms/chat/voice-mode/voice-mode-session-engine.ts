@@ -554,6 +554,7 @@ export function createVoiceModeSessionEngine({
     text: next.text,
     heardTurns: next.heardTurns,
     speakingText: next.speakingText,
+    speakingTurnId: next.speakingTurnId,
     error: next.error,
     errorCode: next.errorCode,
     status: next.status,

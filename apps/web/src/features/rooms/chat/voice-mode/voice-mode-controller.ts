@@ -13,7 +13,7 @@ import { voiceSessionMessages as m } from "./voice-session.messages";
 
 export type VoiceModeEvent =
   | { kind: "loading"; loading: boolean }
-  | { kind: "partial"; text: string; endOffsetMs: number }
+  | { kind: "partial"; id?: string; text: string; endOffsetMs: number }
   | {
       kind: "speech" | "turn";
       id: string;
@@ -41,6 +41,8 @@ export interface VoiceModeState {
   sendingMessageId?: string;
   /** What the Human is saying now. */
   speakingText?: string;
+  /** Stable ID of an in-progress Live transcript, before user_turn. */
+  speakingTurnId?: string;
   sending: boolean;
   flushing: boolean;
   microphoneActive?: boolean;
@@ -132,7 +134,10 @@ export class VoiceModeController {
     string,
     { text: string; endOffsetMs: number }
   >();
-  private partial = { text: "", endOffsetMs: -1 };
+  private partial: { text: string; endOffsetMs: number; id?: string } = {
+    text: "",
+    endOffsetMs: -1,
+  };
   private carriedText = "";
   private inFlightId?: string;
   /** A delivery pump is running; only one runs at a time. */
@@ -305,7 +310,7 @@ export class VoiceModeController {
         event.endOffsetMs > this.finalizedThrough &&
         event.endOffsetMs >= this.partial.endOffsetMs
       )
-        this.partial = { text: event.text, endOffsetMs: event.endOffsetMs };
+        this.partial = event;
     } else {
       if (this.seen.has(event.id)) return;
       // IDs are bounded by the lifetime of this explicitly opened session.
@@ -512,6 +517,7 @@ export class VoiceModeController {
       sendingText,
       sendingMessageId,
       speakingText,
+      speakingTurnId: this.partial.text.trim() ? this.partial.id : undefined,
       canRetry:
         this.deliveryFailed &&
         Boolean(update.error ?? this.state.error) &&

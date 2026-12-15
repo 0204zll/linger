@@ -35,6 +35,7 @@ export interface VoiceLiveDraft {
   turns?: readonly VoiceLiveDraftTurn[];
   /** Currently spoken partial words after any finalized turns. */
   speakingText?: string;
+  speakingTurnId?: string;
   /** True while this draft row is actively receiving streaming speech deltas. */
   streaming?: boolean;
   /** Epoch ms when this draft first appeared, for conversation-time grouping. */
@@ -209,6 +210,10 @@ export function buildVoiceLiveTimelineEntries({
       const list = repliesByTurnId.get(turnId);
       if (list) list.push(reply);
       else repliesByTurnId.set(turnId, [reply]);
+    } else if (turnId && turnId === draft.speakingTurnId) {
+      // A full-duplex answer can finish while its question is still partial.
+      // Keep it below that question across the handoff to the final turn.
+      trailingReplies.push(reply);
     } else if (
       !reply.pending ||
       (turnId &&
@@ -289,7 +294,9 @@ export function buildVoiceLiveTimelineEntries({
         text: speakingText,
       },
       isFirstDraft: !emittedFirstDraft,
-      key: "voice-live-speaking",
+      key: draft.speakingTurnId
+        ? `voice-live-turn:${draft.speakingTurnId}`
+        : "voice-live-speaking",
       kind: "draft",
     });
   }

@@ -9,6 +9,7 @@ export interface VoiceModePresentation {
   text: string;
   heardTurns?: VoiceModeState["heardTurns"];
   speakingText?: string;
+  speakingTurnId?: string;
   status?: VoiceModeState["status"];
   sending?: boolean;
   flushing?: boolean;

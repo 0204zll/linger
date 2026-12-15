@@ -144,6 +144,10 @@ const apiKey = openai
 const contextFile = env.LIVE_CONTEXT_FILE;
 const reps = Number(env.LIVE_AUDIO_REPS || 1);
 const only = env.LIVE_AUDIO_ONLY ?? "";
+function skipScenario(name: string) {
+  if (name === "emailDraft" && !openai) return true;
+  return only !== "" && !only.split(",").includes(name);
+}
 const sessionId = "voice_session_audio";
 const publisher = { identity: `publisher-${sessionId}` };
 
@@ -499,6 +503,12 @@ class Call {
     nextId: () => string,
   ) {
     switch (name) {
+      case "open_email_canvas":
+        return {
+          status: "opened",
+          document_id: "fixture",
+          revision_id: "rev1",
+        };
       case "start_task": {
         const task_id = nextId();
         this.tasks.push({
@@ -835,6 +845,9 @@ function playbackQuestion() {
   return { text: playbackText, pcm: speech(playbackText, "Tingting") };
 }
 
+const emailRequest =
+  "\u8bf7\u5e2e\u6211\u5199\u4e00\u5c01\u90ae\u4ef6\u8349\u7a3f\uff0c\u9080\u8bf7\u670b\u53cb\u6765\u5bb6\u91cc\u73a9\u3002";
+
 const continuityTurns = [
   "\u6211\u7684\u6697\u53f7\u662f\u84dd\u8272\u5c0f\u732b\u3002\u53ea\u56de\u7b54\u6536\u5230\u3002",
   "\u6211\u521a\u624d\u8bf4\u7684\u6697\u53f7\u662f\u4ec0\u4e48\uff1f\u53ea\u8bf4\u6697\u53f7\u3002",
@@ -845,6 +858,23 @@ const scenarios: Record<
   string,
   (call: Call) => Promise<Record<string, unknown>>
 > = {
+  async emailDraft(call) {
+    await call.say({
+      text: emailRequest,
+      pcm: speech(emailRequest, "Tingting"),
+    });
+    await call.wait(() => call.entries("reply_done").length > 0, 25_000);
+    await call.settle(1100, 8000);
+    const tools = call.tools();
+    const draft = tools.find((t) => t.name === "open_email_canvas");
+    return {
+      userTurns: call.entries("user_turn").length,
+      replies: call.entries("reply_done").length,
+      tools: tools.map((t) => t.name),
+      hasSubject: !!draft?.args.subject?.trim(),
+      hasBody: !!draft?.args.body?.trim(),
+    };
+  },
   async continuity(call) {
     const firstSoundMs: Array<number | null> = [];
     let lookupTurn = 0;
@@ -1231,69 +1261,73 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
   });
   for (const [name, run] of Object.entries(scenarios))
     for (let rep = 0; rep < reps; rep++)
-      it.skipIf(only !== "" && !only.split(",").includes(name)).concurrent(
-        `${name} #${rep}`,
-        async () => {
-          if (name === "playback") playbackQuestion();
-          // Avoid blocking the microphone pump during an active connection.
-          if (name === "continuity")
-            for (const text of continuityTurns) speech(text, "Tingting");
-          if (name === "bargeIn") {
-            speech("Wait, stop for a moment");
-            speech(
-              "Explain in detail why so many SaaS products charge per seat",
-            );
-          }
-          if (name === "idleResult" || name === "delegate")
-            speech("Research pricing for Notion, Linear and Feishu for me");
-          const call = new Call();
-          let metrics: Record<string, unknown> | undefined;
-          try {
-            await call.open();
-            metrics = await run(call);
-            if (openai && name === "continuity") {
-              expect(metrics).toMatchObject({
-                recalled: true,
-                userTurns: 3,
-                replies: 3,
-                lookup: true,
-                returnedTime: true,
-                firstSoundMs: [
-                  expect.any(Number),
-                  expect.any(Number),
-                  expect.any(Number),
-                ],
-              });
-            }
-            if (openai && name === "idleResult")
-              expect(metrics).toMatchObject({
-                startedTask: true,
-                resultHeardMs: expect.any(Number),
-                factsAll: true,
-                truncated: 0,
-              });
-            if (openai && name === "bargeIn")
-              expect(metrics).toMatchObject({
-                playingAtStart: true,
-                interrupted: true,
-                responded: true,
-                clearedAfterMs: expect.any(Number),
-              });
-          } catch (error) {
-            metrics = {
-              ...metrics,
-              error: error instanceof Error ? error.name : "failed",
-            };
-            throw error;
-          } finally {
-            results.push({
-              scenario: name,
-              rep,
-              metrics: metrics ?? {},
-              log: call.log,
+      it.skipIf(skipScenario(name)).concurrent(`${name} #${rep}`, async () => {
+        if (name === "playback") playbackQuestion();
+        if (name === "emailDraft") speech(emailRequest, "Tingting");
+        // Avoid blocking the microphone pump during an active connection.
+        if (name === "continuity")
+          for (const text of continuityTurns) speech(text, "Tingting");
+        if (name === "bargeIn") {
+          speech("Wait, stop for a moment");
+          speech("Explain in detail why so many SaaS products charge per seat");
+        }
+        if (name === "idleResult" || name === "delegate")
+          speech("Research pricing for Notion, Linear and Feishu for me");
+        const call = new Call();
+        let metrics: Record<string, unknown> | undefined;
+        try {
+          await call.open();
+          metrics = await run(call);
+          if (name === "emailDraft")
+            expect(metrics).toMatchObject({
+              userTurns: 1,
+              replies: 1,
+              tools: ["open_email_canvas"],
+              hasSubject: true,
+              hasBody: true,
             });
-            await call.close();
+          if (openai && name === "continuity") {
+            expect(metrics).toMatchObject({
+              recalled: true,
+              userTurns: 3,
+              replies: 3,
+              lookup: true,
+              returnedTime: true,
+              firstSoundMs: [
+                expect.any(Number),
+                expect.any(Number),
+                expect.any(Number),
+              ],
+            });
           }
-        },
-      );
+          if (openai && name === "idleResult")
+            expect(metrics).toMatchObject({
+              startedTask: true,
+              resultHeardMs: expect.any(Number),
+              factsAll: true,
+              truncated: 0,
+            });
+          if (openai && name === "bargeIn")
+            expect(metrics).toMatchObject({
+              playingAtStart: true,
+              interrupted: true,
+              responded: true,
+              clearedAfterMs: expect.any(Number),
+            });
+        } catch (error) {
+          metrics = {
+            ...metrics,
+            error: error instanceof Error ? error.name : "failed",
+          };
+          throw error;
+        } finally {
+          results.push({
+            scenario: name,
+            rep,
+            metrics: metrics ?? {},
+            log: call.log,
+          });
+          await call.close();
+        }
+      });
 });

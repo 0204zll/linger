@@ -335,6 +335,26 @@ describe("Voice Mode turn delivery", () => {
     expect(f.controller.getState().text).toBe("next line in progress");
   });
 
+  it("keeps the partial identity until the same Live turn settles", async () => {
+    const f = setup();
+    await f.controller.start();
+    f.receive({ kind: "partial", id: "live", text: "Draft", endOffsetMs: 1 });
+    f.receive({
+      kind: "partial",
+      id: "live",
+      text: "Draft an email",
+      endOffsetMs: 1,
+    });
+    expect(f.controller.getState().speakingTurnId).toBe("live");
+    f.receive({
+      kind: "turn",
+      id: "live",
+      text: "Draft an email",
+      endOffsetMs: 2,
+    });
+    expect(f.controller.getState().speakingTurnId).toBeUndefined();
+  });
+
   it("joins intra-turn CJK speech phrases and partials without inserting line breaks", async () => {
     const f = setup();
     await f.controller.start();
