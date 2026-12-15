@@ -51,6 +51,14 @@ interface PiMcpExports {
 interface PiUiObsMetaExports {
   isLocalManagedModel: (model: unknown) => boolean;
   stripLeadingUiInvalidateBaselinesDirectives: (code: unknown) => string;
+  extractUiExecObservationMeta: (event: unknown) => {
+    windowObs: Array<{
+      windowKey: string;
+      snapshotId: string;
+      baselineId: string | null;
+      kind: string;
+    }>;
+  };
 }
 
 async function loadPiMcp(): Promise<PiMcpExports> {
@@ -1799,4 +1807,40 @@ it("strips spoofed or malformed baseline-invalidation directives before applying
   expect(spoofedArmed.input.code).toBe(
     "/* __linger_invalidate_baselines__:* */\nreturn await ui.window(55, 10).observe();",
   );
+
+  // Text-fallback window_obs parser classifies trailing reindexed: footers as partial (not delta),
+  // while ignoring literal "since_status=reindexed" inside element text on a normal diff.
+  const { extractUiExecObservationMeta } = await loadPiUiObsMeta();
+  const trailingReindexMeta = extractUiExecObservationMeta({
+    content: [
+      {
+        type: "text",
+        text: 'window_id=15 pid=55 snapshot_id=se003 since=se002 since_status=diff\n~ [6] AXCell "PublicUser"\nreindexed: [2-7] -> [3-8]',
+      },
+    ],
+  });
+  expect(trailingReindexMeta.windowObs).toEqual([
+    {
+      windowKey: "55:15",
+      snapshotId: "se003",
+      baselineId: null,
+      kind: "partial",
+    },
+  ]);
+  const bodyTextDiffMeta = extractUiExecObservationMeta({
+    content: [
+      {
+        type: "text",
+        text: 'window_id=15 pid=55 snapshot_id=se002 since=se001 since_status=diff\n~ [7] AXStaticText "debug since_status=reindexed in trace"',
+      },
+    ],
+  });
+  expect(bodyTextDiffMeta.windowObs).toEqual([
+    {
+      windowKey: "55:15",
+      snapshotId: "se002",
+      baselineId: "se001",
+      kind: "delta",
+    },
+  ]);
 });

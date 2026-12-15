@@ -399,7 +399,8 @@ const UI_OBS_WINDOW_HEADER_RE =
   /^window_id=(\d+)\s+pid=(\d+)\b[^\n]*\bsnapshot_id=(s[0-9a-f]{1,32})\b/;
 const UI_OBS_FIRST_ROW_RE = /^\s*(?:(?:[-+~]\s+)?\[\d+\]\*?\s+|-\s+[A-Za-z])/m;
 const UI_OBS_TREE_ROW_RE = /^\s*(?:-\s+)?\[\d+\]\*?\s+\S/m;
-const UI_OBS_REINDEXED_RE = /(?:\bsince_status=reindexed\b|^reindexed:)/m;
+const UI_OBS_REINDEXED_LINE0_RE = /\bsince_status=reindexed\b/;
+const UI_OBS_REINDEXED_FOOTER_RE = /^reindexed:/m;
 const UI_OBS_DELTA_RE =
   /(?:\bsince_status=(?:diff|no_change)\b|\bno change since\s+(s[0-9a-f]{1,32})\b|^since\s+(s[0-9a-f]{1,32}):)/m;
 const UI_OBS_BASELINE_RE =
@@ -433,10 +434,15 @@ function extractWindowObsFromTextBlocks(textBlocks) {
       firstRowIdx >= 0 ? firstRowIdx : trimmed.length,
       2048,
     );
+    const firstNlIdx = trimmed.indexOf("\n");
+    const firstLine = firstNlIdx >= 0 ? trimmed.slice(0, firstNlIdx) : trimmed;
     const headerPrefix = trimmed.slice(0, headerEnd);
     let kind;
     let baselineId = null;
-    if (UI_OBS_REINDEXED_RE.test(headerPrefix)) {
+    if (
+      UI_OBS_REINDEXED_LINE0_RE.test(firstLine) ||
+      UI_OBS_REINDEXED_FOOTER_RE.test(trimmed)
+    ) {
       kind = "partial";
     } else if (UI_OBS_DELTA_RE.test(headerPrefix)) {
       kind = "delta";

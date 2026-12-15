@@ -1433,7 +1433,10 @@ function collectSensitiveRowIdsFromTree(treeText) {
         const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
         if (desktopListRowRoles.has(uRoleCompact)) {
           const rgId = nextRowGroupId++;
-          rowGroups.set(rgId, { ids: new Set(), sensitive: false });
+          rowGroups.set(rgId, {
+            ids: new Set(),
+            sensitive: isSensitiveField(um[2], um[3] || "", trimmed),
+          });
           stack.push({ indent: uIndent, rowGroupId: rgId });
         } else if (uParent && uParent.rowGroupId > 0) {
           if (isSensitiveField(um[2], um[3] || "", trimmed)) {
@@ -1786,8 +1789,11 @@ function getHostWindowFullText(windowKey, expectedSinceId = "") {
   return cached.text;
 }
 function isReindexedDiffText(text) {
-  return /(?:^|\s)since_status=reindexed\b|^reindexed:/m.test(
-    String(text || ""),
+  const raw = String(text || "");
+  const firstNl = raw.indexOf("\n");
+  const firstLine = firstNl >= 0 ? raw.slice(0, firstNl) : raw;
+  return (
+    /\bsince_status=reindexed\b/.test(firstLine) || /^reindexed:/m.test(raw)
   );
 }
 function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
@@ -2046,7 +2052,10 @@ function slimWindowDiffText(
       sensitiveIds.add(id);
     }
   }
-  if (nextFullText) {
+  if (isReindexed && allowHostCacheWrite && hostWinKey) {
+    hostWindowFullTextCache.delete(hostWinKey);
+  }
+  if (!isReindexed && nextFullText) {
     if (allowHostCacheWrite) {
       rememberHostWindowFullText(hostWinKey, nextFullText);
     }
@@ -4224,7 +4233,10 @@ const bridgeBytecode =
     const noChangeMatch = /(?:^|\\s)no change since\\s+(s[0-9a-f]+)\\b/m.exec(headerSlice);
     const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(headerSlice) || Boolean(noChangeMatch);
     const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(headerSlice) || (/^since\\s+s[0-9a-f]+:/m.test(headerSlice) && !isNoChange);
-    const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(headerSlice) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(headerSlice);
+    const firstLineEnd = text.indexOf('\\n');
+    const firstLine = firstLineEnd >= 0 ? text.slice(0, firstLineEnd) : text;
+    const hasLineReindexed = s => s.startsWith('reindexed:') || s.indexOf('\\nreindexed:') >= 0;
+    const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(firstLine) || (typeof sc?.tree_diff === 'string' && hasLineReindexed(sc.tree_diff)) || hasLineReindexed(headerSlice) || (isDiff && hasLineReindexed(text));
     const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(headerSlice) || /\\bsince=(s[0-9a-f]+)\\b/.exec(headerSlice) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
     const DIFF_CONTAINER_ROLES = new Set([

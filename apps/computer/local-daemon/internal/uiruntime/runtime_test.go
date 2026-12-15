@@ -14652,4 +14652,79 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 			t.Fatalf("diff leaked updated standalone password value %q: %s", secret, stDiffOut)
 		}
 	}
+
+	// 5. Unnumbered sensitive row header (- AXRow "API Key") redacts child cells on Turn 1 & diffs;
+	//    literal "since_status=reindexed" inside diff body text must not clear host cache; and
+	//    trailing "reindexed:" footer on ui.window().observe() must invalidate cache without delta.
+	rReidx := nodeRuntimeForPlatformWithFeatures(
+		t,
+		"darwin",
+		map[string]bool{"mask": true},
+		func() func(context.Context, Call) (json.RawMessage, error) {
+			step := 0
+			return func(_ context.Context, c Call) (json.RawMessage, error) {
+				if c.Method != "get_window_state" {
+					return nil, errors.New("unexpected call: " + c.Method)
+				}
+				step++
+				switch step {
+				case 1:
+					lines := []string{
+						"window_id=15 pid=55 elements=18 snapshot_id=se001",
+						"element_token for row [N] = se001:N",
+						`- [1] AXWindow "Editor" [actions=[raise]]`,
+						`  - [2] AXTable`,
+						`    - AXRow "API Key"`,
+						`      - [3] AXCell "ghp_UnnumRowHeaderSecret"`,
+						`    - [4] AXRow`,
+						`      - [5] AXCell "API Key"`,
+						`      - [6] AXCell "sk-init-secret"`,
+						`  - [7] AXStaticText "trace output"`,
+					}
+					for i := 8; i <= 18; i++ {
+						lines = append(lines, fmt.Sprintf(`  - [%d] AXButton "Tool %d" [id=_NS:%d actions=[press]]`, i, i, i))
+					}
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
+				case 2:
+					// Body text contains literal "since_status=reindexed" on a normal diff:
+					// must NOT trigger reindexed cache clear or leak rotated secrets [3]/[6].
+					diff := strings.Join([]string{
+						"window_id=15 pid=55 snapshot_id=se002 since=se001 since_status=diff",
+						`~ [3] AXCell "ghp_UnnumRowHeaderRotated"`,
+						`~ [6] AXCell "sk-rotated-secret-999"`,
+						`~ [7] AXStaticText "debug since_status=reindexed in trace"`,
+					}, "\n")
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+				case 3:
+					// Trailing reindexed: footer after diff rows on ui.window().observe():
+					// must mark reindexed=true (no kind:"delta"), drop stale cache, and not
+					// falsely redact shifted [6] AXCell "PublicUser".
+					diff := strings.Join([]string{
+						"window_id=15 pid=55 snapshot_id=se003 since=se002 since_status=diff",
+						`~ [6] AXCell "PublicUser"`,
+						"reindexed: [2-7] -> [3-8]",
+					}, "\n")
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+				default:
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=15 pid=55 snapshot_id=se004\n- [1] AXWindow \"Editor\"\n  - [6] AXCell \"PublicUser\""}}})
+				}
+			}
+		}(),
+		Limits{},
+	)
+	reidxTurn1 := execute(t, rReidx, `return await ui.window(55, 15).observe();`)
+	if strings.Contains(string(reidxTurn1.Value), "ghp_UnnumRowHeaderSecret") || strings.Contains(string(reidxTurn1.Value), "sk-init-secret") {
+		t.Fatalf("Turn 1 leaked secret under unnumbered sensitive row header: %s", reidxTurn1.Value)
+	}
+	reidxTurn2 := execute(t, rReidx, `return await ui.window(55, 15).observe();`)
+	if strings.Contains(string(reidxTurn2.Value), "ghp_UnnumRowHeaderRotated") || strings.Contains(string(reidxTurn2.Value), "sk-rotated-secret-999") {
+		t.Fatalf("body text since_status=reindexed false-positived and leaked rotated secret: %s", reidxTurn2.Value)
+	}
+	reidxTurn3 := execute(t, rReidx, `return await ui.window(55, 15).observe();`)
+	if strings.Contains(string(reidxTurn3.WindowObs), `"kind":"delta"`) {
+		t.Fatalf("trailing reindexed: footer must not emit kind:delta window_obs: %s", reidxTurn3.WindowObs)
+	}
+	if !strings.Contains(string(reidxTurn3.Value), "PublicUser") {
+		t.Fatalf("trailing reindexed: diff reused stale sensitive cache and falsely redacted PublicUser: %s", reidxTurn3.Value)
+	}
 }
