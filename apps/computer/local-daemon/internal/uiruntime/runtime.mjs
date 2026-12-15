@@ -1329,6 +1329,7 @@ function isPrunableUnnamedWrapper(
   }
   if (quotedName || rawVal) return false;
   if (attrs && (attrs.disabled || attrs.attrValue)) return false;
+  if (tail && isSensitiveField(roleCompact, tail)) return false;
   if (hasActionableWrapperAttr(tail)) return false;
   if (attrs && attrs.elemId && !/^_NS:\d+$/.test(attrs.elemId)) return false;
   return true;
@@ -1765,7 +1766,16 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
       : rawDiffText;
   const firstNl = normDiff.indexOf("\n");
   const headerLine = firstNl >= 0 ? normDiff.slice(0, firstNl) : normDiff;
-  if (/\bsince_status=reindexed\b/.test(headerLine)) {
+  const rawHeaderWindow =
+    normDiff.length > 1024 ? normDiff.slice(0, 1024) : normDiff;
+  const firstRowOffset = rawHeaderWindow.search(
+    /^\s*(?:(?:[-+~]\s+)?\[\d+\]\*?\s+|-\s+[A-Za-z])/m,
+  );
+  const headerSlice =
+    firstRowOffset >= 0
+      ? rawHeaderWindow.slice(0, firstRowOffset)
+      : rawHeaderWindow;
+  if (/(?:\bsince_status=reindexed\b|^reindexed:)/m.test(headerSlice)) {
     return { mergedFull: "", scanText: "" };
   }
   const hasPrev = typeof prevText === "string" && prevText.length > 0;
@@ -1903,20 +1913,6 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
   }
   if (rowMap.size === 0) return { mergedFull: "", scanText: "" };
   const ordered = Array.from(rowMap.values()).sort((a, b) => a.id - b.id);
-  if (orphanedLeading.length > 0) {
-    for (const orphan of orphanedLeading) {
-      const leadIndent =
-        orphan.lines[0].length - orphan.lines[0].trimStart().length;
-      const nextEnt = ordered.find((e) => e.id > orphan.id);
-      if (
-        nextEnt &&
-        (!nextEnt.leadingLines || nextEnt.leadingLines.length === 0) &&
-        nextEnt.indent > leadIndent
-      ) {
-        nextEnt.leadingLines = orphan.lines.slice();
-      }
-    }
-  }
   let prevSorted = null;
   let prevRowIndent = -1;
   for (const ent of ordered) {
@@ -1972,6 +1968,20 @@ function mergeHostWindowRowsForSensitiveScan(prevText, rawDiffText) {
       prevRowIndent = ent.indent;
     }
     prevSorted = ent;
+  }
+  if (orphanedLeading.length > 0) {
+    for (const orphan of orphanedLeading) {
+      const leadIndent =
+        orphan.lines[0].length - orphan.lines[0].trimStart().length;
+      const nextEnt = ordered.find((e) => e.id > orphan.id);
+      if (
+        nextEnt &&
+        (!nextEnt.leadingLines || nextEnt.leadingLines.length === 0) &&
+        nextEnt.indent > leadIndent
+      ) {
+        nextEnt.leadingLines = orphan.lines.slice();
+      }
+    }
   }
   const outLines = [headerLine];
   for (const ent of ordered) {
@@ -2536,6 +2546,9 @@ function formatCompactWindowTreeDetailed(
   }
   const effectiveWindowEnd = windowEndIdx >= 0 ? windowEndIdx : nodes.length;
   const footerThreshold = Math.max(effectiveWindowEnd - 18, 0);
+  const treeSensitiveIds = hasPotentialSensitive
+    ? collectSensitiveRowIdsFromTree(normalized)
+    : null;
   const surviving = [];
   let anyRedacted = anyHeaderRedacted;
   for (let idx = 0; idx < nodes.length; idx++) {
@@ -2552,14 +2565,25 @@ function formatCompactWindowTreeDetailed(
       n.expanded ||
       n.active ||
       n.isDefault;
+    const treeRowSensitive = Boolean(
+      treeSensitiveIds && treeSensitiveIds.has(n.itemNum),
+    );
     if (
       desktopWrapperRoles.has(n.roleCompact) &&
       !isStateful &&
       !n.isDialogNode &&
       !n.isDialogControlId
     ) {
+      const hasWrapperMetaText = Boolean(
+        n.tail &&
+        (/\([^()\n]+\)/.test(n.tail) ||
+          /\b(?:help|placeholder)=/i.test(n.tail)),
+      );
       if (
+        !n.sensitive &&
+        !treeRowSensitive &&
         (!n.unnumberedSubLines || n.unnumberedSubLines.length === 0) &&
+        (!hasWrapperMetaText || denseMode) &&
         isPrunableUnnamedWrapper(
           n.roleCompact,
           n.quotedName,
@@ -2571,6 +2595,7 @@ function formatCompactWindowTreeDetailed(
           n.tail,
         )
       ) {
+        if (hasWrapperMetaText) anyTruncated = true;
         continue;
       }
       if (denseMode && n.hasElementChild && n.quotedName.length > 80) {
@@ -2583,7 +2608,10 @@ function formatCompactWindowTreeDetailed(
       if (!txt.trim() || isPurePunctuation(txt)) continue;
     }
     let renderedLine = n.rawTrimmed;
-    if (n.sensitive) {
+    if (treeRowSensitive) {
+      n.rowSensitive = true;
+    }
+    if (n.sensitive || treeRowSensitive) {
       const redacted = redactCompactLineValue(
         renderedLine,
         n.valSpanStart,
@@ -2591,6 +2619,23 @@ function formatCompactWindowTreeDetailed(
       );
       if (redacted !== renderedLine) anyRedacted = true;
       renderedLine = redacted;
+      if (treeRowSensitive && !n.isListRowRole) {
+        if (n.unnumberedSubLines && n.unnumberedSubLines.length > 0) {
+          for (const sub of n.unnumberedSubLines) sub.sensitive = true;
+        }
+        if (
+          n.quotedName &&
+          (!n.sensitive ||
+            !isPureSensitiveLabelText(unquoteRowField(n.quotedName)))
+        ) {
+          const nameRed = renderedLine.replace(
+            /"(?:[^"\\]|\\.)*"/,
+            '"[REDACTED]"',
+          );
+          if (nameRed !== renderedLine) anyRedacted = true;
+          renderedLine = nameRed;
+        }
+      }
     } else if (renderedLine.length > 220) {
       if (n.rawVal && n.valSpanStart >= 0 && n.valSpanEnd >= n.valSpanStart) {
         const valPreview = truncateCompactPreview(

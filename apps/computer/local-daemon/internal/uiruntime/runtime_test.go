@@ -14449,7 +14449,11 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 		},
 		Limits{},
 	)
-	_ = execute(t, rWin, `return await ui.window(55, 11).observe();`)
+	winTurn1 := execute(t, rWin, `return await ui.window(55, 11).observe();`)
+	winTurn1Out := string(winTurn1.Value)
+	if strings.Contains(winTurn1Out, "sk-win-old") || strings.Contains(winTurn1Out, "ghp_win_old") {
+		t.Fatalf("Turn 1 full-tree observation leaked secret inside unnumbered row container: %s", winTurn1Out)
+	}
 	_ = execute(t, rWin, `return await ui.window(55, 11).observe();`)
 	winTurn3 := execute(t, rWin, `return await ui.window(55, 11).observe();`)
 	winOut := string(winTurn3.Value)
@@ -14483,28 +14487,56 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 					`      - [4] AXGroup`,
 					`        - AXStaticText "API Key"`,
 					`      - [5] AXCell "ghp_AbCdEf1234567890"`,
+					`    - [6] AXRow`,
+					`      - [7] AXGroup (API Key)`,
+					`      - [8] AXCell "ghp_DescWrapperSecret"`,
+					`    - [9] AXRow`,
+					`      - [10] AXGroup [help="Password"]`,
+					`      - [11] AXCell "ghp_HelpWrapperSecret"`,
 				}
-				for i := 6; i <= 20; i++ {
+				for i := 12; i <= 24; i++ {
 					lines = append(lines, fmt.Sprintf(`  - [%d] AXButton "Item %d" [id=_NS:%d actions=[press]]`, i, i, i))
 				}
 				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
 			}
-			diff := strings.Join([]string{
-				"window_id=12 pid=55 snapshot_id=sc002 since=sc001 since_status=diff",
-				`+ [30] AXRow "API Key"`,
-				`+ [31] AXGroup`,
-				`  - AXStaticText "ghp_DiffWrapperSecret999"`,
-				`+ [32] AXRow "Display Name"`,
-				`+ [33] AXCell "Carol"`,
+			if wrapStep == 2 {
+				diff := strings.Join([]string{
+					"window_id=12 pid=55 snapshot_id=sc002 since=sc001 since_status=diff",
+					`+ [30] AXRow "API Key"`,
+					`+ [31] AXGroup`,
+					`  - AXStaticText "ghp_DiffWrapperSecret999"`,
+					`+ [32] AXRow "Display Name"`,
+					`+ [33] AXCell "Carol"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			}
+			// Line-2 reindexed diff must invalidate stale pre-reindex host cache so ID [5]
+			// (which is now a non-sensitive Button after reindex) is not falsely treated as
+			// the old sensitive AXCell [5].
+			if wrapStep == 3 {
+				reindexed := strings.Join([]string{
+					"window_id=12 pid=55 snapshot_id=sc003 since=sc002 since_status=diff",
+					"",
+					"reindexed: element indices changed.",
+					`- [1] AXWindow "Tokens"`,
+					`  - [5] AXButton "PublicStatus"`,
+				}, "\n")
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": reindexed}}})
+			}
+			postReindexDiff := strings.Join([]string{
+				"window_id=12 pid=55 snapshot_id=sc004 since=sc003 since_status=diff",
+				`~ [5] AXButton "PublicStatusUpdated"`,
 			}, "\n")
-			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": diff}}})
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": postReindexDiff}}})
 		},
 		Limits{},
 	)
 	wrapFull := execute(t, rWrap, `return await ui.window(55, 12).observe();`)
 	wrapFullOut := string(wrapFull.Value)
-	if strings.Contains(wrapFullOut, "ghp_AbCdEf1234567890") {
-		t.Fatalf("pruning unnamed row wrapper leaked sibling cell secret: %s", wrapFullOut)
+	for _, secret := range []string{"ghp_AbCdEf1234567890", "ghp_DescWrapperSecret", "ghp_HelpWrapperSecret"} {
+		if strings.Contains(wrapFullOut, secret) {
+			t.Fatalf("pruning unnamed row wrapper leaked sibling cell secret %q: %s", secret, wrapFullOut)
+		}
 	}
 	if !strings.Contains(wrapFullOut, "API Key") || !strings.Contains(wrapFullOut, "[REDACTED]") {
 		t.Fatalf("expected attached unnumbered API Key label preserved and sibling cell redacted: %s", wrapFullOut)
@@ -14516,5 +14548,10 @@ return await ui.computer.get_window_state({ pid: 55, window_id: 10, since: "sa00
 	}
 	if !strings.Contains(wrapDiffOut, "[REDACTED]") || !strings.Contains(wrapDiffOut, "Carol") {
 		t.Fatalf("expected diff wrapper secret redacted and next non-sensitive row preserved: %s", wrapDiffOut)
+	}
+	_ = execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc002" });`)
+	postReindex := execute(t, rWrap, `return await ui.computer.get_window_state({ pid: 55, window_id: 12, since: "sc003" });`)
+	if !strings.Contains(string(postReindex.Value), "PublicStatusUpdated") {
+		t.Fatalf("line-2 reindexed diff failed to invalidate stale pre-reindex host cache: %s", postReindex.Value)
 	}
 }
