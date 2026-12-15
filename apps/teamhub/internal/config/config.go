@@ -194,8 +194,7 @@ type MobileReviewInviteConfig struct {
 	AccountEmail string
 	// ExpiresAt is TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT: the RFC3339
 	// deadline after which the review invite stops working.
-	ExpiresAt    time.Time
-	rawExpiresAt string
+	ExpiresAt time.Time
 }
 
 // VoiceConfig configures voice media.
@@ -256,6 +255,9 @@ func Load(edits ...func(*Config)) (Config, error) {
 		return Config{}, err
 	}
 	if err := applyLocalSpeech(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := applyMobileReviewInvite(&cfg); err != nil {
 		return Config{}, err
 	}
 	// Caller edits land after every environment-reading helper, so a valid
@@ -427,9 +429,6 @@ func applyEnvironment(cfg *Config) {
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {
 		cfg.Mobile.LANAddress = strings.TrimSpace(value)
 	}
-	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.Token, "TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN")
-	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.AccountEmail, "TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL")
-	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.rawExpiresAt, "TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIURL, "LIVEKIT_API_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIKey, "LIVEKIT_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPISecret, "LIVEKIT_API_SECRET")
@@ -533,11 +532,26 @@ func validate(cfg *Config) error {
 	return validateRoomDocument(&cfg.RoomDocument)
 }
 
+func applyMobileReviewInvite(cfg *Config) error {
+	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.Token, "TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN")
+	setNonemptyEnvironment(&cfg.Mobile.ReviewInvite.AccountEmail, "TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL")
+	if raw := strings.TrimSpace(os.Getenv("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT must be an RFC3339 timestamp")
+		}
+		cfg.Mobile.ReviewInvite.ExpiresAt = parsed.UTC()
+	}
+	return nil
+}
+
 func validateMobileReviewInvite(review *MobileReviewInviteConfig) error {
 	review.Token = strings.TrimSpace(review.Token)
 	review.AccountEmail = strings.TrimSpace(review.AccountEmail)
-	rawExpires := strings.TrimSpace(review.rawExpiresAt)
-	if review.Token == "" && review.AccountEmail == "" && rawExpires == "" && review.ExpiresAt.IsZero() {
+	if !review.ExpiresAt.IsZero() {
+		review.ExpiresAt = review.ExpiresAt.UTC()
+	}
+	if review.Token == "" && review.AccountEmail == "" && review.ExpiresAt.IsZero() {
 		return nil
 	}
 	if review.Token == "" {
@@ -549,13 +563,6 @@ func validateMobileReviewInvite(review *MobileReviewInviteConfig) error {
 	}
 	if review.AccountEmail == "" {
 		return errors.New("TEAMHUB_MOBILE_REVIEW_ACCOUNT_EMAIL is required when TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN is set")
-	}
-	if rawExpires != "" {
-		parsed, err := time.Parse(time.RFC3339, rawExpires)
-		if err != nil {
-			return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT must be an RFC3339 timestamp")
-		}
-		review.ExpiresAt = parsed.UTC()
 	}
 	if review.ExpiresAt.IsZero() {
 		return errors.New("TEAMHUB_MOBILE_REVIEW_INVITE_EXPIRES_AT is required when TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN is set")

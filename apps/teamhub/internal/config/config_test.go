@@ -623,6 +623,30 @@ func TestMobileReviewInviteConfig(t *testing.T) {
 	if cfg.Mobile.ReviewInvite.Token != validToken || cfg.Mobile.ReviewInvite.AccountEmail != "review@example.com" || !cfg.Mobile.ReviewInvite.ExpiresAt.Equal(wantExpires) {
 		t.Fatalf("unexpected review invite config: %+v", cfg.Mobile.ReviewInvite)
 	}
+
+	// Caller edits must win over environment values and be able to clear the review invite.
+	overrideExpires := wantExpires.Add(48 * time.Hour)
+	cfg, err = Load(func(c *Config) {
+		c.Mobile.ReviewInvite.ExpiresAt = overrideExpires
+	})
+	if err != nil {
+		t.Fatalf("override expires edit err = %v", err)
+	}
+	if !cfg.Mobile.ReviewInvite.ExpiresAt.Equal(overrideExpires) {
+		t.Fatalf("caller edit ExpiresAt = %v, want %v", cfg.Mobile.ReviewInvite.ExpiresAt, overrideExpires)
+	}
+
+	cfg, err = Load(func(c *Config) {
+		c.Mobile.ReviewInvite.Token = ""
+		c.Mobile.ReviewInvite.AccountEmail = ""
+		c.Mobile.ReviewInvite.ExpiresAt = time.Time{}
+	})
+	if err != nil {
+		t.Fatalf("clearing exported fields via edit err = %v", err)
+	}
+	if cfg.Mobile.ReviewInvite != (MobileReviewInviteConfig{}) {
+		t.Fatalf("cleared review invite = %+v", cfg.Mobile.ReviewInvite)
+	}
 }
 
 // ForTest is the defaults plus the values tests need, then the caller's edits.
