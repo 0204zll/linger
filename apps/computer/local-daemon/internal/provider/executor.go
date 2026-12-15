@@ -905,11 +905,13 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			finish(Result{Status: "failed", Error: "provider result channel closed without a result"})
 			return
 		}
+		// A stopped Pi turn can release its resources without exiting its process.
+		cleanupConfirmed := providerResult.ExitConfirmed || (providerResult.Parked && providerResult.Status == "cancelled")
 		if executionFailure != "" {
 			finish(Result{
 				Status:             "failed",
 				Error:              executionFailure,
-				CleanupConfirmed:   providerResult.ExitConfirmed,
+				CleanupConfirmed:   cleanupConfirmed,
 				CleanupUnconfirmed: providerResult.ExitUnconfirmed,
 			})
 			return
@@ -936,7 +938,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		result := Result{
 			Diagnostics:        providerResult.Diagnostics,
 			FailureCode:        providerResult.FailureCode,
-			CleanupConfirmed:   providerResult.ExitConfirmed,
+			CleanupConfirmed:   cleanupConfirmed,
 			CleanupUnconfirmed: providerResult.ExitUnconfirmed,
 			Status:             providerResult.Status,
 			Output:             providerResult.Output,
@@ -948,7 +950,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			NativeResume:       providerResult.NativeResume,
 			CompactionCount:    providerResult.CompactionCount,
 			TurnID:             providerResult.TurnID,
-			PreparedParked:     providerResult.Parked,
+			PreparedParked:     spec.OperationKind == operationProviderPrepareKind && providerResult.Parked,
 		}
 		finish(result)
 	}()

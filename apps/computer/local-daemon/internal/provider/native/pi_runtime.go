@@ -170,7 +170,7 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPlan, adopted bool) (run *Run, stale bool, err error) {
 	runCtx, cancel := budgetContext(ctx, plan.spec.Budget)
 	proc.mu.Lock()
-	validateTranscript := !(adopted && proc.prestartCreated)
+	validateTranscript := !(adopted && proc.pendingCreate)
 	proc.mu.Unlock()
 	probeCtx, probeCancel := context.WithTimeout(runCtx, piProbeBudget)
 	err = proc.probeIdleWithTranscript(probeCtx, validateTranscript)
@@ -218,7 +218,7 @@ func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPla
 		}
 	}
 	proc.mu.Lock()
-	proc.prestartCreated = false
+	proc.pendingCreate = plan.spec.AssignSessionID != ""
 	proc.mu.Unlock()
 	liveWindow, liveMaxTokens := proc.modelContextWindow(), proc.modelMaxTokens()
 	proc.setModel(plan.spec.Model)
@@ -347,6 +347,7 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 
 	proc.shape, proc.lock, proc.mcp, proc.front, proc.releaseTemp = plan.shape, lock, mcp, front, releaseTemp
 	proc.canSyncMCP = plan.canSyncMCP
+	proc.pendingCreate = spec.AssignSessionID != ""
 	proc.setModel(plan.spec.Model)
 	proc.res.bind(plan.sessionDir, p.profile)
 	return proc, nil

@@ -69,12 +69,12 @@ func piMismatch(want *piShape, spec RunSpec) func(*piProcess) []string {
 			return []string{"shape"}
 		}
 		p.mu.Lock()
-		created, canSyncMCP := p.prestartCreated, p.canSyncMCP
+		pendingCreate, canSyncMCP := p.pendingCreate, p.canSyncMCP
 		p.mu.Unlock()
 		prestart := p.res.isPrestart()
 		fields := p.shape.differs(want, !canSyncMCP)
 		switch {
-		case prestart && created:
+		case pendingCreate && (prestart || spec.AssignSessionID != ""):
 			if spec.AssignSessionID != p.sessionID || spec.ResumeID != "" {
 				fields = append(fields, "session")
 			}

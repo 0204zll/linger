@@ -80,6 +80,7 @@ type piTurnState struct {
 	aborted                  bool
 	compactionAbortRequested bool
 	settleAborted            bool
+	modelPending             bool
 	lengthTruncated          bool
 	requestMaxTokens         int
 	failure                  string
@@ -226,6 +227,9 @@ func (t *piTurn) markSettled(aborted bool) {
 	defer t.mu.Unlock()
 	t.active = false
 	if aborted && t.failure == "" {
+		// A settle alone cannot confirm which request stopped. A previous
+		// tool call may already have set sawAssistant on this turn.
+		t.modelPending = false
 		t.aborted = true
 		t.failure = "Pi aborted the turn"
 	}
@@ -246,6 +250,7 @@ func (t *piTurn) resetForContinuation() {
 	t.settledClosed = false
 	t.compactionAbortRequested = false
 	t.settleAborted = false
+	t.modelPending = false
 	t.sawAssistant = false
 	t.lengthTruncated = false
 	t.requestMaxTokens = 0
@@ -380,6 +385,7 @@ func (t *piTurn) observeProviderRequest(payload string) {
 	}
 	t.mu.Lock()
 	active := t.active && !t.stopping
+	t.modelPending = active && len(t.openExecutions) == 0
 	if meta.RequestMaxTokens > 0 {
 		t.requestMaxTokens = meta.RequestMaxTokens
 	} else {

@@ -76,9 +76,6 @@ func (p *piRuntime) prestart(ctx context.Context, root string, plan piLaunchPlan
 	if err != nil {
 		return nil, err
 	}
-	proc.mu.Lock()
-	proc.prestartCreated = spec.AssignSessionID != ""
-	proc.mu.Unlock()
 	spec.Readiness.spawned()
 	spec.Readiness.session(spec.ResumeID != "")
 	proc.run()

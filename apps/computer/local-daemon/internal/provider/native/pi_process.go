@@ -65,9 +65,9 @@ type piProcess struct {
 	mcp                               piMCPWiring
 	front                             *mcpFront
 	releaseTemp                       func() error
-	// prestartCreated marks a pre-started process for a brand-new session whose
-	// transcript file Pi has not flushed to disk yet.
-	prestartCreated bool
+	// The Agent reserves this ID until the first completed Run. A stopped
+	// first turn already has a transcript but still receives a create request.
+	pendingCreate bool
 	// canSyncMCP marks a process launched with the managed extension and MCP
 	// tool allowlist, so attach can synchronize MCP servers before a Run.
 	canSyncMCP bool
@@ -443,8 +443,11 @@ func (p *piProcess) sessionState(ctx context.Context) (piState, error) {
 	if err != nil {
 		return piState{}, fmt.Errorf("Pi get_state failed: %w", err)
 	}
-	var state piState
-	_ = json.Unmarshal(reply.Data, &state)
+	// Missing idle markers cannot establish that it is safe to reuse a process.
+	state := piState{IsStreaming: true, IsCompacting: true, PendingMessageCount: -1}
+	if err := json.Unmarshal(reply.Data, &state); err != nil {
+		return piState{}, errPiProbeMismatch
+	}
 	if state.SessionID != p.sessionID {
 		return state, errors.New("Pi returned a different session identity")
 	}

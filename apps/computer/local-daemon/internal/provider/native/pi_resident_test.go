@@ -955,3 +955,79 @@ func TestPiSteerDrainsConsumedAndSettledOnCloseAndCancel(t *testing.T) {
 	t.Run("consumed_and_canceled", func(t *testing.T) { runCase(t, "consumed_and_canceled") })
 	t.Run("settled_and_canceled", func(t *testing.T) { runCase(t, "settled_and_canceled") })
 }
+
+func TestPiResidentUserStop(t *testing.T) {
+	for _, mode := range []string{"model", "streaming_reply", "first_turn", "generic_cancel", "tool", "clear_failed", "queued", "missing_settle", "settle_only", "busy", "missing_idle", "released"} {
+		t.Run(mode, func(t *testing.T) {
+			h := piNewResidentHome(t, nil)
+			const id = "stop-session"
+			spec := RunSpec{ResumeID: id}
+			if mode == "first_turn" {
+				spec = RunSpec{AssignSessionID: id}
+				if !h.prestart(spec).Parked {
+					t.Fatal("missing pre-start")
+				}
+			} else {
+				h.createParked(id, RunSpec{})
+			}
+			proc := h.parked(id)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			run := h.start(ctx, "wait_"+mode, spec)
+			piWaitRunning(t, run)
+			want := EventAwaitingModel
+			if mode == "tool" {
+				want = EventToolCall
+			}
+			if mode == "streaming_reply" {
+				want = EventText
+			}
+			for {
+				select {
+				case ev, ok := <-run.Events:
+					if !ok {
+						t.Fatal("early end")
+					}
+					if ev.Kind != want {
+						continue
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("did not start expected work")
+				}
+				break
+			}
+			if mode == "released" {
+				if _, err := StopParkedResidentsForContext(h.profile.ContextKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "generic_cancel" {
+				cancel(nil)
+			} else {
+				cancel(ErrUserStop)
+			}
+			_, out := piCollect(t, run)
+			if out.Status != piStatusCancelled || out.ExitUnconfirmed || out.Output != "" {
+				t.Fatalf("stop = %+v", out)
+			}
+			reuse := mode == "model" || mode == "streaming_reply" || mode == "first_turn"
+			if reuse {
+				if !out.Parked || out.ExitConfirmed || h.parked(id) != proc {
+					t.Fatalf("expected live resident, outcome = %+v", out)
+				}
+			} else {
+				if out.Parked || !out.ExitConfirmed || h.parked(id) != nil {
+					t.Fatalf("expected retirement, outcome = %+v", out)
+				}
+				piAwaitGone(t, proc)
+			}
+			events, next := h.turn("again", spec)
+			if next.Status != statusCompleted || next.Output != "done" || len(events) == 0 || events[0].ProcessReused == nil || *events[0].ProcessReused != reuse {
+				t.Fatalf("next turn = %+v, events = %+v", next, events)
+			}
+			if mode == "first_turn" && len(piMismatch(proc.shape, spec)(proc)) == 0 {
+				t.Fatal("a completed session must reject another create")
+			}
+		})
+	}
+}

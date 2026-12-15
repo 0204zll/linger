@@ -432,8 +432,8 @@ func TestSchedulerYieldRequiresConfirmedCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			_, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			d.activeOperations[start.OperationID] = &activeOperation{identity: operationIdentity(start), cancel: cancel}
 			if tc.requestReason != "" {
 				stop := operationCancelCommand(start)

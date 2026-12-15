@@ -94,7 +94,7 @@ func (t *piTurn) drive(prompt string) {
 		}
 	}
 	t.recordTurnLink(true)
-	if status == statusCompleted && settled && t.park(began) {
+	if status == statusCompleted && settled && t.park(began, status, failure) {
 		return
 	}
 	t.finish(began, status, failure, startupFailureCode, interrupted)
@@ -227,12 +227,19 @@ func piInterruption(ctx context.Context) (string, string) {
 
 // park keeps a cleanly settled process for the next turn on its session.
 // The Outcome then goes out while Pi still runs, with neither exit flag.
-func (t *piTurn) park(began time.Time) bool {
+func (t *piTurn) park(began time.Time, status, failure string) bool {
 	p := t.proc
 	t.mu.Lock()
-	clean := t.failure == "" && t.sawAssistant && t.steering == nil
+	cancelled := status == piStatusCancelled
+	// A successful abort also answers on an idle session. Require this turn's
+	// aborted model response and settle, not just an empty queue or RPC ack.
+	clean := t.failure == "" && t.runCtx.Err() == nil
+	if cancelled {
+		clean = t.modelPending && t.aborted && t.settleAborted && !t.compactionAbortRequested
+	}
+	clean = clean && t.sawAssistant && t.steering == nil
 	t.mu.Unlock()
-	if p.shape == nil || !clean || p.res.isStopping() || t.runCtx.Err() != nil || !p.alive() || !piResidents.enabled() {
+	if p.shape == nil || !clean || p.res.isStopping() || !p.alive() || !piResidents.enabled() {
 		return false
 	}
 	// Steer admission is closed, so no new input can overtake the probe.
@@ -243,14 +250,16 @@ func (t *piTurn) park(began time.Time) bool {
 		return false
 	}
 	p.mu.Lock()
-	if t.runCtx.Err() != nil || p.res.isStopping() || p.turn != t {
+	if (!cancelled && t.runCtx.Err() != nil) || p.res.isStopping() || p.turn != t {
 		p.mu.Unlock()
 		return false
 	}
 	p.turn = nil
+	p.pendingCreate = cancelled && p.pendingCreate
 	p.mu.Unlock()
 	p.front.Unbind()
-	outcome := t.outcomeFor(began, statusCompleted, "")
+	outcome := t.outcomeFor(began, status, failure)
+	outcome.Parked = true
 	if !piResidents.park(p, t.fence, false, t.logger, t.readiness) {
 		return false
 	}
@@ -259,13 +268,21 @@ func (t *piTurn) park(began time.Time) bool {
 	return true
 }
 
-// finish stops the process and reports how the turn ended. An unconfirmed
-// exit holds the process in the table so no spawn reuses its session.
+// finish retires the process unless a user stop settled safely in place.
+// An unconfirmed exit blocks spawning a second writer for the session.
 func (t *piTurn) finish(began time.Time, status, failure, startupFailureCode string, interrupted bool) {
 	p := t.proc
 	// Skip abortQueue when startup failed with a pre-prompt rejection so we do
 	// not synthesize an abort turn on an idle process.
-	abortAccepted := status != statusCompleted && startupFailureCode == "" && t.abortQueue()
+	var abortAccepted bool
+	if status != statusCompleted && startupFailureCode == "" {
+		var cleared bool
+		abortAccepted, cleared = t.abortQueue()
+		if status == piStatusCancelled && errors.Is(context.Cause(t.runCtx), ErrUserStop) &&
+			abortAccepted && cleared && t.park(began, status, failure) {
+			return
+		}
+	}
 	// Closing stdin during stop can make Pi exit cleanly without emitting agent_settled.
 	endedBeforeStop := piDone(p.closed) || piDone(p.exited)
 	confirmed := p.stop()
@@ -324,15 +341,21 @@ func (t *piTurn) outcomeFor(began time.Time, status, failure string) Outcome {
 }
 
 // abortQueue clears queued steering before aborting and reports whether Pi
-// accepted the abort while the turn was still pending.
-func (t *piTurn) abortQueue() bool {
+// accepted the abort while the turn was pending and whether the queue was empty.
+func (t *piTurn) abortQueue() (accepted, empty bool) {
 	deadline := time.Now().Add(piAbortBudget)
 	budget, endBudget := context.WithDeadline(context.Background(), deadline)
 	defer endBudget()
-	_, _ = t.proc.call(budget, "clear_queue", nil, nil)
+	reply, clearErr := t.proc.call(budget, "clear_queue", nil, nil)
 	if budget.Err() != nil {
-		return false
+		return false, false
 	}
+	var queue struct {
+		Steering []string `json:"steering"`
+		FollowUp []string `json:"followUp"`
+	}
+	empty = clearErr == nil && json.Unmarshal(reply.Data, &queue) == nil &&
+		queue.Steering != nil && queue.FollowUp != nil && len(queue.Steering)+len(queue.FollowUp) == 0
 	// An aborted assistant message may precede a slow extension's settle hook.
 	// Keep the RPC open for a bounded grace period to receive Pi's actual verdict.
 	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(piExitWait))
@@ -352,7 +375,7 @@ func (t *piTurn) abortQueue() bool {
 		// Pi can report its own interruption while clear_queue is in flight.
 		return !t.aborted && !t.settledClosed
 	})
-	return err == nil
+	return err == nil, empty
 }
 
 // settledStatus decides a turn that settled normally, after the stop.

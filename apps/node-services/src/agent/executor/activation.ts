@@ -1538,9 +1538,9 @@ class SynchronizedContextProvider implements AgentProvider {
           healthSignal.removeEventListener("abort", onHealthFailure);
         }
       },
-      cancel: () => {
+      cancel: (reason?: "user_stop") => {
         healthSignal.removeEventListener("abort", onHealthFailure);
-        run.cancel();
+        run.cancel(reason);
       },
     });
     this.#sourceRuns.set(synchronizedRun, run);

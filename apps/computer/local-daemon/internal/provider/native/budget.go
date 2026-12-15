@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// ErrUserStop distinguishes an explicit Run stop from shutdown or a scheduler yield.
+var ErrUserStop = errors.New("user stopped the run")
+
 // errRunBudgetExpired is the cancellation cause of an expired RunSpec.Budget.
 var errRunBudgetExpired = errors.New("native run budget expired")
 

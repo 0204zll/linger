@@ -32,6 +32,7 @@ const (
 )
 
 type piResidentFakeState struct {
+	waitMode string
 	*piFakeProcess
 	reader       *bufio.Reader
 	mu           sync.Mutex
@@ -318,6 +319,9 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 				state["model"] = modelMap
 			}
 		}
+		if f.waitMode == "missing_idle" {
+			delete(state, "pendingMessageCount")
+		}
 		f.reply(id, kind, state)
 	case "set_thinking_level":
 		f.log("thinking:" + level)
@@ -416,6 +420,7 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 		}
 		f.log("prompt:" + message)
 		f.cleared = false
+		f.waitMode = ""
 		f.reply(id, kind, map[string]any{"disposition": "started"})
 		f.send(map[string]any{"type": "agent_start"})
 		f.act(message)
@@ -428,7 +433,15 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 		f.finishTurn(message)
 	case "clear_queue":
 		f.cleared = true
-		f.reply(id, kind, nil)
+		if f.waitMode == "clear_failed" {
+			f.send(map[string]any{"type": "response", "command": kind, "id": id, "success": false, "error": "queue unavailable"})
+			return -1
+		}
+		steering := []string{}
+		if f.waitMode == "queued" {
+			steering = append(steering, "not delivered")
+		}
+		f.reply(id, kind, map[string]any{"steering": steering, "followUp": []string{}})
 	case "abort":
 		f.mu.Lock()
 		compacting := f.compacting
@@ -449,7 +462,17 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 		if !f.cleared {
 			return 24
 		}
-		f.send(map[string]any{"type": "agent_settled", "aborted": true})
+		if f.waitMode != "" && f.waitMode != "missing_settle" && f.waitMode != "settle_only" {
+			f.assistantEnd("", "aborted", "interrupted")
+		}
+		if f.waitMode != "missing_settle" {
+			f.send(map[string]any{"type": "agent_settled", "aborted": true})
+		}
+		if f.waitMode == "busy" {
+			f.mu.Lock()
+			f.pending = 1
+			f.mu.Unlock()
+		}
 		f.reply(id, kind, nil)
 	default:
 		return 25
@@ -461,6 +484,21 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 const piSettleLaterDelay = 200 * time.Millisecond
 
 func (f *piResidentFakeState) act(message string) {
+	if mode, ok := strings.CutPrefix(message, "wait_"); ok {
+		f.waitMode = mode
+		f.ensureHeader()
+		if mode == "settle_only" {
+			f.assistantEnd("", "toolUse", "")
+		}
+		f.send(map[string]any{"type": "extension_ui_request", "id": "model", "method": "setStatus", "statusKey": piProviderRequestStatusKey, "statusText": "{}"})
+		switch mode {
+		case "tool":
+			f.send(map[string]any{"type": "tool_execution_start", "toolCallId": "tool-1", "toolName": "bash"})
+		case "streaming_reply":
+			f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "partial"}})
+		}
+		return
+	}
 	switch message {
 	case "hold":
 	case "settle_later":

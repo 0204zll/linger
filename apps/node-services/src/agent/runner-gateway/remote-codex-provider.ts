@@ -1086,11 +1086,12 @@ class RemoteAgentRun implements AgentRun {
     this.#streamAbortController.signal.addEventListener(
       "abort",
       () => {
-        const reason =
-          this.#streamAbortController.signal.reason === "cancelled"
-            ? "cancelled"
-            : "run stream aborted";
-        void this.#cancelOperation(reason).catch(() => undefined);
+        const { reason } = this.#streamAbortController.signal;
+        void this.#cancelOperation(
+          reason === "cancelled" || reason === "user_stop"
+            ? reason
+            : "run stream aborted",
+        ).catch(() => undefined);
       },
       { once: true },
     );
@@ -1112,8 +1113,8 @@ class RemoteAgentRun implements AgentRun {
     return this.#result;
   }
 
-  cancel(): void {
-    this.#streamAbortController.abort("cancelled");
+  cancel(reason?: "user_stop"): void {
+    this.#streamAbortController.abort(reason ?? "cancelled");
   }
 
   async respond(

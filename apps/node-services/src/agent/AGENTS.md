@@ -83,7 +83,10 @@ take precedence.
   product authorization and Context availability.
 - The `ContextExecutor` and its Run loop (`run-loop.ts`) own the durable
   Local Run queue, active execution, steer,
-  cancellation, and the only Runtime execution path. In a Meta Context a chat
+  cancellation, and the only Runtime execution path. A durable stop of an
+  active Run uses `user_stop` in the existing gateway cancellation reason.
+  Older Computers still retire the process. Internal failures and scheduler
+  yields keep their own cancellation semantics. In a Meta Context a chat
   steers the running Run from any Inbox; a Run not yet sent to its Runtime,
   first or after a yield, goes back to the queue once the chat is queued, and
   TeamHub claims the chat first. Do not add a second

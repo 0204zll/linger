@@ -225,6 +225,7 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		kind := activityForNamedTool(event.ToolName, piToolActivities)
 		key := t.takeComposition(event.ToolCallID)
 		t.mu.Lock()
+		t.modelPending = false
 		if t.openExecutions == nil {
 			t.openExecutions = map[string]piExecution{}
 		}
@@ -282,6 +283,9 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		}
 		t.emit(Event{Kind: EventRetry, Status: outcome, ObservedAt: observed})
 	case "compaction_start", "auto_compaction_start":
+		t.mu.Lock()
+		t.modelPending = false
+		t.mu.Unlock()
 		t.promptCompaction(true, observed)
 		t.emit(Event{Kind: EventCompaction, ObservedAt: observed})
 	case "compaction_end", "auto_compaction_end":
@@ -465,6 +469,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	t.textID = ""
 	t.sawAssistant = true
+	t.modelPending = t.modelPending && message.StopReason == "aborted"
 	t.output = piMessageText(message.Content)
 	if !t.oneShot {
 		t.output = piFilterMarkup(t.output)

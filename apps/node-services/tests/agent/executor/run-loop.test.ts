@@ -3449,6 +3449,7 @@ describe("RunLoop", () => {
     ).resolves.toBe("canceled");
 
     const run = new FakeRun();
+    const cancel = vi.spyOn(run, "cancel");
     harness.provider.runs.push(run);
     const runningRunId = enqueue(harness.state, message("running"));
     harness.execution.start();
@@ -3468,6 +3469,7 @@ describe("RunLoop", () => {
       initialMessageIds: ["queued"],
     });
     expect(run.cancelCalls).toBe(1);
+    expect(cancel).toHaveBeenCalledWith("user_stop");
     expect(harness.state.hasQueuedRuns()).toBe(false);
     await harness.execution.drain({ cancelActive: false });
     harness.state.close();

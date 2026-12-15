@@ -81,10 +81,10 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	if !d.runtimeEnabled(spec.Provider) {
 		return d.finishFailure(ctx, stream, command, operationCodeRuntimeNotEnabled, "Runtime is not enabled on this Computer")
 	}
-	operationCtx, cancelOperation := context.WithCancel(ctx)
+	operationCtx, cancelOperation := context.WithCancelCause(ctx)
 	prepared := d.takePreparedOperation(command.OperationID)
-	cancel := func() {
-		cancelOperation()
+	cancel := func(cause error) {
+		cancelOperation(cause)
 		if prepared != nil {
 			prepared.cancelFrom("operation_lifecycle")
 		}
@@ -100,7 +100,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 		}
 		if err := lingercontext.PrepareRunCLI(spec.WorkingDirectory, command.TenantID, command.AgentID,
 			credentials, command.Payload); err != nil {
-			cancel()
+			cancel(nil)
 			d.discardPreparedOperationAsync(prepared, "cli_run_context_failure")
 			return d.finishFailure(ctx, stream, command, operationCodeExecutionFailed, err.Error())
 		}
@@ -109,7 +109,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	accepted, err := d.ledger.Append(ctx, identity, operationAcceptedEvent(command))
 	acceptedAppendMs := time.Since(acceptedAppendStartedAt).Milliseconds()
 	if err != nil {
-		cancel()
+		cancel(nil)
 		d.discardPreparedOperationAsync(prepared, "admission_failure")
 		return err
 	}
@@ -149,7 +149,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	d.operationWG.Add(1)
 	go func() {
 		defer d.operationWG.Done()
-		d.startAcceptedOperation(operationCtx, command, spec, prepared, acceptedRevision, modelGatewayUnavailable, operationBackgroundWait, emitEvent, cancel)
+		d.startAcceptedOperation(operationCtx, command, spec, prepared, acceptedRevision, modelGatewayUnavailable, operationBackgroundWait, emitEvent)
 	}()
 	return acceptanceSendErr
 }

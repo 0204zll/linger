@@ -53,8 +53,8 @@ func TestManagedToolCleanupCannotBecomeSuccessfulOrCancelledTerminal(t *testing.
 			if _, err := d.ledger.Begin(t.Context(), operationIdentity(command)); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			d.activeOperations[command.OperationID] = &activeOperation{identity: operationIdentity(command), cancel: cancel, reason: reason, mcpProxies: proxies}
 			d.finishOperation(ctx, command, spec, provider.Result{Status: "completed"})
 			events := stream.snapshotEvents()

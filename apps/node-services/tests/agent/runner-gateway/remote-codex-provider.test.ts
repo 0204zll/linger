@@ -1241,26 +1241,29 @@ describe("RemoteCodexProvider", () => {
     ]);
   });
 
-  it("cancels active Runner operations", async () => {
-    const dispatcher = new ScriptedDispatcher({ holdRun: true });
-    const provider = createProvider(dispatcher);
-    const options = sessionOptions();
-    const session = await provider.createSession(options);
-    const run = await provider.startRun(
-      session,
-      {
-        type: "text",
-        text: "Long task",
-      },
-      runSpec,
-    );
+  it.each([undefined, "user_stop"] as const)(
+    "cancels active Runner operations with reason %s",
+    async (reason) => {
+      const dispatcher = new ScriptedDispatcher({ holdRun: true });
+      const provider = createProvider(dispatcher);
+      const options = sessionOptions();
+      const session = await provider.createSession(options);
+      const run = await provider.startRun(
+        session,
+        {
+          type: "text",
+          text: "Long task",
+        },
+        runSpec,
+      );
 
-    run.cancel();
-    await vi.waitFor(() =>
-      expect(dispatcher.cancelReasons).toEqual(["cancelled"]),
-    );
-    await provider.close();
-  });
+      run.cancel(reason);
+      await vi.waitFor(() =>
+        expect(dispatcher.cancelReasons).toEqual([reason ?? "cancelled"]),
+      );
+      await provider.close();
+    },
+  );
 
   it("starts a Context Turn from an opaque view receipt without leaking host paths", async () => {
     const dispatcher = new ScriptedDispatcher();

@@ -199,8 +199,8 @@ func TestFinishOperationClassifiesByokAuthenticationFailures(t *testing.T) {
 			if _, err := d.ledger.Begin(t.Context(), operationIdentity(start)); err != nil {
 				t.Fatal(err)
 			}
-			_, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			_, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			d.activeOperations[start.OperationID] = &activeOperation{identity: operationIdentity(start), cancel: cancel}
 
 			d.finishOperation(t.Context(), start, provider.OperationSpec{
@@ -252,8 +252,8 @@ func TestFinishOperationDowngradesByokAuthFailureOnDeliveryAndReplay(t *testing.
 	if _, err := d.ledger.Begin(t.Context(), operationIdentity(start)); err != nil {
 		t.Fatal(err)
 	}
-	_, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	_, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
 	d.activeOperations[start.OperationID] = &activeOperation{identity: operationIdentity(start), cancel: cancel}
 
 	d.finishOperation(t.Context(), start, provider.OperationSpec{

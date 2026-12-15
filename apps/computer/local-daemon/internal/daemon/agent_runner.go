@@ -157,7 +157,7 @@ func (d *Daemon) stopAgentOperations(ctx context.Context, agentID, reason string
 			continue
 		}
 		active.reason = reason
-		active.cancel()
+		active.cancel(nil)
 	}
 	d.activeMu.Unlock()
 	d.admissionMu.Unlock()

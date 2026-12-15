@@ -388,7 +388,7 @@ export interface AgentRun {
   /** Unix ms the Computer handed the turn to the model; absent when unreported. */
   readonly dispatchedAtUnixMs?: number;
   wait(): Promise<RunResult>;
-  cancel(): void;
+  cancel(reason?: "user_stop"): void;
 }
 
 export interface ProviderSessionOptions extends SessionSpec {

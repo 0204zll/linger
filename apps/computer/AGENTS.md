@@ -432,6 +432,13 @@
   only structured allowlisted metadata (never raw upstream error details) after
   `run.started` until real progress resumes or the Run ends.
 
+- An explicit `user_stop` during a Pi model request may leave a resident for
+  the same session. Require an empty confirmed queue, the matching abort and
+  aborted settle, no pending steer, and the usual idle, transcript and release
+  checks. A stopped first turn can reuse the same reserved ID until its first
+  successful Run. Report cancellation with confirmed turn cleanup, without
+  claiming process exit. Tool execution, uncertain cleanup, legacy cancellation,
+  scheduler yield and shutdown keep the process retirement path.
 - A Pi assistant message with `stopReason: "aborted"` interrupts the turn.
   A scheduler cancellation resumes the same Run only after the native turn
   stops for that cancellation and cleanup is confirmed. If Pi reports an abort
