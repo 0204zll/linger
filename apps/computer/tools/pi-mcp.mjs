@@ -15,6 +15,17 @@ import {
   THINKING_GEAR_REACTION_TOKENS,
   registerThinkingBudgetGears as registerThinkingBudgetGearsImpl,
 } from "./pi-think-gears.mjs";
+import {
+  DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES,
+  DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES,
+  INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+  INCOMPLETE_RESPONSE_ERROR,
+  INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
+  INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+  INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+  buildIncompleteResponseRetryPrompt,
+  registerIncompleteResponseGuard as registerIncompleteResponseGuardImpl,
+} from "./pi-incomplete-response.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -2635,12 +2646,18 @@ function collectStructuredFieldsFromObject(obj, state) {
     return;
   }
   for (const key of STRUCTURED_HTTP_STATUS_KEYS) {
-    if (isHttpErrorStatus(obj[key]) && state.statusCode === undefined) {
-      state.statusCode = obj[key];
+    if (isHttpErrorStatus(obj[key])) {
+      state.statusCodes?.add(obj[key]);
+      if (state.statusCode === undefined) {
+        state.statusCode = obj[key];
+      }
     }
   }
-  if (isHttpErrorStatus(obj.code) && state.statusCode === undefined) {
-    state.statusCode = obj.code;
+  if (isHttpErrorStatus(obj.code)) {
+    state.statusCodes?.add(obj.code);
+    if (state.statusCode === undefined) {
+      state.statusCode = obj.code;
+    }
   }
   for (const key of ["code", "errorCode", "error_code", "type", "reason"]) {
     const value = obj[key];
@@ -2661,15 +2678,16 @@ function extractStructuredFieldsFromText(text, state) {
     return;
   }
   const trimmed = text.trim();
-  if (state.statusCode === undefined) {
-    for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
-      const match = trimmed.match(pattern);
-      if (match) {
-        const parsed = Number.parseInt(match[1], 10);
-        if (isHttpErrorStatus(parsed)) {
+  for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
+    const match = trimmed.match(pattern);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (isHttpErrorStatus(parsed)) {
+        state.statusCodes?.add(parsed);
+        if (state.statusCode === undefined) {
           state.statusCode = parsed;
-          break;
         }
+        break;
       }
     }
   }
@@ -2790,14 +2808,19 @@ function collectErrorChainStructuredFields(
   }
 }
 
-function lengthIndicatesContextOverflow(response, lengthContext = {}) {
+export function lengthIndicatesContextOverflow(response, lengthContext = {}) {
   const state = {
     statusCode: undefined,
+    statusCodes: new Set(),
     tokens: new Set(),
   };
   collectDiagnosticsStructuredFields(response?.diagnostics, state);
   extractStructuredFieldsFromText(response?.errorMessage, state);
-  if ([...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))) {
+  if (
+    state.statusCode === 413 ||
+    state.statusCodes.has(413) ||
+    [...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))
+  ) {
     return true;
   }
   const modelMaxTokens = positiveInt(lengthContext.modelMaxTokens);
@@ -3649,120 +3672,22 @@ export function registerCompactionGuard(
   return true;
 }
 
-export const INCOMPLETE_RESPONSE_ERROR =
-  "Incomplete response returned, reason: max_output_tokens";
+export {
+  DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES,
+  DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES,
+  INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+  INCOMPLETE_RESPONSE_ERROR,
+  INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
+  INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+  INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+  buildIncompleteResponseRetryPrompt,
+};
 
-export const INCOMPLETE_OVERFLOW_RESPONSE_ERROR = JSON.stringify({
-  error: {
-    code: "context_length_exceeded",
-    message: "Incomplete response returned, reason: context_length_exceeded",
-  },
-});
-
-/**
- * Matches Codex's ResponseIncomplete handling for output-limit truncation (and
- * any truncated tool call): turns stopReason="length" into a terminal
- * non-retryable error before Pi's tool-call loop executes or fakes tool errors,
- * preserves the raw entry in the session transcript as trace evidence and for
- * usage accounting, and omits it from future model context and compaction via
- * context_edit. Non-tool-call context overflows stay untouched so Pi's overflow
- * compaction recovery continues to own them.
- */
-export function registerIncompleteResponseGuard(pi) {
-  if (typeof pi?.on !== "function") {
-    return false;
-  }
-  const incompleteMessages = new WeakSet();
-  let lastRequestMeta = {};
-  let assistantStreaming = false;
-
-  pi.on("agent_start", () => {
-    lastRequestMeta = {};
-    assistantStreaming = false;
-    return undefined;
+export function registerIncompleteResponseGuard(pi, opts = {}) {
+  return registerIncompleteResponseGuardImpl(pi, opts, {
+    extractRequestMaxTokens,
+    lengthIndicatesContextOverflow,
   });
-
-  pi.on("agent_end", () => {
-    lastRequestMeta = {};
-    assistantStreaming = false;
-    return undefined;
-  });
-
-  pi.on("before_provider_request", (event, ctx) => {
-    // Mid-stream background requests such as Pi's CacheWarmer (max_tokens: 1)
-    // share onPayload and must not overwrite the active turn's request metadata.
-    if (assistantStreaming) {
-      return undefined;
-    }
-    lastRequestMeta = {
-      requestMaxTokens: extractRequestMaxTokens(event?.payload),
-      modelMaxTokens: positiveInt(ctx?.model?.maxTokens),
-      contextWindow: positiveInt(ctx?.model?.contextWindow),
-    };
-    return undefined;
-  });
-
-  pi.on("message_start", (event) => {
-    if (event?.message?.role === "assistant") {
-      assistantStreaming = true;
-    }
-    return undefined;
-  });
-
-  pi.on("message_end", (event, ctx) => {
-    const message = event?.message;
-    if (message?.role !== "assistant") {
-      return undefined;
-    }
-    assistantStreaming = false;
-    const requestMeta = lastRequestMeta;
-    lastRequestMeta = {};
-    if (message.stopReason !== "length") {
-      return undefined;
-    }
-    const lengthContext = {
-      requestMaxTokens: requestMeta.requestMaxTokens,
-      modelMaxTokens:
-        requestMeta.modelMaxTokens ?? positiveInt(ctx?.model?.maxTokens),
-      contextWindow:
-        requestMeta.contextWindow ?? positiveInt(ctx?.model?.contextWindow),
-    };
-    const isOverflow = lengthIndicatesContextOverflow(message, lengthContext);
-    const hasToolCalls =
-      Array.isArray(message.content) &&
-      message.content.some((block) => block?.type === "toolCall");
-    if (isOverflow && !hasToolCalls) {
-      return undefined;
-    }
-    incompleteMessages.add(message);
-    return {
-      message: {
-        ...message,
-        stopReason: "error",
-        errorMessage: isOverflow
-          ? INCOMPLETE_OVERFLOW_RESPONSE_ERROR
-          : INCOMPLETE_RESPONSE_ERROR,
-      },
-    };
-  });
-
-  pi.on("turn_end", (event) => {
-    if (!incompleteMessages.delete(event?.message) || !event?.messageEntryId) {
-      return undefined;
-    }
-    return {
-      entries: [
-        ...(Array.isArray(event.entries) ? event.entries : []),
-        {
-          type: "context_edit",
-          targetId: event.messageEntryId,
-          replacement: null,
-        },
-      ],
-    };
-  });
-
-  return true;
 }
 
 export {
