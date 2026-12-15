@@ -111,6 +111,7 @@ export interface ConsumeTurnTtsParams {
   readonly pendingClauses: EmittedSpeechClause[];
   readonly isLlmFinished: () => boolean;
   readonly waitForClause: () => Promise<void>;
+  readonly outputHold?: () => Promise<void> | undefined;
   readonly isActive: () => boolean;
   readonly signal: AbortSignal;
   readonly onAudioStarted: () => void;
@@ -366,6 +367,9 @@ export class CascadedTtsPlayer {
         params.turnState.mergeLaterMaxWeight,
       );
       await this.#playClause(params, clause);
+      // Bound pending output between clauses without blocking a decoder mid-stream.
+      const hold = params.outputHold?.();
+      if (hold) await hold;
       if (params.turnState.stopped) return;
       if (onOpening && params.turnState.audioStarted) {
         onOpening();
@@ -681,6 +685,9 @@ export class CascadedTtsPlayer {
         ...timing,
         rawDurationMs: Math.round(
           (capper.rawSamples * 1_000) / REPLY_SAMPLE_RATE,
+        ),
+        maxRawSilenceMs: Math.round(
+          (capper.longestQuietSamples * 1_000) / REPLY_SAMPLE_RATE,
         ),
         silenceTrimmedMs: Math.round(
           (capper.trimmedSamples * 1_000) / REPLY_SAMPLE_RATE,

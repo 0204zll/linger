@@ -76,6 +76,8 @@ export function transcriptCharacters(text: string) {
 }
 
 export interface ASRStream {
+  /** A brief, now quiet onset below this recognizer's decode floor. Audio can resume provisionally. */
+  readonly belowDecodeThresholdAfterPause?: boolean;
   sendPCM(
     frame: Int16Array,
     vadActivities?: readonly SpeechActivity[],

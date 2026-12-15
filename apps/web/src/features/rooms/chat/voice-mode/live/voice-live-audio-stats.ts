@@ -52,7 +52,13 @@ export function voiceLiveAudioTotals(
   };
   reply?.forEach((stat: Record<string, unknown>) => {
     if (stat.type !== "inbound-rtp" || stat.kind !== "audio") return;
-    for (const key of inboundCounters) add(key, stat[key]);
+    for (const key of inboundCounters) {
+      const value =
+        key === "samplesReceived"
+          ? (stat.totalSamplesReceived ?? stat[key])
+          : stat[key];
+      add(key, value);
+    }
   });
   microphone?.forEach((stat: Record<string, unknown>) => {
     if (stat.type === "outbound-rtp" && stat.kind === "audio")

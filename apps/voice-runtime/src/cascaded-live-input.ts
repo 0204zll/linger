@@ -31,6 +31,9 @@ export interface CascadedInputCallbacks {
   readonly isEventChannelClosed: () => boolean;
   readonly nextItemId: () => string;
   readonly emitEvent: (event: LiveEvent) => void;
+  readonly beforeCommit?: (itemId: string) => void;
+  readonly onInputProgress?: (canResumeAudio: boolean) => void;
+  readonly onRecognitionTimeout?: (itemId: string) => void;
   readonly onCommit: (commit: CascadedInputCommit) => void;
   readonly onFatalError: (
     error: LiveSessionError,
@@ -94,7 +97,27 @@ export class CascadedInputPipeline {
   }
 
   get inTurn(): boolean {
-    return this.#turnController.inTurn;
+    // The controller returns to idle before the final transcript is handed off.
+    return this.#turnController.inTurn || this.#uncommittedSpeechPending;
+  }
+
+  get #canResumeAudio(): boolean {
+    return (
+      !this.#carriedUserText &&
+      !this.#currentPartial &&
+      this.#committedSegments.length === 0 &&
+      this.#asrStream?.belowDecodeThresholdAfterPause === true
+    );
+  }
+
+  get stalledInputTimeoutMs(): number {
+    return this.#turnController.stalledInputTimeoutMs;
+  }
+
+  expireStalledInput(itemId: string): void {
+    if (this.#activeItemId !== itemId || this.#callbacks.isClosed()) return;
+    this.#turnController.reset();
+    this.#handleTurnEvents([{ type: "asr_timeout", transcript: "" }]);
   }
 
   setCarriedUserText(text: string): void {
@@ -162,6 +185,9 @@ export class CascadedInputPipeline {
       }
     }
 
+    // Muted or empty frames must not extend the microphone stall deadline.
+    if (this.#uncommittedSpeechPending && vadObservations.length > 0)
+      this.#callbacks.onInputProgress?.(this.#canResumeAudio);
     for (const activity of vadObservations) {
       const turnEvents = await this.#turnController.onVadActivity(activity);
       if (
@@ -171,7 +197,7 @@ export class CascadedInputPipeline {
       ) {
         return;
       }
-      this.#handleTurnEvents(turnEvents);
+      this.#handleTurnEvents(turnEvents, meta?.vadActivities !== undefined);
     }
   }
 
@@ -488,7 +514,10 @@ export class CascadedInputPipeline {
     }
   }
 
-  #handleTurnEvents(turnEvents: readonly TurnControllerEvent[]): void {
+  #handleTurnEvents(
+    turnEvents: readonly TurnControllerEvent[],
+    sharedVad = false,
+  ): void {
     for (const event of turnEvents) {
       if (this.#callbacks.isClosed()) return;
       if (event.type === "speech_started") {
@@ -500,6 +529,7 @@ export class CascadedInputPipeline {
         this.#callbacks.emitEvent({
           type: "speech_started",
           itemId: this.#activeItemId,
+          ...(sharedVad ? { source: "shared_vad" } : {}),
         });
       } else if (event.type === "request_final") {
         void this.#asrStream?.finalize?.().catch(() => undefined);
@@ -516,6 +546,8 @@ export class CascadedInputPipeline {
             },
           ]);
         } else {
+          if (this.#activeItemId)
+            this.#callbacks.onRecognitionTimeout?.(this.#activeItemId);
           this.#committedAudioEndMs = Math.max(
             this.#committedAudioEndMs,
             this.#asrAudioEndMs,
@@ -526,6 +558,9 @@ export class CascadedInputPipeline {
       } else if (event.type === "commit") {
         const itemId = this.#activeItemId ?? this.#callbacks.nextItemId();
         const spoken = this.#composeUserTranscript() || event.transcript;
+        // The worker can still carry an unheard question into this utterance.
+        // A partial or an empty recognition must never trigger that cancellation.
+        if (spoken.trim()) this.#callbacks.beforeCommit?.(itemId);
         const carried = this.#carriedUserText;
         this.#carriedUserText = undefined;
         const finalTranscript = carried

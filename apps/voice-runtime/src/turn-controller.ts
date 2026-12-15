@@ -169,6 +169,20 @@ export class AcousticTurnController {
     this.#requireFinalForCommit = options.requireFinalForCommit ?? false;
   }
 
+  /** Wall-clock fallback when the microphone stops advancing the sample clock. */
+  get stalledInputTimeoutMs(): number {
+    return (
+      this.#maxAsrWaitMs +
+      Math.max(
+        this.#preemptSilenceMs,
+        this.#fastCommitSilenceMs,
+        this.#mediumCommitSilenceMs,
+        this.#patientCommitSilenceMs,
+        this.#shortUtteranceSilenceMs,
+      )
+    );
+  }
+
   get inTurn(): boolean {
     return this.#state !== "idle";
   }

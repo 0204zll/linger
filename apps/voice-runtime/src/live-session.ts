@@ -41,7 +41,11 @@ export interface LiveFunctionCall {
 }
 
 export type LiveEvent =
-  | { type: "speech_started"; itemId: string }
+  | {
+      type: "speech_started";
+      itemId: string;
+      source?: "shared_vad" | "recognized_input";
+    }
   | { type: "transcript_delta"; itemId: string; text: string }
   | { type: "transcript_completed"; itemId: string; text: string }
   | { type: "audio_started"; update: boolean }
@@ -82,6 +86,8 @@ export type LiveEvent =
   | { type: "provider_error"; code: string; detail: string };
 
 export interface LiveSession {
+  /** Resolve a shared onset before the recognizer commits its new turn. */
+  setInputConfirmation?(confirm: (itemId: string) => void): void;
   /** Await each append: a provider may pace buffered microphone frames. */
   appendAudio(
     frame: Int16Array,

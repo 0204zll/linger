@@ -30,6 +30,17 @@ function join(...parts: Int16Array[]): Int16Array {
 }
 
 describe("long TTS silence cap", () => {
+  it("tracks the longest raw silence even when capped and followed by speech", () => {
+    const capper = new LongSilenceCapper(rate);
+    capper.push(join(tone(100), new Int16Array(ms(720))));
+    capper.push(
+      join(new Int16Array(ms(90)), tone(100), new Int16Array(ms(250))),
+    );
+    capper.flush();
+    expect(capper.longestQuietSamples).toBe(ms(810));
+    expect(capper.currentQuietSamples).toBe(ms(250));
+  });
+
   it("keeps speech and natural pauses up to 500 ms untouched", () => {
     const input = join(tone(300), new Int16Array(ms(500)), tone(200));
     const { pcm, trimmedSamples, trailingQuietSamples } = capLongSilences(

@@ -120,6 +120,22 @@ interface ActiveReplyTurn {
   committedToHistory: boolean;
   audioStarted: boolean;
   pendingToolReply: boolean;
+  toolsBlocked?: boolean;
+}
+
+function outputGate() {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { ready, release };
+}
+
+interface OutputHold {
+  readonly itemId: string;
+  readonly recognition: ReturnType<typeof outputGate>;
+  audio?: ReturnType<typeof outputGate>;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 
 interface PendingToolFollowup {
@@ -215,6 +231,8 @@ export class CascadedLiveSession implements LiveSession {
   readonly #llm: CascadedLlmController;
   readonly #tts: CascadedTtsPlayer;
 
+  #confirmInput?: (itemId: string) => void;
+  #outputHold?: OutputHold;
   #closed = false;
   #turnEpoch = 0;
   #turnSeq = 0;
@@ -299,7 +317,40 @@ export class CascadedLiveSession implements LiveSession {
         isClosed: () => this.#closed,
         isEventChannelClosed: () => this.#events.closed,
         nextItemId: () => `item_${this.#connectionId}_${++this.#turnSeq}`,
-        emitEvent: (event) => this.#events.push(event),
+        emitEvent: (event) => {
+          if (
+            event.type === "speech_started" &&
+            event.source === "shared_vad" &&
+            this.#activeTurn &&
+            !this.#activeTurn.audioStarted
+          ) {
+            this.#holdOutput(event.itemId);
+          }
+          if (
+            event.type === "transcript_completed" &&
+            this.#outputHold?.itemId === event.itemId
+          )
+            this.#releaseOutput();
+          this.#events.push(event);
+        },
+        beforeCommit: (itemId) => this.#confirmInput?.(itemId),
+        onInputProgress: (canResumeAudio) => {
+          const hold = this.#outputHold;
+          if (!hold) return;
+          hold.timer.refresh();
+          if (canResumeAudio) {
+            hold.audio?.release();
+            hold.audio = undefined;
+          } else if (!this.#activeTurn?.audioStarted) {
+            hold.audio ??= outputGate();
+          }
+        },
+        onRecognitionTimeout: (itemId) => {
+          // A timeout gives no assurance that the user did not change the
+          // request. Block both waiting calls and later calls on this reply.
+          if (this.#outputHold?.itemId === itemId && this.#activeTurn)
+            this.#activeTurn.toolsBlocked = true;
+        },
         onCommit: (commit) => this.#onUserTurnCommitted(commit),
         onFatalError: (error, failedAsrStream) =>
           this.#failSession(error, failedAsrStream),
@@ -307,11 +358,36 @@ export class CascadedLiveSession implements LiveSession {
     });
   }
 
-  async appendAudio(
-    frame: Int16Array,
-    meta?: LiveAudioFrameMeta,
-  ): Promise<void> {
-    await this.#input.appendAudio(frame, meta);
+  setInputConfirmation(confirm: (itemId: string) => void): void {
+    this.#confirmInput = confirm;
+  }
+
+  #holdOutput(itemId: string): void {
+    this.#releaseOutput();
+    this.#outputHold = {
+      itemId,
+      recognition: outputGate(),
+      audio: outputGate(),
+      // Normal recognition ends on the sample clock, including an ASR timeout.
+      // Only use wall time when microphone frames stop altogether.
+      timer: setTimeout(
+        () => this.#input.expireStalledInput(itemId),
+        this.#input.stalledInputTimeoutMs,
+      ),
+    };
+  }
+
+  #releaseOutput(): void {
+    const hold = this.#outputHold;
+    if (!hold) return;
+    this.#outputHold = undefined;
+    clearTimeout(hold.timer);
+    hold.audio?.release();
+    hold.recognition.release();
+  }
+
+  appendAudio(frame: Int16Array, meta?: LiveAudioFrameMeta): Promise<void> {
+    return this.#input.appendAudio(frame, meta);
   }
 
   mute(): void {
@@ -528,6 +604,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#lastReplyPlayedCursorMs = 0;
 
     active?.abort.abort();
+    this.#releaseOutput();
 
     const playedMs = options?.playedMs ?? 0;
     const interruptedPlayout =
@@ -603,7 +680,11 @@ export class CascadedLiveSession implements LiveSession {
         // An in-flight LLM turn was aborted mid-stream (or an unheard user
         // turn is being continued): rotate the thread so the next turn starts
         // cleanly from history.
-        this.#llm.resetSession();
+        this.#llm.resetSession(
+          options?.forceResetLlmSession
+            ? "continued_input"
+            : "generation_interrupted",
+        );
       }
       if (active.audioStarted) {
         active.audioStarted = false;
@@ -724,6 +805,36 @@ export class CascadedLiveSession implements LiveSession {
     });
     if (!prepared) return;
 
+    // A buffered opening can become playable while a new input is pending.
+    // Gate the actual release, including timer-driven output and captions.
+    const pending: LiveEvent[] = [];
+    let releasing: Promise<void> | undefined;
+    const publish = (event: LiveEvent) => {
+      if (event.type === "audio_started") active.audioStarted = true;
+      this.#events.push(event);
+    };
+    const release = async () => {
+      const startedAt = performance.now();
+      while (this.#outputHold?.audio && !abort.signal.aborted)
+        await this.#outputHold.audio.ready;
+      if (epoch !== this.#turnEpoch || abort.signal.aborted) return;
+      for (const event of pending) publish(event);
+      pending.length = 0;
+      releasing = undefined;
+      safeLogInfo(
+        {
+          voice_session_id: this.#sessionId,
+          output_hold_ms: Math.round(performance.now() - startedAt),
+        },
+        "voice.live.output_resumed",
+      );
+    };
+    const emit = (event: LiveEvent) => {
+      if (!releasing && !this.#outputHold?.audio) return publish(event);
+      pending.push(event);
+      releasing ??= release();
+    };
+
     const [llmResult] = await Promise.all([
       this.#llm.consumeTurnStream({
         prepared,
@@ -733,8 +844,11 @@ export class CascadedLiveSession implements LiveSession {
         afterTool: Boolean(params.afterTool),
         signal: abort.signal,
         isActive: () => epoch === this.#turnEpoch,
+        outputHold: () => this.#outputHold?.recognition.ready,
+        toolsBlocked: () => active.toolsBlocked === true,
         canStartCompaction: () =>
           !this.#closed &&
+          !this.#outputHold &&
           !active.pendingToolReply &&
           !this.#pendingToolFollowup,
         onFirstToken: (atMs) => {
@@ -786,28 +900,17 @@ export class CascadedLiveSession implements LiveSession {
       }),
       this.#tts.consumeClauses({
         turnState: state.tts,
+        outputHold: () => releasing,
         pendingClauses: state.pendingClauses,
         isLlmFinished: () => state.llmFinished,
         waitForClause: () => this.#waitForClause(state),
         isActive: () => state.epoch === this.#turnEpoch,
         signal: abort.signal,
-        onAudioStarted: () => {
-          active.audioStarted = true;
-          this.#events.push({
-            type: "audio_started",
-            update: params.update,
-          });
-        },
-        onTextDelta: (text) => {
-          this.#events.push({
-            type: "text_delta",
-            text,
-            update: params.update,
-          });
-        },
-        onAudioDelta: (pcm) => {
-          this.#events.push({ type: "audio_delta", pcm });
-        },
+        onAudioStarted: () =>
+          emit({ type: "audio_started", update: params.update }),
+        onTextDelta: (text) =>
+          emit({ type: "text_delta", text, update: params.update }),
+        onAudioDelta: (pcm) => emit({ type: "audio_delta", pcm }),
         onProviderError: (detail) => {
           this.#events.push({
             type: "provider_error",
@@ -818,6 +921,9 @@ export class CascadedLiveSession implements LiveSession {
       }),
     ]);
 
+    if (releasing) await releasing;
+    while (this.#outputHold && !abort.signal.aborted)
+      await this.#outputHold.recognition.ready;
     if (epoch !== this.#turnEpoch || abort.signal.aborted) {
       return;
     }

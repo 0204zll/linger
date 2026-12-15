@@ -1274,6 +1274,28 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("does not double count a shared VAD onset while a reply can resume", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    for (let index = 0; index < 7; index++) test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(
+        test.session().audio.filter((frame) => frame[0] === 1),
+      ).toHaveLength(7),
+    );
+    test
+      .session()
+      .emit({ type: "speech_started", itemId: "noise", source: "shared_vad" });
+    test
+      .session()
+      .emit({ type: "transcript_completed", itemId: "noise", text: "" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.session().cancel).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
   it("does not let provider VAD bypass a rejected local interruption", async () => {
     const test = await harness();
     test.track.frame(1);
@@ -4654,7 +4676,7 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
-  it("cancels silent post-tool Round 2 thinking on Turn 2 speech_started after Round 1 playback drains", async () => {
+  it("holds silent post-tool output until a new utterance commits after playback drains", async () => {
     const asrQueue: ASREvent[] = [];
     let asrWake: (() => void) | undefined;
     let asrClosed = false;
@@ -4855,14 +4877,12 @@ describe("LiveVoiceWorker background work", () => {
     const metaIndexBeforeTurn2 = recordedMetas.length;
     pushSpeechFrames(6);
 
-    // Round 2 must abort immediately without playing over or gating off Turn 2.
-    await vi.waitFor(() => expect(round2Signal?.aborted).toBe(true));
-    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
-    expect(test.ofType("reply_done")[0]).toMatchObject({
-      type: "reply_done",
-      text: "Let me check.",
-    });
-    expect(test.ofType("reply_interrupted")).toEqual([]);
+    await vi.waitFor(() =>
+      expect(recordedMetas.length).toBeGreaterThanOrEqual(
+        metaIndexBeforeTurn2 + 6,
+      ),
+    );
+    expect(round2Signal?.aborted).toBe(false);
     expect(test.source().frames).toHaveLength(round1FrameCount);
     expect(ttsTexts).toEqual(["Let me check."]);
 
@@ -4881,7 +4901,12 @@ describe("LiveVoiceWorker background work", () => {
     });
     pushSilenceFrames(10);
 
+    await vi.waitFor(() => expect(round2Signal?.aborted).toBe(true));
     await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(2));
+    expect(test.ofType("reply_done")[0]).toMatchObject({
+      text: "Let me check.",
+    });
+    expect(test.ofType("reply_interrupted")).toEqual([]);
     expect(test.ofType("reply_done")[1]).toMatchObject({
       type: "reply_done",
       text: "It is noon.",
@@ -5065,6 +5090,22 @@ describe("LiveVoiceWorker background work", () => {
 
     // 2. User starts speaking while the background update is still thinking.
     pushSpeechFrames(6);
+    await vi.waitFor(() =>
+      expect(observedEvents.some((ev) => ev.type === "speech_started")).toBe(
+        true,
+      ),
+    );
+    expect(firstUpdateSignal?.aborted).toBe(false);
+
+    // 3. User finishes speaking -> user turn completes, then the requeued update runs once.
+    pushAsr({
+      kind: "final",
+      text: "What time is it?",
+      startOffsetMs: 0,
+      endOffsetMs: 192,
+    });
+    pushSilenceFrames(10);
+
     await vi.waitFor(() => expect(firstUpdateSignal?.aborted).toBe(true));
     await vi.waitFor(() =>
       expect(
@@ -5084,15 +5125,6 @@ describe("LiveVoiceWorker background work", () => {
     expect(canceledUpdateIndex).toBeGreaterThan(speechStartedIndex);
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(repeatUpdateSpy).not.toHaveBeenCalled();
-
-    // 3. User finishes speaking -> user turn completes, then the requeued update runs once.
-    pushAsr({
-      kind: "final",
-      text: "What time is it?",
-      startOffsetMs: 0,
-      endOffsetMs: 192,
-    });
-    pushSilenceFrames(10);
 
     await vi.waitFor(() => expect(tellSpy).toHaveBeenCalledTimes(2));
     await vi.waitFor(() =>
@@ -5250,10 +5282,26 @@ describe("LiveVoiceWorker background work", () => {
     await firstTurnStarted;
     expect(firstTurnSignal?.aborted).toBe(false);
 
-    // User continues speaking before any audio starts -> LiveVoiceWorker cancels
-    // Turn 1's silent LLM and CascadedLiveSession carries Part 1 into Part 2.
+    // A shared VAD onset with no recognizer evidence must never cancel or replay.
+    for (const windows of [1, 2]) {
+      const count = recordedMetas.length;
+      pushSpeechFrames(windows);
+      pushSilenceFrames(10);
+      await vi.waitFor(() =>
+        expect(recordedMetas.length).toBeGreaterThan(count + windows + 5),
+      );
+      pushAsr({ kind: "finalization_ack", startOffsetMs: 0, endOffsetMs: 0 });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(firstTurnSignal?.aborted).toBe(false);
+      expect(llmCalls).toHaveLength(1);
+    }
+
+    const count = recordedMetas.length;
     pushSpeechFrames(6);
-    await vi.waitFor(() => expect(firstTurnSignal?.aborted).toBe(true));
+    await vi.waitFor(() =>
+      expect(recordedMetas.length).toBeGreaterThan(count + 4),
+    );
+    expect(firstTurnSignal?.aborted).toBe(false);
     pushAsr({
       kind: "final",
       text: "How is tomorrow's weather?",
@@ -5268,6 +5316,7 @@ describe("LiveVoiceWorker background work", () => {
       ),
     );
     expect(llmCalls).toHaveLength(2);
+    expect(firstTurnSignal?.aborted).toBe(true);
     expect(llmCalls[1]!.input).toContain(
       "USER: Hello there. How is tomorrow's weather?",
     );

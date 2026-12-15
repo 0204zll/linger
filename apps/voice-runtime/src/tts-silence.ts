@@ -61,6 +61,7 @@ export class LongSilenceCapper {
   readonly #lastDropped: Int16Array;
   #lastDroppedLength = 0;
   #quietSamples = 0;
+  #longestQuietSamples = 0;
   #emittedQuietSamples = 0;
   #trimmedInStretch = 0;
   #trimmedSamples = 0;
@@ -106,6 +107,10 @@ export class LongSilenceCapper {
   /** Length of the current trailing consecutive quiet stretch in raw input samples. */
   get currentQuietSamples(): number {
     return this.#quietSamples;
+  }
+
+  get longestQuietSamples(): number {
+    return Math.max(this.#longestQuietSamples, this.#quietSamples);
   }
 
   /** Length of the current trailing consecutive quiet stretch actually emitted. */
@@ -189,6 +194,7 @@ export class LongSilenceCapper {
         this.#lastDroppedLength = 0;
         fadeVoicedOnset = preVoicePeak <= SILENT_PREVOICE_PEAK;
       }
+      this.#longestQuietSamples = this.longestQuietSamples;
       this.#quietSamples = 0;
       this.#emittedQuietSamples = 0;
       this.#trimmedInStretch = 0;

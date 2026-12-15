@@ -12,6 +12,22 @@ const report = (...stats: Array<Record<string, unknown>>) =>
   ) as unknown as RTCStatsReport;
 
 describe("voiceLiveAudioTotals", () => {
+  it("prefers the standard sample count once per stream and accepts legacy counters", () => {
+    const inbound = { type: "inbound-rtp", kind: "audio" };
+    const totals = voiceLiveAudioTotals(
+      1000,
+      report(
+        { ...inbound, totalSamplesReceived: 48000, samplesReceived: 48000 },
+        { ...inbound, totalSamplesReceived: 0, samplesReceived: 100 },
+        { ...inbound, samplesReceived: 24000 },
+      ),
+      undefined,
+    );
+    expect(voiceLiveAudioStatsDelta({ at: 0 }, totals)?.samples_received).toBe(
+      72000,
+    );
+  });
+
   it("sums audio inbound-rtp and outbound-rtp counters and ignores the rest", () => {
     expect(
       voiceLiveAudioTotals(

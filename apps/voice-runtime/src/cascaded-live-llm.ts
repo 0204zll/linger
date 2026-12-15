@@ -113,6 +113,8 @@ export interface ConsumeTurnLlmParams {
   readonly canStartCompaction?: () => boolean;
   readonly onFirstToken: (atMs: number) => void;
   readonly onSpeechDelta: (text: string) => void;
+  readonly outputHold?: () => Promise<void> | undefined;
+  readonly toolsBlocked?: () => boolean;
   readonly onToolCalls: (
     calls: readonly LiveFunctionCall[],
     plannedSpeech: string,
@@ -491,8 +493,16 @@ export class CascadedLlmController {
     this.#compaction = undefined;
   }
 
-  resetSession(): void {
+  resetSession(reason = "session_invalidated"): void {
     this.abortWarmup();
+    safeLogInfo(
+      {
+        voice_session_id: this.#sessionId,
+        reason,
+        session_epoch: this.#sessionEpoch + 1,
+      },
+      "voice.live.session_reset",
+    );
     this.#sessionEpoch += 1;
     this.#localTimeRule = this.#resolveLocalTimeRule?.();
     this.#sessionSeeded = false;
@@ -891,6 +901,17 @@ export class CascadedLlmController {
             }
           } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
             if (!params.allowTools) continue;
+            let hold;
+            while ((hold = params.outputHold?.())) await hold;
+            if (params.signal.aborted || !params.isActive()) break;
+            if (params.toolsBlocked?.()) {
+              llmErrored = true;
+              params.onProviderError(
+                "cascaded_asr_timeout",
+                "Tool call withheld because speech recognition timed out.",
+              );
+              break;
+            }
             for (const call of ev.calls) {
               emittedOutputTokens +=
                 estimateTextTokens(call.name) +

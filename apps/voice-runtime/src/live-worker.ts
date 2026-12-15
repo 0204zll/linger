@@ -294,6 +294,8 @@ interface Turn {
   firstFrameAt?: number;
   swallowTimer?: ReturnType<typeof setTimeout>;
   metricsLogged: boolean;
+  maxPlayoutQueueMs?: number;
+  maxFrameWaitMs?: number;
 }
 
 /** Background updates said together in one composed reply. */
@@ -746,6 +748,8 @@ export class LiveVoiceWorker {
   private source?: AudioSource;
   private detector?: SpeechActivityDetector;
   private speechRunSamples = 0;
+  /** Shared onsets do not transfer ownership of the current reply. */
+  private tentativeInput?: string;
   /** The provider is transcribing a turn it has not ended yet. */
   private hearing = false;
   /** The provider started a reply since the user last began to speak. */
@@ -1095,6 +1099,22 @@ export class LiveVoiceWorker {
       await session.close().catch(() => undefined);
       throw new Error("Voice live session stopped while opening");
     }
+    session.setInputConfirmation?.((itemId) => {
+      if (
+        session !== this.session ||
+        this.stopped ||
+        this.tentativeInput !== itemId
+      )
+        return;
+      this.tentativeInput = undefined;
+      // Commit runs synchronously before the input pipeline starts its next
+      // generation, so cancel() can only affect the preceding response.
+      this.onProviderEvent({
+        type: "speech_started",
+        itemId,
+        source: "recognized_input",
+      });
+    });
     if (this.muted) session.mute();
     if (this.speed !== undefined) session.setSpeed(this.speed);
     return session;
@@ -1137,6 +1157,7 @@ export class LiveVoiceWorker {
         );
         // In-flight replies and open speech belong to the lost provider session.
         this.interrupt(true);
+        this.tentativeInput = undefined;
         if (this.reply) this.finishReply(true);
         this.hearing = false;
         this.heardSince = undefined;
@@ -1182,6 +1203,18 @@ export class LiveVoiceWorker {
       case "speech_started": {
         this.hearing = true;
         this.heardSince ??= Date.now();
+        if (
+          event.source === "shared_vad" &&
+          this.detector &&
+          (this.activePlayback() ||
+            this.pendingSpeech ||
+            this.reply ||
+            this.responseStartedAt !== undefined)
+        ) {
+          // Keep the previous turn as owner of its tools, captions and response.
+          this.tentativeInput = event.itemId;
+          return;
+        }
         this.repliedSinceSpeech = false;
         const responseInFlight = this.responseStartedAt !== undefined;
         this.responseStartedAt = undefined;
@@ -1195,7 +1228,14 @@ export class LiveVoiceWorker {
         // server VAD has opened the input item.
         this.flushNotes();
         const playback = this.activePlayback();
-        if (playback && this.detector && !playback.interruptionAdmitted) {
+        // A committed shared input was admitted at onset. Its ASR result
+        // can arrive after the local pause timed out and cleared the gate.
+        if (
+          playback &&
+          this.detector &&
+          !playback.interruptionAdmitted &&
+          event.source !== "recognized_input"
+        ) {
           log().info(
             {
               voice_session_id: this.voiceSessionId,
@@ -1207,7 +1247,10 @@ export class LiveVoiceWorker {
             "voice.live.barge_in_unconfirmed",
           );
         } else if (playback || this.pendingSpeech) {
-          this.interrupt(false, "provider");
+          this.interrupt(
+            false,
+            event.source === "recognized_input" ? "asr" : "provider",
+          );
         } else if (
           this.reply &&
           !this.reply.interrupted &&
@@ -1235,6 +1278,15 @@ export class LiveVoiceWorker {
       case "transcript_completed": {
         this.hearing = false;
         this.logLateTurnEnd();
+        if (this.tentativeInput === event.itemId) {
+          this.tentativeInput = undefined;
+          if (!event.text.trim()) {
+            this.inputMetrics = newInputMetrics();
+            this.flushNotes();
+            this.flushUpdates();
+            return;
+          }
+        }
         this.startTurn(event.itemId, event.text);
         this.flushUpdates();
         return;
@@ -1984,6 +2036,15 @@ export class LiveVoiceWorker {
    */
   private notePlayout(frame: Queued, sameReply: boolean) {
     const now = Date.now();
+    const turn = frame.reply.turn;
+    turn.maxPlayoutQueueMs = Math.max(
+      turn.maxPlayoutQueueMs ?? 0,
+      Math.round(this.source?.queuedDuration ?? 0),
+    );
+    turn.maxFrameWaitMs = Math.max(
+      turn.maxFrameWaitMs ?? 0,
+      now - frame.queuedAt,
+    );
     const endsAt = this.playoutEndsAt;
     if (endsAt !== undefined && now - endsAt >= playbackStallMs) {
       const gapMs = now - endsAt;
@@ -2178,7 +2239,7 @@ export class LiveVoiceWorker {
 
   // Stops local playback immediately; the provider is told to stop the reply
   // and the browser to freeze its subtitle. Old audio is never replayed.
-  private interrupt(force = false, source?: "provider" | "local") {
+  private interrupt(force = false, source?: "provider" | "local" | "asr") {
     const playing = this.isPlaying();
     if (!force && !playing && !this.pendingSpeech && !this.reply) return;
     if (
@@ -3754,6 +3815,8 @@ export class LiveVoiceWorker {
             ? undefined
             : turn.completedAt - turn.speechEndedAt,
         completedToFirstFrameMs: since(turn.firstFrameAt),
+        maxPlayoutQueueMs: turn.maxPlayoutQueueMs,
+        maxFrameWaitMs: turn.maxFrameWaitMs,
         maxInputQueueWaitMs: turn.inputMetrics.maxInputQueueWaitMs,
         droppedInputMs: Math.round(turn.inputMetrics.droppedInputMs),
         maxVadMs: turn.inputMetrics.maxVadMs,

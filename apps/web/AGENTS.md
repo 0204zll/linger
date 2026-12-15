@@ -482,6 +482,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `local_asr_model_` family, as an offline Computer for
   `local_asr_local_computer_offline`, and otherwise as local speech
   recognition that is not responding.
+  For each Live audio stream Web reads `totalSamplesReceived` with a fallback to `samplesReceived`.
   Meeting startup separates microphone connection (`Connecting the microphone…`)
   from speech recognition readiness (`Starting speech recognition…`), bounds
   retryable Capture start errors (`requestVoiceCaptureStart`, max 4 retries /
