@@ -1059,6 +1059,7 @@ export class CascadedLiveSession implements LiveSession {
       this.#llm.pushHistory(assistantHistoryEntry);
     } else if (
       llmResult.llmErrored &&
+      !state.tts.audioStarted &&
       !llmResult.emittedToolCalls &&
       !state.active.timeoutCode &&
       !state.params.update &&

@@ -7014,6 +7014,84 @@ describe("CascadedLiveSession", () => {
     }
   });
 
+  it("keeps the user in history when the LLM errors after a capped first clause starts playing", async () => {
+    const asr = createFakeAsr();
+    const capped = createDeferred();
+    const inputs: string[] = [];
+    const clause =
+      "The launch is on track for Friday and the team is finishing the final checks.";
+    const session = await CascadedLiveSession.open({
+      asr: asr.provider,
+      vad: createScriptedVad([
+        ...Array<boolean>(8).fill(true),
+        ...Array<boolean>(12).fill(false),
+      ]),
+      eotDetector: { predict: async () => 0.9 },
+      setup: { instructions: "Speak briefly.", tools: [], history: [] },
+      llmStream: async function* (input) {
+        inputs.push(input.input);
+        if (inputs.length === 1) {
+          yield { type: "delta", text: clause };
+          await capped.promise;
+          yield {
+            type: "error",
+            code: "invalid_output",
+            message: "Truncated output",
+          };
+          return;
+        }
+        yield { type: "done" };
+      },
+      tts: {
+        modelId: "moss-tts-nano-100m",
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.2),
+          sampleRate: 24_000,
+        }),
+        synthesizeStream: async function* ({ signal }) {
+          signal.addEventListener("abort", () => capped.resolve(), {
+            once: true,
+          });
+          yield { pcm: syntheticSpeechPcm(4), sampleRate: 24_000 };
+          yield { pcm: new Int16Array(3 * 24_000), sampleRate: 24_000 };
+        },
+      },
+    });
+
+    try {
+      const iter = session.events()[Symbol.asyncIterator]();
+      const frame = new Int16Array(768);
+      for (let i = 0; i < 8; i += 1) await session.appendAudio(frame);
+      await asr.push({
+        kind: "final",
+        text: "Give me the project update.",
+        startOffsetMs: 0,
+        endOffsetMs: 256,
+      });
+      for (let i = 0; i < 12; i += 1) await session.appendAudio(frame);
+
+      const events = await collectUntil(
+        iter,
+        (event) => event.type === "response_finished",
+      );
+      expect(events.some((event) => event.type === "audio_delta")).toBe(true);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "provider_error",
+          code: "invalid_output",
+        }),
+      );
+      expect(events).toContainEqual({ type: "audio_done", completedText: "" });
+
+      session.respond();
+      await collectUntil(iter, (event) => event.type === "response_finished");
+      expect(inputs[1]).toContain("USER: Give me the project update.");
+      expect(inputs[1]).not.toContain(clause);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("keeps both user and spoken assistant entries intact when an LLM turn errors after speaking partial speech", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([
