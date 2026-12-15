@@ -4461,6 +4461,50 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("sends a GPT-Live goodbye to the client once before playout drains", async () => {
+    const test = await harness({
+      openSession: (setup) =>
+        OpenAILiveSession.open({
+          apiKey: "test",
+          setup: Promise.resolve(setup),
+        }),
+    });
+    try {
+      heard("\u55ef\uff0c\u518d\u89c1\uff0c");
+      heard("\u4f60\u5148\u8d70\u5427\u3002");
+      socket.receive({
+        type: "session.output_transcript.delta",
+        delta: "Bye!",
+      });
+      audio(900, 6);
+      audio(0, 10);
+      await vi.waitFor(() =>
+        expect(test.ofType("tool_request")).toHaveLength(1),
+      );
+      const request = test.ofType("tool_request")[0]!;
+      expect(request).toMatchObject({
+        tool: "end_voice_mode",
+        turn_id: test.ofType("user_turn")[0]!.turn_id,
+      });
+      test.send({
+        type: "tool_result",
+        call_id: request.call_id,
+        text: '{"status":"done"}',
+      });
+      await vi.waitFor(() =>
+        expect(test.ofType("playout_done")).toHaveLength(1),
+      );
+      expect(test.ofType("playout_done")[0]!.turn_id).toBe(request.turn_id);
+      expect(
+        socket.sent.filter((e) => e.type === "response.item.create"),
+      ).toHaveLength(0);
+    } finally {
+      const closing = test.shutdown();
+      socket.receive({ type: "session.closed" });
+      await closing;
+    }
+  });
+
   it("reconnects GPT-Live before retrying an unacknowledged report", async () => {
     const test = await harness({
       openSession: (setup) =>

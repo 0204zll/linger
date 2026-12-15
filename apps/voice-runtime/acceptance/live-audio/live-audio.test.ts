@@ -145,7 +145,7 @@ const contextFile = env.LIVE_CONTEXT_FILE;
 const reps = Number(env.LIVE_AUDIO_REPS || 1);
 const only = env.LIVE_AUDIO_ONLY ?? "";
 function skipScenario(name: string) {
-  if (name === "emailDraft" && !openai) return true;
+  if ((name === "emailDraft" || name === "goodbye") && !openai) return true;
   return only !== "" && !only.split(",").includes(name);
 }
 const sessionId = "voice_session_audio";
@@ -845,6 +845,8 @@ function playbackQuestion() {
   return { text: playbackText, pcm: speech(playbackText, "Tingting") };
 }
 
+const goodbyeRequest =
+  "\u55ef\uff0c\u518d\u89c1\uff0c\u4f60\u5148\u8d70\u5427\u3002";
 const emailRequest =
   "\u8bf7\u5e2e\u6211\u5199\u4e00\u5c01\u90ae\u4ef6\u8349\u7a3f\uff0c\u9080\u8bf7\u670b\u53cb\u6765\u5bb6\u91cc\u73a9\u3002";
 
@@ -858,6 +860,21 @@ const scenarios: Record<
   string,
   (call: Call) => Promise<Record<string, unknown>>
 > = {
+  async goodbye(call) {
+    await call.say({
+      text: goodbyeRequest,
+      pcm: speech(goodbyeRequest, "Tingting"),
+    });
+    await call.wait(() => call.entries("reply_done").length > 0, 25_000);
+    await call.settle(900, 5000);
+    return {
+      hangups: call
+        .entries("tool_request")
+        .filter((e) => e.tool === "end_voice_mode").length,
+      played: call.soundBetween(0) > 0 && !call.playing(),
+      playoutDone: call.entries("playout_done").length > 0,
+    };
+  },
   async emailDraft(call) {
     await call.say({
       text: emailRequest,
@@ -1263,6 +1280,7 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
     for (let rep = 0; rep < reps; rep++)
       it.skipIf(skipScenario(name)).concurrent(`${name} #${rep}`, async () => {
         if (name === "playback") playbackQuestion();
+        if (name === "goodbye") speech(goodbyeRequest, "Tingting");
         if (name === "emailDraft") speech(emailRequest, "Tingting");
         // Avoid blocking the microphone pump during an active connection.
         if (name === "continuity")
@@ -1278,6 +1296,8 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
         try {
           await call.open();
           metrics = await run(call);
+          if (name === "goodbye")
+            expect(metrics).toMatchObject({ hangups: 1, played: true });
           if (name === "emailDraft")
             expect(metrics).toMatchObject({
               userTurns: 1,

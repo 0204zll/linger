@@ -20,6 +20,7 @@ const setup: LiveSetup = {
   tools: [
     "search_messages",
     "set_speed",
+    "end_voice_mode",
     "read_page",
     "append_pocket_note",
     "start_task",
@@ -36,10 +37,20 @@ const setup: LiveSetup = {
   ],
 };
 
-async function open() {
+async function open(extraTools: string[] = []) {
   const session = await OpenAILiveSession.open({
     apiKey: "test",
-    setup: Promise.resolve(setup),
+    setup: Promise.resolve({
+      ...setup,
+      tools: [
+        ...setup.tools,
+        ...extraTools.map((name) => ({
+          name,
+          description: name,
+          parameters: { type: "object", properties: {} },
+        })),
+      ],
+    }),
   });
   const events: LiveEvent[] = [];
   const done = (async () => {
@@ -137,6 +148,138 @@ describe("GPT-Live 1.1", () => {
     await closing;
   });
 
+  it.each([
+    ["\u55ef\uff0c\u518d\u89c1\uff0c\u4f60\u5148\u8d70\u5427\u3002", true],
+    ["\u518d\u89c1\u3002", true],
+    ["\u55ef\u89c1\u4f60\u5148\u8d70\u5427", true],
+    ["Bye!", true],
+    ["\u628a\u518d\u89c1\u5199\u8fdb\u90ae\u4ef6", false],
+    ["\u4e0d\u8981\u6302\u65ad", false],
+    ["\u518d\u89c1\uff1f", false],
+    ["How do I say goodbye?", false],
+    ["Close the panel", false],
+    ["Don't hang up.", false],
+  ])(
+    "ends only a clear, complete voice-only goodbye (%s)",
+    async (line, shouldEnd) => {
+      const { session, events, close } = await open();
+      heard(line);
+      socket.receive({
+        type: "session.output_transcript.delta",
+        delta: "Bye!",
+      });
+      audio(700, 5);
+      await setImmediate();
+      expect(events.some((e) => e.type === "function_calls")).toBe(false);
+      audio(0, 10);
+      await setImmediate();
+      const calls = events.flatMap((e) =>
+        e.type === "function_calls" ? e.calls : [],
+      );
+      expect(calls).toHaveLength(shouldEnd ? 1 : 0);
+      if (shouldEnd) {
+        expect(calls[0]).toMatchObject({
+          name: "end_voice_mode",
+          arguments: "{}",
+        });
+        session.sendToolResults([{ callId: calls[0]!.callId, output: "done" }]);
+        expect(socket.sent).toHaveLength(1);
+      }
+      await close();
+    },
+  );
+
+  it("never ends twice or hangs up from a canceled or automated goodbye", async () => {
+    const { session, events, close } = await open();
+    heard("Bye");
+    audio(600, 5);
+    session.cancel();
+    audio(0, 10);
+    session.tell("Bye", false, "update");
+    backend("", { type: "response.created", response: { id: "res-" } });
+    complete("");
+    audio(600, 5);
+    audio(0, 10);
+    heard("Goodbye");
+    begin("end");
+    call("end", "end_voice_mode", "bye");
+    complete("end");
+    await setImmediate();
+    session.sendToolResults([{ callId: "bye", output: "done" }], {
+      reply: false,
+    });
+    audio(600, 5);
+    audio(0, 10);
+    await close();
+    expect(
+      events.flatMap((e) => (e.type === "function_calls" ? e.calls : [])),
+    ).toMatchObject([{ callId: "bye" }]);
+  });
+
+  it("asks the backend once for a missed draft and limits recovery to one canvas", async () => {
+    const { session, events, close } = await open([
+      "open_email_canvas",
+      "send_email_canvas",
+      "save_email_draft",
+    ]);
+    const request =
+      "\u8bf7\u4f60\u5e2e\u6211\u5199\u4e00\u5c01\u90ae\u4ef6\u8349\u7a3f";
+    heard(request);
+    audio(800, 5);
+    audio(0, 12);
+    expect(socket.sent.slice(-2)).toMatchObject([
+      {
+        type: "response.item.create",
+        item: { type: "message", role: "user", content: request },
+      },
+      { type: "response.create" },
+    ]);
+    backend("", { type: "response.created", response: { id: "res-" } });
+    call("", "send_email_canvas", "send");
+    call("", "open_email_canvas", "open");
+    call("", "open_email_canvas", "duplicate");
+    call("", "save_email_draft", "save");
+    complete("");
+    await setImmediate();
+    expect(
+      events.flatMap((e) => (e.type === "function_calls" ? e.calls : [])),
+    ).toMatchObject([{ callId: "open" }]);
+    session.sendToolResults([{ callId: "open", output: "opened" }], {
+      reply: false,
+    });
+    audio(0, 10);
+    await close();
+    expect(
+      socket.sent.filter((e) => e.type === "response.create"),
+    ).toHaveLength(1);
+  });
+
+  it.each(["delegated", "canceled", "negated", "unavailable"])(
+    "skips draft recovery for a %s request",
+    async (kind) => {
+      const { session, close } = await open(
+        kind === "unavailable" ? [] : ["open_email_canvas"],
+      );
+      heard(
+        kind === "negated"
+          ? "Do not write an email"
+          : "Write an email to a friend",
+      );
+      if (kind === "delegated") {
+        begin("mail");
+        complete("mail");
+      }
+      audio(800);
+      if (kind === "canceled") session.cancel();
+      audio(800, 6);
+      audio(0, 36);
+      await close();
+      expect(
+        socket.sent.filter((e) => e.type === "response.create"),
+      ).toHaveLength(0);
+    },
+  );
+
   it("keeps timed speech together across a cut-off answer and residual audio", async () => {
     const { events, close } = await open();
     const input = (start_ms: number, delta: string) =>
@@ -225,6 +368,86 @@ describe("GPT-Live 1.1", () => {
       1,
     );
   });
+
+  it("keeps the microphone open during an overlapping backchannel", async () => {
+    const { session, events, close } = await open();
+    const input = (delta: string, end_ms: number) =>
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta,
+        start_ms: end_ms - 200,
+        end_ms,
+      });
+    input("Please draft", 200);
+    session.appendAudio(new Int16Array(480), {
+      pcm16k: new Int16Array(320),
+      vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
+    });
+    socket.receive({
+      type: "session.output_transcript.delta",
+      delta: "Hmm",
+      end_ms: 400,
+    });
+    audio(800, 5);
+    audio(0, 9);
+    input(" an invitation", 800);
+    begin("invite");
+    call("invite", "read_page", "lookup");
+    complete("invite");
+    await setImmediate();
+    expect(
+      events.some((e) => e.type === "audio_started" || e.type === "text_delta"),
+    ).toBe(false);
+    expect(
+      events.filter((e) => e.type === "transcript_completed"),
+    ).toMatchObject([{ text: "Please draft an invitation" }]);
+    await close();
+  });
+
+  it.each(["stop", "local cancel", "provider error"])(
+    "releases residual audio after an unanswered %s",
+    async (cause) => {
+      const { session, events, close } = await open();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const input = (delta: string, end_ms: number) =>
+          socket.receive({
+            type: "session.input_transcript.delta",
+            delta,
+            start_ms: end_ms - 200,
+            end_ms,
+          });
+        input("Tell a story", 200);
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Once upon",
+          end_ms: 1000,
+        });
+        audio(800, 5);
+        if (cause === "stop") input("Stop", 2100);
+        else session.cancel();
+        vi.advanceTimersByTime(1200);
+        if (cause === "provider error")
+          socket.receive({
+            type: "error",
+            error: { code: "temporary_failure" },
+          });
+        else audio(0, 13);
+        input("Another question", 4600);
+        audio(850);
+        await setImmediate();
+        expect(events.filter((e) => e.type === "audio_started")).toHaveLength(
+          2,
+        );
+        expect(
+          events.some((e) => e.type === "audio_delta" && e.pcm[0] === 850),
+        ).toBe(true);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
 
   it("bounds partial caption delay without holding back ordinary first audio", async () => {
     const { events, close } = await open();
