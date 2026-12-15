@@ -91,6 +91,7 @@ line breaks into its opening line.
 
 ## Configuration and Paths
 
+- The local supervisor (including the compiled desktop launcher) sets `VOICE_WARM_ONLY_WHEN_IDLE=1` for its child. Voice Runtime applies it only to loopback LiveKit. Direct server launches keep the default spare process during active jobs.
 - Roles read only the process environment. Package scripts load the root `.env`
   through `scripts/with-local-env.mjs`; images set environment variables.
 - Resolve relative configured paths with `resolveConfiguredPath` from

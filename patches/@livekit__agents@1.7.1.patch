@@ -1,8 +1,18 @@
 diff --git a/dist/ipc/proc_pool.cjs b/dist/ipc/proc_pool.cjs
-index a4f446ccc69f2ea8c206a825b4a9a2b677cde990..8c92e071c8baa206aac0da0a99e2deb2221c39bc 100644
+index a4f446ccc69f2ea8c206a825b4a9a2b677cde990..0e35d7603d7d806c4010e7383115aca61e248e6f 100644
 --- a/dist/ipc/proc_pool.cjs
 +++ b/dist/ipc/proc_pool.cjs
-@@ -61,9 +61,17 @@ class ProcPool {
+@@ -36,6 +36,9 @@ class ProcPool {
+   controller = new AbortController();
+   initMutex = new import_mutex.Mutex();
+   procMutex;
++  warmOnlyWhenIdle = false;
++  #waitingJobs = 0;
++  #resumeWarm;
+   // Keep each lock token paired with its warmed process so MultiMutex slots are always released correctly.
+   warmedProcQueue = new import_utils.Queue();
+   inferenceExecutor;
+@@ -61,9 +64,23 @@ class ProcPool {
    async launchJob(info) {
      let proc;
      if (this.procMutex) {
@@ -12,18 +22,24 @@ index a4f446ccc69f2ea8c206a825b4a9a2b677cde990..8c92e071c8baa206aac0da0a99e2deb2
 +      // A warmed process can die while it waits (the host slept past its ping
 +      // timeout); sending it a job fails at once, so skip it. Its unlock lets
 +      // the pool warm a replacement.
-+      for (;;) {
-+        const entry = await this.warmedProcQueue.get();
-+        entry.unlock();
-+        if (entry.proc.isAlive) {
-+          proc = entry.proc;
-+          break;
++      this.#waitingJobs++;
++      this.#resumeWarm?.();
++      try {
++        for (;;) {
++          const entry = await this.warmedProcQueue.get({ signal: this.controller.signal });
++          entry.unlock();
++          if (entry.proc.isAlive) {
++            proc = entry.proc;
++            break;
++          }
 +        }
++      } finally {
++        this.#waitingJobs--;
 +      }
      } else {
        proc = new import_job_proc_executor.JobProcExecutor(
          this.agent,
-@@ -113,6 +121,16 @@ class ProcPool {
+@@ -113,6 +130,16 @@ class ProcPool {
          } catch {
          }
          await proc.join();
@@ -40,11 +56,53 @@ index a4f446ccc69f2ea8c206a825b4a9a2b677cde990..8c92e071c8baa206aac0da0a99e2deb2
        } finally {
          if (!initReleased) {
            unlock();
+@@ -141,12 +168,23 @@ class ProcPool {
+     if (this.procMutex) {
+       while (!signal.aborted) {
+         const procUnlock = await this.procMutex.lock();
++        // Delay speculative warming only. A dispatch during drain must be
++        // able to start a new job before the old one has finished.
++        if (this.warmOnlyWhenIdle && !signal.aborted && this.tasks.length && !this.#waitingJobs) {
++          await new Promise((resolve) => { this.#resumeWarm = resolve; });
++          this.#resumeWarm = void 0;
++        }
++        if (signal.aborted) {
++          procUnlock();
++          return;
++        }
+         const task = this.procWatchTask(procUnlock);
+         this.tasks.push(task);
+         task.finally(() => {
+           const taskIndex = this.tasks.indexOf(task);
+           if (taskIndex !== -1) {
+             this.tasks.splice(taskIndex, 1);
++            if (!this.tasks.length) this.#resumeWarm?.();
+           } else {
+             throw new Error(`task ${task} not found in tasks`);
+           }
+@@ -160,6 +198,7 @@ class ProcPool {
+     }
+     this.closed = true;
+     this.controller.abort();
++    this.#resumeWarm?.();
+     this.warmedProcQueue.items.forEach((e) => {
+       e.unlock();
+       e.proc.close();
 diff --git a/dist/ipc/proc_pool.js b/dist/ipc/proc_pool.js
-index 628ba309ac4bf1194c08cec510460184c6384376..7a44019a1816ce4a49d5d1b88e92f98c3fb8ca56 100644
+index 628ba309ac4bf1194c08cec510460184c6384376..9a81e4d3d15ab94c4a964e2e6b5dc3e6671dbfbf 100644
 --- a/dist/ipc/proc_pool.js
 +++ b/dist/ipc/proc_pool.js
-@@ -38,9 +38,17 @@ class ProcPool {
+@@ -13,6 +13,9 @@ class ProcPool {
+   controller = new AbortController();
+   initMutex = new Mutex();
+   procMutex;
++  warmOnlyWhenIdle = false;
++  #waitingJobs = 0;
++  #resumeWarm;
+   // Keep each lock token paired with its warmed process so MultiMutex slots are always released correctly.
+   warmedProcQueue = new Queue();
+   inferenceExecutor;
+@@ -38,9 +41,23 @@ class ProcPool {
    async launchJob(info) {
      let proc;
      if (this.procMutex) {
@@ -54,18 +112,24 @@ index 628ba309ac4bf1194c08cec510460184c6384376..7a44019a1816ce4a49d5d1b88e92f98c
 +      // A warmed process can die while it waits (the host slept past its ping
 +      // timeout); sending it a job fails at once, so skip it. Its unlock lets
 +      // the pool warm a replacement.
-+      for (;;) {
-+        const entry = await this.warmedProcQueue.get();
-+        entry.unlock();
-+        if (entry.proc.isAlive) {
-+          proc = entry.proc;
-+          break;
++      this.#waitingJobs++;
++      this.#resumeWarm?.();
++      try {
++        for (;;) {
++          const entry = await this.warmedProcQueue.get({ signal: this.controller.signal });
++          entry.unlock();
++          if (entry.proc.isAlive) {
++            proc = entry.proc;
++            break;
++          }
 +        }
++      } finally {
++        this.#waitingJobs--;
 +      }
      } else {
        proc = new JobProcExecutor(
          this.agent,
-@@ -90,6 +98,16 @@ class ProcPool {
+@@ -90,6 +107,16 @@ class ProcPool {
          } catch {
          }
          await proc.join();
@@ -82,8 +146,40 @@ index 628ba309ac4bf1194c08cec510460184c6384376..7a44019a1816ce4a49d5d1b88e92f98c
        } finally {
          if (!initReleased) {
            unlock();
+@@ -118,12 +145,23 @@ class ProcPool {
+     if (this.procMutex) {
+       while (!signal.aborted) {
+         const procUnlock = await this.procMutex.lock();
++        // Delay speculative warming only. A dispatch during drain must be
++        // able to start a new job before the old one has finished.
++        if (this.warmOnlyWhenIdle && !signal.aborted && this.tasks.length && !this.#waitingJobs) {
++          await new Promise((resolve) => { this.#resumeWarm = resolve; });
++          this.#resumeWarm = void 0;
++        }
++        if (signal.aborted) {
++          procUnlock();
++          return;
++        }
+         const task = this.procWatchTask(procUnlock);
+         this.tasks.push(task);
+         task.finally(() => {
+           const taskIndex = this.tasks.indexOf(task);
+           if (taskIndex !== -1) {
+             this.tasks.splice(taskIndex, 1);
++            if (!this.tasks.length) this.#resumeWarm?.();
+           } else {
+             throw new Error(`task ${task} not found in tasks`);
+           }
+@@ -137,6 +175,7 @@ class ProcPool {
+     }
+     this.closed = true;
+     this.controller.abort();
++    this.#resumeWarm?.();
+     this.warmedProcQueue.items.forEach((e) => {
+       e.unlock();
+       e.proc.close();
 diff --git a/dist/worker.cjs b/dist/worker.cjs
-index 825526b2dfc3e91efc74b166a5f1c043d7a0ead6..748668b0c2a36ff7de85dc0f4c4b4224bdc4298e 100644
+index 825526b2dfc3e91efc74b166a5f1c043d7a0ead6..260a49508feeb5b2faefc060ea5ff4a82c165796 100644
 --- a/dist/worker.cjs
 +++ b/dist/worker.cjs
 @@ -54,6 +54,12 @@ const MAX_RECONNECT_ATTEMPTS = 10;
@@ -99,7 +195,23 @@ index 825526b2dfc3e91efc74b166a5f1c043d7a0ead6..748668b0c2a36ff7de85dc0f4c4b4224
  const PROJECT_TYPE = "nodejs";
  const WORKER_PROTOCOL_VERSION = 1;
  let localEotRunnerRegistered = false;
-@@ -281,7 +287,6 @@ class AgentServer {
+@@ -164,6 +170,7 @@ class ServerOptions {
+     loadFunc = defaultCpuLoad,
+     loadThreshold = void 0,
+     numIdleProcesses = void 0,
++    warmOnlyWhenIdle = false,
+     drainTimeout = DRAIN_TIMEOUT,
+     shutdownProcessTimeout = 60 * 1e3,
+     initializeProcessTimeout = 10 * 1e3,
+@@ -192,6 +199,7 @@ class ServerOptions {
+     this.loadFunc = loadFunc;
+     this.loadThreshold = simulation ? Infinity : loadThreshold || Default.loadThreshold(production);
+     this.numIdleProcesses = numIdleProcesses || Default.numIdleProcesses(production);
++    this.warmOnlyWhenIdle = warmOnlyWhenIdle;
+     this.drainTimeout = drainTimeout;
+     this.shutdownProcessTimeout = shutdownProcessTimeout;
+     this.initializeProcessTimeout = initializeProcessTimeout;
+@@ -281,7 +289,6 @@ class AgentServer {
          opts.loadThreshold = loadThreshold;
        }
      }
@@ -107,7 +219,15 @@ index 825526b2dfc3e91efc74b166a5f1c043d7a0ead6..748668b0c2a36ff7de85dc0f4c4b4224
      this.#inferenceExecutor = import_inference_proc_executor.InferenceProcExecutor.createIfNeeded();
      this.#procPool = new import_proc_pool.ProcPool(
        opts.agent,
-@@ -651,9 +656,28 @@ class AgentServer {
+@@ -292,6 +299,7 @@ class AgentServer {
+       opts.jobMemoryWarnMB,
+       opts.jobMemoryLimitMB
+     );
++    this.#procPool.warmOnlyWhenIdle = opts.warmOnlyWhenIdle && opts.numIdleProcesses === 1;
+     this.#opts = opts;
+     if (!opts.simulation) {
+       const healthCheck = () => {
+@@ -651,9 +659,28 @@ class AgentServer {
          this.#logger.warn({ error: e }, "failed to measure CPU load");
        });
      }, UPDATE_LOAD_INTERVAL);
@@ -136,8 +256,66 @@ index 825526b2dfc3e91efc74b166a5f1c043d7a0ead6..748668b0c2a36ff7de85dc0f4c4b4224
        ws.removeAllListeners();
      }
    }
+diff --git a/dist/worker.d.cts b/dist/worker.d.cts
+index f11e279a2900d394506bccff4e8182ada87cc857..e4f4fed0c8be3b245430e9c07b36b2dbb8dc8567 100644
+--- a/dist/worker.d.cts
++++ b/dist/worker.d.cts
+@@ -39,6 +39,7 @@ export declare class ServerOptions {
+     loadFunc: (worker: AgentServer) => Promise<number>;
+     loadThreshold: number;
+     numIdleProcesses: number;
++    warmOnlyWhenIdle: boolean;
+     drainTimeout: number;
+     shutdownProcessTimeout: number;
+     initializeProcessTimeout: number;
+@@ -59,7 +60,7 @@ export declare class ServerOptions {
+     jobMemoryWarnMB: number;
+     jobMemoryLimitMB: number;
+     /** @param options - Worker options */
+-    constructor({ agent, requestFunc, loadFunc, loadThreshold, numIdleProcesses, drainTimeout, shutdownProcessTimeout, initializeProcessTimeout, permissions, agentName, agentNameIsEnv, serverType, maxRetry, wsURL, apiKey, apiSecret, workerToken, host, port, logLevel, production, simulation, jobMemoryWarnMB, jobMemoryLimitMB, }: {
++    constructor({ agent, requestFunc, loadFunc, loadThreshold, numIdleProcesses, warmOnlyWhenIdle, drainTimeout, shutdownProcessTimeout, initializeProcessTimeout, permissions, agentName, agentNameIsEnv, serverType, maxRetry, wsURL, apiKey, apiSecret, workerToken, host, port, logLevel, production, simulation, jobMemoryWarnMB, jobMemoryLimitMB, }: {
+         /**
+          * Path to a file that has {@link Agent} as a default export, dynamically imported later for
+          * entrypoint and prewarm functions
+@@ -71,6 +72,7 @@ export declare class ServerOptions {
+         /** When the load exceeds this threshold, the worker will be marked as unavailable. */
+         loadThreshold?: number;
+         numIdleProcesses?: number;
++        warmOnlyWhenIdle?: boolean;
+         /** Number of milliseconds to wait for current jobs to finish upon shutdown. */
+         drainTimeout?: number;
+         shutdownProcessTimeout?: number;
+diff --git a/dist/worker.d.ts b/dist/worker.d.ts
+index f11e279a2900d394506bccff4e8182ada87cc857..e4f4fed0c8be3b245430e9c07b36b2dbb8dc8567 100644
+--- a/dist/worker.d.ts
++++ b/dist/worker.d.ts
+@@ -39,6 +39,7 @@ export declare class ServerOptions {
+     loadFunc: (worker: AgentServer) => Promise<number>;
+     loadThreshold: number;
+     numIdleProcesses: number;
++    warmOnlyWhenIdle: boolean;
+     drainTimeout: number;
+     shutdownProcessTimeout: number;
+     initializeProcessTimeout: number;
+@@ -59,7 +60,7 @@ export declare class ServerOptions {
+     jobMemoryWarnMB: number;
+     jobMemoryLimitMB: number;
+     /** @param options - Worker options */
+-    constructor({ agent, requestFunc, loadFunc, loadThreshold, numIdleProcesses, drainTimeout, shutdownProcessTimeout, initializeProcessTimeout, permissions, agentName, agentNameIsEnv, serverType, maxRetry, wsURL, apiKey, apiSecret, workerToken, host, port, logLevel, production, simulation, jobMemoryWarnMB, jobMemoryLimitMB, }: {
++    constructor({ agent, requestFunc, loadFunc, loadThreshold, numIdleProcesses, warmOnlyWhenIdle, drainTimeout, shutdownProcessTimeout, initializeProcessTimeout, permissions, agentName, agentNameIsEnv, serverType, maxRetry, wsURL, apiKey, apiSecret, workerToken, host, port, logLevel, production, simulation, jobMemoryWarnMB, jobMemoryLimitMB, }: {
+         /**
+          * Path to a file that has {@link Agent} as a default export, dynamically imported later for
+          * entrypoint and prewarm functions
+@@ -71,6 +72,7 @@ export declare class ServerOptions {
+         /** When the load exceeds this threshold, the worker will be marked as unavailable. */
+         loadThreshold?: number;
+         numIdleProcesses?: number;
++        warmOnlyWhenIdle?: boolean;
+         /** Number of milliseconds to wait for current jobs to finish upon shutdown. */
+         drainTimeout?: number;
+         shutdownProcessTimeout?: number;
 diff --git a/dist/worker.js b/dist/worker.js
-index 78aeef83ed16858331c64e45644ca4393231e56a..17df9a8805ec288a00ebfac48ddc0cb22ef0f267 100644
+index 78aeef83ed16858331c64e45644ca4393231e56a..7f69b46f09ae814c35aa9589208947280c15c973 100644
 --- a/dist/worker.js
 +++ b/dist/worker.js
 @@ -28,6 +28,12 @@ const MAX_RECONNECT_ATTEMPTS = 10;
@@ -153,7 +331,23 @@ index 78aeef83ed16858331c64e45644ca4393231e56a..17df9a8805ec288a00ebfac48ddc0cb2
  const PROJECT_TYPE = "nodejs";
  const WORKER_PROTOCOL_VERSION = 1;
  let localEotRunnerRegistered = false;
-@@ -255,7 +261,6 @@ class AgentServer {
+@@ -138,6 +144,7 @@ class ServerOptions {
+     loadFunc = defaultCpuLoad,
+     loadThreshold = void 0,
+     numIdleProcesses = void 0,
++    warmOnlyWhenIdle = false,
+     drainTimeout = DRAIN_TIMEOUT,
+     shutdownProcessTimeout = 60 * 1e3,
+     initializeProcessTimeout = 10 * 1e3,
+@@ -166,6 +173,7 @@ class ServerOptions {
+     this.loadFunc = loadFunc;
+     this.loadThreshold = simulation ? Infinity : loadThreshold || Default.loadThreshold(production);
+     this.numIdleProcesses = numIdleProcesses || Default.numIdleProcesses(production);
++    this.warmOnlyWhenIdle = warmOnlyWhenIdle;
+     this.drainTimeout = drainTimeout;
+     this.shutdownProcessTimeout = shutdownProcessTimeout;
+     this.initializeProcessTimeout = initializeProcessTimeout;
+@@ -255,7 +263,6 @@ class AgentServer {
          opts.loadThreshold = loadThreshold;
        }
      }
@@ -161,7 +355,15 @@ index 78aeef83ed16858331c64e45644ca4393231e56a..17df9a8805ec288a00ebfac48ddc0cb2
      this.#inferenceExecutor = InferenceProcExecutor.createIfNeeded();
      this.#procPool = new ProcPool(
        opts.agent,
-@@ -625,9 +630,28 @@ class AgentServer {
+@@ -266,6 +273,7 @@ class AgentServer {
+       opts.jobMemoryWarnMB,
+       opts.jobMemoryLimitMB
+     );
++    this.#procPool.warmOnlyWhenIdle = opts.warmOnlyWhenIdle && opts.numIdleProcesses === 1;
+     this.#opts = opts;
+     if (!opts.simulation) {
+       const healthCheck = () => {
+@@ -625,9 +633,28 @@ class AgentServer {
          this.#logger.warn({ error: e }, "failed to measure CPU load");
        });
      }, UPDATE_LOAD_INTERVAL);

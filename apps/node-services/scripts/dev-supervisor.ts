@@ -103,9 +103,16 @@ export async function superviseNodeServicesDevelopment(
   }
 }
 
+// Both the native bundle and local development use this supervisor. Server
+// deployments start Node Services directly and keep a spare during sessions.
+function localServiceEnvironment(): NodeJS.ProcessEnv {
+  return { ...process.env, VOICE_WARM_ONLY_WHEN_IDLE: "1" };
+}
+
 function defaultSpawnNodeServices(): NodeServicesChild {
   return spawn(process.execPath, ["--import", "tsx", hostEntryPoint], {
     cwd: packageRoot,
+    env: localServiceEnvironment(),
     stdio: "inherit",
   });
 }
@@ -124,7 +131,7 @@ function spawnCompiledNodeServices(): NodeServicesChild {
       path.join(packageRoot, "dist/main.js"),
       "--wait-teamhub",
     ],
-    { stdio: "inherit", windowsHide: true },
+    { env: localServiceEnvironment(), stdio: "inherit", windowsHide: true },
   );
 }
 

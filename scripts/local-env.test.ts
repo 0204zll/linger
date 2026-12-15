@@ -68,7 +68,7 @@ it("node-services passes the selected root-relative or absolute env file to its 
   });
   await writeFile(
     path.join(appRoot, "src/main.ts"),
-    "console.log(JSON.stringify({value:process.env.FIXTURE_VALUE,literal:process.env.FIXTURE_LITERAL}));" +
+    "console.log(JSON.stringify({value:process.env.FIXTURE_VALUE,literal:process.env.FIXTURE_LITERAL,voice:process.env.VOICE_WARM_ONLY_WHEN_IDLE}));" +
       'process.kill(process.ppid, "SIGTERM"); setInterval(() => {}, 1000);',
   );
   await mkdir(path.join(appRoot, "scripts"));
@@ -133,6 +133,7 @@ it("node-services passes the selected root-relative or absolute env file to its 
     expect(JSON.parse(stdout)).toEqual({
       value: "selected",
       literal: "$(exit 99)",
+      voice: "1",
     });
   }
   const { stdout } = await execute("sh", ["-c", command], {

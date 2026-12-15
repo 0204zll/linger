@@ -1,4 +1,7 @@
-import { serviceCredential } from "@linger/service-kit/node";
+import {
+  isLoopbackLiveKitUrl,
+  serviceCredential,
+} from "@linger/service-kit/node";
 
 import { providerProxy, type ProviderProxy } from "./provider-proxy.js";
 
@@ -6,6 +9,7 @@ export interface VoiceRuntimeConfig {
   livekitUrl: string;
   livekitApiKey: string;
   livekitApiSecret: string;
+  warmOnlyWhenIdle: boolean;
   teamhubBaseUrl: string;
   teamhubToken: string;
   nodeServicesInternalUrl: string;
@@ -67,8 +71,11 @@ export const loadConfig = (
     400,
     10_000,
   );
+  const livekitUrl = withDefault("LIVEKIT_URL");
   const config: VoiceRuntimeConfig = {
-    livekitUrl: withDefault("LIVEKIT_URL"),
+    livekitUrl,
+    warmOnlyWhenIdle:
+      env.VOICE_WARM_ONLY_WHEN_IDLE === "1" && isLoopbackLiveKitUrl(livekitUrl),
     livekitApiKey: withDefault("LIVEKIT_API_KEY"),
     livekitApiSecret: withDefault("LIVEKIT_API_SECRET"),
     teamhubBaseUrl: required("TEAMHUB_BASE_URL"),

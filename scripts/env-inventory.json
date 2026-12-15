@@ -185,12 +185,13 @@
     },
     "voice-workers": {
       "owner": "runtime",
-      "description": "Private port, internal local-ASR relay URL/token, NODE_PATH and the random per-process Bridge socket token assigned by the node-services voice supervisor to its ASR, recorder, Live and Bridge child processes; never user configuration settings.",
+      "description": "The local launcher selects idle-only job prewarming. The voice supervisor assigns the private port, local ASR relay URL and token, NODE_PATH and random per-process Bridge token. These are internal settings.",
       "names": [
         "NODE_PATH",
         "NODE_SERVICES_INTERNAL_TOKEN",
         "NODE_SERVICES_INTERNAL_URL",
         "VOICE_BRIDGE_TOKEN",
+        "VOICE_WARM_ONLY_WHEN_IDLE",
         "VOICE_WORKER_PORT"
       ]
     },

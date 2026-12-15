@@ -1,3 +1,4 @@
+import { ServerOptions } from "@livekit/agents";
 import { describe, expect, it, vi } from "vitest";
 import { createJsonLogger } from "@linger/service-kit/node";
 
@@ -21,6 +22,38 @@ const proxyEnv: NodeJS.ProcessEnv = {
 };
 
 describe("runWorkerMain", () => {
+  it.each([
+    ["asr", [], "ws://127.0.0.1:17880", "1", true],
+    ["recorder", ["--recorder"], "ws://localhost:17880", "1", true],
+    ["live", ["--live"], "ws://[::1]:17880", "1", true],
+    ["direct server", [], "ws://127.0.0.1:17880", undefined, false],
+    ["container", [], "ws://livekit:7880", undefined, false],
+    ["remote", ["--live"], "wss://livekit.example.com", "1", false],
+  ] as const)(
+    "selects standby policy for %s",
+    async (_, flags, url, local, expected) => {
+      const runApp = vi.fn<(options: ServerOptions) => void>();
+      await runWorkerMain({
+        argv: ["node", "main.js", "start", ...flags],
+        env: {
+          ...agentBaseEnv,
+          LIVEKIT_URL: url,
+          VOICE_WARM_ONLY_WHEN_IDLE: local,
+        },
+        registerProcessHandlers: false,
+        runApp,
+      });
+      // The LiveKit start command reconstructs the options in production mode.
+      const [options] = runApp.mock.calls[0]!;
+      expect(new ServerOptions({ ...options, production: true })).toMatchObject(
+        {
+          numIdleProcesses: 1,
+          warmOnlyWhenIdle: expected,
+        },
+      );
+    },
+  );
+
   it.each([
     { label: "asr with default loopback LIVEKIT_URL", extraArgs: [] },
     {

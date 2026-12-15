@@ -9,7 +9,7 @@ overrides:
 
 patchedDependencies:
   '@hocuspocus/server@4.3.0': c6b938c4b952964ade14a2e8099774cb3f489c06a7522ed2264f158b14387b70
-  '@livekit/agents@1.7.1': c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895
+  '@livekit/agents@1.7.1': 54999325a2f29c5c1b7b80fcde8407930739c88dfa83935cba61713c32943236
   deepagents@1.12.0: 7a922549743b0a521c959c1d7400ddb6cad1ca8c43c7692e2dc8847bd3f2ea25
   playwright-core@1.66.0-alpha-2026-11-18: a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41
 
@@ -417,7 +417,7 @@ importers:
         version: link:../../contracts/generated/typescript
       '@livekit/agents':
         specifier: 1.7.1
-        version: 1.7.1(patch_hash=c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)
+        version: 1.7.1(patch_hash=54999325a2f29c5c1b7b80fcde8407930739c88dfa83935cba61713c32943236)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)
       '@livekit/local-inference':
         specifier: 0.2.7
         version: 0.2.7
@@ -9163,7 +9163,7 @@ snapshots:
 
   '@lifeomic/attempt@3.1.0': {}
 
-  '@livekit/agents@1.7.1(patch_hash=c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)':
+  '@livekit/agents@1.7.1(patch_hash=54999325a2f29c5c1b7b80fcde8407930739c88dfa83935cba61713c32943236)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
       '@livekit/av': 10.0.0

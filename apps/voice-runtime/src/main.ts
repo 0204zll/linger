@@ -123,6 +123,7 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
         calculateWorkerLoad(worker.activeJobs.length, maxSessions),
       loadThreshold: 1,
       numIdleProcesses: 1,
+      warmOnlyWhenIdle: config.warmOnlyWhenIdle,
       initializeProcessTimeout: config.initializeProcessTimeoutMs,
       // The image listens on every interface so its published port and
       // orchestrator probes reach the health endpoint.
