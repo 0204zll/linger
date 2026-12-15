@@ -236,14 +236,19 @@ export async function openDaemonProxy(
     const target = nonLoopbackProxyHost(raw);
     if (target) targets.set(target.host, target.url);
   }
-  const bypass = await Promise.all(
-    [...targets].map(async ([host, url]) => {
-      const result = await lookup(url);
-      return result.status === "resolved" && isDirectResolution(result.value)
-        ? host
-        : undefined;
-    }),
-  );
+  // Detached jobs and the daemon's guarded Go clients keep their existing
+  // system proxy. Only runtime children can depend on this listener.
+  const [background, bypass] = await Promise.all([
+    systemProxy(env, resolveProxy, { timeoutMs }),
+    Promise.all(
+      [...targets].map(async ([host, url]) => {
+        const result = await lookup(url);
+        return result.status === "resolved" && isDirectResolution(result.value)
+          ? host
+          : undefined;
+      }),
+    ),
+  ]);
 
   const { RequestError, Server } = await import("proxy-chain");
   const password = randomBytes(24).toString("hex");
@@ -275,15 +280,23 @@ export async function openDaemonProxy(
   });
   await server.listen();
   const proxy = `http://linger:${password}@127.0.0.1:${server.port}`;
+  const serviceProxy = background.env[SYSTEM_PROXY_VARIABLE];
+  const childEnv = childProcessProxyEnv(
+    {
+      ...env,
+      [SYSTEM_PROXY_VARIABLE]: serviceProxy ?? proxy,
+      [SYSTEM_NO_PROXY_VARIABLE]: undefined,
+    },
+    bypass.filter((host) => host !== undefined),
+  );
+  childEnv.LINGER_RUNTIME_HTTPS_PROXY = proxy;
+  if (childEnv.HTTP_PROXY) childEnv.LINGER_RUNTIME_HTTP_PROXY = proxy;
+  if (!serviceProxy) {
+    delete childEnv.HTTPS_PROXY;
+    delete childEnv.HTTP_PROXY;
+  }
   return {
-    env: childProcessProxyEnv(
-      {
-        ...env,
-        [SYSTEM_PROXY_VARIABLE]: proxy,
-        [SYSTEM_NO_PROXY_VARIABLE]: undefined,
-      },
-      bypass.filter((host) => host !== undefined),
-    ),
+    env: childEnv,
     source: "system",
     close: () => {
       void server.close(true);

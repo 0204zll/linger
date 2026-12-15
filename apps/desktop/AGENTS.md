@@ -498,10 +498,16 @@ Gateway and runs Agents. The daemon exits with the app.
   against the BYOK endpoint URL so local/bypassed hosts stay direct).
   For the Computer daemon, an explicit `HTTPS_PROXY` or `ALL_PROXY` wins.
   Otherwise Desktop opens an authenticated HTTP proxy on a random IPv4
-  loopback port per daemon, with fresh credentials passed only in the child
-  environment. The proxy asks Chromium for the actual HTTP or CONNECT origin
+  loopback port per daemon. Desktop passes the relay in private
+  `LINGER_RUNTIME_HTTPS_PROXY` and, unless HTTP is already configured,
+  `LINGER_RUNTIME_HTTP_PROXY`. Only the Runtime environment receives those
+  as standard proxy variables. The daemon, detached downloads and managed
+  services retain the existing host proxy settings. The proxy asks Chromium
+  for the actual HTTP or CONNECT origin
   on each new request or tunnel, independent of the Runtime and model vendor.
-  The first DIRECT, HTTP(S) or SOCKS route wins. A rejected, unsupported or
+  The first DIRECT, HTTP(S) or SOCKS route wins. The pinned proxy-chain patch
+  removes IPv6 URL brackets at the socket boundary and resolves SOCKS4
+  targets locally. SOCKS5 resolves them upstream. A rejected, unsupported or
   timed-out (1.5 s) lookup fails that request without silently going direct.
   TLS stays end to end. Existing tunnels keep their route. An existing
   `HTTP_PROXY` is preserved. `NO_PROXY` keeps user entries, loopback and

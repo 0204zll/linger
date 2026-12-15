@@ -26,6 +26,8 @@ minimumReleaseAgeExclude:
 overrides:
   xlsx: "npm:@e965/xlsx@0.20.3"
 patchedDependencies:
+  # Keep IPv6 URL brackets out of SOCKS addresses and honor SOCKS4 local DNS.
+  "proxy-chain@3.0.4": patches/proxy-chain@3.0.4.patch
   "@hocuspocus/server@4.3.0": patches/@hocuspocus__server@4.3.0.patch
   # Voice uses no LiveKit turn detection; the local EOT runner would start a
   # full inference process per worker. The worker also pings its LiveKit

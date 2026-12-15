@@ -188,6 +188,30 @@ func TestPausedRunnerResultUsesLifecycleState(t *testing.T) {
 	}
 }
 
+func TestDesktopProxyIsScopedToRuntimeChildren(t *testing.T) {
+	const relay = "http://linger:test@127.0.0.1:1234"
+	t.Setenv("LINGER_RUNTIME_HTTPS_PROXY", relay)
+	t.Setenv("LINGER_RUNTIME_HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("HTTP_PROXY", "http://explicit.example:8080")
+	t.Setenv("NO_PROXY", "localhost,private.example")
+	base := runtimeProviderEnvironment(computerconfig.ProcessEnvironment(), "", "")
+	state := t.TempDir()
+	for range 2 {
+		child := agentRuntimeEnvironment(base, state)
+		if child["HTTPS_PROXY"] != relay || child["HTTP_PROXY"] != "http://explicit.example:8080" || child["NO_PROXY"] != "localhost,private.example" {
+			t.Fatal("runtime did not receive the relay and user overrides")
+		}
+		if child["LINGER_RUNTIME_HTTPS_PROXY"] != "" {
+			t.Fatal("runtime received a private Desktop variable")
+		}
+	}
+	host := localmodels.OverlayEnvironment(base, state)
+	if base["HTTPS_PROXY"] != "" || host["HTTPS_PROXY"] != "" || host["LINGER_RUNTIME_HTTPS_PROXY"] != "" {
+		t.Fatal("runtime relay leaked to detached jobs or managed services")
+	}
+}
+
 func TestRuntimeProviderEnvironmentUsesConfiguredCodexAuthHome(t *testing.T) {
 	authHome := filepath.Join(t.TempDir(), ".codex")
 	got := runtimeProviderEnvironment(map[string]string{

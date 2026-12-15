@@ -38,3 +38,16 @@ func RuntimeEnvironment(source map[string]string, gatewayToken string) map[strin
 	}
 	return result
 }
+
+// RuntimeProxyEnvironment returns Desktop's short-lived proxy overrides for
+// runtime children. Detached jobs and daemon HTTP clients must not inherit them.
+func RuntimeProxyEnvironment() map[string]string {
+	overrides := make(map[string]string)
+	if proxy := os.Getenv("LINGER_RUNTIME_HTTPS_PROXY"); proxy != "" {
+		overrides["HTTPS_PROXY"] = proxy
+	}
+	if proxy := os.Getenv("LINGER_RUNTIME_HTTP_PROXY"); proxy != "" {
+		overrides["HTTP_PROXY"] = proxy
+	}
+	return overrides
+}

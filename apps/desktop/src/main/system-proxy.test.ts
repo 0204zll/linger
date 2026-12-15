@@ -227,11 +227,15 @@ describe("system proxy", () => {
     );
     try {
       expect(proxy.env.HTTP_PROXY).toBeUndefined();
-      expect(new URL(proxy.env.HTTPS_PROXY!).hostname).toBe("127.0.0.1");
+      expect(proxy.env.HTTPS_PROXY).toBeUndefined();
+      expect(proxy.env.LINGER_RUNTIME_HTTP_PROXY).toBeUndefined();
+      expect(new URL(proxy.env.LINGER_RUNTIME_HTTPS_PROXY!).hostname).toBe(
+        "127.0.0.1",
+      );
       expect(proxy.env.no_proxy).toBe(
         "intranet.corp,localhost,127.0.0.1,::1,linger.corp.internal",
       );
-      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(resolve).toHaveBeenCalledTimes(3);
       expect(resolve).not.toHaveBeenCalledWith(
         expect.stringContaining("127.0.0.1"),
       );

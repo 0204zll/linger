@@ -197,9 +197,10 @@ the active Codex custom provider's `base_url`, else Codex's `chatgpt.com` and
 them; Claude's `ANTHROPIC_BASE_URL`, else `api.anthropic.com`; for Pi, the base
 URL of the custom provider in `models.json` that its default model is on. The
 call is unavailable only when none of them, nor the proxy `HTTPS_PROXY`,
-`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. With Desktop's authenticated
-loopback proxy, a successful CONNECT to the model host is required. The check
-sends no model request and runs only after a failed or timed-out call. For Pi,
+`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection.
+Desktop's authenticated loopback proxy requires a successful CONNECT to
+the model host. The check sends no model request and runs only after a
+failed or timed-out call. For Pi,
 `modelNetworkUnavailable` branches on the requested model prefix first: a local
 library model (`localmodels-lib-*`, or legacy `localmodels/` /
 `localmodels-library/`) needs nothing, while a BYOK model (`localmodels-byok/*`)
@@ -406,6 +407,11 @@ before a Run, the downloaded model that Run's Agent names.
   nor undoes the `ready`; its retain rules treat a Pi published `ready` this way like a natively ready one, so a probe that times out during a load does not report it failed. A remembered entry the catalog schema would refuse is dropped, never sent. A status read whose set of such models differs
   from the last one, including the first read that finds any and the first
   after a failed read, asks for discovery again.
+- Desktop routing. The daemon applies `LINGER_RUNTIME_HTTPS_PROXY` and
+  `LINGER_RUNTIME_HTTP_PROXY` only to Runtime environments and their
+  reachability checks. Its own HTTP clients keep their destination checks
+  on direct connections. Detached jobs and managed services keep the host
+  proxy settings, so they can continue after the daemon's relay closes.
 - Jobs. A download or load runs in its own process group and writes its event
   lines to a file under `state/local-models/jobs`, which the Daemon tails, so
   a Daemon restart neither signals the job nor breaks its output. `cancel` is

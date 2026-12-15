@@ -50,7 +50,7 @@ func (r *recordedDials) snapshot() []string {
 
 func clearProxyEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"} {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD", "LINGER_RUNTIME_HTTPS_PROXY", "LINGER_RUNTIME_HTTP_PROXY"} {
 		t.Setenv(name, "")
 	}
 }
@@ -269,6 +269,7 @@ func TestModelNetworkCheckConnectsThroughTheConfiguredProxy(t *testing.T) {
 	for _, tc := range []struct {
 		name, endpoint, variable, proxy, noProxy, want string
 	}{
+		{"bypass runtime relay", "https://model.example", "LINGER_RUNTIME_HTTPS_PROXY", "http://linger:test@127.0.0.1:8888", "model.example", "model.example:443"},
 		{"https proxy with port", "https://api.openai.com", "HTTPS_PROXY", "http://proxy.internal:8080", "", "proxy.internal:8080"},
 		{"https proxy without port", "https://api.openai.com", "HTTPS_PROXY", "https://proxy.internal", "", "proxy.internal:443"},
 		{"exempt host", "https://api.openai.com", "HTTPS_PROXY", "http://proxy.internal:8080", ".openai.com", "api.openai.com:443"},
@@ -303,7 +304,7 @@ func TestDesktopProxyRequiresAReachableTunnel(t *testing.T) {
 				w.WriteHeader(status)
 			}))
 			defer proxy.Close()
-			t.Setenv("HTTPS_PROXY", strings.Replace(proxy.URL, "http://", "http://linger:test@", 1))
+			t.Setenv("LINGER_RUNTIME_HTTPS_PROXY", strings.Replace(proxy.URL, "http://", "http://linger:test@", 1))
 			d := &Daemon{modelInvoker: endpointModelInvoker{endpoints: []string{"https://model.example:8443"}}}
 			if got := d.modelNetworkUnavailable(t.Context(), "claude", ""); got != (status != http.StatusOK) {
 				t.Fatalf("unavailable = %t on CONNECT status %d", got, status)

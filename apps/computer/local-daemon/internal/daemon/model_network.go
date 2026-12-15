@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"golang.org/x/net/http/httpproxy"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
@@ -102,13 +104,17 @@ func (d *Daemon) routeAvailable(ctx context.Context) bool {
 }
 
 func (d *Daemon) modelEndpointReachable(ctx context.Context, endpoint *url.URL) bool {
-	proxy, _ := httpproxy.FromEnvironment().ProxyFunc()(endpoint)
+	overrides := computerconfig.RuntimeProxyEnvironment()
+	cfg := httpproxy.FromEnvironment()
+	cfg.HTTPSProxy = cmp.Or(overrides["HTTPS_PROXY"], cfg.HTTPSProxy)
+	cfg.HTTPProxy = cmp.Or(overrides["HTTP_PROXY"], cfg.HTTPProxy)
+	proxy, _ := cfg.ProxyFunc()(endpoint)
 	if proxy == nil || proxy.Hostname() == "" {
 		return d.dial(ctx, "tcp", endpointAddress(endpoint)) == nil
 	}
 	// Desktop's per-daemon listener accepts TCP even when the selected
 	// upstream is offline. Probe the tunnel without sending a model request.
-	if proxy.Scheme != "http" || proxy.Hostname() != "127.0.0.1" || proxy.User.Username() != "linger" {
+	if proxy.String() != overrides["HTTPS_PROXY"] && proxy.String() != overrides["HTTP_PROXY"] {
 		return d.dial(ctx, "tcp", endpointAddress(proxy)) == nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, modelNetworkProbeTimeout)
