@@ -40,7 +40,10 @@ def text_metrics(expected, actual):
             extra = hyp[u:v]
             inserted.append({"start": u, "excess": v - u - (j - i), "heard": extra})
             # An intended refrain already aligned to the reference is not an insertion.
-            if len(extra) >= 6 and (extra in hyp[:u] or extra in hyp[v:]):
+            # Short wide-character phrases can already be an entire line of verse.
+            wide = all(unicodedata.east_asian_width(c) in ("W", "F") for c in extra)
+            minimum = 4 if wide else 6
+            if len(extra) >= minimum and (extra in hyp[:u] or extra in hyp[v:]):
                 repeats.append(extra)
     return {
         "cer": round(row[-1] / len(ref), 4),
@@ -66,11 +69,9 @@ def flags(run, text, adjacent):
         issues.append("transcription")
     # Flag discontinuities relative to the preceding pair as well as
     # low absolute scores. Changing language or prosody can also move these.
-    sudden_drop = any(
-        a is not None and b is not None and a - b >= 0.20
-        for a, b in zip(adjacent, adjacent[1:])
-    )
-    if sudden_drop or any(score is not None and score < 0.55 for score in adjacent):
+    measured = [score for score in adjacent if score is not None]
+    sudden_drop = any(a - b >= 0.20 for a, b in zip(measured, measured[1:]))
+    if sudden_drop or any(score < 0.55 for score in measured):
         issues.append("speaker_review")
     return issues
 
@@ -115,7 +116,9 @@ def analyze(path, recognizer, speaker, np):
                 if previous is not None and embedding is not None
                 else None
             )
-        previous = embedding
+        # Keep the time slot above, but bridge unscorable interjections.
+        if embedding is not None:
+            previous = embedding
     text = text_metrics(run["reference"], " ".join(heard))
     issues = flags(run, text, adjacent)
     if len(starts) > 1 and not any(s is not None for s in adjacent):

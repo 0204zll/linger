@@ -464,6 +464,7 @@ export function createLocalTtsStreamer(
 
   return async function* streamLocalTts(input) {
     input.signal.throwIfAborted();
+    const tempo = speechTempo(input, targetSampleRate);
     const requestController = new AbortController();
     const onInputAbort = () =>
       requestController.abort(input.signal.reason ?? new Error("TTS aborted"));
@@ -489,7 +490,6 @@ export function createLocalTtsStreamer(
     };
     if (input.modelId) payload.model_id = input.modelId;
     if (input.voice) payload.voice = input.voice;
-    const tempo = speechTempo(input, targetSampleRate);
     if (input.speed !== undefined) payload.speed = tempo ? 1 : input.speed;
     if (input.useGpu !== undefined) payload.use_gpu = input.useGpu;
     if (input.keepLoadedSeconds !== undefined) {
@@ -642,6 +642,7 @@ export function createLocalTtsSynthesizer(
   ).toString();
 
   return async (input) => {
+    const tempo = speechTempo(input, targetSampleRate);
     const signal = AbortSignal.any([
       input.signal,
       AbortSignal.timeout(timeoutMs),
@@ -655,7 +656,6 @@ export function createLocalTtsSynthesizer(
     };
     if (input.modelId) payload.model_id = input.modelId;
     if (input.voice) payload.voice = input.voice;
-    const tempo = speechTempo(input, targetSampleRate);
     if (input.speed !== undefined) payload.speed = tempo ? 1 : input.speed;
     if (input.useGpu !== undefined) payload.use_gpu = input.useGpu;
     if (input.keepLoadedSeconds !== undefined) {

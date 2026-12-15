@@ -452,12 +452,16 @@ function isPlainOpening(buffer: string, end: number): boolean {
 }
 
 function hasUnspacedEnding(text: string, punctuation: number): boolean {
-  if (punctuation <= 0) return false;
-  const before = lastCodePoint(text.slice(0, punctuation));
-  return (
-    isUnspacedScriptCodePoint(before) &&
-    !/\p{N}/u.test(String.fromCodePoint(before))
-  );
+  let end = punctuation;
+  while (end > 0) {
+    const code = lastCodePoint(text.slice(0, end));
+    const char = String.fromCodePoint(code);
+    if (!/[\p{Pe}\p{Pf}"']/u.test(char)) {
+      return isUnspacedScriptCodePoint(code) && !/\p{N}/u.test(char);
+    }
+    end -= char.length;
+  }
+  return false;
 }
 
 function isHttpSchemeColon(

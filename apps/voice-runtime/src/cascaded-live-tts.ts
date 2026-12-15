@@ -196,6 +196,7 @@ export function createCascadedClauseChunker(
 
 /** Coordinates ordered synthesis requests, cancellation and recovery. */
 export class CascadedTtsPlayer {
+  readonly autoregressiveTts: boolean;
   readonly #sessionId: string;
   readonly #connectionId: string;
   readonly #config: CascadedTtsConfig;
@@ -213,6 +214,7 @@ export class CascadedTtsPlayer {
     this.#sessionId = sessionId;
     this.#connectionId = connectionId;
     this.#config = config;
+    this.autoregressiveTts = isFrameStreamingAutoregressiveTts(config.modelId);
     this.#speed = localSpeechSpeed(config.modelId, config.speed) ?? 1.0;
     this.#streamSupported = Boolean(config.synthesizeStream);
   }
@@ -235,9 +237,7 @@ export class CascadedTtsPlayer {
     readonly previousSpokenTail?: string;
     readonly spokenLedger: SpokenClauseLedgerEntry[];
   }): TtsTurnPlaybackState {
-    const autoregressiveTts = isFrameStreamingAutoregressiveTts(
-      this.#config.modelId,
-    );
+    const { autoregressiveTts } = this;
     // MOSS groups short fragments in the chunker. Recombining queued
     // sentences here would make its prompts depend on synthesis speed.
     const mergeLaterMaxWeight = isWholeChunkSentenceTts(this.#config.modelId)

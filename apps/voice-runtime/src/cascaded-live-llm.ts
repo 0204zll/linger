@@ -152,8 +152,8 @@ export function formatToolResultSummary(
 
 export function formatInterruptionNote(playbackPrefix: string): string {
   return playbackPrefix
-    ? `SYSTEM: Your previous reply was interrupted. Recorded playback prefix: "${playbackPrefix}" [interrupted]. The exact last word is unknown.`
-    : "SYSTEM: Your previous reply was interrupted. No transcript prefix is confirmed. Some audio may have played [interrupted].";
+    ? `Your previous reply was interrupted. Recorded playback prefix: "${playbackPrefix}" [interrupted]. The exact last word is unknown.`
+    : "Your previous reply was interrupted. No transcript prefix is confirmed. Some audio may have played [interrupted].";
 }
 
 export function truncateSpokenRounds(

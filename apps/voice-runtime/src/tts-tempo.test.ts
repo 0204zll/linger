@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { getEventListeners } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { TtsTempo } from "./tts-tempo.js";
 import { localSpeechSpeed } from "./tts-text.js";
 import { encodePcm16Wav } from "./local-asr.js";
@@ -41,11 +42,12 @@ describe("MOSS speech tempo", () => {
     },
   );
 
-  it.each([0.7, 0.85, 1.05])(
+  it.each([0.5, 0.7, 0.85, 1.05])(
     "keeps non-aligned tails continuous at %sx",
     (speed) => {
       // A 200 Hz tone at this amplitude changes by at most 524 per sample.
       for (const length of [
+        24_000,
         783,
         1225,
         4033,
@@ -63,6 +65,47 @@ describe("MOSS speech tempo", () => {
       }
     },
   );
+
+  it.each([0, -1, NaN, Infinity])("rejects invalid sample rate %s", (rate) => {
+    expect(() => new TtsTempo(rate, 1.05)).toThrow(
+      expect.objectContaining({ code: "local_tts_invalid_rate" }),
+    );
+  });
+
+  it("rejects invalid MOSS speeds before acquiring relay resources", async () => {
+    const target = {
+      url: "http://localhost",
+      token: "test",
+      tenantId: "t",
+      ownerActorId: "a",
+      computerId: "c",
+    };
+    const fetchImpl = vi.fn();
+    const stream = createLocalTtsStreamer(target, { fetchImpl });
+    const batch = createLocalTtsSynthesizer(target, { fetchImpl });
+    const { signal } = new AbortController();
+    vi.useFakeTimers();
+    try {
+      for (const speed of [0, -1, NaN, Infinity, 2.5]) {
+        const input = {
+          text: "Test",
+          modelId: "moss-tts-nano-100m",
+          speed,
+          signal,
+        };
+        const error = { name: "VoiceFailure", code: "local_tts_invalid_speed" };
+        await expect(
+          stream(input)[Symbol.asyncIterator]().next(),
+        ).rejects.toMatchObject(error);
+        await expect(batch(input)).rejects.toMatchObject(error);
+      }
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("requests normal-rate MOSS WAV and reports the adjusted PCM duration", async () => {
     const wav = encodePcm16Wav(tone, rate);

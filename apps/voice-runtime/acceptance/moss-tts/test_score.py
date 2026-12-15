@@ -1,6 +1,11 @@
+import json
+import tempfile
 import unittest
+import wave
+from pathlib import Path
+from unittest.mock import MagicMock
 
-from score import flags, text_metrics
+from score import analyze, flags, text_metrics
 
 
 class ScoringTest(unittest.TestCase):
@@ -20,6 +25,41 @@ class ScoringTest(unittest.TestCase):
         result = text_metrics("Part one. Part two.", "Part one. Part one. Part two.")
         self.assertIn("repetition", flags(self.complete, result, []))
 
+    def test_short_repeated_verse(self):
+        verse = "\u7ea2\u8c46\u751f\u5357\u56fd"
+        reference = "A short verse with a long introduction. " + verse
+        text = text_metrics(reference, reference + verse)
+        self.assertEqual(flags(self.complete, text, []), ["repetition"])
+        intended = reference + verse
+        self.assertEqual(flags(self.complete, text_metrics(intended, intended), []), [])
+
+    def test_short_segment_preserves_last_measurable_speaker(self):
+        np, recognizer, speaker = MagicMock(), MagicMock(), MagicMock()
+        pcm = np.frombuffer.return_value
+        pcm.__len__.return_value = 28800
+
+        def slice_pcm(bounds):
+            raw = MagicMock()
+            scaled = raw.astype.return_value.__truediv__.return_value
+            scaled.__len__.return_value = bounds.stop - bounds.start
+            return raw
+
+        pcm.__getitem__.side_effect = slice_pcm
+        np.max.return_value = np.linalg.norm.return_value = 1.0
+        embedding = np.asarray.return_value.__truediv__.return_value
+        embedding.__matmul__.return_value = 0.42
+        recognizer.create_stream.return_value.result.text = "hello"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "playback.json"
+            run = dict(self.complete, starts=[0, 12000, 16800], reference="hello " * 3)
+            path.write_text(json.dumps(run), encoding="utf-8")
+            with wave.open(str(path.with_suffix(".wav")), "wb") as wav:
+                wav.setparams((1, 2, 24000, 0, "NONE", ""))
+                wav.writeframes(bytes(28800 * 2))
+            result = analyze(path, recognizer, speaker, np)
+        self.assertEqual(result["adjacent"], [None, 0.42])
+        self.assertEqual(result["issues"], ["speaker_review"])
+
     def test_truncated_delivery_always_fails(self):
         result = text_metrics("Opening", "Opening")
         self.assertIn(
@@ -38,6 +78,9 @@ class ScoringTest(unittest.TestCase):
             flags(self.complete, result, [0.9, 0.82, 0.56]), ["speaker_review"]
         )
         self.assertEqual(flags(self.complete, result, [0.9, 0.82, 0.79]), [])
+        self.assertEqual(
+            flags(self.complete, result, [0.90, None, 0.63]), ["speaker_review"]
+        )
 
     def test_inserted_words_are_not_necessarily_repeats(self):
         result = text_metrics("Just once.", "Just another time once.")

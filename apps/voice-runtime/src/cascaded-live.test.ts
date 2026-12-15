@@ -3910,52 +3910,83 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
-  it("keeps the last word unknown when interrupted inside the first MOSS clause", async () => {
-    const prompts: string[] = [];
-    const session = await CascadedLiveSession.open({
-      voiceSessionId: "vs_moss_partial",
-      asr: createFakeAsr().provider,
-      vad: createScriptedVad([]),
-      eotDetector: { predict: async () => 0.9 },
-      setup: {
-        instructions: "Speak briefly.",
-        tools: [],
-        history: [{ role: "user", text: "Any updates?" }],
-        tenantId: "tenant_1",
-      },
-      llmStream: async function* ({ input }) {
-        prompts.push(input);
-        yield { type: "delta", text: "The bridge has reopened." };
-        yield {
-          type: "done",
-          effort: "none",
-          statefulSession: true,
-          sessionInstanceId: "partial",
-        };
-      },
-      tts: {
-        modelId: "moss-tts-nano-100m",
-        synthesize: async () => ({
-          pcm: syntheticSpeechPcm(1),
-          sampleRate: 24_000,
-        }),
-      },
-    });
+  it.each([
+    { stateful: true, generating: false, playedMs: 800 },
+    { stateful: false, generating: false, playedMs: 800 },
+    { stateful: false, generating: true, playedMs: 800 },
+    { stateful: false, generating: false, playedMs: 0 },
+    { stateful: false, generating: true, playedMs: 0 },
+  ])(
+    "records only an audible first MOSS interruption without guessing words (%o)",
+    async ({ stateful, generating, playedMs }) => {
+      const prompts: string[] = [];
+      const session = await CascadedLiveSession.open({
+        voiceSessionId: "vs_moss_partial",
+        asr: createFakeAsr().provider,
+        vad: createScriptedVad([]),
+        eotDetector: { predict: async () => 0.9 },
+        setup: {
+          instructions: "Speak briefly.",
+          tools: [],
+          history: [{ role: "user", text: "Any updates?" }],
+          tenantId: "tenant_1",
+        },
+        llmStream: async function* ({ input, signal }) {
+          prompts.push(input);
+          yield {
+            type: "delta",
+            text: "The bridge has reopened and the last train has just left the station.",
+          };
+          if (generating && prompts.length === 1) {
+            if (!signal.aborted) {
+              await new Promise<void>((resolve) =>
+                signal.addEventListener("abort", () => resolve(), {
+                  once: true,
+                }),
+              );
+            }
+            return;
+          }
+          yield {
+            type: "done",
+            effort: "none",
+            statefulSession: stateful,
+            sessionInstanceId: "partial",
+          };
+        },
+        tts: {
+          modelId: "moss-tts-nano-100m",
+          synthesize: async () => ({
+            pcm: syntheticSpeechPcm(1),
+            sampleRate: 24_000,
+          }),
+        },
+      });
 
-    try {
-      const iter = session.events()[Symbol.asyncIterator]();
-      session.respond();
-      await collectUntil(iter, (ev) => ev.type === "response_finished");
-      session.cancel({ playedMs: 800, localSpeech: true });
-      session.respond();
-      await collectUntil(iter, (ev) => ev.type === "response_finished");
-      expect(prompts[1]).toContain("[interrupted]");
-      expect(prompts[1]).not.toContain("The bridge");
-      expect(prompts[1]).toContain("Some audio may have played");
-    } finally {
-      await session.close();
-    }
-  });
+      try {
+        const iter = session.events()[Symbol.asyncIterator]();
+        session.respond();
+        await collectUntil(
+          iter,
+          (ev) =>
+            ev.type === (generating ? "audio_delta" : "response_finished"),
+        );
+        session.cancel({ playedMs, localSpeech: true });
+        if (generating)
+          await collectUntil(iter, (ev) => ev.type === "response_finished");
+        session.respond();
+        await collectUntil(iter, (ev) => ev.type === "response_finished");
+        expect(prompts[1]).not.toContain("The bridge");
+        expect(prompts[1]?.match(/\[interrupted\]/g) ?? []).toHaveLength(
+          playedMs ? 1 : 0,
+        );
+        if (playedMs)
+          expect(prompts[1]).toContain("Some audio may have played");
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it("drops committed history entry completely when post-TTS barge-in occurs at playedMs = 0", async () => {
     const asr = createFakeAsr();

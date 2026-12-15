@@ -529,28 +529,40 @@ export class CascadedLiveSession implements LiveSession {
 
     active?.abort.abort();
 
+    const playedMs = options?.playedMs ?? 0;
+    const interruptedPlayout =
+      options?.playedMs !== undefined &&
+      priorRounds.length > 0 &&
+      playedMs < totalCommittedEndMs;
+    if (!active && !interruptedPlayout) return;
+    if (options?.playedMs !== undefined && priorRounds.length > 0) {
+      this.#llm.applyInterruptionToCommittedRounds(priorRounds, playedMs);
+    }
+    const combinedHeardText = truncateSpokenLedger(
+      [
+        ...priorRounds.flatMap((round) => round.ledger),
+        ...(active?.spokenLedger ?? []),
+      ],
+      playedMs,
+    );
+    const note = formatInterruptionNote(combinedHeardText);
+    // The first MOSS clause may still be streaming and have no ledger entry.
+    // Keep the interruption across a session reset without inventing a transcript.
+    if (
+      this.#tts.autoregressiveTts &&
+      playedMs > 0 &&
+      !combinedHeardText &&
+      (active?.audioStarted || interruptedPlayout)
+    ) {
+      this.#llm.pushHistory({ role: "system", text: note });
+    }
+
     if (active && !active.committedToHistory) {
       const pendingToolSummaries = active.pendingToolSummaries.splice(0);
-      if (options?.playedMs !== undefined && priorRounds.length > 0) {
-        this.#llm.applyInterruptionToCommittedRounds(
-          priorRounds,
-          options.playedMs,
-        );
-      }
-      const activeHeardText =
-        options?.playedMs !== undefined
-          ? truncateSpokenLedger(active.spokenLedger, options.playedMs)
-          : "";
-      const combinedHeardText =
-        options?.playedMs !== undefined
-          ? truncateSpokenLedger(
-              [
-                ...priorRounds.flatMap((round) => round.ledger),
-                ...active.spokenLedger,
-              ],
-              options.playedMs,
-            )
-          : "";
+      const activeHeardText = truncateSpokenLedger(
+        active.spokenLedger,
+        playedMs,
+      );
       if (activeHeardText) {
         this.#llm.pushHistory({
           role: "assistant",
@@ -568,14 +580,11 @@ export class CascadedLiveSession implements LiveSession {
           this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
         }
         if (
-          options?.playedMs !== undefined &&
+          interruptedPlayout &&
           !options.forceResetLlmSession &&
-          this.#llm.isSeeded &&
-          priorRounds.some((round) => options.playedMs! < round.endMs)
+          this.#llm.isSeeded
         ) {
-          this.#llm.queueSeededDeltaLine(
-            formatInterruptionNote(combinedHeardText),
-          );
+          this.#llm.queueSeededDeltaLine(`SYSTEM: ${note}`);
         }
       } else if (
         !options?.forceResetLlmSession &&
@@ -589,9 +598,7 @@ export class CascadedLiveSession implements LiveSession {
         for (const summary of pendingToolSummaries) {
           this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
         }
-        this.#llm.queueSeededDeltaLine(
-          formatInterruptionNote(combinedHeardText),
-        );
+        this.#llm.queueSeededDeltaLine(`SYSTEM: ${note}`);
       } else {
         // An in-flight LLM turn was aborted mid-stream (or an unheard user
         // turn is being continued): rotate the thread so the next turn starts
@@ -618,35 +625,18 @@ export class CascadedLiveSession implements LiveSession {
         {
           voiceSessionId: this.#sessionId,
           bargeInStopMs,
-          playedMs: options?.playedMs ?? 0,
+          playedMs,
         },
         "Voice cascaded live turn canceled on barge-in",
       );
-    } else if (
-      !active &&
-      options?.playedMs !== undefined &&
-      priorRounds.length > 0 &&
-      options.playedMs < totalCommittedEndMs
-    ) {
-      // TTS generation already finished, but the user barged in while the
-      // reply audio was still playing out on LiveVoiceWorker.
-      this.#llm.applyInterruptionToCommittedRounds(
-        priorRounds,
-        options.playedMs,
-      );
-      const combinedHeardText = truncateSpokenLedger(
-        priorRounds.flatMap((round) => round.ledger),
-        options.playedMs,
-      );
+    } else if (!active && interruptedPlayout) {
       if (!options.forceResetLlmSession && this.#llm.isSeeded) {
-        this.#llm.queueSeededDeltaLine(
-          formatInterruptionNote(combinedHeardText),
-        );
+        this.#llm.queueSeededDeltaLine(`SYSTEM: ${note}`);
       }
       safeLogInfo(
         {
           voiceSessionId: this.#sessionId,
-          playedMs: options.playedMs,
+          playedMs,
           totalDurationMs: Math.round(totalCommittedEndMs),
         },
         "Voice cascaded live reply truncated on post-TTS barge-in",

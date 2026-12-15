@@ -95,6 +95,23 @@ describe("MOSS playout", () => {
     },
   );
 
+  it.each(["\u201d", "\u201d)", "\u300d"])(
+    "looks through closing punctuation %s at a sentence boundary",
+    (end) => {
+      const part = "\u3042".repeat(8) + end + "\u3002";
+      const { player } = setup(vi.fn());
+      expect(
+        player
+          .createClauseChunker()
+          .push(part)
+          .map((c) => c.text),
+      ).toEqual([part]);
+      expect(
+        player.createClauseChunker().push("A short English phrase" + end + "."),
+      ).toEqual([]);
+    },
+  );
+
   it.each(["characters", "message"])(
     "keeps queued sentences separate when streamed as %s",
     async (mode) => {

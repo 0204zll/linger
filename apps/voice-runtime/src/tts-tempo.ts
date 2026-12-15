@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { VoiceFailure } from "./voice-failure.js";
 
 const SEARCH_STRIDE = 4;
 
@@ -17,8 +18,13 @@ export class TtsTempo {
   #overlap = new Int16Array(0);
 
   constructor(sampleRate: number, speed: number) {
+    if (!Number.isFinite(sampleRate) || sampleRate <= 0)
+      throw new VoiceFailure(
+        "local_tts_invalid_rate",
+        "Invalid audio sample rate",
+      );
     if (!Number.isFinite(speed) || speed < 0.5 || speed > 2)
-      throw new RangeError("Invalid speech tempo");
+      throw new VoiceFailure("local_tts_invalid_speed", "Invalid speech tempo");
     this.#hop = Math.max(1, Math.round(sampleRate * 0.02));
     this.#search = Math.round(this.#hop / 2);
     this.#speed = speed;
