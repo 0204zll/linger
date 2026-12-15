@@ -90,6 +90,7 @@ vi.mock("livekit-client", () => ({
     });
     media.tracks.push(track);
     return {
+      sid: "mic-1",
       stop: media.stop,
       mute: media.mute,
       unmute: media.unmute,
@@ -1767,6 +1768,89 @@ describe("LiveKit voice input lifecycle", () => {
         expect(screen.getByRole("status")).toHaveTextContent("disabled");
     },
   );
+
+  it("rechecks TeamHub on a matching agent join during model loading and an attribute change after reconnect", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const getSession = acceptVoice(runtime)(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+    );
+    let ready = false;
+    let reads = 0;
+    runtime.server.on(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        const session = (await getSession(request)) as TeamHubVoiceSession;
+        reads++;
+        return {
+          ...session,
+          input_ready_generation: ready ? session.credential_generation : 0,
+        };
+      },
+    );
+    const agent = {
+      identity: "agent-asr",
+      isAgent: true,
+      attributes: {
+        "linger.voice_ready_generation": "1",
+        "linger.voice_ready_track": "mic-1",
+        "linger.voice_asr_loading": "1",
+      },
+    };
+    vi.useFakeTimers();
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    const flush = () => act(async () => vi.advanceTimersByTimeAsync(0));
+    try {
+      await flush();
+      expect(reads).toBe(1);
+      const joined = media.listeners.get("participantConnected")!;
+      const changed = media.listeners.get("participantAttributesChanged")!;
+      ready = true;
+      act(() => {
+        joined({ ...agent, isAgent: false });
+        changed({ "linger.voice_ready_generation": "2" }, agent);
+        changed({ "linger.voice_ready_track": "mic-previous" }, agent);
+      });
+      await flush();
+      expect(reads).toBe(1);
+      expect(screen.getByLabelText("asr-loading")).toBeEmptyDOMElement();
+      expect(screen.getByRole("status")).toHaveTextContent("enabling");
+
+      act(() => joined(agent));
+      await flush();
+      expect(reads).toBe(2);
+      expect(screen.getByRole("status")).toHaveTextContent("listening");
+      expect(screen.getByLabelText("asr-loading")).toHaveTextContent("loading");
+
+      ready = false;
+      act(() => {
+        media.listeners.get("reconnecting")?.();
+        media.listeners.get("reconnected")?.();
+      });
+      await flush();
+      expect(reads).toBe(3);
+      expect(screen.getByRole("status")).toHaveTextContent("enabling");
+      ready = true;
+      act(() => changed({ "linger.voice_asr_loading": "" }, agent));
+      await flush();
+      expect(reads).toBe(4);
+      expect(screen.getByRole("status")).toHaveTextContent("listening");
+      expect(screen.getByLabelText("asr-loading")).toBeEmptyDOMElement();
+      expect(media.publish).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
 
   it("waits for Runtime input readiness on initial connect and reconnect", async () => {
     const runtime = createTestTeamHubRuntime();

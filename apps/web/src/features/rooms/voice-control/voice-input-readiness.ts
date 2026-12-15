@@ -28,16 +28,15 @@ export type VoiceReadinessSession = Pick<
     >
   >;
 
+export interface VoiceInputObserver {
+  onFailure(failure: VoiceAsrFailure | undefined): void;
+  onReady(): void;
+}
+
 export interface VoiceInputReadinessOptions {
   /** Live ASR failure observed directly from the LiveKit agent participant. */
   readonly getAsrFailure?: () => VoiceAsrFailure | undefined;
-  /**
-   * Notified immediately when the LiveKit agent reports or clears an ASR
-   * failure so a terminal failure aborts readiness polling at once.
-   */
-  readonly subscribeAsrFailure?: (
-    listener: (failure: VoiceAsrFailure | undefined) => void,
-  ) => () => void;
+  readonly subscribeInput?: (observer: VoiceInputObserver) => () => void;
   /** Notified when TeamHub reports or clears a live runtime failure on the session. */
   readonly onAsrFailure?: (failure: VoiceAsrFailure | undefined) => void;
 }
@@ -63,13 +62,23 @@ export async function waitForVoiceInputReady(
   const throwIfTerminal = () => {
     if (terminalState.error) throw terminalState.error;
   };
-  const unsubscribe = options?.subscribeAsrFailure?.((failure) => {
-    lastAsrFailure = failure;
-    const fatal = terminalAsrFailureError(failure);
-    if (fatal && !terminalState.error) {
-      terminalState.error = fatal;
-      terminalController.abort(fatal);
-    }
+  // A matching LiveKit hint can interrupt one polling delay, including the
+  // next one if a read is in flight. Only TeamHub can confirm readiness.
+  const readyHint = new AbortController();
+  let delaySignal = AbortSignal.any([
+    terminalController.signal,
+    readyHint.signal,
+  ]);
+  const unsubscribe = options?.subscribeInput?.({
+    onReady: () => readyHint.abort(),
+    onFailure(failure) {
+      lastAsrFailure = failure;
+      const fatal = terminalAsrFailureError(failure);
+      if (fatal && !terminalState.error) {
+        terminalState.error = fatal;
+        terminalController.abort(fatal);
+      }
+    },
   });
 
   const deadline = Date.now() + timeoutMs;
@@ -152,11 +161,14 @@ export async function waitForVoiceInputReady(
       }
       if (Date.now() >= deadline) break;
       const remaining = deadline - Date.now();
-      if (remaining > 0)
+      if (remaining > 0) {
+        // Preserve the retry delay for transport errors and rate limits.
         await waitForVoiceDelay(
           Math.min(200, remaining),
-          terminalController.signal,
+          session ? delaySignal : terminalController.signal,
         );
+        if (readyHint.signal.aborted) delaySignal = terminalController.signal;
+      }
     }
     throwIfTerminal();
     const observed = options?.getAsrFailure?.() ?? lastAsrFailure;

@@ -486,7 +486,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   20 s), never re-prompts the microphone on non-microphone readiness or
   connection timeouts, and fails fast when the LiveKit agent participant or
   TeamHub's `GET /v0/voice-sessions/{id}` (`runtime_failure_code` /
-  `runtime_failure_terminal`) reports a terminal ASR failure. During an active
+  `runtime_failure_terminal`) reports a terminal ASR failure. On join or
+  reconnect, the first LiveKit agent join or attribute update reporting the
+  current publisher generation and microphone track as ready prompts an
+  immediate TeamHub recheck. The 200 ms poll remains the fallback. A local
+  speech model can still be loading when input is ready. During an active
   Meeting capture, `observeVoiceRoom` tracks `linger.voice_asr_failure_*` and
   `linger.voice_asr_loading` as structured `asrFailure` / `asrLoading` state and
   `VoiceFocusNotices` surfaces live ASR failures while keeping the microphone

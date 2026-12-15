@@ -39,7 +39,10 @@ import {
   readVoiceListeningCapture,
   resumeVoiceListening,
 } from "./voice-control-storage";
-import { waitForVoiceInputReady } from "./voice-input-readiness";
+import {
+  type VoiceInputObserver,
+  waitForVoiceInputReady,
+} from "./voice-input-readiness";
 import {
   openVoiceMicrophone,
   publishVoiceMicrophone,
@@ -255,7 +258,7 @@ async function joinVoiceSession(
       undefined,
       {
         getAsrFailure: () => refs.asrFailureRef.current,
-        subscribeAsrFailure: observedRoom?.subscribeAsrFailure,
+        subscribeInput: observedRoom?.subscribeInput,
         onAsrFailure: (failure) => {
           if (refs.mountedRef.current && refs.roomRef.current === room) {
             connection.setAsrFailure(failure);
@@ -341,15 +344,13 @@ function observeVoiceRoom(
   refs.roomRef.current = room;
   const generation = String(credential.generation);
   let runtimeIdentity: string | undefined;
-  const failureListeners = new Set<
-    (failure: VoiceAsrFailure | undefined) => void
-  >();
+  const inputObservers = new Set<VoiceInputObserver>();
   const isCurrent = () =>
     refs.mountedRef.current && refs.roomRef.current === room;
   const reportAsrFailure = (failure: VoiceAsrFailure | undefined) => {
     if (!isCurrent()) return;
     connection.setAsrFailure(failure);
-    for (const listener of failureListeners) listener(failure);
+    for (const observer of inputObservers) observer.onFailure(failure);
   };
   const inspectParticipant = (
     participant: Participant,
@@ -360,29 +361,40 @@ function observeVoiceRoom(
       ...participant.attributes,
       ...changedAttributes,
     };
-    // Identify the ASR runtime participant (distinct from the recorder agent)
-    // from any generation-scoped attribute or hardware_control purpose marker.
-    const matchesRuntime =
-      attributes["linger.voice_ready_generation"] === generation ||
-      attributes["linger.voice_asr_failure_generation"] === generation ||
-      attributes["linger.voice_purpose"] === "hardware_control";
-    if (matchesRuntime) runtimeIdentity = participant.identity;
-    if (!runtimeIdentity || participant.identity !== runtimeIdentity) return;
     const failureCode = attributes["linger.voice_asr_failure_code"]?.trim();
     const failureGeneration = attributes["linger.voice_asr_failure_generation"];
     const hasCurrentFailure =
       Boolean(failureCode) && failureGeneration === generation;
+    const readyTrack = attributes["linger.voice_ready_track"];
+    const readyGeneration = attributes["linger.voice_ready_generation"];
+    // A republished microphone can have a new SID in the same generation.
+    if (
+      !hasCurrentFailure &&
+      readyGeneration &&
+      readyGeneration !== "0" &&
+      (readyGeneration !== generation ||
+        (readyTrack && readyTrack !== refs.trackRef.current?.sid))
+    )
+      return;
+    // The recorder agent shares this Room but has no ASR state.
+    if (
+      readyGeneration === generation ||
+      failureGeneration === generation ||
+      attributes["linger.voice_purpose"] === "hardware_control"
+    )
+      runtimeIdentity = participant.identity;
+    if (!runtimeIdentity || participant.identity !== runtimeIdentity) return;
     connection.setAsrLoading(
       !hasCurrentFailure && attributes["linger.voice_asr_loading"] === "1",
     );
-    if (
-      attributes["linger.voice_ready_generation"] === generation &&
-      !failureCode
-    ) {
+    if (readyGeneration === generation && !failureCode) {
       reportAsrFailure(undefined);
+      if (readyTrack) {
+        for (const observer of inputObservers) observer.onReady();
+      }
       return;
     }
-    if (failureCode && failureGeneration === generation) {
+    if (failureCode && hasCurrentFailure) {
       reportAsrFailure({
         code: failureCode,
         terminal: resolveVoiceAsrFailureTerminal(
@@ -406,12 +418,10 @@ function observeVoiceRoom(
       inspectParticipant(participant);
     }
   };
-  const subscribeAsrFailure = (
-    listener: (failure: VoiceAsrFailure | undefined) => void,
-  ) => {
-    failureListeners.add(listener);
+  const subscribeInput = (observer: VoiceInputObserver) => {
+    inputObservers.add(observer);
     return () => {
-      failureListeners.delete(listener);
+      inputObservers.delete(observer);
     };
   };
   if (RoomEvent.ParticipantAttributesChanged) {
@@ -445,7 +455,7 @@ function observeVoiceRoom(
       undefined,
       {
         getAsrFailure: () => refs.asrFailureRef.current,
-        subscribeAsrFailure,
+        subscribeInput,
         onAsrFailure: (failure) => {
           if (isCurrent()) connection.setAsrFailure(failure);
         },
@@ -479,7 +489,7 @@ function observeVoiceRoom(
   room.on(RoomEvent.MediaDevicesError, (error) => {
     connection.failMedia(room, "error", error);
   });
-  return { subscribeAsrFailure, syncParticipants };
+  return { subscribeInput, syncParticipants };
 }
 
 function readVoiceSession(

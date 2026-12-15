@@ -13,6 +13,76 @@ import {
 } from "@/features/teamhub/teamhub-error";
 
 describe("voice input readiness", () => {
+  it("coalesces hints during a read, then keeps polling until TeamHub confirms the generation", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { input_ready_generation: 0 };
+        })
+        .mockResolvedValueOnce({ input_ready_generation: 1 })
+        .mockResolvedValue({ input_ready_generation: 2 });
+      const unsubscribe = vi.fn();
+      let hint!: () => void;
+      const pending = waitForVoiceInputReady(read, 2, () => true, 5_000, {
+        subscribeInput(observer) {
+          hint = observer.onReady;
+          return unsubscribe;
+        },
+      });
+      hint();
+      hint();
+      await vi.advanceTimersByTimeAsync(49);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(2);
+      hint();
+      await vi.advanceTimersByTimeAsync(199);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the retry delay when a ready hint arrives during rate limiting", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new TeamHubError({
+            status: 429,
+            code: "RATE_LIMITED",
+            message: "retry later",
+          }),
+        )
+        .mockResolvedValue({ input_ready_generation: 1 });
+      let hint!: () => void;
+      const pending = waitForVoiceInputReady(read, 1, () => true, 5_000, {
+        subscribeInput(observer) {
+          hint = observer.onReady;
+          return () => undefined;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      hint();
+      await vi.advanceTimersByTimeAsync(149);
+      expect(read).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts a hanging HTTP read within the remaining total budget", async () => {
     vi.useFakeTimers();
     let attempt: AbortSignal | undefined;
@@ -161,8 +231,8 @@ describe("voice input readiness", () => {
           ),
       );
       const pending = waitForVoiceInputReady(read, 2, () => true, 30_000, {
-        subscribeAsrFailure: (listener) => {
-          notify = listener;
+        subscribeInput: (observer) => {
+          notify = observer.onFailure;
           return () => undefined;
         },
       }).catch((error: unknown) => error);
@@ -369,8 +439,8 @@ describe("voice input readiness", () => {
             code: "local_asr_model_sidecar_http_500",
             terminal: false,
           }),
-          subscribeAsrFailure: (listener) => {
-            notify = listener;
+          subscribeInput: (observer) => {
+            notify = observer.onFailure;
             return () => undefined;
           },
           onAsrFailure,
