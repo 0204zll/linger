@@ -1054,8 +1054,9 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   turns never park and confirm process-tree exit.
 - Idle session compaction (`session_compact`, Computer 0.66.0 or later) takes a
   parked Antigravity process (never an unadopted pre-start), rejects every
-  `session/request_permission` (and denies `run_command` via `PreToolUse` on
-  POSIX) during the compaction turn, submits `/compact <instructions>` over ACP
+  `session/request_permission` and every matched `PreToolUse` call during
+  compaction (file changes on all platforms and `run_command` on POSIX),
+  submits `/compact <instructions>` over ACP
   while its `mcpFront` stays unbound, and verifies compaction deterministically
   from `CHECKPOINT` entries appended to the session's JSONL transcript via
   symlink-safe `runtimehistory` openers (never from model prose). It records the
@@ -1066,13 +1067,18 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   paths for `write_file`. Before `write_file` or `write_to_file` runs, the
   `PreToolUse` hook resolves local relative paths against the Run's working
   directory and overwrites only the path argument. The native tool performs
-  permission checks and writes the file. Relative paths that escape the
-  workspace are rejected. Without the hook, agy requires an absolute path.
-- Before directory creation, the hook rejects paths into a sibling Context view
-  under `context-views` and returns the current workspace for a retry. ACP
-  permission requests repeat this check even when the hook cannot run or
-  the Run has no permission reviewer. Ordinary external paths and shared
-  Task links retain their usual permission checks.
+  permission checks and writes the file. Without managed hooks, agy requires
+  an absolute path.
+- Writes and native edits reject blank paths, relative parent escapes and
+  targets under `context-views` outside the current `workspace`. Both the
+  supplied path and its resolved destination are checked before creation.
+  External paths and shared Task links retain their usual permission checks.
+  ACP permission requests repeat the check, including unnamed edits, but
+  cannot rewrite arguments.
+- The hook subprocess accepts a tool request up to the 32 MiB protocol frame
+  limit. For file changes it forwards only path arguments and hook metadata
+  within the 1 MiB loopback limit. A file change is denied if forwarding fails
+  or its session cannot be matched. Oversized tool frames are rejected.
 - Managed Antigravity hooks (`--add-dir`) canonicalize their temp directory path
   via symlink resolution and keep the loopback callback URL unquoted on Windows
   (wrapping the full command in outer quotes only when the Daemon executable
@@ -1125,10 +1131,10 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   `failure.detail` when the Agent Service announces `runtime_failure_detail`.
 - Managed Antigravity hooks (`PreInvocation`, `PreToolUse`, and `Stop`) bridge
   back to the Daemon over a loopback endpoint (`AntigravityHookTimeout` = 15s).
-  Resident `hooks.json` scopes `PreToolUse` to `"matcher": "run_command"` on
-  POSIX (enforcing `ShellTextHook` during normal turns and denying `run_command`
-  during compaction) and omits resident `PreToolUse` on Windows where
-  `ShellTextHook` is inactive. On an idle `Stop` (`fullyIdle` true/omitted, no
+  Resident `hooks.json` matches `write_file`, `write_to_file`, `edit_file`,
+  `replace_file_content` and `multi_replace_file_content` on all platforms.
+  POSIX also matches `run_command` for `ShellTextHook`. On an idle `Stop`
+  (`fullyIdle` true/omitted, no
   error, and normal `NO_TOOL_CALL` termination), the turn invokes `StopHook`
   and answers `{"decision":"continue","reason":...}` on block, guarding against
   repeat blocking via `continuationActive || executionNum > 0 || stopHookBlocked`.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func TestAntigravityHookEndpointWritesHooksConfigAndRoutesBySession(t *testing.T
 		t.Fatalf("hooks.json is invalid JSON: %v", err)
 	}
 	entry := doc["linger-steer"]
-	if len(entry["PreInvocation"]) != 1 || len(entry["Stop"]) != 1 {
+	if len(entry["PreInvocation"]) != 1 || len(entry["Stop"]) != 1 || len(entry["PreToolUse"]) == 0 {
 		t.Fatalf("unexpected hooks.json structure: %s", raw)
 	}
 	for _, hook := range entry["PreToolUse"] {
@@ -376,9 +377,14 @@ func TestAntigravityPreToolUseMatchers(t *testing.T) {
 		entries, _ := group["PreToolUse"].([]any)
 		var got []string
 		for _, entry := range entries {
-			got = append(got, entry.(map[string]any)["matcher"].(string))
+			hook := entry.(map[string]any)
+			got = append(got, hook["matcher"].(string))
+			cmd := hook["hooks"].([]any)[0].(map[string]any)["command"].(string)
+			if !strings.Contains(cmd, "http://127.0.0.1:12345/hook?event=PreToolUse") {
+				t.Errorf("%s missing event in hook command %q", goos, cmd)
+			}
 		}
-		want := []string{"write_file", "write_to_file"}
+		want := []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"}
 		if goos != "windows" {
 			want = append(want, "run_command")
 		}
@@ -445,6 +451,12 @@ func TestAntigravityContextViewWrites(t *testing.T) {
 		{"typo", "write_file", "Path", filepath.Join(typo, "workspace", "args.json"), "deny"},
 		{"existing", "write_to_file", "TargetFile", filepath.Join(other, "args.json"), "deny"},
 		{"outside via parent", "write_file", "Path", "../outside.json", "deny"},
+		{"edit", "edit_file", "Path", filepath.Join(other, "file"), "deny"},
+		{"replace", "replace_file_content", "TargetFile", filepath.Join(other, "file"), "deny"},
+		{"multi", "multi_replace_file_content", "TargetFile", filepath.Join(other, "file"), "deny"},
+		{"absolute alias", "write_file", "AbsolutePath", filepath.Join(other, "file"), "deny"},
+		{"normalized name", " WRITE_FILE ", "Path", filepath.Join(other, "file"), "deny"},
+		{"blank", "write_file", "Path", "  ", "deny"},
 		{"relative escape", "write_file", "path", "../../another/workspace/args.json", "deny"},
 		{"prefix", "write_file", "Path", filepath.Dir(dir) + "-other/workspace/args.json", "deny"},
 		{"nested", "write_file", "Path", filepath.Join(dir, "playground", "new", "args.json"), "allow"},
@@ -459,23 +471,120 @@ func TestAntigravityContextViewWrites(t *testing.T) {
 				t.Errorf("hook response = %+v, want %s", resp, tc.decision)
 			}
 
-			// Missing or oversized hooks can leave ACP as the only check.
-			var out bytes.Buffer
-			turn.proc = &acpProcess{conn: newACPConn(&out, nil)}
-			params, err := json.Marshal(map[string]any{
-				"toolCall": map[string]any{"name": call.Name, "rawInput": call.Args},
-				"options":  []map[string]string{{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "deny"}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			turn.permission(acpFrame{ID: json.RawMessage("1"), Params: params})
-			if !strings.Contains(out.String(), `"optionId":"`+tc.decision+`"`) {
-				t.Errorf("permission response = %s, want %s", out.String(), tc.decision)
-			}
+			checkFilePermission(t, dir, map[string]any{"name": call.Name, "rawInput": call.Args}, tc.decision)
 		})
+	}
+	for _, args := range []map[string]any{
+		{"Path": filepath.Join(dir, "ok"), "TargetFile": filepath.Join(typo, "bad")},
+		{"Path": "ok", "AbsolutePath": filepath.Join(typo, "bad")},
+	} {
+		resp := turn.onHook(t.Context(), AntigravityHookRequest{HookEventName: "PreToolUse", ToolCall: &AntigravityHookToolCall{Name: "write_to_file", Args: args}})
+		if resp.Decision != "deny" || len(resp.Overwrite) != 0 {
+			t.Errorf("conflicting fields accepted: %+v", resp)
+		}
+		checkFilePermission(t, dir, map[string]any{"name": "write_to_file", "rawInput": args}, "deny")
 	}
 	if _, err := os.Stat(typo); !os.IsNotExist(err) {
 		t.Fatalf("unexpected view directory: %v", err)
+	}
+}
+
+func TestAntigravityUnnamedEditPermission(t *testing.T) {
+	views := filepath.Join(t.TempDir(), "context-views")
+	for _, tc := range []struct{ kind, view, decision string }{
+		{"edit", "other", "deny"}, {"edit", "current", "allow"}, {"read", "other", "allow"},
+	} {
+		checkFilePermission(t, filepath.Join(views, "current", "workspace"), map[string]any{
+			"kind": tc.kind, "rawInput": map[string]string{"Path": filepath.Join(views, tc.view, "workspace", "f")},
+		}, tc.decision)
+	}
+}
+
+func checkFilePermission(t *testing.T, dir string, call map[string]any, want string) {
+	t.Helper()
+	var out, logs bytes.Buffer
+	turn := antigravityTurn{
+		spec:    RunSpec{Dir: dir},
+		proc:    &acpProcess{conn: newACPConn(&out, nil)},
+		profile: Profile{Logger: slog.New(slog.NewJSONHandler(&logs, nil))},
+	}
+	params, err := json.Marshal(map[string]any{
+		"toolCall": call,
+		"options":  []map[string]string{{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "deny"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.permission(acpFrame{ID: json.RawMessage("1"), Params: params})
+	if !strings.Contains(out.String(), `"optionId":"`+want+`"`) {
+		t.Errorf("permission response = %s, want %s", out.String(), want)
+	}
+	if want == "deny" {
+		var event map[string]any
+		if json.Unmarshal(logs.Bytes(), &event) != nil || event["source"] != "acp" || event["reason"] == nil || strings.Contains(logs.String(), "context-views") {
+			t.Errorf("expected a redacted denial reason, got %s", logs.String())
+		}
+	}
+}
+
+func TestAntigravityWriteHookMetadata(t *testing.T) {
+	ep, err := newAntigravityHookEndpoint("daemon", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ep.Close() })
+	views := filepath.Join(t.TempDir(), "context-views")
+	dir := filepath.Join(views, "current", "workspace")
+	turn := antigravityTurn{spec: RunSpec{Dir: dir}, proc: &acpProcess{}}
+	t.Cleanup(ep.Register("live", func(ctx context.Context, req AntigravityHookRequest) AntigravityHookResponse {
+		if len(req.ToolCall.Args) != 1 {
+			t.Error("expected only the path to reach the daemon")
+		}
+		return turn.onHook(ctx, req)
+	}))
+	url := ep.URL() + "?event=PreToolUse"
+	forward := func(raw []byte) AntigravityHookResponse {
+		t.Helper()
+		var out bytes.Buffer
+		code := AntigravityRunHook(bytes.NewReader(raw), &out, io.Discard, url)
+		var resp AntigravityHookResponse
+		if code != 0 || json.Unmarshal(out.Bytes(), &resp) != nil {
+			t.Fatalf("invalid result %d %s", code, out.String())
+		}
+		return resp
+	}
+	for _, tc := range []struct{ tool, key, content, path, decision string }{
+		{"write_file", "Path", "Content", "file", "allow"},
+		{"write_to_file", "TargetFile", "CodeContent", filepath.Join(views, "other", "workspace", "file"), "deny"},
+	} {
+		args := map[string]any{tc.key: tc.path, tc.content: ""}
+		req := AntigravityHookRequest{HookEventName: "PreToolUse", ConversationID: "live", ToolCall: &AntigravityHookToolCall{Name: tc.tool, Args: args}}
+		base, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range []int{maxAntigravityHookBytes - 1, maxAntigravityHookBytes, maxAntigravityHookBytes + 1} {
+			args[tc.content] = strings.Repeat("x", size-len(base))
+			raw, err := json.Marshal(req)
+			if err != nil || len(raw) != size {
+				t.Fatalf("fixture size %d: %v", len(raw), err)
+			}
+			got := forward(raw)
+			if got.Decision != tc.decision || tc.decision == "allow" && got.Overwrite[tc.key] != filepath.Join(dir, tc.path) {
+				t.Errorf("%s size %d: %+v", tc.tool, size, got)
+			}
+		}
+	}
+	largePath := []byte(`{"hookEventName":"PreToolUse","conversationId":"live","toolCall":{"name":"write_file","args":{"Path":"` + strings.Repeat("a", maxAntigravityHookBytes) + `"}}}`)
+	if forward(largePath).Decision != "deny" {
+		t.Error("oversized path metadata allowed")
+	}
+	write := []byte(`{"hookEventName":"PreToolUse","conversationId":"missing","toolCall":{"name":"write_file","args":{"Path":"file"}}}`)
+	if forward(write).Decision != "deny" {
+		t.Error("unregistered write allowed")
+	}
+	_ = ep.Close()
+	if forward(write).Decision != "deny" {
+		t.Error("unreachable write hook allowed")
 	}
 }

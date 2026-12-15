@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -273,10 +274,23 @@ func (e *AntigravityHookEndpoint) Register(sessionID string, handler Antigravity
 	}
 }
 
-func writeAntigravityHookFailOpen(w io.Writer, hookEventName string) {
+func (req AntigravityHookRequest) fileChange() bool {
+	return req.HookEventName == "PreToolUse" && req.ToolCall != nil &&
+		slices.Contains(antigravityFileTools, strings.ToLower(strings.TrimSpace(req.ToolCall.Name)))
+}
+
+func denyUnverifiedWrite(w io.Writer) {
+	_, _ = io.WriteString(w, `{"decision":"deny","reason":"Linger could not verify the file path. Retry the file operation."}`)
+}
+
+func writeAntigravityHookFallback(w io.Writer, req AntigravityHookRequest) {
+	if req.fileChange() {
+		denyUnverifiedWrite(w)
+		return
+	}
 	// PreToolUse treats an empty `{}` object as a denial in agy, so failing
 	// open requires an explicit allow decision.
-	if hookEventName == "PreToolUse" {
+	if req.HookEventName == "PreToolUse" {
 		_, _ = io.WriteString(w, `{"decision":"allow"}`)
 		return
 	}
@@ -305,7 +319,7 @@ func (e *AntigravityHookEndpoint) serve(w http.ResponseWriter, r *http.Request) 
 	}
 	if decodeErr != nil || req.ConversationID == "" {
 		slog.Warn("antigravity.hook.invalid", "error", decodeErr, "has_conversation_id", req.ConversationID != "")
-		writeAntigravityHookFailOpen(w, req.HookEventName)
+		writeAntigravityHookFallback(w, req)
 		return
 	}
 	e.mu.Lock()
@@ -313,7 +327,7 @@ func (e *AntigravityHookEndpoint) serve(w http.ResponseWriter, r *http.Request) 
 	e.mu.Unlock()
 	if entry == nil {
 		slog.Warn("antigravity.hook.unmatched", "hook_event_name", req.HookEventName, "conversation_id", req.ConversationID)
-		writeAntigravityHookFailOpen(w, req.HookEventName)
+		writeAntigravityHookFallback(w, req)
 		return
 	}
 	resp := entry.handler(r.Context(), req)
@@ -322,7 +336,7 @@ func (e *AntigravityHookEndpoint) serve(w http.ResponseWriter, r *http.Request) 
 	}
 	encoded, err := json.Marshal(resp)
 	if err != nil || len(encoded) == 0 {
-		writeAntigravityHookFailOpen(w, req.HookEventName)
+		writeAntigravityHookFallback(w, req)
 		return
 	}
 	_, _ = w.Write(encoded)
@@ -349,7 +363,7 @@ func antigravityHooksDocument(goos, daemonExecutable, endpointURL string) map[st
 		"PreInvocation": handler,
 		"Stop":          handler,
 	}
-	tools := []string{"write_file", "write_to_file"}
+	tools := slices.Clone(antigravityFileTools)
 	// Windows uses PowerShell, where the shell text check is inactive.
 	if goos != "windows" {
 		tools = append(tools, "run_command")
@@ -408,9 +422,8 @@ func quoteAntigravityHookArgForOS(goos, value string) string {
 // forwards hook stdin to endpointURL and writes the JSON response to stdout,
 // denies every tool call when invoked with `--deny-tools`, or allows only the
 // structured-output `finish` tool while denying all others when invoked with
-// `--deny-tools-allow-finish`. Any forwarding failure fails open with
-// `{"decision":"allow"}\n` for PreToolUse and `{}\n` otherwise, with exit
-// status 0 so Antigravity turns are never wedged.
+// `--deny-tools-allow-finish`. File changes require a successful path check.
+// Other hooks fail open so a forwarding failure cannot wedge the turn.
 func AntigravityRunHook(stdin io.Reader, stdout, _ io.Writer, endpointURL string) int {
 	if endpointURL == antigravityHookDenyToolsArg {
 		_, _ = io.Copy(io.Discard, io.LimitReader(stdin, maxAntigravityHookBytes))
@@ -429,49 +442,66 @@ func AntigravityRunHook(stdin io.Reader, stdout, _ io.Writer, endpointURL string
 		_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Tools are disabled for this model invocation."}`+"\n")
 		return 0
 	}
-	input, readErr := io.ReadAll(io.LimitReader(stdin, maxAntigravityHookBytes+1))
-	failOpen := func() int {
-		if antigravityHookURLIsPreToolUse(endpointURL) {
-			_, _ = io.WriteString(stdout, `{"decision":"allow"}`+"\n")
-			return 0
-		}
-		if readErr == nil && len(input) <= maxAntigravityHookBytes {
-			var meta struct {
-				HookEventName string `json:"hookEventName"`
+	preTool := antigravityHookURLIsPreToolUse(endpointURL)
+	limit := maxAntigravityHookBytes
+	if preTool {
+		// The provider sends the entire file on stdin. Bound local decoding
+		// like an ACP frame, independently of the loopback metadata limit.
+		limit = frameLimit
+	}
+	input, readErr := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
+	if preTool && (readErr != nil || len(input) > limit) {
+		denyUnverifiedWrite(stdout)
+		return 0
+	}
+	var hook AntigravityHookRequest
+	if preTool {
+		readErr = json.Unmarshal(input, &hook)
+		hook.HookEventName = "PreToolUse"
+		if readErr == nil && hook.fileChange() {
+			paths := make(map[string]any)
+			for _, key := range antigravityPathKeys {
+				if value, ok := hook.ToolCall.Args[key]; ok {
+					paths[key] = value
+				}
 			}
-			if json.Unmarshal(input, &meta) == nil && meta.HookEventName == "PreToolUse" {
-				_, _ = io.WriteString(stdout, `{"decision":"allow"}`+"\n")
-				return 0
-			}
+			hook.ToolCall.Args = paths
+			input, readErr = json.Marshal(hook)
 		}
-		_, _ = io.WriteString(stdout, "{}\n")
+	}
+	fallback := func() int {
+		if !preTool && readErr == nil && len(input) <= maxAntigravityHookBytes {
+			_ = json.Unmarshal(input, &hook)
+		}
+		writeAntigravityHookFallback(stdout, hook)
+		_, _ = io.WriteString(stdout, "\n")
 		return 0
 	}
 	if readErr != nil || len(input) > maxAntigravityHookBytes {
-		return failOpen()
+		return fallback()
 	}
 	if !strings.HasPrefix(endpointURL, "http://127.0.0.1:") {
-		return failOpen()
+		return fallback()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), AntigravityHookTimeout-2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(input))
 	if err != nil {
-		return failOpen()
+		return fallback()
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return failOpen()
+		return fallback()
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAntigravityHookBytes))
 	if err != nil || resp.StatusCode != http.StatusOK || !json.Valid(bytes.TrimSpace(body)) {
-		return failOpen()
+		return fallback()
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		return failOpen()
+		return fallback()
 	}
 	_, _ = stdout.Write(append(trimmed, '\n'))
 	return 0

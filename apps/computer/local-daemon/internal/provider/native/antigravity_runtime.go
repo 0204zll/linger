@@ -631,31 +631,51 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 	}
 }
 
-func (t *antigravityTurn) writePathHook(tool string, args map[string]any) AntigravityHookResponse {
-	if tool != "write_file" && tool != "write_to_file" {
+var antigravityFileTools = []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"}
+var antigravityPathKeys = []string{"Path", "TargetFile", "AbsolutePath", "path", "file_path"}
+
+func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, source string) AntigravityHookResponse {
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if !slices.Contains(antigravityFileTools, tool) && kind != "edit" {
 		return AntigravityHookResponse{}
 	}
-	for _, key := range []string{"Path", "TargetFile", "path", "file_path"} {
-		target, _ := args[key].(string)
-		if target == "" {
+	deny := func(reason string) AntigravityHookResponse {
+		if t.profile.Logger != nil {
+			t.profile.Logger.Warn("antigravity.file_path_denied", "source", source, "tool_name", tool, "reason", reason)
+		}
+		return AntigravityHookResponse{Decision: "deny", Reason: "Invalid file path. Retry with a path relative to the current workspace: " + t.spec.Dir}
+	}
+	// Check every supplied spelling before returning any replacement. ACP
+	// can only reject, and native edit tools keep their own path semantics.
+	var overwrite map[string]string
+	for _, key := range antigravityPathKeys {
+		target, ok := args[key].(string)
+		if !ok {
 			continue
 		}
-		relative := !filepath.IsAbs(target)
-		if relative {
+		if strings.TrimSpace(target) == "" {
+			return deny("empty_path")
+		}
+		if !filepath.IsAbs(target) {
 			if !filepath.IsLocal(target) {
-				return AntigravityHookResponse{Decision: "deny", Reason: "Relative paths must stay inside the current workspace: " + t.spec.Dir}
+				return deny("nonlocal_path")
 			}
 			target = filepath.Join(t.spec.Dir, target)
+			if source == "hook" && (tool == "write_file" || tool == "write_to_file") {
+				if overwrite == nil {
+					overwrite = make(map[string]string)
+				}
+				overwrite[key] = target
+			}
 		}
 		if permission.OtherContextView(t.spec.Dir, target) {
-			return AntigravityHookResponse{Decision: "deny", Reason: "This path belongs to a different context view. Retry with a path relative to the current workspace: " + t.spec.Dir}
+			return deny("outside_context_workspace")
 		}
-		if relative {
-			return AntigravityHookResponse{Decision: "allow", Overwrite: map[string]string{key: target}}
-		}
-		break
 	}
-	return AntigravityHookResponse{}
+	if len(overwrite) == 0 {
+		return AntigravityHookResponse{}
+	}
+	return AntigravityHookResponse{Decision: "allow", Overwrite: overwrite}
 }
 
 func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) AntigravityHookResponse {
@@ -712,7 +732,7 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 			return AntigravityHookResponse{Decision: "deny", Reason: "Tools are disabled during compaction."}
 		}
 		if call := req.ToolCall; call != nil {
-			if response := t.writePathHook(call.Name, call.Args); response.Decision != "" {
+			if response := t.filePathHook(call.Name, "", call.Args, "hook"); response.Decision != "" {
 				return response
 			}
 		}
@@ -1818,11 +1838,11 @@ func (t *antigravityTurn) permission(frame acpFrame) {
 		_ = t.proc.conn.respondError(frame.ID, -32602, "invalid permission request")
 		return
 	}
-	// The hook can be unavailable or skip an oversized payload. Enforce the
-	// same boundary before either automatic or reviewed ACP approval.
+	// ACP can omit the tool name and may be the only check when hooks
+	// are unavailable. Check the target before any automatic approval.
 	call := request.ToolCall
 	tool, input := antigravityToolName(call), antigravityInput(call.RawInput)
-	allow := !t.compaction && t.writePathHook(tool, input).Decision != "deny"
+	allow := !t.compaction && t.filePathHook(tool, call.Kind, input, "acp").Decision != "deny"
 	if reviewer := t.spec.PermissionReviewer; allow && reviewer != nil {
 		review := toolReview("antigravity", tool, call.Kind == "execute", input, t.spec.Dir)
 		allow = reviewer.Review(t.runCtx, review).Decision == permission.Allow
@@ -1919,22 +1939,17 @@ func antigravityToolName(update acpUpdate) string {
 // antigravityToolActivities classifies known Antigravity built-in tools when
 // ACP omits or generalizes the kind field.
 var antigravityToolActivities = map[string]string{
-	"view_file":                  ActivityRead,
-	"view_file_outline":          ActivityRead,
-	"view_code_item":             ActivityRead,
-	"read_file":                  ActivityRead,
-	"edit_file":                  ActivityFileChange,
-	"write_file":                 ActivityFileChange,
-	"write_to_file":              ActivityFileChange,
-	"replace_file_content":       ActivityFileChange,
-	"multi_replace_file_content": ActivityFileChange,
-	"grep_search":                ActivitySearch,
-	"find_by_name":               ActivitySearch,
-	"list_dir":                   ActivitySearch,
-	"search_web":                 ActivitySearch,
-	"read_url_content":           ActivityBrowse,
-	"browser_subagent":           ActivityBrowse,
-	"run_command":                ActivityCommand,
+	"view_file":         ActivityRead,
+	"view_file_outline": ActivityRead,
+	"view_code_item":    ActivityRead,
+	"read_file":         ActivityRead,
+	"grep_search":       ActivitySearch,
+	"find_by_name":      ActivitySearch,
+	"list_dir":          ActivitySearch,
+	"search_web":        ActivitySearch,
+	"read_url_content":  ActivityBrowse,
+	"browser_subagent":  ActivityBrowse,
+	"run_command":       ActivityCommand,
 }
 
 // antigravityActivity maps an ACP tool call to the Runtime-neutral class,
@@ -1955,6 +1970,9 @@ func antigravityActivity(toolName, kind string) string {
 		return ActivityCommand
 	case "fetch":
 		return ActivityBrowse
+	}
+	if slices.Contains(antigravityFileTools, toolName) {
+		return ActivityFileChange
 	}
 	if namedKind, ok := antigravityToolActivities[toolName]; ok {
 		return namedKind
