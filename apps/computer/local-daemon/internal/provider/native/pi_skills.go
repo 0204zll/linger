@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -23,8 +24,7 @@ const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
 
 const (
 	piSkillFrontmatterReadLimit = 16 * 1024
-	piSkillHintMaxWords         = 7
-	piSkillHintMaxRunes         = 56
+	piSkillHintMaxRunes         = 160
 )
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
@@ -117,17 +117,39 @@ func piSkillHintFromMarkdown(skillFile string) string {
 	if err := yaml.Unmarshal([]byte(frontmatter), &fm); err != nil {
 		return ""
 	}
-	words := strings.Fields(fm.Description)
-	if len(words) == 0 {
-		return ""
-	}
-	if len(words) > piSkillHintMaxWords {
-		words = words[:piSkillHintMaxWords]
-	}
-	hint := strings.Join(words, " ")
+	description := strings.Join(strings.Fields(fm.Description), " ")
+	hint := piFirstSentence(description)
 	runes := []rune(hint)
 	if len(runes) > piSkillHintMaxRunes {
 		hint = string(runes[:piSkillHintMaxRunes])
+		// Keep complete words and avoid discarding long stretches of unspaced text.
+		if runes[piSkillHintMaxRunes] != ' ' {
+			if i := strings.LastIndexByte(hint, ' '); i >= 0 && utf8.RuneCountInString(hint[i+1:]) <= 32 {
+				hint = hint[:i]
+			}
+		}
 	}
-	return strings.TrimRight(hint, " \t\r\n.,;:-–—")
+	return strings.TrimRight(hint, " \t\r\n.,;:-–—。！？，；：、")
+}
+
+// piFirstSentence includes the terminator. CJK marks need no following space.
+// For ASCII marks, require a gap and an uppercase letter or digit to keep
+// abbreviations such as "e.g. docs" intact.
+func piFirstSentence(text string) string {
+	for i, r := range text {
+		switch r {
+		case '。', '！', '？':
+			return text[:i+utf8.RuneLen(r)]
+		case '.', '!', '?':
+			rest := text[i+1:]
+			trimmed := strings.TrimLeftFunc(rest, unicode.IsSpace)
+			if len(trimmed) == len(rest) || trimmed == "" {
+				continue
+			}
+			if next, _ := utf8.DecodeRuneInString(trimmed); unicode.IsUpper(next) || unicode.IsDigit(next) {
+				return text[:i+1]
+			}
+		}
+	}
+	return text
 }

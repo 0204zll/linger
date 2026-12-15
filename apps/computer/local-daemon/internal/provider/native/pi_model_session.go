@@ -23,7 +23,6 @@ import (
 const (
 	piModelSessionIdle     = defaultModelSessionIdle
 	piModelSessionMaxInput = defaultModelSessionMaxInput
-	piModelSessionMaxProcs = defaultModelSessionMaxProcs
 
 	piModelSessionMaxBuffer    = modelSessionMaxBuffer
 	piModelSessionPartialBytes = modelSessionPartialBytes
@@ -108,7 +107,8 @@ type PiModelSessions struct {
 	// MaxInputTokens retires a session once a turn's total input reaches it;
 	// zero uses 150,000 capped at 75% of the model's reported context window.
 	MaxInputTokens int64
-	// MaxProcs caps concurrent resident sessions; zero uses 4.
+	// MaxProcs caps concurrent resident sessions. Zero selects the host RAM
+	// default of 4 below 44 GiB or 12 at 44 GiB and above.
 	MaxProcs int
 
 	pool modelSessionPool[*piModelSession]

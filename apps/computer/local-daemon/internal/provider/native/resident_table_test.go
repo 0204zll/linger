@@ -595,3 +595,29 @@ func (s *stubbornResident) residentAttrs() []any  { return nil }
 func (s *stubbornResident) stop() bool {
 	return s.res.stop(func() bool { return s.confirm.Load() })
 }
+
+func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
+	const giB = 1 << 30
+	for _, tc := range []struct {
+		ramBytes        uint64
+		wantResidentCap int
+		wantSessionCap  int
+	}{
+		{ramBytes: 0, wantResidentCap: 8, wantSessionCap: 4},
+		{ramBytes: 16 * giB, wantResidentCap: 8, wantSessionCap: 4},
+		{ramBytes: 32 * giB, wantResidentCap: 8, wantSessionCap: 4},
+		{ramBytes: 36 * giB, wantResidentCap: 8, wantSessionCap: 4},
+		{ramBytes: 44*giB - 1, wantResidentCap: 8, wantSessionCap: 4},
+		{ramBytes: 44 * giB, wantResidentCap: 24, wantSessionCap: 12},
+		{ramBytes: 46.5 * giB, wantResidentCap: 24, wantSessionCap: 12},
+		{ramBytes: 48 * giB, wantResidentCap: 24, wantSessionCap: 12},
+		{ramBytes: 256 * giB, wantResidentCap: 24, wantSessionCap: 12},
+	} {
+		if got := defaultResidentCapForRAM(tc.ramBytes); got != tc.wantResidentCap {
+			t.Fatalf("defaultResidentCapForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantResidentCap)
+		}
+		if got := defaultModelSessionMaxProcsForRAM(tc.ramBytes); got != tc.wantSessionCap {
+			t.Fatalf("defaultModelSessionMaxProcsForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantSessionCap)
+		}
+	}
+}
