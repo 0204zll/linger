@@ -568,10 +568,48 @@ func (f *fakeLocalModels) EngineForModel(piModel string) string {
 	return f.engines[piModel]
 }
 
-func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string) bool {
+func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string, streaming bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.nativeJSONSchema[piModel]
+	// The PolyStrata fixture advertises constrained decoding with buffered output.
+	return f.nativeJSONSchema[piModel] && !(streaming && f.engines[piModel] == "polystrata")
+}
+
+func TestPiNativeSchemaDelegatesStreamingToLocalModels(t *testing.T) {
+	model := localmodels.NormalizeLocalPiModel(localRunModel)
+	d := &Daemon{localModels: &fakeLocalModels{
+		engines:          map[string]string{model: "polystrata"},
+		nativeJSONSchema: map[string]bool{model: true},
+	}}
+	if !d.piSupportsNativeJSONSchema("pi", localRunModel, false) || d.piSupportsNativeJSONSchema("pi", localRunModel, true) {
+		t.Fatal("buffered PolyStrata schema support must only apply to non-streaming calls")
+	}
+}
+
+type byokEngineSource struct {
+	fakeModelSourceManager
+}
+
+func (s *byokEngineSource) ByokEngineForModel(model string) string {
+	if model == "" || model == "localmodels-byok/demo" {
+		return "polystrata"
+	}
+	return ""
+}
+
+func TestResolveLocalPiEngineForByok(t *testing.T) {
+	source := &byokEngineSource{}
+	d := &Daemon{modelSource: source}
+	if d.resolveLocalPiEngine("pi", "localmodels-byok/demo") != "polystrata" ||
+		d.resolveLocalPiEngine("pi", "localmodels-byok/other") != "" || d.resolveLocalPiEngine("pi", "") != "" {
+		t.Fatal("only an explicitly selected BYOK model should resolve outside BYOK mode")
+	}
+	source.gatewayMode = "byok"
+	spec := provider.OperationSpec{Provider: "pi"}
+	d.applyLocalModelPiProfile(&spec)
+	if spec.LocalEngine != "polystrata" || d.resolveLocalPiEngine("codex", "") != "" {
+		t.Fatal("only Pi should inherit the default BYOK engine")
+	}
 }
 
 func TestPiStandbyWakeInjectsManagedPiProfileBeforeStart(t *testing.T) {

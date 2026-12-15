@@ -49,6 +49,10 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if startup.Load() {
+					if r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/props") {
+						http.NotFound(w, r)
+						return
+					}
 					hits.Add(1)
 					if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
 						t.Errorf("unexpected startup request %s %s", r.Method, r.URL.Path)
@@ -139,7 +143,7 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 				}
 			}
 			if hits.Load() != 2 || updates.Load() != 1 {
-				t.Fatalf("got %d startup requests and %d updates, want 2 and 1", hits.Load(), updates.Load())
+				t.Fatalf("got %d startup model lists and %d updates, want 2 and 1", hits.Load(), updates.Load())
 			}
 			piDir := ManagedPiDir(dir)
 			model := readRawPiModelJSON(t, piDir, byokPiProviderID)
@@ -157,14 +161,18 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	dir := t.TempDir()
 	var lists int
+	periodic := false
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if periodic && (r.Method != http.MethodGet || r.URL.Path != "/v1/models") {
+			t.Errorf("unexpected periodic request %s %s", r.Method, r.URL.Path)
+		}
 		body := `{"output":[]}`
 		if r.URL.Path == "/v1/models" {
 			lists++
 			if lists == 1 {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 			}
-			body = `{"data":[{"id":"other/demo","max_model_len":65536},{"id":"demo","max_model_len":8192}]}`
+			body = `{"data":[{"id":"other/demo","max_model_len":65536},{"id":"demo","max_model_len":8192,"reasoning_efforts":["high"]}]}`
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
@@ -177,6 +185,7 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	if lists != 1 {
 		t.Fatalf("initial lookups = %d", lists)
 	}
+	periodic = true
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err := provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -196,8 +205,8 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := LoadByokCredentials(dir)
-	if err != nil || saved == nil || saved.ContextWindow != 8192 || saved.ExplicitContextWindow || lists != 2 {
-		t.Fatalf("automatic window did not recover, lookups = %d, error %v", lists, err)
+	if err != nil || saved == nil || saved.ContextWindow != 8192 || saved.ExplicitContextWindow || len(saved.SupportedEfforts) != 0 || lists != 2 {
+		t.Fatalf("expected only the automatic window to recover, lookups = %d, error %v", lists, err)
 	}
 }
 
@@ -293,6 +302,9 @@ func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
 	}
 	writeActiveByokSource(t, dir, creds.ModelID)
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/props") {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		}
 		if r.Method != http.MethodGet || r.URL.String() != creds.ModelsURL() {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
@@ -310,6 +322,164 @@ func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
 	}
 	if got := readManagedPiSettings(ManagedPiDir(dir)).DefaultThinkingLevel; got != "low" {
 		t.Fatalf("default level = %q, want low", got)
+	}
+}
+
+func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
+	for _, tc := range []struct {
+		name, baseURL, schema string
+	}{
+		{"LAN", "http://192.168.1.2", piNativeJSONSchemaUnsupported},
+		{"loopback", "http://127.0.0.1", piNativeJSONSchemaUnsupported},
+		{"existing stream gains budget control", "http://127.0.0.1", piNativeJSONSchemaSupportedStreaming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			creds := ByokCredentials{
+				BaseURL: tc.baseURL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
+				ContextWindow: 32768, ExplicitContextWindow: true, SupportedEfforts: []string{"none", "low"},
+				ProbedSlots: 2, ThinkingControl: piThinkingControlNone,
+				NativeJSONSchema: tc.schema, NativeJSONSchemaProbeVersion: byokNativeJSONSchemaProbeVersion,
+			}
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			writeActiveByokSource(t, dir, creds.ModelID)
+			var lists, statuses, budgets, updates int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/models":
+					lists++
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				case "GET /v1/status":
+					statuses++
+					body := `{"service":"strata","concurrency":{"serving":8},"structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				case "POST /v1/chat/completions":
+					budgets++
+					var req map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						return nil, err
+					}
+					if req["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) || req["reasoning_effort"] != "low" {
+						t.Error("expected only the budget probe during backfill")
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
+					}, nil
+				default:
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+					return nil, errors.New("unexpected probe")
+				}
+			})}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+			defer ms.Close()
+			ms.byokNativeSchemaProbedKey = byokNativeSchemaProbeKey(creds)
+			refresh := func() {
+				ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates++ })
+				ms.waitByokBackfill()
+			}
+			refresh()
+			saved, err := LoadByokCredentials(dir)
+			if err != nil || saved == nil || saved.Engine != "polystrata" || saved.ProbedSlots != 8 ||
+				saved.ThinkingControl != piThinkingControlReasoningEffortNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+				saved.NativeJSONSchemaProbeVersion != byokStreamingSchemaProbeVersion || saved.ReasoningBudgetSupported ||
+				ms.byokNativeSchemaProbedKey != "" || !ms.needsByokNativeJSONSchemaBackfill(*saved) ||
+				lists != 1 || statuses != 1 || budgets != 0 || updates != 1 {
+				t.Fatalf("startup did not discover streaming with a pending budget check, error %v", err)
+			}
+			if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
+				t.Fatal(err)
+			}
+			ms.waitByokBackfill()
+			saved, err = LoadByokCredentials(dir)
+			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion ||
+				!saved.ReasoningBudgetSupported || budgets != 1 || !ms.SupportsByokReasoningBudget("") {
+				t.Fatal("expected a single successful budget backfill")
+			}
+			path := filepath.Join(dir, byokCredentialsFileName)
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh()
+			after, err := os.Stat(path)
+			if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) ||
+				lists != 2 || statuses != 3 || budgets != 1 || updates != 1 {
+				t.Fatalf("unchanged startup should only read metadata, lists=%d statuses=%d budgets=%d updates=%d", lists, statuses, budgets, updates)
+			}
+			saved, err = LoadByokCredentials(dir)
+			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion || !saved.ReasoningBudgetSupported {
+				t.Fatalf("startup lost a verified budget, error %v", err)
+			}
+		})
+	}
+}
+
+func TestStartupByokMetadataRefreshClearsObsoleteBudget(t *testing.T) {
+	dir := t.TempDir()
+	creds := ByokCredentials{
+		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
+		ThinkingControl:              piThinkingControlReasoningEffortNone,
+		NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
+		NativeJSONSchemaProbeVersion: byokNativeJSONSchemaProbeVersion,
+		ReasoningBudgetSupported:     true,
+	}
+	if err := SaveByokCredentials(dir, creds); err != nil {
+		t.Fatal(err)
+	}
+	writeActiveByokSource(t, dir, creds.ModelID)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		case "GET /v1/status":
+			body := `{"service":"polystrata","concurrency":{"serving":2},"thinking_control":"none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return nil, errors.New("unexpected request")
+		}
+	})}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+	defer ms.Close()
+	ms.StartStartupByokMetadataRefresh(t.Context(), nil)
+	ms.waitByokBackfill()
+
+	// LoadByokCredentials filters stale budget flags, so inspect the saved value directly.
+	raw, err := os.ReadFile(filepath.Join(dir, byokCredentialsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved ByokCredentials
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.ThinkingControl != piThinkingControlNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+		saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion || saved.ReasoningBudgetSupported {
+		t.Fatal("startup must clear the saved budget while preserving streaming support")
+	}
+}
+
+func TestByokEngineForModel(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveByokCredentials(dir, ByokCredentials{
+		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
+		Protocol: "openai-chat", ModelID: "vendor/demo", Engine: "Strata",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+	defer ms.Close()
+	for model, want := range map[string]string{
+		"": "polystrata", "localmodels-byok/vendor/demo": "polystrata",
+		"localmodels-byok/other": "", "localmodels-lib-demo/vendor/demo": "",
+	} {
+		if got := ms.ByokEngineForModel(model); got != want {
+			t.Errorf("ByokEngineForModel(%q) = %q, want %q", model, got, want)
+		}
 	}
 }
 
@@ -362,6 +532,9 @@ func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
 			writeActiveByokSource(t, dir, creds.ModelID)
 			started, release := make(chan struct{}), make(chan struct{})
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/v1/models" {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
 				close(started)
 				select {
 				case <-r.Context().Done():
@@ -1555,6 +1728,70 @@ func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
 	})
 }
 
+func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
+	dir := t.TempDir()
+	creds := ByokCredentials{
+		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
+	}
+	if err := SaveByokCredentials(dir, creds); err != nil {
+		t.Fatal(err)
+	}
+	writeActiveByokSource(t, dir, creds.ModelID)
+	var statuses, props, completions int
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/status":
+			statuses++
+			if statuses == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+			body := `{"service":"polystrata","thinking_control":"reasoning_effort_none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case "GET /props":
+			props++
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		case "POST /v1/chat/completions":
+			completions++
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			if req["reasoning_effort"] != "low" || req["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+				t.Error("expected a streaming budget probe")
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
+			}, nil
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return nil, errors.New("unexpected request")
+		}
+	})}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+	defer ms.Close()
+	if !ms.runByokBackfill(t.Context(), creds, ms.byokGeneration) {
+		t.Fatal("expected a transient thinking control failure")
+	}
+	saved, err := LoadByokCredentials(dir)
+	if err != nil || saved == nil || saved.ThinkingControl != "" || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+		saved.NativeJSONSchemaProbeVersion != byokStreamingSchemaProbeVersion || saved.ReasoningBudgetSupported ||
+		statuses != 2 || props != 1 || completions != 0 {
+		t.Fatalf("expected streaming with budget pending, status=%d props=%d completions=%d error=%v", statuses, props, completions, err)
+	}
+
+	if ms.runByokBackfill(t.Context(), *saved, ms.byokGeneration) {
+		t.Fatal("unexpected transient failure on retry")
+	}
+	saved, err = LoadByokCredentials(dir)
+	if err != nil || saved == nil || saved.ThinkingControl != piThinkingControlReasoningEffortNone ||
+		saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion ||
+		!saved.ReasoningBudgetSupported || completions != 1 {
+		t.Fatalf("expected one verified budget after reload, completions=%d error=%v", completions, err)
+	}
+}
+
 func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1574,6 +1811,9 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/status" {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					return nil, err

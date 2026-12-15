@@ -298,7 +298,7 @@ type localModelPiProfileProvider interface {
 }
 
 type localModelNativeSchemaProvider interface {
-	SupportsNativeJSONSchema(piModel string) bool
+	SupportsNativeJSONSchema(piModel string, streaming bool) bool
 }
 
 type byokNativeSchemaProvider interface {
@@ -316,6 +316,10 @@ type byokThinkingDisableProvider interface {
 
 type localModelEngineProvider interface {
 	EngineForModel(piModel string) string
+}
+
+type byokEngineProvider interface {
+	ByokEngineForModel(piModel string) string
 }
 
 type localModelPiSpecProvider interface {
@@ -416,7 +420,7 @@ func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, mode, reque
 }
 
 // piSupportsNativeJSONSchema reports whether runtimeType and model target a
-// managed local llama.cpp model or a probed openai-chat BYOK model that
+// managed llama.cpp or PolyStrata model or a probed openai-chat BYOK model that
 // enforces response_format json_schema (and streams incremental deltas when
 // streaming is true).
 func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string, streaming bool) bool {
@@ -439,17 +443,20 @@ func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string, streaming
 		return false
 	}
 	if schemaProvider, ok := d.localModels.(localModelNativeSchemaProvider); ok {
-		return schemaProvider.SupportsNativeJSONSchema(normalized)
+		return schemaProvider.SupportsNativeJSONSchema(normalized, streaming)
 	}
 	return false
 }
 
 func (d *Daemon) resolveLocalPiEngine(runtimeType, model string) string {
-	if runtimeType != "pi" || model == "" {
+	if runtimeType != "pi" {
 		return ""
 	}
 	normalized := localmodels.NormalizeLocalPiModel(model)
-	if localmodels.IsByokRuntimeModel(normalized) {
+	if normalized == "" || localmodels.IsByokRuntimeModel(normalized) {
+		if source, ok := d.modelSource.(byokEngineProvider); ok && (normalized != "" || d.modelSource.GatewayMode(runtimeType) == "byok") {
+			return source.ByokEngineForModel(normalized)
+		}
 		return ""
 	}
 	if engineProvider, ok := d.localModels.(localModelEngineProvider); ok {
@@ -507,7 +514,7 @@ func (d *Daemon) managedPiDirForModel(runtimeType, model string) (piDir, normali
 // rewrites legacy Bifrost localmodels-library/ selectors to direct form, and
 // aligns omitted or unsupported thinking levels with the loaded model's spec.
 func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
-	if spec == nil || spec.Provider != "pi" || spec.Model == "" {
+	if spec == nil || spec.Provider != "pi" {
 		return
 	}
 	piDir, normalized := d.managedPiDirForModel(spec.Provider, spec.Model)

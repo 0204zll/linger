@@ -1118,7 +1118,24 @@ func (m *ModelSource) SupportsByokReasoningBudget(piModel string) bool {
 	return creds != nil && creds.ReasoningBudgetSupported
 }
 
+// ByokEngineForModel returns the detected engine for the saved BYOK model.
+// An empty selector uses the configured default.
+func (m *ModelSource) ByokEngineForModel(piModel string) string {
+	if creds := m.byokCredentialsForModel(piModel); creds != nil {
+		return creds.Engine
+	}
+	return ""
+}
+
 func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
+	creds := m.byokCredentialsForModel(piModel)
+	if creds == nil || creds.Protocol != "openai-chat" {
+		return nil
+	}
+	return creds
+}
+
+func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
 	if m == nil || m.stateDir == "" {
 		return nil
 	}
@@ -1127,7 +1144,7 @@ func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
 		return nil
 	}
 	creds, err := LoadByokCredentials(m.stateDir)
-	if err != nil || creds == nil || creds.Protocol != "openai-chat" {
+	if err != nil || creds == nil {
 		return nil
 	}
 	if trimmed != "" && trimmed != byokPiProviderID && !strings.HasSuffix(trimmed, "/"+byokPiProviderID) && trimmed != byokPiProviderID+"/"+creds.ModelID {

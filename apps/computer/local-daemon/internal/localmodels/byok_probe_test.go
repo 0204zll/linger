@@ -1001,6 +1001,144 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
+	var calls int
+	var body string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.Path != "/custom/v1/status" || r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("unexpected status request %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	for _, tc := range []struct {
+		baseURL string
+		private bool
+	}{
+		{"https://api.example.com/v1", false},
+		{"https://api.openai.com/v1", true},
+		{"https://openrouter.ai/api/v1", true},
+		{"https://api.openrouter.ai/v1", true},
+	} {
+		if _, ok := fetchPolyStrataStatus(t.Context(), client, tc.baseURL, "test-key", tc.private); ok || calls != 0 {
+			t.Fatalf("unexpected status probe for %s", tc.baseURL)
+		}
+	}
+	const baseURL = "https://192.168.1.2/custom/v1/"
+	for _, service := range []string{"", "mlx", "llama.cpp", "other"} {
+		body = `{"service":"` + service + `","concurrency":{"serving":3},"thinking_control":"none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
+		if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); ok || info != (polyStrataStatusInfo{}) {
+			t.Fatalf("accepted metadata for service %q", service)
+		}
+	}
+	body = `{"service":" Strata ","concurrency":{"serving":64},"thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true}}`
+	info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true)
+	if !ok || info.Engine != "polystrata" || info.ServingSlots != 32 || info.ThinkingControl != piThinkingControlQwenChatTemplate ||
+		info.nativeJSONSchemaSupport() != piNativeJSONSchemaSupportedBuffered {
+		t.Fatalf("unexpected status metadata %+v", info)
+	}
+	body = `{"service":"polystrata","structured_output":{"stream_buffered":true}}`
+	if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); !ok || info.nativeJSONSchemaSupport() != "" {
+		t.Fatal("buffering alone cannot determine schema support")
+	}
+}
+
+func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
+	var calls int
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, errors.New("unexpected completion")
+	})}
+	endpoint := ByokEndpoint{
+		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
+		Protocol: "openai-chat", ModelID: "demo", Private: true,
+	}
+	schema, version, budget := probeByokSchemaWithStatus(t.Context(), client, endpoint, "", piNativeJSONSchemaSupportedStreaming)
+	if schema != piNativeJSONSchemaSupportedStreaming || version != byokStreamingSchemaProbeVersion || budget || calls != 0 {
+		t.Fatalf("unknown control: schema %q, version %d, budget %v, calls %d", schema, version, budget, calls)
+	}
+	endpoint.SupportedEfforts = []string{"none", "high"}
+	schema, version, budget = probeByokSchemaWithStatus(t.Context(), client, endpoint, piThinkingControlReasoningEffortNone, piNativeJSONSchemaSupportedStreaming)
+	if schema != piNativeJSONSchemaSupportedStreaming || version != byokNativeJSONSchemaProbeVersion || budget || calls != 0 {
+		t.Fatalf("low unavailable: schema %q, version %d, budget %v, calls %d", schema, version, budget, calls)
+	}
+}
+
+func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
+	const streaming = `{"constrained_decoding":true,"stream_buffered":false}`
+	for _, tc := range []struct {
+		name, output string
+		budgetStatus int
+		wantSchema   string
+		wantVersion  int
+		wantBudget   bool
+	}{
+		{"pre-XGrammar", `{"constrained_decoding":false,"stream_buffered":true}`, 0, piNativeJSONSchemaUnsupported, 3, false},
+		{"buffered", `{"constrained_decoding":true,"stream_buffered":true}`, 0, piNativeJSONSchemaSupportedBuffered, 3, false},
+		{"unknown buffering", `{"constrained_decoding":true}`, 0, piNativeJSONSchemaSupportedBuffered, 3, false},
+		{"missing constrained decoding falls back to probe", `{"stream_buffered":true}`, http.StatusOK, piNativeJSONSchemaSupportedStreaming, 3, true},
+		{"budget accepted", streaming, http.StatusOK, piNativeJSONSchemaSupportedStreaming, 3, true},
+		{"budget rejected", streaming, http.StatusBadRequest, piNativeJSONSchemaSupportedStreaming, 3, false},
+		{"budget timed out", streaming, http.StatusGatewayTimeout, piNativeJSONSchemaSupportedStreaming, 2, false},
+		{"budget transient failure", streaming, http.StatusServiceUnavailable, piNativeJSONSchemaSupportedStreaming, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var schemaCalls int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				code, contentType := http.StatusOK, "application/json"
+				var body string
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/models":
+					body = `{"data":[{"id":"demo"}]}`
+				case "GET /v1/status":
+					body = `{"service":"polystrata","concurrency":{"serving":6},"structured_output":` + tc.output + `}`
+				case "POST /v1/chat/completions":
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						return nil, err
+					}
+					if payload["response_format"] == nil {
+						body = `{"choices":[]}`
+						break
+					}
+					schemaCalls++
+					if tc.budgetStatus == 0 || payload["stream"] != true || payload["reasoning_effort"] != "low" ||
+						payload["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+						t.Fatalf("unexpected schema request %v", payload)
+					}
+					code, contentType = tc.budgetStatus, "text/event-stream"
+					body = `data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`
+				default:
+					t.Fatalf("unexpected probe %s %s", r.Method, r.URL.Path)
+				}
+				return &http.Response{
+					StatusCode: code, Header: http.Header{"Content-Type": {contentType}},
+					Body: io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})}
+			creds, err := ProbeByokUpstream(t.Context(), client, ByokEndpoint{
+				BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
+				Protocol: "openai-chat", ModelID: "demo", Private: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if creds.Engine != "polystrata" || creds.ProbedSlots != 6 || creds.ThinkingControl != piThinkingControlReasoningEffortNone {
+				t.Fatalf("engine %q, slots %d, thinking %q", creds.Engine, creds.ProbedSlots, creds.ThinkingControl)
+			}
+			wantCalls := 0
+			if tc.budgetStatus != 0 {
+				wantCalls = 1
+			}
+			if creds.NativeJSONSchema != tc.wantSchema || creds.NativeJSONSchemaProbeVersion != tc.wantVersion ||
+				creds.ReasoningBudgetSupported != tc.wantBudget || schemaCalls != wantCalls {
+				t.Fatalf("schema %q, version %d, budget %v, schema calls %d", creds.NativeJSONSchema,
+					creds.NativeJSONSchemaProbeVersion, creds.ReasoningBudgetSupported, schemaCalls)
+			}
+		})
+	}
+}
+
 func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 	var propsHits int
 	propsBody := `{"total_slots":4,"default_generation_settings":{"n_ctx":8192}}`

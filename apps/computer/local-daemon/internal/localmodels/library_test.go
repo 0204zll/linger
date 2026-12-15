@@ -1234,25 +1234,25 @@ func TestSupportsNativeJSONSchemaChecksLlamaCppEngine(t *testing.T) {
 
 	fake.write("status.json", status(llama, polystrata, untyped))
 	library := newLibrary(t, fake, &recorder{}, time.Second)
-	if library.SupportsNativeJSONSchema(testPiModel) {
+	if library.SupportsNativeJSONSchema(testPiModel, false) {
 		t.Fatal("expected false before first Refresh")
 	}
 	library.Refresh(t.Context())
 
-	if !library.SupportsNativeJSONSchema(testPiModel) {
+	if !library.SupportsNativeJSONSchema(testPiModel, false) {
 		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", testPiModel)
 	}
 	normalizedLlama := NormalizeLocalPiModel(testPiModel)
-	if !library.SupportsNativeJSONSchema(normalizedLlama) {
+	if !library.SupportsNativeJSONSchema(normalizedLlama, true) {
 		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", normalizedLlama)
 	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M") {
-		t.Fatal("PolyStrata model must not report SupportsNativeJSONSchema")
+	if library.SupportsNativeJSONSchema("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M", false) {
+		t.Fatal("unprobed PolyStrata model must not report SupportsNativeJSONSchema")
 	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M") {
+	if library.SupportsNativeJSONSchema("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M", false) {
 		t.Fatal("model without structured engine==llama.cpp must not report SupportsNativeJSONSchema")
 	}
-	if library.SupportsNativeJSONSchema("") || library.SupportsNativeJSONSchema("localmodels-byok/vendor/model") {
+	if library.SupportsNativeJSONSchema("", false) || library.SupportsNativeJSONSchema("localmodels-byok/vendor/model", false) {
 		t.Fatal("empty or BYOK model must not report SupportsNativeJSONSchema")
 	}
 
@@ -1283,8 +1283,72 @@ func TestSupportsNativeJSONSchemaChecksLlamaCppEngine(t *testing.T) {
 	if got := library.EngineForModel("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"); got != "mlx" {
 		t.Fatalf("EngineForModel(mlx) = %q, want mlx", got)
 	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit") {
+	if library.SupportsNativeJSONSchema("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit", false) {
 		t.Fatal("mlx model must not report SupportsNativeJSONSchema")
+	}
+}
+
+func TestManagedPolyStrataStatusCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields      string
+		native, streaming bool
+		cachedControl     string
+	}{
+		{"no service", `"thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true,"stream_buffered":false}`, false, false, ""},
+		{"other service", `"service":"mlx","thinking_control":"none","structured_output":{"constrained_decoding":true}`, false, false, ""},
+		{"no structured output", `"service":"strata"`, false, false, piThinkingControlReasoningEffortNone},
+		{"disabled", `"service":"polystrata","structured_output":{"constrained_decoding":false,"stream_buffered":false}`, false, false, piThinkingControlReasoningEffortNone},
+		{"unknown buffering", `"service":"strata","structured_output":{"constrained_decoding":true}`, true, false, piThinkingControlReasoningEffortNone},
+		{"buffered", `"service":"strata","structured_output":{"constrained_decoding":true,"stream_buffered":true}`, true, false, piThinkingControlReasoningEffortNone},
+		{"streaming", `"service":"polystrata","thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true,"stream_buffered":false}`, true, true, piThinkingControlQwenChatTemplate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+				}
+				_, _ = w.Write([]byte(`{"concurrency":{"serving":4},` + tc.fields + `}`))
+			}))
+			defer srv.Close()
+			lib := New(Options{})
+			defer lib.Close()
+			configured := uint64(1)
+			lib.current = &wire.LocalModelsSnapshot{
+				Available: true, ToolVersion: "1",
+				Models: []wire.LocalModel{{
+					ID: testModel, PiModel: testPiModel, Engine: "strata", State: "loaded", Concurrency: &configured,
+					Endpoint: &wire.LocalModelEndpoint{BaseURL: srv.URL + "/v1"},
+				}},
+			}
+			specs := specsFromSnapshot("", *lib.current, nil)
+			if len(specs) != 1 || specs[0].Engine != "strata" || lib.SupportsNativeJSONSchema(testPiModel, false) {
+				t.Fatal("expected an unprobed Strata spec")
+			}
+			specs = lib.enrichLocalSpecsThinkingControl(t.Context(), specs, lib.stopGen)
+			if specs[0].ThinkingControl != piThinkingControlReasoningEffortNone || len(lib.thinkingControls) != 0 {
+				t.Fatal("bootstrap should use an uncached reasoning_effort default")
+			}
+
+			lib.reconcileProbes(t.Context(), lib.current)
+			if got := lib.SupportsNativeJSONSchema(testPiModel, false); got != tc.native {
+				t.Errorf("non-streaming support = %v, want %v", got, tc.native)
+			}
+			if got := lib.SupportsNativeJSONSchema(testPiModel, true); got != tc.streaming {
+				t.Errorf("streaming support = %v, want %v", got, tc.streaming)
+			}
+			specs = lib.enrichLocalSpecsThinkingControl(t.Context(), specs, lib.stopGen)
+			want := tc.cachedControl
+			if want == "" {
+				want = piThinkingControlReasoningEffortNone
+			}
+			if specs[0].ThinkingControl != want || lib.thinkingControls[localThinkingControlKey(specs[0])] != tc.cachedControl {
+				t.Fatalf("thinking control = %q, cache = %v", specs[0].ThinkingControl, lib.thinkingControls)
+			}
+			lib.current.ToolVersion = "2"
+			if lib.SupportsNativeJSONSchema(testPiModel, false) {
+				t.Fatal("stale deployment capabilities were reused")
+			}
+		})
 	}
 }
 

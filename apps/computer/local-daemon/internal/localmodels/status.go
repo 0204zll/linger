@@ -273,6 +273,9 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 				PiSpec *DirectPiModelSpec `json:"pi_spec"`
 			}
 			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
+				if model.Engine != "" {
+					extra.PiSpec.Engine = model.Engine
+				}
 				specs = append(specs, *extra.PiSpec)
 			}
 		}

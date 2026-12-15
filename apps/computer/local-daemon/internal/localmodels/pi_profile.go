@@ -80,6 +80,7 @@ type DirectPiModelSpec struct {
 	DefaultEffort   string   `json:"default_effort"`
 	APIKeyFile      string   `json:"api_key_file"`
 	ThinkingControl string   `json:"thinking_control,omitempty"`
+	Engine          string   `json:"engine,omitempty"`
 }
 
 // ManagedPiDir returns the unified isolated Pi agent configuration directory
@@ -1415,6 +1416,7 @@ func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parse
 			Efforts:       []string{"low", "medium", "high"},
 			DefaultEffort: "medium",
 			APIKeyFile:    keyFile,
+			Engine:        row.Engine,
 		})
 	}
 	return specs

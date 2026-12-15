@@ -85,7 +85,7 @@
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     `--antigravity-path`, and `--bundled-pi-path` to filter and persist
     non-harness `runtime_paths`.
-    Explicit BYOK `concurrency` (`1..32`) and private llama.cpp `/props`
+    Explicit BYOK `concurrency` (`1..32`) and private server
     `probed_slots` (`1..32`) are persisted in `byok.json`, reported on
     `ByokSummary` (manual `concurrency` only) and Pi `RuntimeModel`
     (effective manual or probed slot count) when `runner.welcome`'s
@@ -94,11 +94,12 @@
     feature.
     BYOK saves record `supported_efforts` and `explicit_context_window` in
     `byok.json`. At startup the Daemon refreshes the active private BYOK
-    model from `GET /models` in the background and updates Pi on changes.
+    model via `GET /models` and `GET /v1/status` in the background, with
+    `GET /props` for missing slots or thinking control. It updates Pi on changes.
     Before each idle periodic full discovery the Daemon refreshes the active
     automatic window, including `max_model_len`, with a five-second limit.
     This lets a failed lookup recover without blocking a user turn. A positive
-    legacy window stays pinned. Pins still allow private startup effort refresh.
+    legacy window stays pinned. Pins still allow private startup refresh.
     Discovery reads the resulting Pi profile without another model lookup.
     Connection checks and Pi use off when allowed, otherwise the lowest
     declared effort. Missing metadata can reuse the last known values only for
@@ -114,6 +115,13 @@
     hardware cap, effective posture, and generation probe rules. Only a
     pending generation probe overlays the loaded row as `loading` with
     `concurrency_probing: true`.
+  - Managed models and private BYOK endpoints use PolyStrata `/v1/status`
+    for thinking control and XGrammar capabilities only when `service`
+    identifies PolyStrata. Native JSON Schema requires
+    `structured_output.constrained_decoding: true` and streaming also requires
+    explicit `stream_buffered: false`. BYOK falls back to its schema probe
+    for inconclusive status. Startup refresh preserves verified reasoning
+    budgets and leaves new streaming budgets for background verification.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in
@@ -413,7 +421,7 @@
   streaming/multi-turn `SessionKey` calls),
   Pi (`--model`, keeping `--system-prompt` purely static, injecting
   `response_format: json_schema` via `before_provider_request` for managed local
-  `llama.cpp` models and probed `openai-chat` BYOK endpoints that enforce it
+  `llama.cpp` models, capable PolyStrata deployments, and probed `openai-chat` BYOK endpoints that enforce it
   — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
   as `supported_streaming` so buffered servers keep low-TTFT token streaming,
   promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
@@ -429,8 +437,8 @@
   endpoints untouched, and falling back once to prompt-level schema instructions
   (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
   fails —
-  keeping prompt-level schema instructions for `PolyStrata` and non-schema or
-  streaming-buffered BYOK calls, and resident `PiModelSessions` reuse over
+  keeping prompt-level schema instructions when enforcement or requested
+  streaming is unavailable, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and
   Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` with native

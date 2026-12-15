@@ -234,7 +234,7 @@ type Library struct {
 	// local Pi model selector for disk-synced models before a Python status
 	// snapshot populates current.
 	diskEngines map[string]string
-	// thinkingControls caches llama.cpp /props thinking-control modes keyed by
+	// thinkingControls caches probed thinking-control modes keyed by
 	// "<normalizedBaseURL>|<servedModel>" so disk fast-path checks never hit
 	// the network on the user message -> provider_ready critical path.
 	thinkingControls map[string]string
@@ -1071,6 +1071,15 @@ func (l *Library) applyCachedThinkingControls(specs []DirectPiModelSpec) []Direc
 	return out
 }
 
+func (l *Library) cachedPolyStrataThinkingControlLocked(baseURL string) string {
+	for _, result := range l.polySlots {
+		if result.status.hasStatus && sameEndpointRoot(result.target.baseURL, baseURL) {
+			return result.status.thinkingControl
+		}
+	}
+	return ""
+}
+
 func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []DirectPiModelSpec, expectedStopGen uint64) []DirectPiModelSpec {
 	if l == nil || len(specs) == 0 {
 		return specs
@@ -1082,19 +1091,40 @@ func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []D
 		if api == "" {
 			api = "openai-completions"
 		}
-		if api != "openai-completions" || len(spec.Efforts) == 0 || spec.ThinkingControl != "" {
+		if api != "openai-completions" || len(spec.Efforts) == 0 {
 			continue
 		}
 		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
 			continue
 		}
-		l.mu.Lock()
-		stale := l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen
-		l.mu.Unlock()
-		if stale {
-			return out
+		engine := strings.TrimSpace(spec.Engine)
+		if engine == "" {
+			engine = l.EngineForModel(canonicalSpecPiModel(spec))
 		}
 		key := localThinkingControlKey(spec)
+		l.mu.Lock()
+		if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
+			l.mu.Unlock()
+			return out
+		}
+		if isPolyStrataEngine(normalizeEngineName(engine)) {
+			// Only cache authoritative status. Disk bootstrap can precede the probe.
+			if probed := l.cachedPolyStrataThinkingControlLocked(spec.BaseURL); probed != "" {
+				if l.thinkingControls == nil {
+					l.thinkingControls = make(map[string]string)
+				}
+				l.thinkingControls[key] = probed
+				out[i].ThinkingControl = probed
+			} else if spec.ThinkingControl == "" {
+				out[i].ThinkingControl = piThinkingControlReasoningEffortNone
+			}
+			l.mu.Unlock()
+			continue
+		}
+		l.mu.Unlock()
+		if spec.ThinkingControl != "" {
+			continue
+		}
 		probeCtx, cancel := context.WithTimeout(ctx, localLlamaPropsTimeout)
 		detected := probeLlamaThinkingControl(probeCtx, nil, spec.BaseURL, readLocalAPIKey(spec.APIKeyFile), true)
 		cancel()
@@ -3853,11 +3883,10 @@ func (l *Library) ManagedPiDirFor(piModel string) string {
 	return ""
 }
 
-// SupportsNativeJSONSchema reports whether piModel names a known local library
-// model backed by llama.cpp, whose server enforces response_format json_schema
-// via GBNF grammar decoding without mutating the prompt prefix.
-func (l *Library) SupportsNativeJSONSchema(piModel string) bool {
-	if piModel == "" {
+// SupportsNativeJSONSchema reports whether llama.cpp or the loaded PolyStrata
+// deployment enforces JSON Schema and, when requested, streams unbuffered output.
+func (l *Library) SupportsNativeJSONSchema(piModel string, streaming bool) bool {
+	if l == nil || piModel == "" {
 		return false
 	}
 	l.mu.Lock()
@@ -3866,7 +3895,26 @@ func (l *Library) SupportsNativeJSONSchema(piModel string) bool {
 		return false
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	return row != nil && row.Engine == "llama.cpp"
+	if row == nil {
+		return false
+	}
+	if row.Engine == "llama.cpp" {
+		return true
+	}
+	if !isPolyStrataEngine(normalizeEngineName(row.Engine)) || row.State != "loaded" || row.Endpoint == nil {
+		return false
+	}
+	baseURL, ok := parseLoopbackBaseURL(row.Endpoint.BaseURL)
+	if !ok {
+		return false
+	}
+	result, cached := l.polySlots[row.ID]
+	if !cached || !polySlotMatchesRow(result, l.current.ToolVersion, *row, baseURL) {
+		return false
+	}
+	st := result.status
+	return st.hasStructuredOutput && st.constrainedDecoding &&
+		(!streaming || (st.streamBuffered != nil && !*st.streamBuffered))
 }
 
 func normalizeModelTelemetryEngine(raw string) string {

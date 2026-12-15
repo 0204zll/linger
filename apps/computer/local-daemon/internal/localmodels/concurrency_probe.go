@@ -445,7 +445,31 @@ func parseLoopbackBaseURL(raw string) (string, bool) {
 	return parsed.String(), true
 }
 
-func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, baseURL string) uint64 {
+type polyStatusProbeResult struct {
+	hasStatus           bool
+	hasStructuredOutput bool
+	constrainedDecoding bool
+	streamBuffered      *bool
+	thinkingControl     string
+}
+
+func parsePolyStrataStatusDoc(status map[string]any) polyStatusProbeResult {
+	serviceStr, _ := status["service"].(string)
+	isStrata := normalizeModelTelemetryEngine(serviceStr) == "polystrata"
+	if !isStrata {
+		return polyStatusProbeResult{}
+	}
+	info := polyStrataCapabilities(status)
+	return polyStatusProbeResult{
+		hasStatus:           true,
+		hasStructuredOutput: info.HasStructuredOutput,
+		constrainedDecoding: info.ConstrainedDecoding != nil && *info.ConstrainedDecoding,
+		streamBuffered:      info.StreamBuffered,
+		thinkingControl:     info.ThinkingControl,
+	}
+}
+
+func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, baseURL string) (uint64, polyStatusProbeResult) {
 	// The managed endpoint is the OpenAI API base, which can already end in /v1.
 	root := strings.TrimSuffix(baseURL, "/v1")
 	var apiKey string
@@ -461,16 +485,17 @@ func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, ba
 	ctx, cancel := context.WithTimeout(ctx, fastPathHealthTimeout)
 	defer cancel()
 	status, err := p.readSlotsJSON(ctx, root+"/v1/status", apiKey)
+	statusInfo := parsePolyStrataStatusDoc(status)
 	concurrency, _ := status["concurrency"].(map[string]any)
 	if slots, ok := parsePositiveUint64(concurrency["serving"], maxLocalModelConcurrency); ok {
-		return slots
+		return slots, statusInfo
 	}
 	var opErr *net.OpError
 	if ctx.Err() != nil || isConnectionRefused(err) || (errors.As(err, &opErr) && opErr.Op == "dial") {
-		return 0
+		return 0, statusInfo
 	}
 	props, _ := p.readSlotsJSON(ctx, root+"/props", apiKey)
-	return extractLlamaPropsSlots(props, maxLocalModelConcurrency)
+	return extractLlamaPropsSlots(props, maxLocalModelConcurrency), statusInfo
 }
 
 func (p *concurrencyProber) readSlotsJSON(ctx context.Context, targetURL, apiKey string) (map[string]any, error) {
@@ -783,11 +808,24 @@ type activeProbe struct {
 	cancel context.CancelFunc
 }
 
-// PolyStrata slot counts belong to a loaded deployment. Zero records an
+// PolyStrata slots and capabilities belong to a loaded deployment. Zero records an
 // unavailable slot count so an older engine can use the generation fallback.
 type polySlotResult struct {
 	target probeTarget
 	slots  uint64
+	status polyStatusProbeResult
+}
+
+func polySlotMatchesRow(result polySlotResult, toolVersion string, row wire.LocalModel, baseURL string) bool {
+	if result.target.baseURL != baseURL {
+		return false
+	}
+	got := result.target.fp
+	want := probeFingerprintFor(toolVersion, row)
+	// Reconciliation replaces the configured concurrency with the serving slots.
+	got.ConfiguredConcurrency = 0
+	want.ConfiguredConcurrency = 0
+	return got == want
 }
 
 func discreteGPUTotalBytes(snapshot *wire.LocalModelsSnapshot, poolID string) (uint64, bool) {
@@ -828,6 +866,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 		target     probeTarget
 		generation uint64
 		slots      uint64
+		status     polyStatusProbeResult
 	}
 	var lookups []slotLookup
 	loadedPoly := make(map[string]probeTarget)
@@ -858,7 +897,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 			break
 		}
 		lookup := &lookups[i]
-		lookup.slots = l.prober.readPolyStrataSlots(ctx, lookup.modelID, lookup.target.baseURL)
+		lookup.slots, lookup.status = l.prober.readPolyStrataSlots(ctx, lookup.modelID, lookup.target.baseURL)
 	}
 
 	type pendingTarget struct {
@@ -874,7 +913,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 	}
 	for _, lookup := range lookups {
 		if generation, ok := l.polySlotGenerations[lookup.modelID]; ok && generation == lookup.generation {
-			l.polySlots[lookup.modelID] = polySlotResult{target: lookup.target, slots: lookup.slots}
+			l.polySlots[lookup.modelID] = polySlotResult{target: lookup.target, slots: lookup.slots, status: lookup.status}
 		}
 	}
 	for i := range snapshot.Models {
