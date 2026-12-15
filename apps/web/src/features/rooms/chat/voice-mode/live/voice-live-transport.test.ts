@@ -315,7 +315,12 @@ describe("live Voice Mode transport", () => {
     );
     emit(
       "data",
-      packet({ type: "user_turn", turn_id: "lt_1", text: "Weather today" }),
+      packet({
+        type: "user_turn",
+        turn_id: "lt_1",
+        text: "Weather today",
+        continuation_of: "lt_0",
+      }),
       runtime,
       undefined,
       voiceLiveTopic,
@@ -354,6 +359,7 @@ describe("live Voice Mode transport", () => {
         kind: "turn",
         id: "lt_1",
         text: "Weather today",
+        continuationOf: "lt_0",
       }),
     );
     // A later partial never hides behind the finished turn.

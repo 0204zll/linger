@@ -92,6 +92,8 @@ export interface TtsTurnPlaybackState {
   readonly mergeLaterMaxWeight: number;
   ttsContextId: string | undefined;
   incomplete: boolean;
+  /** Earlier failures do not tell us whether the final clause was delivered. */
+  lastClauseCompleted: boolean;
   coldStart: boolean;
   stopped?: boolean;
   readonly update: boolean;
@@ -260,6 +262,7 @@ export class CascadedTtsPlayer {
       mergeLaterMaxWeight,
       ttsContextId: this.#contextId,
       incomplete: false,
+      lastClauseCompleted: false,
       coldStart: !params.afterTool,
       update: params.update,
       lastCaption: params.previousSpokenTail || undefined,
@@ -542,6 +545,8 @@ export class CascadedTtsPlayer {
       if (!turnState.audioStarted && clauseState.capReason === "timeout")
         turnState.stopped = true;
     }
+    turnState.lastClauseCompleted =
+      clauseState.samples > 0 && !clauseState.capReason;
     if (clauseState.samples > 0) {
       const durationMs = (clauseState.samples * 1_000) / REPLY_SAMPLE_RATE;
       if (!clauseState.capReason) {

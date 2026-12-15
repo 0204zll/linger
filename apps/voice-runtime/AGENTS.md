@@ -44,6 +44,16 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
 
 ## Invariants
 
+- Cascaded Live keeps the entire unheard question in model history once.
+  The browser receives only new words with the preceding turn ID in
+  `continuation_of`, or null for an independent turn. An empty interruption
+  resumes the original reply owner without publishing a new user turn.
+- A foreground model timeout keeps the user request and its execution status
+  in conversation history. Speak a short notice through local TTS without a
+  second model call. After a tool result, retain the result and never infer
+  failure or retry a write from a reply timeout. If the notice cannot play,
+  `reply_done.code` tells the client which notice to show.
+
 - Live speech is warm and short: every reply, a quick yes or a lookup included, opens with a brief reaction or light touch and then the point, within two or three short sentences (about fifteen seconds). Words before a tool react to the user and say the plan in the first person, never a progress label, the user's own sentence or an opener already used in the call. A tool result that leads to another call gets that call without words. Task reports pass on what the user cares about, leaving out technical details unless asked. Accepted work is not finished work. TeamHub owns the matching persona and tool-result guidance; change both together.
 
 - Never log audio bytes, transcript text, LiveKit tokens, TeamHub tokens, or provider credentials.

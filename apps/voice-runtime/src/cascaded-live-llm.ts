@@ -126,7 +126,7 @@ export interface ConsumeTurnLlmParams {
   ) => void;
   readonly onProviderError: (code: string, detail: string) => void;
   readonly onLlmCompleted: () => void;
-  readonly onFlushSpeech: () => void;
+  readonly onFlushSpeech: (timedOutWithoutCalls: boolean) => void;
   readonly onFinally: () => void;
 }
 
@@ -865,6 +865,7 @@ export class CascadedLlmController {
     let emittedAnyOutput = false;
     let emittedToolCalls = false;
     let llmErrored = false;
+    let timedOut = false;
     let suppressedAfterToolChars = 0;
     let emittedOutputTokens = 0;
     const deferredAfterToolDeltas: string[] = [];
@@ -967,7 +968,9 @@ export class CascadedLlmController {
               break;
             }
             llmErrored = true;
+            timedOut = ev.code === "timed_out";
             params.onProviderError(ev.code, ev.message.slice(0, 200));
+            break;
           }
         }
         if (retryStaleSession && !params.signal.aborted && params.isActive()) {
@@ -1026,7 +1029,7 @@ export class CascadedLlmController {
           sessionInstanceId,
           llmErrored,
         });
-        params.onFlushSpeech();
+        params.onFlushSpeech(timedOut && !emittedToolCalls);
         if (params.afterTool) {
           this.compactToolResultsInHistory();
         }

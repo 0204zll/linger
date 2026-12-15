@@ -38,6 +38,7 @@ import {
   type LiveEvent,
   type LiveSession,
   type LiveSetup,
+  type LiveTimeoutCode,
   type LiveTool,
 } from "./live-session.js";
 import { TaskTracker, type TaskUpdate } from "./live-tasks.js";
@@ -1303,7 +1304,7 @@ export class LiveVoiceWorker {
             return;
           }
         }
-        this.startTurn(event.itemId, event.text);
+        this.startTurn(event.itemId, event.text, event.continuationOf);
         this.flushUpdates();
         return;
       }
@@ -1502,7 +1503,7 @@ export class LiveVoiceWorker {
         }
         this.responseStartedAt = undefined;
         if (this.reply) {
-          this.finishReply(event.canceled);
+          this.finishReply(event.canceled, event.timeoutCode);
         } else {
           if (
             (errored || responseWasStarted) &&
@@ -1521,6 +1522,7 @@ export class LiveVoiceWorker {
               type: "reply_done",
               turn_id: turn.id,
               text: turn.text,
+              ...(event.timeoutCode ? { code: event.timeoutCode } : {}),
             });
           }
           this.flushUpdates();
@@ -1589,7 +1591,11 @@ export class LiveVoiceWorker {
     return turn;
   }
 
-  private startTurn(itemId: string, text: string) {
+  private startTurn(
+    itemId: string,
+    text: string,
+    continuationOf?: string | null,
+  ) {
     const turn = this.ensureTurn(itemId);
     if (turn.completedAt !== undefined) {
       // Reconcile a late authoritative final after an earlier response.done
@@ -1612,7 +1618,8 @@ export class LiveVoiceWorker {
     turn.completedAt = Date.now();
     // Server VAD that splits a sentence transcribes the second part from the
     // start of the first again; the user said it once.
-    text = withoutRepeat(this.saidSinceReply.join(" "), text);
+    if (continuationOf === undefined)
+      text = withoutRepeat(this.saidSinceReply.join(" "), text);
     if (text.trim()) this.saidSinceReply.push(text);
     turn.heard = text;
     // Server VAD often starts the reply before the transcript is final.
@@ -1624,7 +1631,14 @@ export class LiveVoiceWorker {
     if (text.trim()) {
       turn.previousTurn = undefined;
       turn.publishedUserTurn = true;
-      this.publish({ type: "user_turn", turn_id: turn.id, text });
+      this.publish({
+        type: "user_turn",
+        turn_id: turn.id,
+        text,
+        continuation_of: continuationOf
+          ? liveTurnId(this.voiceSessionId, continuationOf)
+          : continuationOf,
+      });
     } else if (
       !turn.answered &&
       this.latestTurn === turn &&
@@ -1632,7 +1646,11 @@ export class LiveVoiceWorker {
     ) {
       // An unanswered empty transcript (e.g. a cough or noise with empty ASR)
       // must not supersede the prior turn or silence its in-flight tool reply.
-      let restored = turn.previousTurn;
+      let restored = continuationOf
+        ? (this.turnsByItem.get(continuationOf) ?? turn.previousTurn)
+        : turn.previousTurn;
+      if (continuationOf)
+        this.publish({ type: "user_partial", turn_id: turn.id, text: "" });
       while (
         restored &&
         !restored.answered &&
@@ -1724,7 +1742,7 @@ export class LiveVoiceWorker {
 
   // A reply waiting for tool results continues unless it was replaced or
   // cancelled.
-  private finishReply(force: boolean) {
+  private finishReply(force: boolean, timeoutCode?: LiveTimeoutCode) {
     const reply = this.reply!;
     if (!force && reply.toolsPending > 0) {
       reply.endRequested = true;
@@ -1750,6 +1768,7 @@ export class LiveVoiceWorker {
         this.publish({
           type: "reply_done",
           turn_id: turn.id,
+          ...(timeoutCode ? { code: timeoutCode } : {}),
           // An empty final string leaves a previous provisional caption in place.
           text:
             turn.text ||

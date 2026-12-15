@@ -172,6 +172,49 @@ describe("Voice Mode session engine live mode", () => {
     engine.dispose();
   });
 
+  it("keeps the continued draft, subtitles and Room send in sync on a silent timeout", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+    live.opened!.receive({
+      kind: "turn",
+      id: "a",
+      text: "Call",
+      endOffsetMs: 2,
+      continuationOf: null,
+    });
+    const second = {
+      kind: "turn",
+      id: "b",
+      text: "tomorrow",
+      endOffsetMs: 4,
+      continuationOf: "a",
+    } as const;
+    live.opened!.receive(second);
+    live.opened!.receive(second);
+    expect(session()?.state.text).toBe("Call tomorrow");
+    live.opened!.runtime!({
+      type: "reply_done",
+      turn_id: "b",
+      text: "",
+      code: "timeout_before_tool",
+    });
+    await vi.waitFor(() =>
+      expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledOnce(),
+    );
+    expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Call tomorrow",
+        voiceLiveTurn: { voice_session_id: "live-session", turn_id: "b" },
+      }),
+    );
+    expect(session()?.live?.transcript.map((line) => line.text)).toEqual([
+      "Call tomorrow",
+      "My reply timed out. I didn't take any action.",
+    ]);
+    expect(session()?.live?.thinking).toBe(false);
+    engine.dispose();
+  });
+
   it("stays waking up while it listens until the live model is connected", async () => {
     live.providerReady = false;
     const { engine, session } = start();

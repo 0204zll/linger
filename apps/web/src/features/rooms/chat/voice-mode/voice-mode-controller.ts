@@ -14,7 +14,13 @@ import { voiceSessionMessages as m } from "./voice-session.messages";
 export type VoiceModeEvent =
   | { kind: "loading"; loading: boolean }
   | { kind: "partial"; text: string; endOffsetMs: number }
-  | { kind: "speech" | "turn"; id: string; text: string; endOffsetMs: number };
+  | {
+      kind: "speech" | "turn";
+      id: string;
+      text: string;
+      endOffsetMs: number;
+      continuationOf?: string | null;
+    };
 
 export interface VoiceModeHeardTurn {
   readonly id: string;
@@ -85,10 +91,13 @@ type TurnSend = ((
   sendingImmediately?: boolean;
   /** True once a newer continuation turn supersedes this turn before save. */
   isContinued?: () => boolean;
+  /** The exact words prepared for the outbox, including any unsent prefix. */
+  heardText?: string;
 };
 interface Turn {
   id: string;
   text: string;
+  continuationOf?: string | null;
   send?: TurnSend;
   /** The outbox shows this turn now, so its words are no longer shown here. */
   queued?: boolean;
@@ -323,11 +332,15 @@ export class VoiceModeController {
           const turn: Turn = {
             id: event.id,
             text: joinSpoken([this.carriedText, event.text.trim()]),
+            ...(event.continuationOf !== undefined
+              ? { continuationOf: event.continuationOf }
+              : {}),
           };
           // Freeze explicit reference context at acceptance, not when a slow
           // previous message finally releases the sending queue.
           if (this.options.prepareSend)
             turn.send = this.options.prepareSend(turn);
+          if (turn.send?.heardText) turn.text = turn.send.heardText;
           this.queue.push(turn);
           this.carriedText = "";
         }

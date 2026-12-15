@@ -40,6 +40,8 @@ export interface LiveFunctionCall {
   arguments: string;
 }
 
+export type LiveTimeoutCode = "timeout_before_tool" | "timeout_after_tool";
+
 export type LiveEvent = LiveEventData & {
   /** In-process cancellation of undelivered cascaded reply output. */
   readonly replySignal?: AbortSignal;
@@ -52,7 +54,13 @@ type LiveEventData =
       source?: "shared_vad" | "recognized_input";
     }
   | { type: "transcript_delta"; itemId: string; text: string }
-  | { type: "transcript_completed"; itemId: string; text: string }
+  | {
+      type: "transcript_completed";
+      itemId: string;
+      text: string;
+      /** Cascaded transcripts contain only the new words. Null starts a fresh turn. */
+      continuationOf?: string | null;
+    }
   | { type: "audio_started"; update: boolean }
   | { type: "audio_delta"; pcm: Int16Array }
   | {
@@ -84,6 +92,8 @@ type LiveEventData =
   | {
       type: "response_finished";
       canceled: boolean;
+      /** Request a caption only if synthesis did not deliver the notice. */
+      timeoutCode?: LiveTimeoutCode;
       /** The update the response said, when it said one. */
       updateId?: string;
     }

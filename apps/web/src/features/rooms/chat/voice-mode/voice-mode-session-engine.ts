@@ -233,8 +233,12 @@ export function runVoiceModeSession({
       },
     });
   };
-  const prepare = (text: string, eventId: string) => {
-    if (arbiter) return arbiter.prepareTurn(eventId, text);
+  const prepare = (
+    text: string,
+    eventId: string,
+    continuationOf?: string | null,
+  ) => {
+    if (arbiter) return arbiter.prepareTurn(eventId, text, continuationOf);
     const send = prepareMessage(text, eventId);
     // Keep the live draft visible until the outbox shows this turn synchronously,
     // avoiding an empty-frame collapse before PendingMessageRow mounts.
@@ -393,8 +397,8 @@ export function runVoiceModeSession({
         acquireMicrophone,
       });
     },
-    send: (turn) => prepare(turn.text, turn.id)(),
-    prepareSend: (turn) => prepare(turn.text, turn.id),
+    send: (turn) => prepare(turn.text, turn.id, turn.continuationOf)(),
+    prepareSend: (turn) => prepare(turn.text, turn.id, turn.continuationOf),
   });
   setController(controller);
   const unsubscribe = controller.subscribe((next) => {

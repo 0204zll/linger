@@ -170,6 +170,7 @@ export async function openVoiceLive(input: {
         kind: "turn",
         id: event.turn_id,
         text: event.text ?? "",
+        continuationOf: event.continuation_of,
         endOffsetMs: turns * 2,
       });
       // Empty finalized barge-in turns skip prepareTurn in the controller;

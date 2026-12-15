@@ -1,4 +1,5 @@
 import type { ASRProvider, ASRStream } from "./asr.js";
+import { joinPhrases } from "./dictation-asr.js";
 import {
   LiveSessionError,
   type LiveAudioFrameMeta,
@@ -85,7 +86,7 @@ export class CascadedInputPipeline {
   #uncommittedSpeechPending = false;
   #committedSegments: string[] = [];
   #currentPartial = "";
-  #carriedUserText: string | undefined;
+  #carriedTurn: CascadedInputCommit | undefined;
 
   constructor(options: CascadedInputPipelineOptions) {
     this.#asr = options.asr;
@@ -104,7 +105,7 @@ export class CascadedInputPipeline {
 
   get #canResumeAudio(): boolean {
     return (
-      !this.#carriedUserText &&
+      !this.#carriedTurn &&
       !this.#currentPartial &&
       this.#committedSegments.length === 0 &&
       this.#asrStream?.belowDecodeThresholdAfterPause === true
@@ -121,8 +122,8 @@ export class CascadedInputPipeline {
     this.#handleTurnEvents([{ type: "asr_timeout", transcript: "" }]);
   }
 
-  setCarriedUserText(text: string): void {
-    this.#carriedUserText = text;
+  carryTurn(turn: CascadedInputCommit): void {
+    this.#carriedTurn = turn;
   }
 
   async start(): Promise<void> {
@@ -229,7 +230,7 @@ export class CascadedInputPipeline {
       }
     } else if (!this.#turnController.inTurn && this.#uncommittedSpeechPending) {
       const text = this.#composeUserTranscript();
-      if (text || this.#carriedUserText) {
+      if (text || this.#carriedTurn) {
         this.#handleTurnEvents([
           {
             type: "commit",
@@ -260,7 +261,7 @@ export class CascadedInputPipeline {
 
   resetInputState(): void {
     this.#clearActiveItemWithoutCommit();
-    this.#carriedUserText = undefined;
+    this.#carriedTurn = undefined;
     this.#turnController.reset();
     this.#asrStream?.discardPending?.();
   }
@@ -504,7 +505,7 @@ export class CascadedInputPipeline {
     const turnEvents = this.#turnController.onFinalizationAck(endOffsetMs);
     if (turnEvents.length > 0) {
       this.#handleTurnEvents(turnEvents);
-    } else if (!this.#turnController.inTurn && this.#carriedUserText) {
+    } else if (!this.#turnController.inTurn && this.#carriedTurn) {
       this.#handleTurnEvents([
         {
           type: "commit",
@@ -545,7 +546,7 @@ export class CascadedInputPipeline {
         void this.#asrStream?.finalize?.().catch(() => undefined);
       } else if (event.type === "asr_timeout") {
         const spoken = this.#composeUserTranscript() || event.transcript;
-        if (spoken || this.#carriedUserText) {
+        if (spoken || this.#carriedTurn) {
           this.#handleTurnEvents([
             {
               type: "commit",
@@ -567,16 +568,11 @@ export class CascadedInputPipeline {
         }
       } else if (event.type === "commit") {
         const itemId = this.#activeItemId ?? this.#callbacks.nextItemId();
-        const spoken = this.#composeUserTranscript() || event.transcript;
+        const spoken = this.#composeUserTranscript() || event.transcript.trim();
         // Settle the prior generation before reading its unheard question.
-        if (spoken.trim()) this.#callbacks.beforeCommit?.(itemId);
-        const carried = this.#carriedUserText;
-        this.#carriedUserText = undefined;
-        const finalTranscript = carried
-          ? spoken
-            ? `${carried} ${spoken}`
-            : carried
-          : spoken;
+        if (spoken) this.#callbacks.beforeCommit?.(itemId);
+        const carried = this.#carriedTurn;
+        this.#carriedTurn = undefined;
         this.#committedAudioEndMs = Math.max(
           this.#committedAudioEndMs,
           this.#asrAudioEndMs,
@@ -594,11 +590,13 @@ export class CascadedInputPipeline {
         this.#callbacks.emitEvent({
           type: "transcript_completed",
           itemId,
-          text: finalTranscript,
+          text: spoken,
+          continuationOf: carried?.itemId ?? null,
         });
+        // A noise-only interruption resumes the same question and reply owner.
         this.#callbacks.onCommit({
-          itemId,
-          text: finalTranscript,
+          itemId: carried && !spoken ? carried.itemId : itemId,
+          text: carried ? joinPhrases([carried.text, spoken]) : spoken,
           eouWaitMs: event.eouWaitMs,
           eotInferenceMs: event.eotInferenceMs,
         });

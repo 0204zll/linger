@@ -33,6 +33,9 @@ export const voiceSessionMessages = defineMessages("voiceSession", {
 
   // Live voice.
   liveStopped: "Live voice stopped ({code}).",
+  liveTimeoutBeforeTool: "My reply timed out. I didn't take any action.",
+  liveTimeoutAfterTool:
+    "My reply timed out. Please check the result before trying again.",
   liveNotConfirmed: "The server did not confirm a live voice session.",
   liveConnectionLost: "Live voice connection was lost.",
   liveRuntimeDisconnected: "Live voice runtime disconnected.",

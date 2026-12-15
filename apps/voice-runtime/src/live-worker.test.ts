@@ -580,6 +580,64 @@ describe("runToolRound", () => {
 });
 
 describe("LiveVoiceWorker user transcript", () => {
+  it("keeps an empty continuation on its original turn and links the next spoken addition", async () => {
+    const test = await harness();
+    test.session().emit(
+      { type: "speech_started", itemId: "item-a" },
+      {
+        type: "transcript_completed",
+        itemId: "item-a",
+        text: "Check",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "speech_started", itemId: "noise" },
+      { type: "response_finished", canceled: true },
+      {
+        type: "transcript_completed",
+        itemId: "noise",
+        text: "",
+        continuationOf: "item-a",
+      },
+      { type: "response_started" },
+      { type: "speech_started", itemId: "item-b" },
+      { type: "response_finished", canceled: true },
+      {
+        type: "transcript_completed",
+        itemId: "item-b",
+        text: "the weather",
+        continuationOf: "item-a",
+      },
+      { type: "response_started" },
+      { type: "provider_error", code: "timed_out", detail: "internal" },
+      {
+        type: "response_finished",
+        canceled: false,
+        timeoutCode: "timeout_before_tool",
+      },
+    );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
+    expect(test.ofType("user_turn")).toEqual([
+      {
+        type: "user_turn",
+        turn_id: turnA,
+        text: "Check",
+        continuation_of: null,
+      },
+      {
+        type: "user_turn",
+        turn_id: turnB,
+        text: "the weather",
+        continuation_of: turnA,
+      },
+    ]);
+    expect(test.ofType("reply_done")[0]).toMatchObject({
+      turn_id: turnB,
+      code: "timeout_before_tool",
+    });
+    await test.shutdown();
+  });
+
   it("shows the live model's transcript and uses it as the turn text", async () => {
     const test = await harness();
     test

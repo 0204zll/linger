@@ -457,6 +457,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
   on a different issue or after a confirmed healthy state. A Run with
   `cleanup_unconfirmed` asks the reader to check what it did and restart Linger
   on the Computer where it ran before retrying.
+- In Live, a `user_turn` with `continuation_of` set to a turn ID adds the new
+  words to that turn only while it is waiting to be saved. After its send
+  starts, show and save just the new words. Null marks an independent turn,
+  including deliberate repetition. Older runtimes may omit the field and
+  send cumulative transcripts. Display a localized timeout notice when Live
+  cannot play it, distinguishing an unstarted action from an uncertain result.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a

@@ -1806,6 +1806,173 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it.each([
+    { mode: "silent", usesTool: false, noAudio: false },
+    { mode: "partial", usesTool: false, noAudio: false },
+    { mode: "after tool", usesTool: true, noAudio: false },
+    { mode: "tool dispatched", usesTool: true, noAudio: false },
+    { mode: "no audio", usesTool: false, noAudio: true },
+    { mode: "no audio after tool", usesTool: true, noAudio: true },
+  ])(
+    "reports a timeout ($mode) and retains its status for the next user question",
+    async ({ mode, usesTool, noAudio }) => {
+      const asr = createFakeAsr();
+      const utterance = [
+        ...Array<boolean>(6).fill(true),
+        ...Array<boolean>(12).fill(false),
+      ];
+      const calls: CascadedLlmTurnInput[] = [];
+      const session = await CascadedLiveSession.open({
+        asr: asr.provider,
+        vad: createScriptedVad([...utterance, ...utterance]),
+        eotDetector: { predict: async () => 0.9 },
+        turnControllerOptions: {
+          requireFinalForCommit: true,
+          preemptSilenceMs: 160,
+          fastCommitSilenceMs: 200,
+          shortUtteranceSilenceMs: 200,
+        },
+        setup: {
+          instructions: "Speak briefly.",
+          tools: [
+            {
+              name: "remind",
+              description: "Create a reminder.",
+              parameters: {},
+            },
+          ],
+          history: [],
+        },
+        llmStream: async function* (input) {
+          calls.push(input);
+          if (usesTool && calls.length === 1) {
+            yield {
+              type: "tool_calls",
+              calls: [{ callId: "c1", name: "remind", arguments: "{}" }],
+            };
+            if (mode === "tool dispatched")
+              yield { type: "error", code: "timed_out", message: "late" };
+            else yield { type: "done", statefulSession: true };
+          } else if (calls.length === (usesTool ? 3 : 2)) {
+            yield { type: "delta", text: "I can explain." };
+            yield { type: "done" };
+          } else {
+            if (mode === "partial")
+              yield {
+                type: "delta",
+                text: "Here is the first part of the answer. Unfinished",
+              };
+            yield {
+              type: "error",
+              code: "timed_out",
+              message: "internal detail",
+            };
+          }
+        },
+        tts: {
+          synthesize: async () => {
+            if (noAudio) throw new Error("No synthesizer");
+            return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
+          },
+        },
+      });
+      onTestFinished(() => session.close());
+      const iter = session.events()[Symbol.asyncIterator]();
+      const say = async (text: string, startOffsetMs: number) => {
+        for (let i = 0; i < 6; i++)
+          await session.appendAudio(new Int16Array(768));
+        await asr.push({
+          kind: "final",
+          text,
+          startOffsetMs,
+          endOffsetMs: startOffsetMs + 192,
+        });
+        for (let i = 0; i < 12; i++)
+          await session.appendAudio(new Int16Array(768));
+        return collectUntil(iter, (ev) => ev.type === "response_finished");
+      };
+      let events = await say("Remind me to leave.", 0);
+      if (usesTool) {
+        expect(events.filter((e) => e.type === "function_calls")).toHaveLength(
+          1,
+        );
+        expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+        expect(events.some((e) => e.type === "text_delta")).toBe(false);
+        session.sendToolResults([
+          { callId: "c1", output: '{"status":"created"}' },
+        ]);
+        events = await collectUntil(
+          iter,
+          (ev) => ev.type === "response_finished",
+        );
+      }
+      expect(events.some((e) => e.type === "function_calls")).toBe(false);
+      expect(events.some((e) => e.type === "audio_delta")).toBe(!noAudio);
+      const caption = events
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.text)
+        .join("");
+      if (!noAudio) {
+        expect(caption).toContain("timed out");
+        expect(caption).toContain(
+          usesTool ? "check the result" : "didn't take any action",
+        );
+        expect(caption).not.toContain("internal detail");
+        if (mode === "partial") {
+          expect(caption).toContain("first part");
+          expect(caption).not.toContain("Unfinished");
+        }
+      }
+      if (noAudio)
+        expect(events.at(-1)).toMatchObject({
+          timeoutCode: usesTool ? "timeout_after_tool" : "timeout_before_tool",
+        });
+      else expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+      await say("What happened?", 576);
+      expect(calls).toHaveLength(usesTool ? 3 : 2);
+      const next = calls.at(-1)!.input;
+      expect(next.match(/USER: Remind me to leave\./gu)).toHaveLength(1);
+      expect(next).toContain("USER: What happened?");
+      expect(next).toContain("SYSTEM: The previous reply timed out");
+      if (usesTool) {
+        expect(next).toContain("[tool_result call_id=c1]");
+        expect(next).not.toContain("No tool was called");
+      } else expect(next).toContain("No tool was called");
+    },
+  );
+
+  it("keeps a background update timeout out of the user's reply and history", async () => {
+    const calls: CascadedLlmTurnInput[] = [];
+    const session = await CascadedLiveSession.open({
+      asr: createFakeAsr().provider,
+      vad: createScriptedVad([]),
+      setup: { instructions: "Speak briefly.", tools: [], history: [] },
+      llmStream: async function* (input) {
+        calls.push(input);
+        yield { type: "error", code: "timed_out", message: "timeout" };
+      },
+      tts: {
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.1),
+          sampleRate: 24_000,
+        }),
+      },
+    });
+    onTestFinished(() => session.close());
+    const iter = session.events()[Symbol.asyncIterator]();
+    session.tell("Report progress.", false, "update");
+    const events = await collectUntil(
+      iter,
+      (ev) => ev.type === "response_finished",
+    );
+    expect(events.at(-1)).toMatchObject({ updateId: "update" });
+    expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+    expect(events.some((ev) => ev.type === "audio_delta")).toBe(false);
+    session.respond();
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+    expect(calls[1]?.input).not.toContain("The previous reply timed out");
+  });
+
   it("carries the unheard question before a delayed worker consumes the shared onset", async () => {
     const asr = createFakeAsr();
     const calls: CascadedLlmTurnInput[] = [];
@@ -1869,6 +2036,20 @@ describe("CascadedLiveSession", () => {
       "recognized_input",
     ]);
     expect(starts[2]!.itemId).toBe(starts[1]!.itemId);
+    expect(seen.filter((e) => e.type === "transcript_completed")).toMatchObject(
+      [
+        {
+          itemId: starts[0]!.itemId,
+          text: "First question.",
+          continuationOf: null,
+        },
+        {
+          itemId: starts[1]!.itemId,
+          text: "Additional request.",
+          continuationOf: starts[0]!.itemId,
+        },
+      ],
+    );
     expect(seen.indexOf(starts[2]!)).toBeLessThan(
       seen.findIndex((e) => e.type === "response_finished"),
     );
@@ -1927,7 +2108,9 @@ describe("CascadedLiveSession", () => {
               { once: true },
             );
           });
-          if (input.signal.aborted) return;
+          // A late provider timeout can race the cancellation.
+          yield { type: "error", code: "timed_out", message: "late" };
+          return;
         }
         yield { type: "delta", text: "Good evening, tomorrow will be sunny." };
         yield { type: "done", effort: "none" };
@@ -1956,7 +2139,10 @@ describe("CascadedLiveSession", () => {
     for (let i = 0; i < 12; i += 1) {
       await session.appendAudio(frame32ms);
     }
-    await collectUntil(iter, (ev) => ev.type === "response_started");
+    const first = await collectUntil(
+      iter,
+      (ev) => ev.type === "response_started",
+    );
     expect(llmCalls).toHaveLength(1);
 
     // User keeps speaking while the cold LLM has not emitted any audio yet.
@@ -1994,11 +2180,15 @@ describe("CascadedLiveSession", () => {
     const completed = events.find((ev) => ev.type === "transcript_completed");
     expect(completed).toMatchObject({
       type: "transcript_completed",
-      text: "Hello, good evening. Can you check tomorrow's weather?",
+      text: "Can you check tomorrow's weather?",
+      continuationOf: first.find((ev) => ev.type === "transcript_completed")!
+        .itemId,
     });
     expect(llmCalls[1]?.input).toContain(
       "Hello, good evening. Can you check tomorrow's weather?",
     );
+    expect(llmCalls[1]?.input).not.toContain("The previous reply timed out");
+    expect(events.some((ev) => ev.type === "provider_error")).toBe(false);
 
     await session.close();
   });
@@ -5241,7 +5431,7 @@ describe("CascadedLiveSession", () => {
       openPrewarmedSpy.mockRestore();
     }
 
-    // Verify asr_timeout commits #carriedUserText instead of stranding it silently.
+    // A silent ASR timeout resumes the unheard question without another bubble.
     const asr = createFakeAsr();
     // Utterance 1: 6 speech + 12 silence -> commits and launches slow LLM.
     // Interruption/noise while LLM thinks: 4 speech + 40 silence (exceeds maxAsrWaitMs = 800 ms) with NO ASR text.
@@ -5326,7 +5516,8 @@ describe("CascadedLiveSession", () => {
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "transcript_completed",
-        text: "Check my inbox.",
+        text: "",
+        continuationOf: expect.any(String),
       }),
     );
 

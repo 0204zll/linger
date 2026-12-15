@@ -4231,6 +4231,8 @@
     "shutdownUnconfirmed": "结束语音时无法确认最后几句话。草稿已保留。",
     "identityChanged": "结束语音时语音输入的身份发生了变化。草稿已保留。",
     "liveStopped": "实时语音已停止（{code}）。",
+    "liveTimeoutBeforeTool": "刚才回复超时了，我没有执行任何操作。",
+    "liveTimeoutAfterTool": "刚才回复超时了，请先确认执行结果，再决定是否重试。",
     "liveNotConfirmed": "服务器没有确认实时语音连接。",
     "liveConnectionLost": "实时语音连接已断开。",
     "liveRuntimeDisconnected": "实时语音 Runtime 已断开。",

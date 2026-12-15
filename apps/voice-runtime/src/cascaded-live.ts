@@ -36,6 +36,7 @@ import {
   type LivePlaybackPosition,
   type LiveSession,
   type LiveSetup,
+  type LiveTimeoutCode,
 } from "./live-session.js";
 import { cascadedInstructions, localTimeRule } from "./realtime.js";
 import {
@@ -98,7 +99,7 @@ export interface CascadedLiveSessionOptions {
 
 interface ReplyTurnParams {
   readonly buildInput: () => FormattedTurnInput;
-  readonly userText?: string;
+  readonly userTurn?: CascadedInputCommit;
   readonly userHistoryEntry?: ConversationMessage;
   readonly eouWaitMs: number;
   readonly eotInferenceMs: number;
@@ -113,7 +114,7 @@ interface ActiveReplyTurn {
   readonly abort: AbortController;
   readonly update: boolean;
   readonly updateId: string | undefined;
-  readonly userText: string | undefined;
+  readonly userTurn: CascadedInputCommit | undefined;
   readonly userHistoryEntry: ConversationMessage | undefined;
   readonly spokenLedger: SpokenClauseLedgerEntry[];
   readonly pendingToolSummaries: string[];
@@ -122,6 +123,7 @@ interface ActiveReplyTurn {
   committedToHistory: boolean;
   audioStarted: boolean;
   pendingToolReply: boolean;
+  timeoutCode?: LiveTimeoutCode;
 }
 
 function outputGate() {
@@ -448,18 +450,19 @@ export class CascadedLiveSession implements LiveSession {
       continuingTurn &&
       active &&
       !active.audioStarted &&
+      !active.timeoutCode &&
       this.#lastReplyRounds.length === 0 &&
       !this.#pendingToolFollowup &&
       active.pendingToolSummaries.length === 0 &&
       !active.update &&
-      active.userText
+      active.userTurn
     ) {
       // User resumed speaking before any reply audio played: carry the unheard
       // user utterance into the active turn so both parts merge cleanly.
-      this.#input.setCarriedUserText(active.userText);
+      this.#input.carryTurn(active.userTurn);
       this.#llm.removeUserHistoryEntry(
         active.userHistoryEntry,
-        active.userText,
+        active.userTurn.text,
       );
       forceResetLlmSession = true;
     }
@@ -605,7 +608,7 @@ export class CascadedLiveSession implements LiveSession {
         this.#llm.formatTurnInput({
           deltaLines: [`USER: ${commit.text}`],
         }),
-      userText: commit.text,
+      userTurn: commit,
       userHistoryEntry,
       eouWaitMs: commit.eouWaitMs,
       eotInferenceMs: commit.eotInferenceMs,
@@ -795,7 +798,7 @@ export class CascadedLiveSession implements LiveSession {
       abort,
       update: params.update,
       updateId: params.updateId,
-      userText: params.userText,
+      userTurn: params.userTurn,
       userHistoryEntry: params.userHistoryEntry,
       spokenLedger: [],
       pendingToolSummaries: [],
@@ -936,10 +939,35 @@ export class CascadedLiveSession implements LiveSession {
         onLlmCompleted: () => {
           active.llmCompleted = true;
         },
-        onFlushSpeech: () => {
-          for (const clause of state.chunker.flush()) {
-            this.#enqueueSpeechClause(state, clause);
+        onFlushSpeech: (timedOutWithoutCalls) => {
+          if (
+            !timedOutWithoutCalls ||
+            params.update ||
+            (!params.userTurn && !params.afterTool)
+          ) {
+            for (const clause of state.chunker.flush()) {
+              this.#enqueueSpeechClause(state, clause);
+            }
+            return;
           }
+          // Drop the unfinished tail. Record the outcome before synthesis so an
+          // interrupted notice cannot turn the request into a pending action.
+          active.timeoutCode = params.afterTool
+            ? "timeout_after_tool"
+            : "timeout_before_tool";
+          this.#llm.pushHistory({
+            role: "system",
+            text: params.afterTool
+              ? "The previous reply timed out after a tool call. Use the recorded tool results to report its status. Do not repeat the action."
+              : "The previous reply timed out. No tool was called and no action was taken. Explain this if asked. Only retry if the user asks.",
+          });
+          this.#enqueueSpeechClause(state, {
+            index: state.chunker.emittedCount,
+            text: params.afterTool
+              ? "My reply timed out. Please check the result before trying again."
+              : "My reply timed out. I didn't take any action.",
+            pauseAfterMs: 0,
+          });
         },
         onFinally: () => {
           state.llmFinished = true;
@@ -1105,6 +1133,9 @@ export class CascadedLiveSession implements LiveSession {
       this.#events.push({
         type: "response_finished",
         canceled: false,
+        ...(state.active.timeoutCode && !state.tts.lastClauseCompleted
+          ? { timeoutCode: state.active.timeoutCode }
+          : {}),
         ...(state.params.update && state.params.updateId
           ? { updateId: state.params.updateId }
           : {}),

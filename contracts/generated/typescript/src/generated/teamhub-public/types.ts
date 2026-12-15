@@ -4650,6 +4650,8 @@ export interface components {
         | "playout_done"
         | "session_failure";
       turn_id?: components["schemas"]["Id"];
+      /** @description On a cascaded user_turn, text contains only newly spoken words. This is the preceding unheard turn ID for a continuation, or null for an independent turn. When absent, the provider may send a cumulative transcript. */
+      continuation_of?: string | null;
       /** @description Identifies one background update the runtime said, for its own subtitle bubble. */
       speech_id?: string;
       call_id?: string;
@@ -4657,6 +4659,7 @@ export interface components {
       tool?: "read_page" | "page_action" | "end_voice_mode";
       text?: string;
       interrupted?: boolean;
+      /** @description On reply_done, timeout_before_tool or timeout_after_tool asks the client to append a localized notice that speech could not deliver. A timeout after a tool call does not imply the action failed. */
       code?: string;
     };
     DocumentOpenResult: {
