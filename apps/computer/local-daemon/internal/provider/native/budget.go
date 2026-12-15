@@ -3,11 +3,13 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
 // ErrUserStop distinguishes an explicit Run stop from shutdown or a scheduler yield.
-var ErrUserStop = errors.New("user stopped the run")
+// Tool cleanup must still recognize the cause as a cancellation.
+var ErrUserStop = fmt.Errorf("user stopped the run: %w", context.Canceled)
 
 // errRunBudgetExpired is the cancellation cause of an expired RunSpec.Budget.
 var errRunBudgetExpired = errors.New("native run budget expired")

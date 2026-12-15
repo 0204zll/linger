@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
 func TestCleanAXTreeTextCollapsesNSImageDumps(t *testing.T) {
@@ -242,17 +244,7 @@ func TestMacBackgroundFocusGuardRestoresStolenFocusWithoutTakeover(t *testing.T)
 	}
 }
 
-func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
-	origCleanupTimeout := cleanupTimeout
-	cleanupTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { cleanupTimeout = origCleanupTimeout })
-
-	// 1. Read-only cancelled get_window_state while stdio is still blocked must
-	// NOT poison the action journal, and drain() falls back cleanly via close().
-	journal, err := openJournal(filepath.Join(t.TempDir(), "journal"))
-	if err != nil {
-		t.Fatal(err)
-	}
+func testCancelledReadDrain(t *testing.T, manager *Manager, cause error) {
 	clientEnd, driverEnd := net.Pipe()
 	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, stop: func() {}, done: make(chan struct{}), exited: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
 	close(client.exited)
@@ -292,7 +284,6 @@ func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
 			}
 		}
 	}()
-	manager := &Manager{options: Options{StateDirectory: t.TempDir()}, journal: journal}
 	c2 := &cuaSession{
 		op:           &operation{manager: manager},
 		client:       client,
@@ -301,7 +292,8 @@ func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
 		label:        "cancel-read",
 		desktopCheck: func() error { return nil },
 	}
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
 	done := make(chan error, 1)
 	go func() {
 		_, err := c2.call(ctx, "get_window_state", json.RawMessage(`{"pid":42,"window_id":7}`))
@@ -310,23 +302,48 @@ func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
 	select {
 	case <-startedRead:
 	case <-time.After(5 * time.Second):
-		cancel()
 		t.Fatal("get_window_state did not reach driver")
 	}
-	cancel()
-	if err := <-done; err == nil {
-		t.Fatal("expected cancelled get_window_state to return an error")
+	cancel(cause)
+	if err := <-done; !errors.Is(err, cause) {
+		t.Fatalf("get_window_state error = %v, want cause %v", err, cause)
 	}
-	if journal.blocked() {
-		t.Fatal("cancelled read-only get_window_state must not block the action journal")
+	if manager.journal.blocked() {
+		t.Error("cancelled read-only get_window_state must not block the action journal")
 	}
-	// Call drain() BEFORE releasing releaseRead to prove read-only fallback works while blocked.
+	// The driver is still busy, so cleanup must use the read-only close fallback.
 	if err := c2.drain(); err != nil {
-		t.Fatalf("drain after cancelled read-only get_window_state failed: %v", err)
+		t.Errorf("drain after cancelled read-only get_window_state failed: %v", err)
 	}
 	close(releaseRead)
 
-	// 2. A mutated session (even with unknown == nil) MUST NOT swallow end_session failure.
+	reopened, err := openJournal(manager.journal.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := reopened.beginRead(t.Context(), actionIdentity{OperationID: "next"})
+	if err != nil {
+		t.Fatalf("next read after reopening the journal: %v", err)
+	}
+	if err := next.finish(true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
+	origCleanupTimeout := cleanupTimeout
+	cleanupTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { cleanupTimeout = origCleanupTimeout })
+
+	journal, err := openJournal(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := &Manager{options: Options{StateDirectory: t.TempDir()}, journal: journal}
+	t.Run("ordinary_cancel", func(t *testing.T) { testCancelledReadDrain(t, manager, context.Canceled) })
+	t.Run("user_stop", func(t *testing.T) { testCancelledReadDrain(t, manager, native.ErrUserStop) })
+
+	// A mutated session (even with unknown == nil) MUST NOT swallow end_session failure.
 	mutClientEnd, mutDriverEnd := net.Pipe()
 	mutClient := &mcpClient{stdin: mutClientEnd, stdout: mutClientEnd, stop: func() {}, done: make(chan struct{}), exited: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
 	go mutClient.read()
@@ -361,7 +378,7 @@ func TestCancelledReadDrainFallbackAndMutatedSessionStrictness(t *testing.T) {
 		t.Fatal("expected mutated session c.ended to remain false when drain() fails")
 	}
 
-	// 3. Even on a read-only session, if client.close() fails, drain() must
+	// Even on a read-only session, if client.close() fails, drain() must
 	// propagate the error and keep c.ended == false.
 	errClientEnd, errDriverEnd := net.Pipe()
 	errClient := &mcpClient{

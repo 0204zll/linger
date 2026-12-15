@@ -404,15 +404,8 @@ func TestDaemonDoesNotReportCancelledWhenProviderCleanupIsUnconfirmed(t *testing
 }
 
 func TestPiOperationCancelCause(t *testing.T) {
-	for _, tc := range []struct {
-		reason string
-		want   error
-	}{
-		{"user_stop", native.ErrUserStop},
-		{schedulerYield, context.Canceled},
-		{"cancelled", context.Canceled},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
+	for _, reason := range []string{"user_stop", schedulerYield, "cancelled"} {
+		t.Run(reason, func(t *testing.T) {
 			start := daemonOperationStart("stop-pi", "agent-1")
 			start.RuntimeType = "pi"
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -421,15 +414,19 @@ func TestPiOperationCancelCause(t *testing.T) {
 				start.OperationID: {identity: operationIdentity(start), ctx: ctx, cancel: cancel},
 			}}
 			stop := operationCancelCommand(start)
-			stop.Payload = mustJSON(map[string]string{"reason": tc.reason})
+			stop.Payload = mustJSON(map[string]string{"reason": reason})
 			backend := callbackBackend{execute: func(runCtx context.Context, _ string, _ native.RunSpec) (*native.Run, error) {
 				if err := d.handleOperationCancel(stop); err != nil {
 					return nil, err
 				}
-				if got := context.Cause(runCtx); !errors.Is(got, tc.want) {
-					t.Errorf("native cancellation cause = %v, want %v", got, tc.want)
+				cause := context.Cause(runCtx)
+				if !errors.Is(cause, context.Canceled) {
+					t.Errorf("native cancellation cause %v must match context.Canceled", cause)
 				}
-				parked := errors.Is(context.Cause(runCtx), native.ErrUserStop)
+				parked := errors.Is(cause, native.ErrUserStop)
+				if parked != (reason == "user_stop") {
+					t.Errorf("cause %v matched ErrUserStop = %t for %q", cause, parked, reason)
+				}
 				events := make(chan native.Event)
 				close(events)
 				outcomes := make(chan native.Outcome, 1)
