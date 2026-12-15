@@ -148,20 +148,33 @@ describe("GPT-Live 1.1", () => {
     await closing;
   });
 
-  it("requires a structured tool call even when a farewell or draft is mentioned", async () => {
-    const { events, close } = await open(["open_email_canvas"]);
-    for (const text of ["Goodbye", "Write an email to a friend"]) {
-      heard(text);
+  it.each(["Thanks", "Goodbye", "Write an email to a friend"])(
+    "finishes a timed voice-only reply without extra requests or synthetic tools (%s)",
+    async (text) => {
+      const { events, close } = await open(["open_email_canvas"]);
+      socket.receive({
+        type: "session.input_transcript.delta",
+        start_ms: 200,
+        end_ms: 400,
+        delta: text,
+      });
+      socket.receive({
+        type: "session.output_transcript.delta",
+        delta: "Okay",
+        end_ms: 800,
+      });
       audio(700, 5);
       audio(0, 10);
-    }
-    await close();
-    expect(events.filter((e) => e.type === "function_calls")).toEqual([]);
-    expect(socket.sent.map((e) => e.type)).toEqual([
-      "session.start",
-      "session.close",
-    ]);
-  });
+      await setImmediate();
+      expect(events.at(-1)).toMatchObject({
+        type: "response_finished",
+        canceled: false,
+      });
+      expect(events.filter((e) => e.type === "function_calls")).toEqual([]);
+      expect(socket.sent.map((e) => e.type)).toEqual(["session.start"]);
+      await close();
+    },
+  );
 
   it("keeps prerequisite lookups available for a new draft across tool rounds", async () => {
     const { session, events, close } = await open([
@@ -210,7 +223,7 @@ describe("GPT-Live 1.1", () => {
           end_ms: 400,
         });
         audio(501);
-        vi.setSystemTime(Date.now() + 200);
+        vi.setSystemTime(Date.now() + 400);
         if (kind === "discarded") audio(0);
         audio(800);
         socket.receive({
@@ -234,77 +247,45 @@ describe("GPT-Live 1.1", () => {
     },
   );
 
-  it.each(["empty", "hangup", "interrupted"])(
-    "checks a voice-only answer once and respects its original turn (%s)",
-    async (kind) => {
-      const { events, close } = await open();
-      socket.receive({
-        type: "session.input_transcript.delta",
-        delta: "A test turn",
-        start_ms: 0,
-        end_ms: 200,
-      });
-      socket.receive({
-        type: "session.output_transcript.delta",
-        delta: "Done",
-        end_ms: 800,
-      });
-      audio(500, 5);
-      expect(socket.sent).toHaveLength(1);
-      audio(0, 18);
-      await setImmediate();
-      expect(events.at(-1)?.type).toBe("audio_done");
-      expect(
-        socket.sent.filter((e) => e.type === "response.create"),
-      ).toHaveLength(1);
-      if (kind === "interrupted") heard("New request");
-      backend("", { type: "response.created", response: { id: "res-" } });
-      if (kind !== "empty") call("", "end_voice_mode", "end");
-      complete("");
-      await setImmediate();
-      expect(events.filter((e) => e.type === "function_calls")).toHaveLength(
-        kind === "hangup" ? 1 : 0,
-      );
-      if (kind === "empty")
-        expect(events.at(-1)).toEqual({
-          type: "response_finished",
-          canceled: false,
-        });
-      if (kind === "interrupted")
-        expect(socket.sent.at(-1)).toMatchObject({
-          item: {
-            call_id: "end",
-            output: JSON.stringify({ error: "tool_not_available" }),
-          },
-        });
-      await close();
-    },
-  );
-
-  it("reconnects if a voice-only action check is never acknowledged", async () => {
-    const { done } = await open();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  it("releases a single opening caption with its audio after an interruption", async () => {
+    const { session, events, close } = await open();
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
+      heard("First question");
+      audio(750, 5);
       socket.receive({
         type: "session.input_transcript.delta",
-        delta: "A test turn",
-        start_ms: 0,
-        end_ms: 200,
+        start_ms: 2000,
+        end_ms: 2200,
+        delta: "Stop",
+      });
+      session.appendAudio(new Int16Array(480), {
+        pcm16k: new Int16Array(320),
+        vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
       });
       socket.receive({
         type: "session.output_transcript.delta",
-        delta: "Done",
-        end_ms: 800,
+        delta: "Okay.",
+        end_ms: 2400,
       });
-      audio(500, 5);
-      audio(0, 12);
-      vi.advanceTimersByTime(15_000);
-      await expect(done).rejects.toMatchObject({
-        code: "live_action_check_timeout",
-        transient: true,
+      audio(501);
+      vi.setSystemTime(Date.now() + 400);
+      audio(800, 3);
+      audio(0, 10);
+      await setImmediate();
+      expect(events.filter((e) => e.type === "text_delta")).toMatchObject([
+        { text: "Okay." },
+      ]);
+      expect(
+        events.some((e) => e.type === "audio_delta" && e.pcm.includes(501)),
+      ).toBe(true);
+      expect(events.at(-1)).toMatchObject({
+        type: "response_finished",
+        canceled: false,
       });
     } finally {
       vi.useRealTimers();
+      await close();
     }
   });
 

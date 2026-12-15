@@ -43,7 +43,7 @@ const rtc = vi.hoisted(() => {
     ) {}
     frames: Array<{ start: number; end: number; loud: boolean }> = [];
     clears: number[] = [];
-    private waiters: Array<() => void> = [];
+    private waiters = new Set<() => void>();
     get queuedDuration() {
       return Math.max(0, this.playEnd - now());
     }
@@ -58,14 +58,22 @@ const rtc = vi.hoisted(() => {
       if (lead > 0) await new Promise((resolve) => setTimeout(resolve, lead));
     }
     async waitForPlayout() {
-      const wait = this.playEnd - now();
-      if (wait <= 0) return;
+      if (!this.queuedDuration) return;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, wait);
-        this.waiters.push(() => {
+        // Like rtc-node, include audio queued while this wait was pending.
+        let timer: ReturnType<typeof setTimeout>;
+        const finish = () => {
           clearTimeout(timer);
+          this.waiters.delete(finish);
           resolve();
-        });
+        };
+        const check = () => {
+          const remaining = this.queuedDuration;
+          if (!remaining) return finish();
+          timer = setTimeout(check, Math.ceil(remaining));
+        };
+        this.waiters.add(finish);
+        check();
       });
     }
     clearQueue() {
@@ -75,7 +83,7 @@ const rtc = vi.hoisted(() => {
       const last = this.frames.at(-1);
       if (last && last.end > at) last.end = at;
       this.playEnd = at;
-      for (const wake of this.waiters.splice(0)) wake();
+      for (const wake of this.waiters) wake();
     }
     async close() {}
   }
@@ -145,7 +153,11 @@ const contextFile = env.LIVE_CONTEXT_FILE;
 const reps = Number(env.LIVE_AUDIO_REPS || 1);
 const only = env.LIVE_AUDIO_ONLY ?? "";
 function skipScenario(name: string) {
-  if ((name === "emailDraft" || name === "goodbye") && !openai) return true;
+  if (
+    (name === "emailDraft" || name === "goodbye" || name === "shortGoodbye") &&
+    !openai
+  )
+    return true;
   return only !== "" && !only.split(",").includes(name);
 }
 const sessionId = "voice_session_audio";
@@ -845,6 +857,7 @@ function playbackQuestion() {
   return { text: playbackText, pcm: speech(playbackText, "Tingting") };
 }
 
+const shortGoodbyeRequest = "\u518d\u89c1\u3002";
 const goodbyeRequest =
   "\u55ef\uff0c\u518d\u89c1\uff0c\u4f60\u5148\u8d70\u5427\u3002";
 const emailRequest =
@@ -856,25 +869,28 @@ const continuityTurns = [
   "\u5e2e\u6211\u67e5\u4e00\u4e0b\u8fd9\u4e2a\u623f\u95f4\u91cc\u6700\u8fd1\u7684\u804a\u5929\u6d88\u606f\uff0c\u544a\u8bc9\u6211\u89c1\u9762\u65f6\u95f4\u3002",
 ];
 
+async function checkGoodbye(call: Call, text: string) {
+  await call.say({
+    text,
+    pcm: speech(text, "Tingting"),
+  });
+  await call.wait(() => call.entries("reply_done").length > 0, 25_000);
+  await call.settle(900, 5000);
+  return {
+    hangups: call
+      .entries("tool_request")
+      .filter((e) => e.tool === "end_voice_mode").length,
+    played: call.soundBetween(0) > 0 && !call.playing(),
+    playoutDone: call.entries("playout_done").length > 0,
+  };
+}
+
 const scenarios: Record<
   string,
   (call: Call) => Promise<Record<string, unknown>>
 > = {
-  async goodbye(call) {
-    await call.say({
-      text: goodbyeRequest,
-      pcm: speech(goodbyeRequest, "Tingting"),
-    });
-    await call.wait(() => call.entries("reply_done").length > 0, 25_000);
-    await call.settle(900, 5000);
-    return {
-      hangups: call
-        .entries("tool_request")
-        .filter((e) => e.tool === "end_voice_mode").length,
-      played: call.soundBetween(0) > 0 && !call.playing(),
-      playoutDone: call.entries("playout_done").length > 0,
-    };
-  },
+  goodbye: (call) => checkGoodbye(call, goodbyeRequest),
+  shortGoodbye: (call) => checkGoodbye(call, shortGoodbyeRequest),
   async emailDraft(call) {
     await call.say({
       text: emailRequest,
@@ -1281,6 +1297,7 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
       it.skipIf(skipScenario(name)).concurrent(`${name} #${rep}`, async () => {
         if (name === "playback") playbackQuestion();
         if (name === "goodbye") speech(goodbyeRequest, "Tingting");
+        if (name === "shortGoodbye") speech(shortGoodbyeRequest, "Tingting");
         if (name === "emailDraft") speech(emailRequest, "Tingting");
         // Avoid blocking the microphone pump during an active connection.
         if (name === "continuity")
@@ -1296,8 +1313,12 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
         try {
           await call.open();
           metrics = await run(call);
-          if (name === "goodbye")
-            expect(metrics).toMatchObject({ hangups: 1, played: true });
+          if (name === "goodbye" || name === "shortGoodbye")
+            expect(metrics).toMatchObject({
+              hangups: 1,
+              played: true,
+              playoutDone: true,
+            });
           if (name === "emailDraft")
             expect(metrics).toMatchObject({
               userTurns: 1,

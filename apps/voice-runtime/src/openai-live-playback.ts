@@ -1,5 +1,6 @@
 export const sampleRate = 24_000;
-const leadSamples = sampleRate * 0.24;
+// Match the microphone's 400 ms quiet window with a small frame margin.
+const leadSamples = sampleRate * 0.44;
 
 // Keep the packet clock for the socket lifetime. Drop buffered opening
 // audio and corresponding captions together at each turn boundary.
@@ -52,6 +53,10 @@ export class OpenAILivePlayback {
   // Age held captions against the same samples as the opening audio.
   holdCaption(text: string, endMs?: number) {
     this.#captions.push({ text, endMs, age: 0 });
+  }
+
+  hasCaption() {
+    return this.#captions.length > 0;
   }
 
   takeCaption() {

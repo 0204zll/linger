@@ -53,8 +53,6 @@ interface ServerEvent {
 // originating turn, even if an update is retried with the same public ID.
 interface Turn {
   human: boolean;
-  voiceOnly?: boolean;
-  actionCheck?: ReturnType<typeof setTimeout>;
   update?: { id: string; allowTools: boolean; accepted?: boolean };
 }
 
@@ -211,7 +209,6 @@ export class OpenAILiveSession implements LiveSession {
   #end() {
     if (this.#closed) return;
     this.#closed = true;
-    clearTimeout(this.#turn.actionCheck);
     clearTimeout(this.#inputTimer);
     clearTimeout(this.#partialTimer);
     clearTimeout(this.#captionTimer);
@@ -333,7 +330,6 @@ export class OpenAILiveSession implements LiveSession {
   #flushResponse() {
     if (!this.#responseWanted || this.#busy()) return;
     this.#responseWanted = false;
-    this.#turn.voiceOnly = false;
     this.#waiting = true;
     // A direct response has no delegation ID. Keep canceled requests in
     // send order so a late acknowledgement cannot inherit a new owner.
@@ -402,7 +398,6 @@ export class OpenAILiveSession implements LiveSession {
             this.#delegations.delete(this.#delegations.keys().next().value!);
           this.#delegations.set(e.delegation.id, this.#turn);
         }
-        this.#turn.voiceOnly = false;
         this.#begin(false);
         this.#waiting = true;
         return;
@@ -503,8 +498,6 @@ export class OpenAILiveSession implements LiveSession {
       this.#suppress = false;
       this.#turn.human = true;
       this.#input = { id, text: "", shown: 0 };
-      this.#turn.voiceOnly =
-        endMs !== undefined && this.#tools.has("end_voice_mode");
     }
     this.#input.text += delta;
     this.#input.endMs = endMs;
@@ -565,7 +558,6 @@ export class OpenAILiveSession implements LiveSession {
   }
 
   #finish(canceled: boolean) {
-    clearTimeout(this.#turn.actionCheck);
     if (this.#responding) this.#commitInput();
     this.#flushCaption();
     this.#captionEndMs = undefined;
@@ -594,7 +586,7 @@ export class OpenAILiveSession implements LiveSession {
       !this.#speaking &&
       this.#captionEndMs === undefined &&
       this.#lastActivity > 0 &&
-      Date.now() - this.#lastActivity < 160
+      Date.now() - this.#lastActivity < 400
     );
   }
 
@@ -614,6 +606,7 @@ export class OpenAILiveSession implements LiveSession {
     if (
       this.#overlappingSpeech() ||
       (this.#interruptedAudio &&
+        !this.#playback.hasCaption() &&
         this.#input?.endMs !== undefined &&
         this.#captionEndMs === undefined)
     ) {
@@ -654,34 +647,6 @@ export class OpenAILiveSession implements LiveSession {
         (this.#responding || (this.#turn.update && this.#awaitingSpeech)) &&
         !this.#busy()
       ) {
-        // Only after a complete voice-only reply can we know that Live did
-        // not delegate. Have the backend check the existing conversation
-        // once. Only provider function calls can trigger a client action.
-        if (
-          !this.#closing &&
-          this.#turn.human &&
-          this.#turn.voiceOnly &&
-          this.#speaking
-        ) {
-          this.#commitInput();
-          this.#flushCaption();
-          this.#captionEndMs = undefined;
-          this.#speaking = false;
-          this.#push({ type: "audio_done" });
-          // A missing acknowledgement cannot safely be skipped in the
-          // anonymous response FIFO. Resume on a fresh socket if it stalls.
-          const turn = this.#turn;
-          turn.actionCheck = setTimeout(() => {
-            if (this.#turn !== turn || !turn.actionCheck) return;
-            this.#finish(false);
-            this.#fail("live_action_check_timeout", true);
-          }, 15_000);
-          this.#backendMessage(
-            "For this response only, check the latest caller turn for an action that the voice answered without performing. Use the conversation already provided. For a goodbye directed at you, call end_voice_mode. For a request to write a new email, perform any prerequisite lookups and open the email canvas. Respect all permission rules. Never repeat a completed action. If no action is needed, return no text and no tools. The caller already heard the voice.",
-          );
-          this.respond();
-          return;
-        }
         this.#finish(false);
         return;
       }
@@ -774,18 +739,7 @@ export class OpenAILiveSession implements LiveSession {
     // This is socket state. A voice-only turn or local cancellation does
     // not clear the last named response that the provider can reuse.
     if (id && round.turn) this.#lastDelegation = id;
-    if (current) {
-      this.#turn.voiceOnly = false;
-      if (this.#turn.actionCheck) {
-        clearTimeout(this.#turn.actionCheck);
-        this.#turn.actionCheck = undefined;
-        if (!round.calls.length && !this.#busy() && !this.#speaking) {
-          this.#finish(false);
-          return;
-        }
-      }
-      this.#quiet = 0;
-    }
+    if (current) this.#quiet = 0;
     const calls: LiveFunctionCall[] = [];
     for (const call of round.calls) {
       if (
