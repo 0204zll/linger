@@ -86,6 +86,15 @@ describe("MOSS playout", () => {
     expect(next!.startMs - prev!.startMs - prev!.durationMs).toBeCloseTo(360);
   });
 
+  it.each(["\u3002", ":"])(
+    "recognizes a supplementary ideograph before %s",
+    (end) => {
+      const chunker = setup(vi.fn()).player.createClauseChunker();
+      const clause = "\u3042".repeat(7) + "\u{20000}" + end;
+      expect(chunker.push(clause).map((part) => part.text)).toEqual([clause]);
+    },
+  );
+
   it.each(["characters", "message"])(
     "keeps queued sentences separate when streamed as %s",
     async (mode) => {

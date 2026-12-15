@@ -724,7 +724,7 @@ export function createLocalTtsSynthesizer(
       decoded.sampleRate,
       targetSampleRate,
     );
-    const pcm = tempo ? tempo.push(samples, true) : samples;
+    const pcm = tempo ? await tempo.processBatch(samples, signal) : samples;
     return {
       pcm,
       sampleRate: targetSampleRate,

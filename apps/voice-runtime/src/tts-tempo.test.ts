@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { TtsTempo } from "./tts-tempo.js";
 import { localSpeechSpeed } from "./tts-text.js";
-import { createLocalTtsStreamer } from "./local-tts.js";
+import { encodePcm16Wav } from "./local-asr.js";
+import {
+  createLocalTtsStreamer,
+  createLocalTtsSynthesizer,
+} from "./local-tts.js";
 
 const rate = 24000;
 const tone = Int16Array.from({ length: rate }, (_, i) =>
-  Math.round(8000 * Math.sin((2 * Math.PI * 200 * i) / rate)),
+  Math.round(10000 * Math.sin((2 * Math.PI * 200 * i) / rate)),
 );
 
 describe("MOSS speech tempo", () => {
@@ -18,7 +22,7 @@ describe("MOSS speech tempo", () => {
     expect(localSpeechSpeed(undefined, undefined)).toBeUndefined();
   });
 
-  it.each([0.8, 1.05, 1.1, 1.2, 1.5, 2])(
+  it.each([0.5, 0.8, 1.05, 1.1, 1.2, 1.5, 2])(
     "preserves pitch and timing across arbitrary packet boundaries at %sx",
     (speed) => {
       const whole = new TtsTempo(rate, speed).push(tone, true);
@@ -36,6 +40,73 @@ describe("MOSS speech tempo", () => {
       expect(Math.abs((crossings * rate) / whole.length - 200)).toBeLessThan(3);
     },
   );
+
+  it.each([0.7, 0.85, 1.05])(
+    "keeps non-aligned tails continuous at %sx",
+    (speed) => {
+      // A 200 Hz tone at this amplitude changes by at most 524 per sample.
+      for (const length of [
+        783,
+        1225,
+        4033,
+        ...Array.from({ length: 53 }, (_, i) => 12_000 + 19 * i),
+      ]) {
+        const pcm = new TtsTempo(rate, speed).push(
+          tone.subarray(0, length),
+          true,
+        );
+        let peak = 0;
+        for (let i = 1; i < pcm.length; i++) {
+          peak = Math.max(peak, Math.abs(pcm[i]! - pcm[i - 1]!));
+        }
+        expect(peak, `input length ${length}`).toBeLessThan(600);
+      }
+    },
+  );
+
+  it("requests normal-rate MOSS WAV and reports the adjusted PCM duration", async () => {
+    const wav = encodePcm16Wav(tone, rate);
+    const synthesize = createLocalTtsSynthesizer(
+      {
+        url: "http://localhost",
+        token: "test",
+        tenantId: "t",
+        ownerActorId: "a",
+        computerId: "c",
+      },
+      {
+        fetchImpl: async (_, init) => {
+          if (typeof init?.body !== "string") throw new Error("Expected JSON");
+          expect(JSON.parse(init.body)).toMatchObject({
+            speed: 1,
+            response_format: "wav",
+          });
+          return Response.json({
+            audio_wav_base64: wav.toString("base64"),
+            duration_seconds: 1,
+          });
+        },
+      },
+    );
+    const result = await synthesize({
+      modelId: "moss-tts-nano-100m",
+      text: "Test",
+      speed: 1.05,
+      signal: new AbortController().signal,
+    });
+    expect(result.pcm.length).toBe(Math.round(rate / 1.05));
+    expect(result.durationSeconds).toBe(result.pcm.length / rate);
+    expect(result.pcm).toEqual(new TtsTempo(rate, 1.05).push(tone, true));
+  });
+
+  it("allows cancellation while processing a long WAV", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Interrupted");
+    setImmediate(() => controller.abort(reason));
+    await expect(
+      new TtsTempo(rate, 1.05).processBatch(tone, controller.signal),
+    ).rejects.toBe(reason);
+  });
 
   it("processes only MOSS, plays at 1.2 once and flushes the last samples", async () => {
     const speeds: number[] = [];

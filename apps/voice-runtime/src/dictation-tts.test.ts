@@ -976,6 +976,7 @@ describe("dictation-tts packet parser and playback controller", () => {
     const synthesizeStream = vi.fn(async function* (input: {
       text: string;
       contextId?: string;
+      speed?: number;
     }) {
       spokenSegments.push(input.text);
       seenContextIds.push(input.contextId);
@@ -1006,12 +1007,21 @@ describe("dictation-tts packet parser and playback controller", () => {
     // Five sentences pack into 2 continuous MOSS streams instead of 4-5 separate ones,
     // sharing one per-reply contextId so segment two continues segment one's prosody.
     expect(spokenSegments).toHaveLength(2);
+    expect(synthesizeStream.mock.calls.map(([input]) => input.speed)).toEqual([
+      1.05, 1.05,
+    ]);
     expect(seenContextIds[0]).toBeTruthy();
     expect(seenContextIds[1]).toBe(seenContextIds[0]);
     // Segment 0: 100 ms leading cold-start pad (5 frames) + 300 ms (15 frames:
     // 5 voiced + 10 quiet) + 160 ms deducted pause (8 frames) + Segment 1:
     // 300 ms (15 frames) = 43 total 20 ms frames.
     expect(capturedFrames).toHaveLength(43);
+    expect(
+      capturedFrames
+        .slice(10, 28)
+        .every((frame) => frame.data.every((sample) => sample === 0)),
+    ).toBe(true);
+    expect(capturedFrames[28]!.data.some((sample) => sample !== 0)).toBe(true);
 
     // A second MOSS reply gets a distinct contextId, while non-MOSS omits it.
     await controller.speak({
@@ -1030,19 +1040,21 @@ describe("dictation-tts packet parser and playback controller", () => {
     expect(seenContextIds[3]).toBeUndefined();
   });
 
-  it("passes a shared contextId across MOSS WAV fallback chunks when streaming is unsupported", async () => {
+  it("preserves the MOSS default speed, sentence pause and context on WAV fallback", async () => {
     const sink: DictationTtsAudioSink = {
       queuedDuration: 0,
-      captureFrame: vi.fn(async () => undefined),
+      captureFrame: vi.fn(async (_frame: AudioFrame) => undefined),
       waitForPlayout: vi.fn(async () => undefined),
       clearQueue: vi.fn(),
       close: vi.fn(async () => undefined),
     };
     const seenContexts: Array<string | undefined> = [];
-    const synthesize = vi.fn(async (input: { contextId?: string }) => {
-      seenContexts.push(input.contextId);
-      return { pcm: new Int16Array(480).fill(1_500), sampleRate: 24_000 };
-    });
+    const synthesize = vi.fn(
+      async (input: { contextId?: string; speed?: number }) => {
+        seenContexts.push(input.contextId);
+        return { pcm: new Int16Array(480).fill(1_500), sampleRate: 24_000 };
+      },
+    );
     const synthesizeStream = vi.fn(() => ({
       async *[Symbol.asyncIterator]() {
         if (seenContexts.length < 0) {
@@ -1061,11 +1073,20 @@ describe("dictation-tts packet parser and playback controller", () => {
 
     await controller.speak({
       messageId: "msg_moss_wav_ctx",
+      speed: 1,
       modelId: "moss-tts-nano-100m",
       text: "First sentence fills the opening chunk cleanly. Second sentence pushes the reply past the first-chunk WAV budget so batch synthesis emits a second chunk.",
     });
 
-    expect(seenContexts.length).toBeGreaterThanOrEqual(2);
+    expect(synthesize.mock.calls.map(([input]) => input.speed)).toEqual([
+      1.05, 1.05,
+    ]);
+    // The two voiced frames surround exactly 360 ms of silence at 20 ms per frame.
+    const frames = vi.mocked(sink.captureFrame).mock.calls;
+    const voiced = frames.flatMap(([frame], index) =>
+      frame.data.some((sample) => sample !== 0) ? [index] : [],
+    );
+    expect(voiced).toEqual([5, 24]);
     expect(seenContexts[0]).toBeTruthy();
     expect(seenContexts.every((ctx) => ctx === seenContexts[0])).toBe(true);
   });

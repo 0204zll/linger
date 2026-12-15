@@ -4,6 +4,7 @@ import {
   isNumericSeparator,
   isUnspacedScriptCodePoint,
   joinSpeechSegments,
+  lastCodePoint,
   sanitizeTextForSpeech,
   weightedSpeechLength,
 } from "./tts-text.js";
@@ -451,11 +452,11 @@ function isPlainOpening(buffer: string, end: number): boolean {
 }
 
 function hasUnspacedEnding(text: string, punctuation: number): boolean {
-  const before = text.codePointAt(punctuation - 1);
+  if (punctuation <= 0) return false;
+  const before = lastCodePoint(text.slice(0, punctuation));
   return (
-    before !== undefined &&
     isUnspacedScriptCodePoint(before) &&
-    !/\p{N}/u.test(text[punctuation - 1]!)
+    !/\p{N}/u.test(String.fromCodePoint(before))
   );
 }
 
