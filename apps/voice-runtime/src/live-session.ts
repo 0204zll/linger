@@ -90,9 +90,16 @@ type LiveEventData =
   /** detail is the provider's own reason, bounded, for the log. */
   | { type: "provider_error"; code: string; detail: string };
 
+export interface LivePlaybackPosition {
+  readonly playing: boolean;
+  readonly playedMs: number;
+}
+
 export interface LiveSession {
   /** Sample delivered audio without mutating the worker's ordered turn state. */
-  setPlaybackPositionReader?(read: () => number | undefined): void;
+  setPlaybackPositionReader?(
+    read: () => LivePlaybackPosition | undefined,
+  ): void;
   /** Await each append: a provider may pace buffered microphone frames. */
   appendAudio(
     frame: Int16Array,

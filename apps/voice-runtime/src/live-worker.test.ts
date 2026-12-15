@@ -158,6 +158,8 @@ class FakeSession {
     this.audio.push(frame);
     this.audioMetas.push(meta);
   };
+  setPlaybackPositionReader =
+    vi.fn<NonNullable<LiveSession["setPlaybackPositionReader"]>>();
   mute = vi.fn();
   unmute = vi.fn();
   closeTurn = vi.fn();
@@ -735,6 +737,24 @@ describe("LiveVoiceWorker", () => {
       { type: "session_failure", code: "live_input_timeout" },
     ]);
     expect(test.ctx.shutdown).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("retains drained playback only for the same open reply", async () => {
+    const test = await harness();
+    const read = test.session().setPlaybackPositionReader.mock.calls[0]![0];
+    expect(read()).toBeUndefined();
+    test.source().queueFrames = true;
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 15;
+    expect(read()).toEqual({ playing: true, playedMs: 25 });
+    test.source().queued = 0;
+    await vi.waitFor(() =>
+      expect(read()).toEqual({ playing: false, playedMs: 40 }),
+    );
+    test.session().emit({ type: "response_finished", canceled: false });
+    await vi.waitFor(() => expect(read()).toBeUndefined());
     await test.shutdown();
   });
 

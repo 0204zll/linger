@@ -183,7 +183,7 @@ describe("CascadedLiveSession", () => {
     (kind) => {
       async function startPendingReply(
         mode: "delayed" | "cloud" | "local" | "patient" = "delayed",
-        opening?: "playing" | "buffered",
+        opening?: "playing" | "buffered" | "after-tool" | "after-onset",
       ) {
         const local = mode === "local" || mode === "patient";
         const asr = createFakeAsr();
@@ -224,7 +224,15 @@ describe("CascadedLiveSession", () => {
             input,
           ): AsyncIterable<CascadedLlmStreamEvent> {
             calls.push(input);
-            if (calls.length > 1) {
+            if (opening === "after-tool" && calls.length === 1) {
+              yield {
+                type: "tool_calls",
+                calls: [{ callId: "first", name: "search", arguments: "{}" }],
+              };
+              yield { type: "done" };
+              return;
+            }
+            if (calls.length > (opening === "after-tool" ? 2 : 1)) {
               yield { type: "done" };
               return;
             }
@@ -286,14 +294,26 @@ describe("CascadedLiveSession", () => {
           await session.close();
           await events;
         });
+        if (opening === "after-onset") await feed(true, 7);
         session.respond();
-        await started.promise;
+        if (opening === "after-tool") {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(seen.filter((e) => e.type === "function_calls")).toHaveLength(
+            1,
+          );
+          expect(seen.at(-1)?.type).toBe("response_finished");
+          seen.length = 0;
+          await feed(true, 7);
+        } else {
+          await started.promise;
+        }
         if (opening === "playing") {
           await ready.promise;
           await new Promise<void>((resolve) => setImmediate(resolve));
           expect(seen.some((e) => e.type === "audio_started")).toBe(true);
         }
-        await feed(true, local || mode === "cloud" ? 1 : 7);
+        if (opening !== "after-tool" && opening !== "after-onset")
+          await feed(true, local || mode === "cloud" ? 1 : 7);
         return { session, asr, calls, feed, produce, output, seen, transcribe };
       }
 
@@ -338,6 +358,52 @@ describe("CascadedLiveSession", () => {
           ).toHaveLength(1);
         },
       );
+
+      it.each(["empty", "speech"])(
+        "holds the tool follow-up until the intervening input resolves to %s",
+        async (result) => {
+          const { session, calls, asr, feed, produce, output, seen } =
+            await startPendingReply("cloud", "after-tool");
+          session.sendToolResults([{ callId: "first", output: "Result." }]);
+          await produce();
+          expect(output()).toHaveLength(0);
+          expect(
+            seen.some(
+              (e) => e.type === "text_delta" || e.type === "audio_delta",
+            ),
+          ).toBe(false);
+          await feed(false, 10);
+          expect(asr.getFinalizeCount()).toBe(1);
+          await asr.push(
+            result === "empty"
+              ? { kind: "finalization_ack", startOffsetMs: 0, endOffsetMs: 224 }
+              : {
+                  kind: "final",
+                  text: "Stop.",
+                  startOffsetMs: 0,
+                  endOffsetMs: 224,
+                },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(output()).toHaveLength(result === "empty" ? 1 : 0);
+          expect(calls[1]!.signal.aborted).toBe(result === "speech");
+          expect(
+            seen.filter(
+              (e) =>
+                e.type === "speech_started" && e.source === "recognized_input",
+            ),
+          ).toHaveLength(result === "speech" ? 1 : 0);
+        },
+      );
+
+      it("holds a reply started with shared input already open", async () => {
+        const { produce, output } = await startPendingReply(
+          "delayed",
+          "after-onset",
+        );
+        await produce();
+        expect(output()).toHaveLength(0);
+      });
 
       it("requests an empty cloud boundary and rejects a stale acknowledgement after speech resumes", async () => {
         const { asr, feed, produce, output, seen } =
@@ -411,6 +477,23 @@ describe("CascadedLiveSession", () => {
           },
         );
 
+        it.each(["before", "after"])(
+          "blocks a chained tool when recognition times out %s the result",
+          async (timing) => {
+            const { session, feed, produce, output, seen } =
+              await startPendingReply("delayed", "after-tool");
+            if (timing === "before") await feed(false, 190);
+            session.sendToolResults([{ callId: "first", output: "Result." }]);
+            await produce();
+            if (timing === "after") await feed(false, 190);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(output()).toHaveLength(0);
+            expect(
+              seen.filter((e) => e.type === "provider_error"),
+            ).toMatchObject([{ code: "cascaded_asr_timeout" }]);
+          },
+        );
+
         it("drops the buffered tool introduction and settles the reply on recognition timeout", async () => {
           const { feed, produce, output, seen } = await startPendingReply(
             "delayed",
@@ -434,6 +517,27 @@ describe("CascadedLiveSession", () => {
           expect(seen.filter((e) => e.type === "response_finished")).toEqual([
             { type: "response_finished", canceled: false },
           ]);
+        });
+      }
+
+      if (kind === "audio") {
+        it("keeps the heard answer in the next prompt if playback drained before confirmation", async () => {
+          const { session, asr, calls, feed, produce } =
+            await startPendingReply("delayed", "playing");
+          session.setPlaybackPositionReader(() => ({
+            playing: false,
+            playedMs: 2000,
+          }));
+          await produce();
+          await feed(false, 10);
+          await asr.push({
+            kind: "final",
+            text: "Tell me more.",
+            startOffsetMs: 0,
+            endOffsetMs: 224,
+          });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(calls[1]?.input).toContain("I will check the draft");
         });
       }
 

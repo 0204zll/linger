@@ -1099,11 +1099,24 @@ export class LiveVoiceWorker {
       await session.close().catch(() => undefined);
       throw new Error("Voice live session stopped while opening");
     }
-    session.setPlaybackPositionReader?.(() =>
-      session === this.session && !this.stopped && this.isPlaying()
-        ? Math.max(0, this.playedMs() - (this.source?.queuedDuration ?? 0))
-        : undefined,
-    );
+    session.setPlaybackPositionReader?.(() => {
+      if (session !== this.session || this.stopped) return undefined;
+      const playing = this.isPlaying();
+      // Recognition can outlast playout. Only the still-open reply owns
+      // a drained position, which by itself must never trigger a barge-in.
+      if (
+        !playing &&
+        (!this.reply || this.playingReply !== this.reply || !this.playedSamples)
+      )
+        return undefined;
+      return {
+        playing,
+        playedMs: Math.max(
+          0,
+          this.playedMs() - (this.source?.queuedDuration ?? 0),
+        ),
+      };
+    });
     if (this.muted) session.mute();
     if (this.speed !== undefined) session.setSpeed(this.speed);
     return session;

@@ -33,6 +33,7 @@ import {
   LiveSessionError,
   type LiveAudioFrameMeta,
   type LiveEvent,
+  type LivePlaybackPosition,
   type LiveSession,
   type LiveSetup,
 } from "./live-session.js";
@@ -121,7 +122,6 @@ interface ActiveReplyTurn {
   committedToHistory: boolean;
   audioStarted: boolean;
   pendingToolReply: boolean;
-  toolsBlocked?: boolean;
 }
 
 function outputGate() {
@@ -233,8 +233,11 @@ export class CascadedLiveSession implements LiveSession {
   readonly #llm: CascadedLlmController;
   readonly #tts: CascadedTtsPlayer;
 
-  #readPlaybackPosition?: () => number | undefined;
+  #readPlaybackPosition?: () => LivePlaybackPosition | undefined;
+  #pendingSharedInputId?: string;
   #outputHold?: OutputHold;
+  // A reply spans its opening, in-flight tools and every continuation.
+  #replyToolsBlocked = false;
   #closed = false;
   #turnEpoch = 0;
   #turnSeq = 0;
@@ -322,27 +325,28 @@ export class CascadedLiveSession implements LiveSession {
         emitEvent: (event) => {
           if (
             event.type === "speech_started" &&
-            event.source === "shared_vad" &&
-            this.#activeTurn
+            event.source === "shared_vad"
           ) {
-            this.#holdOutput(event.itemId, !this.#activeTurn.audioStarted);
+            this.#pendingSharedInputId = event.itemId;
+            if (this.#activeTurn || this.#pendingToolFollowup)
+              this.#holdOutput(event.itemId, !this.#activeTurn?.audioStarted);
           }
           if (
             event.type === "transcript_delta" &&
             this.#outputHold?.itemId === event.itemId
           )
             this.#renewAudioHold();
-          if (
-            event.type === "transcript_completed" &&
-            this.#outputHold?.itemId === event.itemId
-          )
-            this.#releaseOutput();
+          if (event.type === "transcript_completed") {
+            if (this.#pendingSharedInputId === event.itemId)
+              this.#pendingSharedInputId = undefined;
+            if (this.#outputHold?.itemId === event.itemId)
+              this.#releaseOutput();
+          }
           this.#events.push(event);
         },
         beforeCommit: (itemId) => {
-          const playedMs = this.#readPlaybackPosition?.();
-          if (this.#outputHold?.itemId !== itemId && playedMs === undefined)
-            return;
+          const playback = this.#readPlaybackPosition?.();
+          if (this.#outputHold?.itemId !== itemId && !playback?.playing) return;
           // The old generation must be canceled before the next prompt is built.
           // Only the ordered event stream may advance the worker's current turn.
           this.#events.push({
@@ -350,7 +354,7 @@ export class CascadedLiveSession implements LiveSession {
             source: "recognized_input",
             itemId,
           });
-          this.cancel({ playedMs });
+          this.cancel({ playedMs: playback?.playedMs });
         },
         hasPendingReply: () => this.#outputHold !== undefined,
         onInputProgress: (canResumeAudio, speech) => {
@@ -366,10 +370,10 @@ export class CascadedLiveSession implements LiveSession {
           // A timeout gives no assurance that the user did not change the
           // request. Block both waiting calls and later calls on this reply.
           const active = this.#activeTurn;
-          if (this.#outputHold?.itemId !== itemId || !active) return;
-          active.toolsBlocked = true;
+          if (this.#outputHold?.itemId !== itemId) return;
+          this.#replyToolsBlocked = true;
           // Never release a buffered promise to perform a withheld action.
-          if (this.#outputHold.toolPending && !active.audioStarted) {
+          if (this.#outputHold.toolPending && active && !active.audioStarted) {
             this.#events.push({
               type: "provider_error",
               ...toolRecognitionTimeout,
@@ -384,7 +388,9 @@ export class CascadedLiveSession implements LiveSession {
     });
   }
 
-  setPlaybackPositionReader(read: () => number | undefined): void {
+  setPlaybackPositionReader(
+    read: () => LivePlaybackPosition | undefined,
+  ): void {
     this.#readPlaybackPosition = read;
   }
 
@@ -771,6 +777,7 @@ export class CascadedLiveSession implements LiveSession {
       this.#abortActiveReply();
     }
     if (!params.afterTool) {
+      this.#replyToolsBlocked = false;
       this.#pendingToolFollowup = undefined;
       this.#lastReplyRounds = [];
       this.#lastReplyPlayedCursorMs = 0;
@@ -799,6 +806,10 @@ export class CascadedLiveSession implements LiveSession {
       pendingToolReply: false,
     };
     this.#activeTurn = active;
+    // Speech can precede generation. Keep an existing hold's deadline and
+    // any early audio release granted by local recognition.
+    if (this.#pendingSharedInputId && !this.#outputHold)
+      this.#holdOutput(this.#pendingSharedInputId, true);
 
     if (!params.update) {
       this.#events.push({ type: "response_started" });
@@ -882,7 +893,7 @@ export class CascadedLiveSession implements LiveSession {
           if (hold) hold.toolPending = true;
           return hold?.recognition.ready;
         },
-        toolsBlocked: () => active.toolsBlocked === true,
+        toolsBlocked: () => this.#replyToolsBlocked,
         canStartCompaction: () =>
           !this.#closed &&
           !this.#outputHold &&
