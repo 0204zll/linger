@@ -145,6 +145,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	// already-accepted Operation.
 	modelGatewayUnavailable := d.modelGatewayUnavailable.Load()
 	spec.SupportsPrestartRuntimeStages = d.prestartRuntimeStages.Load()
+	spec.SupportsActivityProgress = d.activityProgress.Load()
 	operationBackgroundWait := d.operationBackgroundWait.Load()
 	d.operationWG.Add(1)
 	go func() {

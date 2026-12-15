@@ -20,6 +20,7 @@ import type { Message } from "@/i18n/messages";
 import type {
   RuntimeActivityEntry,
   RuntimeActivityPresentation,
+  RuntimeActivityProgress,
 } from "./runtime-presentation-events";
 import {
   runtimeStatusMessages as m,
@@ -418,6 +419,34 @@ interface PhaseActivity {
   activityId?: string;
   title?: string;
   entries?: readonly RuntimeActivityEntry[];
+  progress?: RuntimeActivityProgress;
+}
+
+function prefillProgressPercent(
+  progress?: RuntimeActivityProgress,
+): number | undefined {
+  if (!progress) return undefined;
+  const total = progress.total;
+  if (typeof total !== "number" || !Number.isFinite(total) || total <= 0) {
+    return undefined;
+  }
+  let raw: number | undefined;
+  if (
+    typeof progress.percent === "number" &&
+    Number.isFinite(progress.percent)
+  ) {
+    raw = progress.percent;
+  } else if (
+    typeof progress.done === "number" &&
+    Number.isFinite(progress.done)
+  ) {
+    raw = (progress.done / total) * 100;
+  }
+  if (raw === undefined || !Number.isFinite(raw)) return undefined;
+  const clamped = Math.floor(raw);
+  if (clamped < 0) return 0;
+  if (clamped > 99) return 99;
+  return clamped;
 }
 
 /** Reads machine titles even when the Room omits activity content. */
@@ -425,7 +454,7 @@ export function activityPhaseLabel(
   t: Translate,
   activity: PhaseActivity,
 ): string | undefined {
-  const { kind, title, activityId, entries } = activity;
+  const { kind, title, activityId, entries, progress } = activity;
   if (kind === "recovery") {
     if (title === "context_compaction") return t(m.compactingContext);
     const retry =
@@ -439,6 +468,12 @@ export function activityPhaseLabel(
   }
   if (kind === "response") {
     if (title === "awaiting_model") return t(m.awaitingModel);
+    if (title === "prefilling_context") {
+      const percent = prefillProgressPercent(progress);
+      return percent !== undefined
+        ? t(m.prefillingContextPercent, { percent })
+        : t(m.prefillingContext);
+    }
     if (title === "responding") return t(m.stateTyping);
   }
   const message =
@@ -477,6 +512,7 @@ export function toolPresentation(
     active?: boolean;
     activityId?: string;
     outcome?: RuntimeActivityPresentation["outcome"];
+    progress?: RuntimeActivityProgress;
   },
 ) {
   const active = options?.active ?? true;
@@ -499,6 +535,7 @@ export function toolPresentation(
       title: name,
       entries,
       activityId: options?.activityId,
+      progress: options?.progress,
     }) ??
     firstNonEmptyString(fields.status_title) ??
     inputTargetSummary(t, category, fields, active, steps) ??

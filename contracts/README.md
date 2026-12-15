@@ -168,6 +168,10 @@ Progress and outcomes travel back only as snapshots:
    `"compacting_context"` require `prestart_runtime_stages` in `runner.welcome`'s
    `service_features`. On replay to a peer without that feature, the Daemon
    sends `status: "working"` without a stage.
+   Structured activity progress (`progress` on `activity.started` and
+   `activity.updated`, used for the `prefilling_context` response phase)
+   requires `activity_progress` in `runner.welcome`'s `service_features`. On
+   replay to a peer without that feature, the Daemon strips `progress`.
    `execute` `local_models` with `action: "load"` also accepts optional
    `force: true` to pass `--force` when the owner overrides a refusal with
    `can_force: true` (sent only to Computer 0.70.0 and later,

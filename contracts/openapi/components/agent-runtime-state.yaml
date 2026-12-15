@@ -1440,6 +1440,26 @@ components:
       description: >-
         One explicitly projected, bounded public detail block. Provider-native payloads must be
         redacted and normalized before entering this field.
+    AgentRuntimeActivityProgress:
+      type: object
+      additionalProperties: false
+      properties:
+        done:
+          type: integer
+          format: int64
+          minimum: 0
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        cached:
+          type: integer
+          format: int64
+          minimum: 0
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
     AgentRuntimeActivityStartedEvent:
       type: object
       additionalProperties: false
@@ -1461,6 +1481,8 @@ components:
           maxItems: 6
           items:
             $ref: "#/components/schemas/AgentRuntimeActivityContentBlock"
+        progress:
+          $ref: "#/components/schemas/AgentRuntimeActivityProgress"
     AgentRuntimeActivityUpdatedEvent:
       type: object
       additionalProperties: false
@@ -1475,6 +1497,8 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+        progress:
+          $ref: "#/components/schemas/AgentRuntimeActivityProgress"
     AgentRuntimeActivityFinishedEvent:
       type: object
       additionalProperties: false

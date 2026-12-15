@@ -14,27 +14,41 @@ const MORPH_CLEANUP_MS = 340;
  */
 export function ActivityMorphText({
   className,
+  morphKey,
   shimmer = false,
   text,
 }: {
   className?: string;
+  morphKey?: string;
   shimmer?: boolean;
   text: string;
 }) {
   const [state, setState] = useState<{
     current: string;
+    morphKey?: string;
     morphing: boolean;
     previous?: string;
     seq: number;
-  }>({ current: text, morphing: false, seq: 0 });
+  }>({ current: text, morphKey, morphing: false, seq: 0 });
 
   if (text !== state.current) {
-    setState({
-      current: text,
-      morphing: true,
-      previous: state.current,
-      seq: state.seq + 1,
-    });
+    const inPlace = morphKey !== undefined && morphKey === state.morphKey;
+    setState(
+      inPlace
+        ? {
+            ...state,
+            current: text,
+          }
+        : {
+            current: text,
+            morphKey,
+            morphing: true,
+            previous: state.current,
+            seq: state.seq + 1,
+          },
+    );
+  } else if (morphKey !== state.morphKey) {
+    setState({ ...state, morphKey });
   }
 
   useEffect(() => {
@@ -43,14 +57,25 @@ export function ActivityMorphText({
       setState((current) =>
         !current.morphing && current.previous === undefined
           ? current
-          : { current: current.current, morphing: false, seq: current.seq },
+          : {
+              current: current.current,
+              morphKey: current.morphKey,
+              morphing: false,
+              seq: current.seq,
+            },
       );
     }, MORPH_CLEANUP_MS);
     return () => window.clearTimeout(timer);
   }, [state.morphing, state.previous, state.seq]);
 
   return (
-    <span className={cn("activity-morph-stack min-w-0", className)}>
+    <span
+      className={cn(
+        "activity-morph-stack min-w-0",
+        morphKey !== undefined && "tabular-nums",
+        className,
+      )}
+    >
       {state.previous !== undefined ? (
         <span
           aria-hidden="true"
@@ -85,6 +110,7 @@ export function ActivityMorphLine({
   icon,
   liveLabel,
   messageDelivery = false,
+  morphKey,
   shimmer = true,
   text,
 }: {
@@ -92,6 +118,7 @@ export function ActivityMorphLine({
   icon: IconSvgElement;
   liveLabel?: string;
   messageDelivery?: boolean;
+  morphKey?: string;
   shimmer?: boolean;
   text: string;
 }) {
@@ -110,7 +137,11 @@ export function ActivityMorphLine({
       >
         <Icon icon={icon} size={14} />
       </span>
-      <ActivityMorphText shimmer={shimmer && !messageDelivery} text={text} />
+      <ActivityMorphText
+        morphKey={morphKey}
+        shimmer={shimmer && !messageDelivery}
+        text={text}
+      />
     </span>
   );
 }

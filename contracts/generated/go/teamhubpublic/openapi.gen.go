@@ -6446,6 +6446,14 @@ type AgentRuntimeActivityKind string
 // AgentRuntimeActivityOutcome defines model for AgentRuntimeActivityOutcome.
 type AgentRuntimeActivityOutcome string
 
+// AgentRuntimeActivityProgress defines model for AgentRuntimeActivityProgress.
+type AgentRuntimeActivityProgress struct {
+	Cached  *int64 `json:"cached,omitempty"`
+	Done    *int64 `json:"done,omitempty"`
+	Percent *int   `json:"percent,omitempty"`
+	Total   *int64 `json:"total,omitempty"`
+}
+
 // AgentRuntimeActivityStartedEvent defines model for AgentRuntimeActivityStartedEvent.
 type AgentRuntimeActivityStartedEvent struct {
 	// ActivityId Opaque identity of one logical activity within a local Run. Provider-native item identifiers must not cross the Runtime adapter boundary.
@@ -6453,17 +6461,19 @@ type AgentRuntimeActivityStartedEvent struct {
 	Content    *[]AgentRuntimeActivityContentBlock `json:"content,omitempty"`
 
 	// Kind Runtime-neutral kind of an activity. Each Runtime adapter classifies its own tools; a single shell command gets the kind its program shows. Clients present an activity by kind, not by tool name.
-	Kind  AgentRuntimeActivityKind `json:"kind"`
-	Title string                   `json:"title"`
-	Type  string                   `json:"type"`
+	Kind     AgentRuntimeActivityKind      `json:"kind"`
+	Progress *AgentRuntimeActivityProgress `json:"progress,omitempty"`
+	Title    string                        `json:"title"`
+	Type     string                        `json:"type"`
 }
 
 // AgentRuntimeActivityUpdatedEvent defines model for AgentRuntimeActivityUpdatedEvent.
 type AgentRuntimeActivityUpdatedEvent struct {
 	// ActivityId Opaque identity of one logical activity within a local Run. Provider-native item identifiers must not cross the Runtime adapter boundary.
-	ActivityId AgentRuntimeActivityId `json:"activity_id"`
-	Detail     string                 `json:"detail"`
-	Type       string                 `json:"type"`
+	ActivityId AgentRuntimeActivityId        `json:"activity_id"`
+	Detail     string                        `json:"detail"`
+	Progress   *AgentRuntimeActivityProgress `json:"progress,omitempty"`
+	Type       string                        `json:"type"`
 }
 
 // AgentRuntimeConfig The local Runtime an Agent runs is placement.runtime_type.

@@ -26,6 +26,18 @@ const piProviderRequestStatusKey = "linger.provider_request"
 // emitted when guarded Pi compaction cannot execute or recover within context bounds.
 const piCompactionFailureStatusKey = "linger.compaction_failure"
 
+// piPrefillProgressStatusKey names the fire-and-forget extension status update
+// carrying per-request queue and context-prefill progress from pi-mcp.mjs.
+const piPrefillProgressStatusKey = "linger.prefill_progress"
+
+type piPrefillProgressMeta struct {
+	Stage        string `json:"stage"`
+	PrefillDone  int64  `json:"prefillDone"`
+	PrefillTotal int64  `json:"prefillTotal"`
+	CachedTokens int64  `json:"cachedTokens"`
+	Percent      *int   `json:"percent"`
+}
+
 type piProviderRequestMeta struct {
 	RequestMaxTokens int `json:"requestMaxTokens"`
 	ModelMaxTokens   int `json:"modelMaxTokens"`
@@ -84,6 +96,12 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piKVCacheStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeKVCache(request.StatusText)
+		}
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piPrefillProgressStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observePrefillProgress(request.StatusText)
 		}
 		return
 	}

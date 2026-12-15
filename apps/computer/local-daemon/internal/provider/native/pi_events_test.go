@@ -1693,3 +1693,141 @@ func TestPiAmbiguousDenialLeavesBothExecutionsFailed(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPiPrefillProgressStatusLifecycle(t *testing.T) {
+	turn := newTestPiTurn(t)
+	turn.proc.turn = turn
+	turn.localEngine = "polystrata"
+	now := time.Unix(1_700_000_000, 0)
+
+	sendStatus := func(payload string) {
+		raw, err := json.Marshal(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "status-1",
+			"method":     "setStatus",
+			"statusKey":  piPrefillProgressStatusKey,
+			"statusText": payload,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn.proc.answerDialog(raw)
+	}
+
+	// Start turn, then verify status frames before an active provider request are ignored.
+	turn.apply(piEventFrame{Type: "agent_start"}, now)
+	_ = piDrainEmitted(turn)
+	sendStatus(`{"stage":"prefilling","prefillDone":100,"prefillTotal":1000,"cachedTokens":0,"percent":10}`)
+	if got := piDrainEmitted(turn); len(got) != 0 {
+		t.Fatalf("unexpected pre-request prefill progress: %+v", got)
+	}
+
+	// Arm provider request -> awaiting_model + prefillPending=true.
+	turn.observeProviderRequest("{}")
+	got := piDrainEmitted(turn)
+	if len(got) != 1 || got[0].Kind != EventAwaitingModel {
+		t.Fatalf("after observeProviderRequest: %+v", got)
+	}
+
+	// Ineligible engines and prefix warm-up pins must drop progress status frames.
+	for _, tc := range []struct {
+		name   string
+		engine string
+		pin    bool
+	}{
+		{name: "empty_engine", engine: ""},
+		{name: "llamacpp", engine: "llama.cpp"},
+		{name: "mlx", engine: "mlx"},
+		{name: "strata_pin", engine: "polystrata", pin: true},
+	} {
+		turn.localEngine = tc.engine
+		turn.strataPinActive = tc.pin
+		sendStatus(`{"stage":"prefilling","prefillDone":250,"prefillTotal":1000,"percent":25}`)
+		if dropped := piDrainEmitted(turn); len(dropped) != 0 {
+			t.Fatalf("%s unexpectedly accepted prefill progress: %+v", tc.name, dropped)
+		}
+	}
+	turn.localEngine = "polystrata"
+	turn.strataPinActive = false
+
+	// message_update type="start" arrives before SSE chunks and must NOT disarm prefillPending.
+	turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "start"}), now)
+	sendStatus(`{"stage":"queued"}`)
+	sendStatus(`{"stage":"prefilling","prefillDone":450,"prefillTotal":1000,"cachedTokens":100,"percent":45}`)
+	// Malformed JSON and unknown stage are ignored cleanly.
+	sendStatus(`not-json`)
+	sendStatus(`{"stage":"unknown","percent":20}`)
+	// Negative / over-cap numbers are clamped safely to [0, total] and [0, 99].
+	sendStatus(`{"stage":"prefilling","prefillDone":1500,"prefillTotal":1000,"cachedTokens":-5,"percent":150}`)
+	// Oversized counters beyond JS safe integer ceiling fall back to unquantified prefill.
+	sendStatus(`{"stage":"prefilling","prefillDone":5,"prefillTotal":10000000000000000,"cachedTokens":0}`)
+
+	got = piDrainEmitted(turn)
+	if len(got) != 4 {
+		t.Fatalf("prefill progress events = %+v, want 4", got)
+	}
+	if got[0].Kind != EventPrefillProgress || got[0].PrefillProgress == nil || got[0].PrefillProgress.Stage != "queued" {
+		t.Fatalf("event[0] = %+v", got[0])
+	}
+	if got[1].Kind != EventPrefillProgress || got[1].PrefillProgress == nil ||
+		got[1].PrefillProgress.Stage != "prefilling" ||
+		got[1].PrefillProgress.Done != 450 ||
+		got[1].PrefillProgress.Total != 1000 ||
+		got[1].PrefillProgress.Cached != 100 ||
+		got[1].PrefillProgress.Percent == nil || *got[1].PrefillProgress.Percent != 45 {
+		t.Fatalf("event[1] = %+v", got[1])
+	}
+	if got[2].Kind != EventPrefillProgress || got[2].PrefillProgress == nil ||
+		got[2].PrefillProgress.Done != 1000 ||
+		got[2].PrefillProgress.Cached != 0 ||
+		got[2].PrefillProgress.Percent == nil || *got[2].PrefillProgress.Percent != 99 {
+		t.Fatalf("event[2] = %+v", got[2])
+	}
+	if got[3].Kind != EventPrefillProgress || got[3].PrefillProgress == nil ||
+		got[3].PrefillProgress.Total != 0 || got[3].PrefillProgress.Percent != nil {
+		t.Fatalf("oversized event[3] = %+v, want unquantified fallback", got[3])
+	}
+
+	// First real output delta clears prefillPending so any late progress status is dropped.
+	turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "thinking_start"}), now)
+	sendStatus(`{"stage":"prefilling","prefillDone":900,"prefillTotal":1000,"cachedTokens":100,"percent":90}`)
+	got = piDrainEmitted(turn)
+	if len(got) != 1 || got[0].Kind != EventReasoning {
+		t.Fatalf("after first output token: %+v, want only EventReasoning", got)
+	}
+
+	// First text output containing whitespace or a markup-filter prefix ("<", "c", "r")
+	// or text_start must immediately emit EventResponding to close prefilling.
+	for _, tc := range []struct {
+		name   string
+		update map[string]any
+	}{
+		{name: "text_start", update: map[string]any{"type": "text_start"}},
+		{name: "whitespace_delta", update: map[string]any{"type": "text_delta", "delta": "   "}},
+		{name: "angle_prefix_delta", update: map[string]any{"type": "text_delta", "delta": "<"}},
+		{name: "call_prefix_delta", update: map[string]any{"type": "text_delta", "delta": "c"}},
+		{name: "response_prefix_delta", update: map[string]any{"type": "text_delta", "delta": "r"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := newTestPiTurn(t)
+			sub.proc.turn = sub
+			sub.localEngine = "polystrata"
+			sub.apply(piEventFrame{Type: "agent_start"}, now)
+			sub.observeProviderRequest("{}")
+			_ = piDrainEmitted(sub)
+			sub.observePrefillProgress(`{"stage":"prefilling","prefillDone":500,"prefillTotal":1000,"percent":50}`)
+			_ = piDrainEmitted(sub)
+			sub.apply(piAssistantUpdateFrame(t, tc.update), now)
+			sub.observePrefillProgress(`{"stage":"prefilling","prefillDone":800,"prefillTotal":1000,"percent":80}`)
+			events := piDrainEmitted(sub)
+			if len(events) == 0 || events[0].Kind != EventResponding {
+				t.Fatalf("%s events = %+v, want leading EventResponding", tc.name, events)
+			}
+			for _, ev := range events {
+				if ev.Kind == EventPrefillProgress {
+					t.Fatalf("%s allowed late EventPrefillProgress after first output: %+v", tc.name, events)
+				}
+			}
+		})
+	}
+}

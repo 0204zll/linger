@@ -15,6 +15,8 @@ import (
 const (
 	retryUpdateMinInterval       = 5 * time.Second
 	retryReasonSwitchMinInterval = time.Second
+	prefillUpdateMinInterval     = 500 * time.Millisecond
+	prefillUpdateMinPercentDelta = 5
 )
 
 type eventProjection struct {
@@ -41,6 +43,11 @@ type eventProjection struct {
 	pendingCompaction             bool
 	prestartCompactionOutcome     string
 	supportsPrestartRuntimeStages bool
+	supportsActivityProgress      bool
+	prefillLastEmitAt             time.Time
+	prefillLastPercent            int
+	prefillLastDone               int64
+	prefillHasLast                bool
 	prestartStage                 string
 	pendingRetryCount             int
 	requireRunStarted             bool
@@ -63,7 +70,7 @@ func (projection *eventProjection) project(message native.Event) []any {
 	prestart := projection.requireRunStarted && !projection.runStarted
 	if prestart {
 		switch message.Kind {
-		case native.EventToolCallStart, native.EventAwaitingModel, native.EventResponding:
+		case native.EventToolCallStart, native.EventAwaitingModel, native.EventPrefillProgress, native.EventResponding:
 			return nil
 		case native.EventRetry:
 			if message.Status != "" {
@@ -110,6 +117,11 @@ func (projection *eventProjection) project(message native.Event) []any {
 		return events
 	}
 
+	if message.Kind == native.EventPrefillProgress &&
+		(!projection.supportsActivityProgress || projection.phases["context_compaction"] != "" || message.PrefillProgress == nil) {
+		return nil
+	}
+
 	var events []any
 	if closesActiveRetry(message) {
 		projection.pendingRetryCount = 0
@@ -124,7 +136,10 @@ func (projection *eventProjection) project(message native.Event) []any {
 			return events
 		}
 		events = append(events, projection.endResponding("succeeded")...)
+		events = append(events, projection.finishPrefilling("succeeded")...)
 		return append(events, projection.startPhase("awaiting_model", "response", "awaiting_model")...)
+	case native.EventPrefillProgress:
+		return append(events, projection.projectPrefillProgress(message)...)
 	case native.EventReview:
 		if message.Status != "" {
 			return projection.finishPhase(message.ID, message.Status)
@@ -200,6 +215,8 @@ func closesActiveRetry(message native.Event) bool {
 		return true
 	case native.EventCompaction:
 		return message.Status == ""
+	case native.EventPrefillProgress:
+		return message.PrefillProgress != nil && message.PrefillProgress.Stage == "prefilling"
 	case native.EventModelResponse:
 		return !message.IsError && (message.Response == nil || message.Response.Agent == "")
 	case native.EventStatus:

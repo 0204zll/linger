@@ -133,6 +133,10 @@ info:
     stage requires prestart_runtime_stages. These stages are startup observations
     and do not establish native work. Retained events replay to services without
     the feature as working status at their original sequence numbers.
+    Structured activity progress (RunActivityProgress on activity.started and
+    activity.updated, including the prefilling_context response phase) travels
+    only after a runner.welcome whose service_features names activity_progress.
+    On replay to a peer without that feature, the Daemon strips progress fields.
     execute with kind download_source reads or sets the Computer's model
     download source. It is sent only to Computer 0.75.0 and later; an older
     Computer closes the connection on a command kind it cannot decode.

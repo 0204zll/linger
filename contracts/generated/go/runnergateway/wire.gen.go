@@ -4140,6 +4140,20 @@ func (RunPlanStep) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a RunPlanStep must carry.
 func (RunPlanStep) RequiredFields() []string { return []string{"content", "status"} }
 
+// RunActivityProgress mirrors the RunActivityProgress schema shape.
+type RunActivityProgress struct {
+	Done    *uint64 `json:"done,omitempty"`
+	Total   *uint64 `json:"total,omitempty"`
+	Cached  *uint64 `json:"cached,omitempty"`
+	Percent *uint64 `json:"percent,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunActivityProgress.
+func (RunActivityProgress) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a RunActivityProgress must carry.
+func (RunActivityProgress) RequiredFields() []string { return nil }
+
 // RunActivityContentBlock mirrors the RunActivityContentBlock schema shape.
 type RunActivityContentBlock struct {
 	Format  string `json:"format"`

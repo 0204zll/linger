@@ -20,6 +20,9 @@ const (
 	piGitBashPathEnvKey = "LINGER_PI_GIT_BASH_PATH"
 	// Canonical UI rollout flags consumed once by the managed Pi extension.
 	piUIFeaturesEnvKey = "LINGER_PI_UI_FEATURES"
+	// PiPrefillProgressEnvKey opts a managed PolyStrata foreground Pi Run into
+	// per-request SSE prefill progress headers when the Gateway supports it.
+	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
 )
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero

@@ -376,9 +376,11 @@ function ActivityElapsedBar({
 }
 
 function ActivityStatusNotice({
+  morphKey,
   text,
   thinking = false,
 }: {
+  morphKey?: string;
   text: string;
   thinking?: boolean;
 }) {
@@ -386,6 +388,7 @@ function ActivityStatusNotice({
     <li className="mb-5 last:mb-0">
       <ActivityMorphLine
         icon={thinking ? Loading03Icon : Clock01Icon}
+        morphKey={morphKey}
         text={text}
       />
     </li>
@@ -409,6 +412,12 @@ function RuntimeActivityDisplayRow({
   if (block.kind === "phase") {
     return (
       <ActivityStatusNotice
+        morphKey={
+          block.activity.kind === "response" &&
+          block.activity.title === "prefilling_context"
+            ? `prefilling_context:${block.activity.activityId}`
+            : undefined
+        }
         text={activityPhaseLabel(t, block.activity) ?? block.activity.title}
       />
     );

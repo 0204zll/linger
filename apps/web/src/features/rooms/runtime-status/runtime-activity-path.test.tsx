@@ -24,6 +24,7 @@ import {
   projectRuntimeActivityPath,
   type RuntimeActivityPathItem,
 } from "./runtime-activity-path";
+import { ActivityMorphText } from "./runtime-activity-morph";
 import {
   hasActivityDetails,
   displayActivityPath,
@@ -892,6 +893,7 @@ describe("Runtime activity path", () => {
   it.each([
     ["response", "responding", "Typing"],
     ["response", "awaiting_model", "Waiting for model"],
+    ["response", "prefilling_context", "Prefilling your context"],
     ["review", "permission_review", "Reviewing permission"],
     ["review", "stop_review", "Checking completion"],
     ["recovery", "context_compaction", "Compacting context"],
@@ -979,6 +981,7 @@ describe("Runtime activity path", () => {
 
   it.each([
     ["awaiting_model", "Waiting for model"],
+    ["prefilling_context", "Prefilling your context"],
     ["responding", "Typing"],
   ] as const)(
     "renders adverse %s outcomes in Sidebar history",
@@ -1022,6 +1025,149 @@ describe("Runtime activity path", () => {
       }
     },
   );
+
+  it("updates prefilling_context percentage in place without blur-morphing even after morph cleanup", () => {
+    vi.useFakeTimers();
+    try {
+      const waiting = [
+        record("1", {
+          type: "activity.started",
+          activity_id: "phase-wait",
+          kind: "response",
+          title: "awaiting_model",
+        }),
+      ];
+      const prefillStart = [
+        ...waiting,
+        record("2", {
+          type: "activity.finished",
+          activity_id: "phase-wait",
+          outcome: "succeeded",
+        }),
+        record("3", {
+          type: "activity.started",
+          activity_id: "phase-prefill",
+          kind: "response",
+          title: "prefilling_context",
+          progress: { done: 200, total: 1000, cached: 50, percent: 20 },
+        }),
+      ];
+      const { container, rerender } = render(
+        <RuntimeActivityPath records={waiting} embedded />,
+      );
+      expect(screen.getByText("Waiting for model")).toBeVisible();
+
+      rerender(<RuntimeActivityPath records={prefillStart} embedded />);
+      expect(screen.getByText("Prefilling your context (20%)")).toBeVisible();
+      expect(container.querySelector(".tabular-nums")).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+
+      rerender(
+        <RuntimeActivityPath
+          records={[
+            ...prefillStart,
+            record("4", {
+              type: "activity.updated",
+              activity_id: "phase-prefill",
+              detail: "Working",
+              progress: { done: 720, total: 1000, cached: 50, percent: 72 },
+            }),
+          ]}
+          embedded
+        />,
+      );
+      expect(screen.getByText("Prefilling your context (72%)")).toBeVisible();
+      expect(container.querySelector(".activity-morph-out")).toBeNull();
+      expect(container.querySelector(".activity-morph-in")).toBeNull();
+
+      // Directly verify ActivityMorphText preserves morphKey across the 340ms
+      // cleanup timer after morphing from awaiting_model into prefilling_context.
+      const morph = render(
+        <ActivityMorphText shimmer text="Waiting for model" />,
+      );
+      morph.rerender(
+        <ActivityMorphText
+          morphKey="prefilling_context:phase-prefill"
+          shimmer
+          text="Prefilling your context (20%)"
+        />,
+      );
+      expect(
+        morph.container.querySelector(".activity-morph-out"),
+      ).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(morph.container.querySelector(".activity-morph-out")).toBeNull();
+
+      morph.rerender(
+        <ActivityMorphText
+          morphKey="prefilling_context:phase-prefill"
+          shimmer
+          text="Prefilling your context (72%)"
+        />,
+      );
+      expect(morph.container.textContent).toBe("Prefilling your context (72%)");
+      expect(morph.container.querySelector(".activity-morph-out")).toBeNull();
+      expect(morph.container.querySelector(".activity-morph-in")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps failed and canceled prefilling_context histories free of intermediate percentage messages in en and zh-CN", async () => {
+    for (const locale of ["en", "zh-CN"] as const) {
+      await setLanguage(locale);
+      for (const outcome of ["failed", "canceled"] as const) {
+        const records = [
+          record("1", {
+            type: "activity.started",
+            activity_id: "phase-prefill",
+            kind: "response",
+            title: "prefilling_context",
+            progress: { done: 450, total: 1000, percent: 45 },
+          }),
+          record("2", {
+            type: "activity.updated",
+            activity_id: "phase-prefill",
+            detail: "Working",
+            progress: { done: 650, total: 1000, percent: 65 },
+          }),
+          record("3", {
+            type: "activity.updated",
+            activity_id: "phase-prefill",
+            detail: "Prefilling context (79%)",
+            progress: { done: 790, total: 1000, percent: 79 },
+          }),
+          record("4", {
+            type: "activity.finished",
+            activity_id: "phase-prefill",
+            outcome,
+          }),
+        ];
+        const items = projectRuntimeActivityPath(records, new Map(), "ended");
+        const call = items
+          .flatMap((item) => (item.kind === "tool_calls" ? item.calls : []))
+          .find((entry) => entry.id === "phase-prefill");
+        expect(call).toBeDefined();
+        expect(call?.entries).toEqual([]);
+        const { unmount } = render(
+          <RuntimeActivityPath records={records} lifecycle="ended" embedded />,
+        );
+        const expectedLabel =
+          locale === "zh-CN"
+            ? zhCN.runtimeStatus.prefillingContext
+            : "Prefilling your context";
+        expect(screen.getByText(expectedLabel)).toBeVisible();
+        expect(screen.queryByRole("button")).toBeNull();
+        expect(screen.queryByText(/Prefilling context \(/)).toBeNull();
+        unmount();
+      }
+    }
+  });
 
   it("shows each public thinking title and skips response composition", () => {
     const items = projectRuntimeActivityPath([

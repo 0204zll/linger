@@ -546,6 +546,7 @@ describe("toolPresentation", () => {
     ["review", "permission_review", "Reviewing permission"],
     ["review", "stop_review", "Checking completion"],
     ["response", "awaiting_model", "Waiting for model"],
+    ["response", "prefilling_context", "Prefilling your context"],
     ["response", "responding", "Typing"],
   ])("labels %s %s without content", (kind, title, label) => {
     expect(
@@ -553,6 +554,52 @@ describe("toolPresentation", () => {
         .summary,
     ).toBe(label);
   });
+
+  it.each(["en", "zh-CN"] as const)(
+    "formats prefilling_context percentage with safe clamping and graceful fallback in %s",
+    async (language) => {
+      await setLanguage(language);
+      const catalog = zhCN.runtimeStatus;
+      const expectLabel = (
+        progress:
+          | { done?: number; total?: number; cached?: number; percent?: number }
+          | undefined,
+        expectedPercent?: number,
+      ) => {
+        const summary = toolPresentation(
+          translate,
+          "response",
+          "prefilling_context",
+          [],
+          { activityId: "phase-1", progress },
+        ).summary;
+        if (expectedPercent === undefined) {
+          expect(summary).toBe(
+            language === "en"
+              ? "Prefilling your context"
+              : catalog.prefillingContext,
+          );
+        } else {
+          expect(summary).toBe(
+            language === "en"
+              ? `Prefilling your context (${expectedPercent}%)`
+              : catalog.prefillingContextPercent.replace(
+                  "{percent}",
+                  String(expectedPercent),
+                ),
+          );
+        }
+      };
+
+      expectLabel(undefined);
+      expectLabel({ done: 0, total: 0, percent: 45 });
+      expectLabel({ done: 450, total: 1000, percent: 45 }, 45);
+      expectLabel({ done: 1000, total: 1000, percent: 100 }, 99);
+      expectLabel({ done: 333, total: 1000 }, 33);
+      expectLabel({ done: 0, total: 1000, percent: Number.NaN }, 0);
+      expectLabel({ total: Number.NaN, percent: 50 });
+    },
+  );
 
   it("recognizes composition metadata on a tool outside the phase namespace", () => {
     expect(

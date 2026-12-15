@@ -18,6 +18,8 @@ const (
 	EventResponding EventKind = "responding"
 	// EventAwaitingModel marks an outgoing provider request.
 	EventAwaitingModel EventKind = "awaiting-model"
+	// EventPrefillProgress reports per-request queue or context-prefill progress.
+	EventPrefillProgress EventKind = "prefill-progress"
 	// EventReview identifies a remote review by ID and Title. Status closes it.
 	EventReview EventKind = "review"
 	// EventCompaction opens native context compaction or closes it with Status.
@@ -45,6 +47,16 @@ type BackgroundTool struct {
 	CallID    string
 	ToolName  string
 	StartedAt time.Time
+}
+
+// PrefillProgress reports per-request queue or context-prefill progress from a
+// local inference engine before the first output delta arrives.
+type PrefillProgress struct {
+	Stage   string
+	Done    int64
+	Total   int64
+	Cached  int64
+	Percent *int
 }
 
 // Event is one progress observation of a Run.
@@ -97,4 +109,6 @@ type Event struct {
 	BackgroundTools []BackgroundTool
 	// BackgroundTrigger names what resumed execution on EventBackgroundResumed.
 	BackgroundTrigger string
+	// PrefillProgress carries queue or prefill progress on EventPrefillProgress.
+	PrefillProgress *PrefillProgress
 }

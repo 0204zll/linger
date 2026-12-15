@@ -18,12 +18,17 @@ export type RuntimeExecutionFailure = NonNullable<
   Extract<RuntimeEvent, { status: "stopped" }>["failure"]
 >;
 
+export type RuntimeActivityProgress = NonNullable<
+  Extract<RuntimeEvent, { type: "activity.started" }>["progress"]
+>;
+
 export interface RuntimeActivityPresentation {
   activityId: string;
   detail?: string;
   entries?: readonly RuntimeActivityEntry[];
   kind: Extract<RuntimeEvent, { type: "activity.started" }>["kind"];
   outcome?: Extract<RuntimeEvent, { type: "activity.finished" }>["outcome"];
+  progress?: RuntimeActivityProgress;
   title: string;
 }
 
@@ -38,7 +43,8 @@ export function livePhasePriority(activity: RuntimeActivityPresentation) {
       return 2;
     case "response":
       return activity.title === "responding" ||
-        activity.title === "awaiting_model"
+        activity.title === "awaiting_model" ||
+        activity.title === "prefilling_context"
         ? 1
         : 0;
     default:
@@ -189,6 +195,9 @@ export function projectRuntimeChatPresentation(
         ...(activity.outcome === undefined
           ? {}
           : { outcome: activity.outcome }),
+        ...(activity.progress === undefined
+          ? {}
+          : { progress: { ...activity.progress } }),
         title: activity.title,
       }));
     items.push({
@@ -330,6 +339,9 @@ export function projectRuntimeChatPresentation(
           })) ?? [],
         activityId: event.activity_id,
         kind: event.kind,
+        ...(event.progress === undefined
+          ? {}
+          : { progress: { ...event.progress } }),
         startOrdinal: BigInt(record.event_ordinal),
         title: event.title,
       });
@@ -341,10 +353,18 @@ export function projectRuntimeChatPresentation(
       const activity = activities.get(event.activity_id);
       if (activity) {
         activity.detail = event.detail;
+        if (event.progress !== undefined) {
+          activity.progress = { ...event.progress };
+        }
+        const isTransientPrefillTick =
+          activity.kind === "response" &&
+          activity.title === "prefilling_context" &&
+          event.progress !== undefined;
         const latestEntry = activity.activityEntries.at(-1);
         if (
-          latestEntry?.type !== "progress" ||
-          latestEntry.detail !== event.detail
+          !isTransientPrefillTick &&
+          (latestEntry?.type !== "progress" ||
+            latestEntry.detail !== event.detail)
         ) {
           activity.activityEntries.push({
             detail: event.detail,

@@ -491,4 +491,87 @@ func TestProviderPrepareAppliesLocalModelPiProfile(t *testing.T) {
 	if seenProfile.Env["PI_CODING_AGENT_DIR"] != managedDir {
 		t.Fatalf("prepare PI_CODING_AGENT_DIR = %q, want %q", seenProfile.Env["PI_CODING_AGENT_DIR"], managedDir)
 	}
+	if _, ok := seenProfile.Env[native.PiPrefillProgressEnvKey]; ok {
+		t.Fatalf("prepare unexpectedly set %s without PolyStrata/activityProgress", native.PiPrefillProgressEnvKey)
+	}
+}
+
+func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *testing.T) {
+	managedDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+
+	cases := []struct {
+		name             string
+		engine           string
+		activityProgress bool
+		wantPrefillEnv   string
+	}{
+		{
+			name:             "polystrata with activity_progress injects env",
+			engine:           "polystrata",
+			activityProgress: true,
+			wantPrefillEnv:   "1",
+		},
+		{
+			name:             "polystrata without activity_progress omits env",
+			engine:           "polystrata",
+			activityProgress: false,
+			wantPrefillEnv:   "",
+		},
+		{
+			name:             "llama.cpp with activity_progress omits env",
+			engine:           "llama.cpp",
+			activityProgress: true,
+			wantPrefillEnv:   "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &providerPrepareBackend{}
+			stream := &fakeStream{}
+			var seenProfile native.Profile
+			d, err := newTestDaemon(t, Options{
+				ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+				OperationResolver: piPrepareResolver{model: localRunModel},
+				Executor: provider.Executor{
+					RuntimeHomeRoot: t.TempDir(),
+					TempBase:        t.TempDir(),
+					NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+						seenProfile = profile
+						return backend, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.activityProgress.Store(tc.activityProgress)
+			d.localModels = &fakeLocalModels{
+				managedPiDir: managedDir,
+				engines:      map[string]string{wantModel: tc.engine},
+			}
+
+			command := providerPrepareCommand("prepare-local-pi-" + tc.engine)
+			command.RuntimeType = "pi"
+			command.Payload = mustJSON(map[string]any{
+				"prepare_id": "prepare-local-pi-" + tc.engine,
+				"runtime":    map[string]any{"type": "pi", "model": localRunModel},
+			})
+			if err := d.handleProviderPrepare(context.Background(), stream, command); err != nil {
+				t.Fatal(err)
+			}
+			payload := waitForProviderPrepared(t, stream, "prepare-local-pi-"+tc.engine)
+			if payload["outcome"] != "ready" && payload["outcome"] != "already_ready" {
+				t.Fatalf("payload=%v, want ready or already_ready", payload)
+			}
+			got := seenProfile.Env[native.PiPrefillProgressEnvKey]
+			if got != tc.wantPrefillEnv {
+				t.Fatalf("prepare %s = %q, want %q", native.PiPrefillProgressEnvKey, got, tc.wantPrefillEnv)
+			}
+		})
+	}
 }

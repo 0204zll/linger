@@ -156,6 +156,11 @@ const serviceFeatureLocalModelLoadingStatus = "local_model_loading_status"
 
 const serviceFeaturePrestartRuntimeStages = "prestart_runtime_stages"
 
+// serviceFeatureActivityProgress in runner.welcome's service_features says the
+// Agent Service accepts structured progress objects on activity.started and
+// activity.updated events (including the prefilling_context response phase).
+const serviceFeatureActivityProgress = "activity_progress"
+
 // serviceFeatureWindowsGitBash in runner.welcome's service_features says the
 // Agent Service accepts windows_git_bash on post-welcome
 // runner.runtime_diagnostics frames and serves POSIX-dialect prompts for

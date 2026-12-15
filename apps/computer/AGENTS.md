@@ -46,6 +46,11 @@
   connection without the feature uses working status at the retained sequence.
   An unsuccessful startup compaction retains its verdict until native handoff,
   where the Daemon publishes its recovery activity and outcome.
+- When `runner.welcome` advertises `activity_progress`, managed local PolyStrata
+  Pi sessions opt into per-request SSE progress (`X-Strata-Progress: 1`) and
+  project `prefilling_context` activities with bounded structured `progress`
+  fields until the first output delta arrives; delivery to connections without
+  `activity_progress` strips `progress`.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup

@@ -81,6 +81,8 @@ type piTurnState struct {
 	compactionAbortRequested bool
 	settleAborted            bool
 	modelPending             bool
+	prefillPending           bool
+	prefillActive            bool
 	lengthTruncated          bool
 	requestMaxTokens         int
 	failure                  string
@@ -386,6 +388,8 @@ func (t *piTurn) observeProviderRequest(payload string) {
 	t.mu.Lock()
 	active := t.active && !t.stopping
 	t.modelPending = active && len(t.openExecutions) == 0
+	t.prefillPending = active && len(t.openExecutions) == 0
+	t.prefillActive = false
 	if meta.RequestMaxTokens > 0 {
 		t.requestMaxTokens = meta.RequestMaxTokens
 	} else {
@@ -401,6 +405,50 @@ func (t *piTurn) observeProviderRequest(payload string) {
 	if active {
 		t.emit(Event{Kind: EventAwaitingModel, ObservedAt: time.Now()})
 	}
+}
+
+// maxPrefillProgressCounter matches the Runner Gateway schema safe-integer ceiling.
+const maxPrefillProgressCounter int64 = 9007199254740991
+
+func (t *piTurn) observePrefillProgress(payload string) {
+	var meta piPrefillProgressMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil {
+		return
+	}
+	if meta.Stage != "queued" && meta.Stage != "prefilling" {
+		return
+	}
+	t.mu.Lock()
+	eligible := t.active && !t.stopping && t.prefillPending && len(t.openExecutions) == 0 &&
+		!t.strataPinActive && normalizePiLocalEngine(t.localEngine) == "polystrata"
+	if eligible {
+		t.prefillActive = meta.Stage == "prefilling"
+	}
+	t.mu.Unlock()
+	if !eligible {
+		return
+	}
+	progress := &PrefillProgress{Stage: meta.Stage}
+	if meta.Stage == "prefilling" {
+		if meta.PrefillTotal > 0 && meta.PrefillTotal <= maxPrefillProgressCounter &&
+			meta.PrefillDone >= 0 && meta.PrefillDone <= maxPrefillProgressCounter {
+			progress.Total = meta.PrefillTotal
+			progress.Done = min(meta.PrefillDone, progress.Total)
+			if meta.CachedTokens > 0 && meta.CachedTokens <= maxPrefillProgressCounter {
+				progress.Cached = meta.CachedTokens
+			}
+			var pct int
+			if meta.Percent != nil {
+				pct = min(99, max(0, *meta.Percent))
+			} else {
+				pct = int(min(99, max(0, (progress.Done*100)/progress.Total)))
+			}
+			progress.Percent = &pct
+		} else if meta.CachedTokens > 0 && meta.CachedTokens <= maxPrefillProgressCounter {
+			progress.Cached = meta.CachedTokens
+		}
+	}
+	t.emit(Event{Kind: EventPrefillProgress, PrefillProgress: progress, ObservedAt: time.Now()})
 }
 
 func (t *piTurn) observeCompactionFailure(payload string) {

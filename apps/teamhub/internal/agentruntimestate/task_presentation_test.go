@@ -70,3 +70,45 @@ func TestWaitingBackgroundStatusValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityProgressValidationAndTaskRedaction(t *testing.T) {
+	for _, raw := range []string{
+		`{"type":"activity.started","activity_id":"phase-1","kind":"response","title":"prefilling_context","progress":{"done":450,"total":1000,"cached":100,"percent":45}}`,
+		`{"type":"activity.updated","activity_id":"phase-1","detail":"prefilling_context","progress":{"done":750,"total":1000,"cached":100,"percent":75}}`,
+	} {
+		event, err := normalizeOfferedPresentationEvent(json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("valid progress payload rejected: %v", err)
+		}
+		if !strings.Contains(string(event.Payload), `"progress"`) {
+			t.Fatalf("normalized payload dropped progress: %s", event.Payload)
+		}
+		original := string(event.Payload)
+		public, err := taskPublicPresentationEvent(event)
+		if err != nil {
+			t.Fatalf("taskPublicPresentationEvent: %v", err)
+		}
+		if strings.Contains(string(public.Payload), `"progress"`) {
+			t.Fatalf("task public payload leaked progress: %s", public.Payload)
+		}
+		if string(event.Payload) != original {
+			t.Fatal("taskPublicPresentationEvent mutated original payload")
+		}
+		if _, err := normalizeOfferedPresentationEvent(public.Payload); err != nil {
+			t.Fatalf("redacted payload invalid: %v (%s)", err, public.Payload)
+		}
+	}
+
+	for _, invalid := range []string{
+		`{"type":"activity.started","activity_id":"phase-1","kind":"response","title":"prefilling_context","progress":{"done":-1,"total":1000,"percent":10}}`,
+		`{"type":"activity.started","activity_id":"phase-1","kind":"response","title":"prefilling_context","progress":{"done":10,"total":-1,"percent":10}}`,
+		`{"type":"activity.started","activity_id":"phase-1","kind":"response","title":"prefilling_context","progress":{"cached":-5,"percent":10}}`,
+		`{"type":"activity.updated","activity_id":"phase-1","detail":"prefilling_context","progress":{"percent":-1}}`,
+		`{"type":"activity.updated","activity_id":"phase-1","detail":"prefilling_context","progress":{"percent":101}}`,
+		`{"type":"activity.updated","activity_id":"phase-1","detail":"prefilling_context","progress":{"unknown":1}}`,
+	} {
+		if _, err := normalizeOfferedPresentationEvent(json.RawMessage(invalid)); err == nil {
+			t.Fatalf("expected invalid progress payload %s to be rejected", invalid)
+		}
+	}
+}

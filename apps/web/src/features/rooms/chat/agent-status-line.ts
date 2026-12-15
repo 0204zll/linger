@@ -26,6 +26,8 @@ export type AgentStatusLineContent =
       phase?: true;
       /** The Activity that owns these words, including after it finishes. */
       activityId?: string;
+      /** Stable identity for in-place numeric progress updates without rolling or turn-stealing. */
+      progressKey?: string;
     };
 
 /** One entry of an Agent's queue, keyed stably across renders. */
@@ -115,12 +117,12 @@ const isTerminalOrWaiting = (content: AgentStatusLineContent) =>
 const contentKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
     ? `wait:${content.queueAhead ?? 0}`
-    : `${content.tone}:${content.indicator ?? ""}:${content.text}`;
+    : `${content.tone}:${content.indicator ?? ""}:${content.progressKey ?? content.text}`;
 
 const lineKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
     ? contentKey(content)
-    : `${contentKey(content)}|${content.iconKind ?? ""}|${content.activityId ?? ""}|${content.transient ?? ""}|${content.phase ?? ""}`;
+    : `${contentKey(content)}|${content.text}|${content.iconKind ?? ""}|${content.activityId ?? ""}|${content.transient ?? ""}|${content.phase ?? ""}`;
 
 function activityFinished(
   content: AgentStatusLineContent,
@@ -232,10 +234,10 @@ export function advanceAgentStatusLine(
     const sameRun = previous?.runKey === target.runKey ? previous : undefined;
     const next = effectiveTarget(target, state.current, sameRun);
     const shown = next.content;
-    const same =
+    const sameContent =
       previous &&
       previous.runKey === target.runKey &&
-      lineKey(previous.shown) === lineKey(shown);
+      contentKey(previous.shown) === contentKey(shown);
     const running =
       shown.tone === "wait" || activityFinished(shown, target.activeActivityIds)
         ? undefined
@@ -252,7 +254,7 @@ export function advanceAgentStatusLine(
       runKey: target.runKey,
       lastQueueKey: sameRun?.lastQueueKey,
       shown,
-      shownAt: same ? previous.shownAt : now,
+      shownAt: sameContent ? previous.shownAt : now,
       ...(running === undefined
         ? {}
         : {

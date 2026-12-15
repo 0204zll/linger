@@ -601,6 +601,7 @@ export class RunnerConnections {
               "byok_concurrency",
               "model_invoke_delta",
               "antigravity_model_source",
+              "activity_progress",
             ],
           }
         : {}),

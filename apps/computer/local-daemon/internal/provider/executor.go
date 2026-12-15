@@ -48,6 +48,8 @@ type OperationSpec struct {
 	SupportsBackgroundWait bool
 	// SupportsPrestartRuntimeStages enables queued retry and compaction observations.
 	SupportsPrestartRuntimeStages bool
+	// SupportsActivityProgress enables structured progress metadata on activity events.
+	SupportsActivityProgress bool
 	// TeamHubCLIBin is the bundled TeamHub CLI directory; its command manifest
 	// names the TeamHub commands that run without review.
 	TeamHubCLIBin        string
@@ -495,6 +497,14 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			return nil, err
 		}
 		environment["LINGER_PI_SESSION_ROOT"] = filepath.Join(runtimeHome.Path, "sessions")
+		for k := range environment {
+			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) {
+				delete(environment, k)
+			}
+		}
+		if (spec.OperationKind == "run.start" || spec.OperationKind == operationProviderPrepareKind) && spec.SupportsActivityProgress && native.IsPolyStrataLocalEngine(spec.LocalEngine) {
+			environment[native.PiPrefillProgressEnvKey] = "1"
+		}
 	}
 	if e.RuntimeHomeRoot != "" && spec.Provider == "antigravity" {
 		antigravityHome, antigravityErr := localworkspace.PrepareAntigravityRuntimeHome(ctx, e.RuntimeHomeRoot, environment, localworkspace.RuntimeHomeIdentity{
@@ -772,6 +782,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			canYield:                      spec.OperationKind == "run.start",
 			supportsBackgroundWait:        spec.SupportsBackgroundWait,
 			supportsPrestartRuntimeStages: spec.SupportsPrestartRuntimeStages,
+			supportsActivityProgress:      spec.SupportsActivityProgress,
 			requireRunStarted:             nativeRunStarted,
 		}
 		openActivities := make(map[string]bool)

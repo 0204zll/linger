@@ -182,10 +182,14 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 	case "agent_end":
 		t.mu.Lock()
 		t.loopEnded = true
+		t.prefillPending = false
+		t.prefillActive = false
 		t.mu.Unlock()
 	case "agent_settled":
 		t.mu.Lock()
 		clear(t.openExecutions)
+		t.prefillPending = false
+		t.prefillActive = false
 		t.mu.Unlock()
 		t.abandonCompositions("canceled")
 		t.markSettled(event.Aborted)
@@ -210,9 +214,28 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			t.mu.Unlock()
 		}
 	case "message_update":
+		var emitResponding bool
+		if event.AssistantMessageEvent != nil && event.AssistantMessageEvent.Type != "start" {
+			t.mu.Lock()
+			wasPrefilling := t.prefillActive
+			t.prefillPending = false
+			t.prefillActive = false
+			t.mu.Unlock()
+			switch event.AssistantMessageEvent.Type {
+			case "text_start", "text_delta":
+				emitResponding = wasPrefilling
+			}
+		}
 		t.requests.item("", observed)
+		if emitResponding {
+			t.emit(Event{Kind: EventResponding, ObservedAt: observed})
+		}
 		t.applyDelta(event, observed)
 	case "message_end":
+		t.mu.Lock()
+		t.prefillPending = false
+		t.prefillActive = false
+		t.mu.Unlock()
 		t.applyMessageEnd(piMessageOf(event), observed)
 	case "tool_execution_start":
 		if event.ToolCallID == "" {
@@ -226,6 +249,8 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		key := t.takeComposition(event.ToolCallID)
 		t.mu.Lock()
 		t.modelPending = false
+		t.prefillPending = false
+		t.prefillActive = false
 		if t.openExecutions == nil {
 			t.openExecutions = map[string]piExecution{}
 		}
@@ -255,6 +280,10 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		}
 		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, IsError: event.IsError, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: output})
 	case "auto_retry_start":
+		t.mu.Lock()
+		t.prefillPending = false
+		t.prefillActive = false
+		t.mu.Unlock()
 		t.abandonCompositions("canceled")
 		diagnostic, ok := piStructuredErrorFromDiagnostics(event.Diagnostics)
 		if !ok {
@@ -285,6 +314,8 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 	case "compaction_start", "auto_compaction_start":
 		t.mu.Lock()
 		t.modelPending = false
+		t.prefillPending = false
+		t.prefillActive = false
 		t.mu.Unlock()
 		t.promptCompaction(true, observed)
 		t.emit(Event{Kind: EventCompaction, ObservedAt: observed})

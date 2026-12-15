@@ -36,6 +36,8 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   preparingRead: "Preparing file read",
   preparingSearch: "Preparing search",
   awaitingModel: "Waiting for model",
+  prefillingContext: "Prefilling your context",
+  prefillingContextPercent: "Prefilling your context ({percent}%)",
   compactingContext: "Compacting context",
   reviewingPermission: "Reviewing permission",
   checkingCompletion: "Checking completion",

@@ -202,6 +202,7 @@ func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Co
 		}
 	}
 	d.applyLocalModelPiProfile(&spec)
+	spec.SupportsActivityProgress = d.activityProgress.Load()
 	spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 	d.executor.SyncPiCompactionSettings(spec)
 	result, err := d.executor.PrepareProvider(ctx, spec)

@@ -1326,12 +1326,18 @@ const toRunEvent = (event: WireRunEvent): RunEvent | null => {
         ...(event.content === undefined
           ? {}
           : { content: event.content.map((block) => ({ ...block })) }),
+        ...(event.progress === undefined
+          ? {}
+          : { progress: { ...event.progress } }),
       };
     case "activity.updated":
       return {
         type: event.type,
         activityId: event.activity_id,
         detail: event.detail,
+        ...(event.progress === undefined
+          ? {}
+          : { progress: { ...event.progress } }),
       };
     case "activity.finished":
       return {

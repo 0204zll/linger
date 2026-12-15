@@ -1990,6 +1990,7 @@ describe("Room Message timeline cards", () => {
     ["compaction", "recovery", "context_compaction", "Compacting context"],
     ["permission", "review", "permission_review", "Reviewing permission"],
     ["response", "response", "awaiting_model", "Waiting for model"],
+    ["prefill", "response", "prefilling_context", "Prefilling your context"],
   ] as const)(
     "labels %s in the Dock with stripped content",
     (id, kind, title, label) => {
@@ -2096,7 +2097,7 @@ describe("Room Message timeline cards", () => {
     },
   );
 
-  it.each(["awaiting_model", "responding"] as const)(
+  it.each(["awaiting_model", "prefilling_context", "responding"] as const)(
     "uses the same notice glyph for the %s phase",
     (title) => {
       const records = [
@@ -2122,6 +2123,134 @@ describe("Room Message timeline cards", () => {
       );
     },
   );
+
+  it("renders Waiting for model -> Prefilling your context (XX%) in place -> Typing without roll jitter or cross-talk", () => {
+    vi.useFakeTimers();
+    try {
+      let records: TeamHubRuntimePresentationEventRecord[] = [
+        runtimeStatusRecord("1", "working"),
+        runtimeActivityStartedRecord(
+          "2",
+          "phase-wait",
+          "response",
+          "awaiting_model",
+        ),
+      ];
+      const renderDock = (
+        statuses = [runStatus()],
+        eventsByRun: Record<
+          string,
+          readonly TeamHubRuntimePresentationEventRecord[]
+        > = { "run-status-1": records },
+      ) => (
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={statuses}
+            runtimePresentationEventsByRunStatusId={eventsByRun}
+          />
+        </MemoryRouter>
+      );
+
+      const view = render(renderDock());
+      expect(shownStatus()).toBe("Codex: Waiting for model");
+
+      // Enter prefilling_context with initial 25% progress.
+      records = [
+        ...records,
+        runtimeActivityFinishedRecord("3", "phase-wait", "succeeded"),
+        runtimeActivityStartedRecord(
+          "4",
+          "phase-prefill",
+          "response",
+          "prefilling_context",
+          "segment-1",
+          undefined,
+          { done: 2500, total: 10000, cached: 500, percent: 25 },
+        ),
+      ];
+      view.rerender(renderDock());
+      expect(shownStatus()).toBe("Codex: Prefilling your context (25%)");
+      const dock = screen.getByTestId("agent-streaming-status-dock");
+      expect(dock.querySelector(".tabular-nums")).toHaveTextContent(
+        "Prefilling your context (25%)",
+      );
+
+      // Advance past the initial roll window, then push a percentage update.
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      records = [
+        ...records,
+        runtimeActivityUpdatedRecord(
+          "5",
+          "phase-prefill",
+          "Working",
+          "segment-1",
+          { done: 6800, total: 10000, cached: 500, percent: 68 },
+        ),
+      ];
+      view.rerender(renderDock());
+      expect(shownStatus()).toBe("Codex: Prefilling your context (68%)");
+      // In-place update must NOT mount a roll-out layer for the previous percentage.
+      expect(dock.querySelector(".town-status-roll-out")).toBeNull();
+
+      // First output token closes prefilling_context and transitions to Typing immediately.
+      records = [
+        ...records,
+        runtimeActivityFinishedRecord("6", "phase-prefill", "succeeded"),
+        runtimeActivityStartedRecord(
+          "7",
+          "phase-resp",
+          "response",
+          "responding",
+        ),
+      ];
+      view.rerender(renderDock());
+      expect(shownStatus()).toBe("Codex: Typing");
+
+      // Concurrent dual Agents keep independent queued vs prefilling states with zero cross-talk.
+      const agentA = runStatus({
+        id: "run-a",
+        agent: { display_name: "Alpha", id: "agent-a", kind: "agent" },
+      });
+      const agentB = runStatus({
+        id: "run-b",
+        agent: { display_name: "Beta", id: "agent-b", kind: "agent" },
+      });
+      const dualEvents = {
+        "run-a": [
+          runtimeStatusRecord("1", "working"),
+          runtimeActivityStartedRecord(
+            "2",
+            "phase-a",
+            "response",
+            "prefilling_context",
+            "segment-1",
+            undefined,
+            { done: 4500, total: 10000, percent: 45 },
+          ),
+        ],
+        "run-b": [
+          runtimeStatusRecord("1", "working"),
+          runtimeActivityStartedRecord(
+            "2",
+            "phase-b",
+            "response",
+            "awaiting_model",
+          ),
+        ],
+      };
+      view.unmount();
+      render(renderDock([agentA, agentB], dualEvents));
+      expect(shownStatus()).toBe("Alpha: Prefilling your context (45%)");
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(shownStatus()).toBe("Beta: Waiting for model");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("prefers a live input wait over typing and lets a new tool displace a queue notice", () => {
     const records = [
@@ -4749,11 +4878,18 @@ function runtimeActivityStartedRecord(
       { type: "activity.started" }
     >["content"]
   >,
+  progress?: NonNullable<
+    Extract<
+      TeamHubRuntimePresentationEventRecord["event"],
+      { type: "activity.started" }
+    >["progress"]
+  >,
 ): TeamHubRuntimePresentationEventRecord {
   return {
     event: {
       activity_id: activityId,
       ...(content === undefined ? {} : { content }),
+      ...(progress === undefined ? {} : { progress }),
       kind,
       title,
       type: "activity.started",
@@ -4768,11 +4904,18 @@ function runtimeActivityUpdatedRecord(
   activityId: string,
   detail: string,
   segmentId = "segment-1",
+  progress?: NonNullable<
+    Extract<
+      TeamHubRuntimePresentationEventRecord["event"],
+      { type: "activity.updated" }
+    >["progress"]
+  >,
 ): TeamHubRuntimePresentationEventRecord {
   return {
     event: {
       activity_id: activityId,
       detail,
+      ...(progress === undefined ? {} : { progress }),
       type: "activity.updated",
     },
     event_ordinal: eventOrdinal,

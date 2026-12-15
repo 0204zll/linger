@@ -42,6 +42,7 @@ func taskPublicPresentationEvent(event normalizedPresentationEvent) (normalizedP
 		return normalizedPresentationEvent{}, err
 	}
 	delete(fields, "content")
+	delete(fields, "progress")
 	if event.EventType == "activity.updated" {
 		fields["detail"] = json.RawMessage(`"Working"`)
 	}

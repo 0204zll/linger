@@ -938,7 +938,9 @@ function resolveAgentRuntimeStatusSegment({
               ? "Waiting for your input"
               : phase?.kind === "recovery"
                 ? "Recovering"
-                : phase?.kind === "response" && phase.title !== "awaiting_model"
+                : phase?.kind === "response" &&
+                    phase.title !== "awaiting_model" &&
+                    phase.title !== "prefilling_context"
                   ? "Responding"
                   : phase
                     ? "Working"
@@ -996,11 +998,18 @@ function resolveAgentRuntimeStatusSegment({
                   phase.kind,
                   phase.title,
                   phase.entries,
-                  { activityId: phase.activityId },
+                  {
+                    activityId: phase.activityId,
+                    progress: phase.progress,
+                  },
                 ).summary,
                 ...(isRuntimePhaseNotice(phase)
                   ? { indicator: "clock" as const }
                   : { iconKind: phase.kind }),
+                ...(phase.kind === "response" &&
+                phase.title === "prefilling_context"
+                  ? { progressKey: `prefilling_context:${phase.activityId}` }
+                  : {}),
                 activityId: phase.activityId,
                 phase: true,
               }
@@ -1883,6 +1892,7 @@ function StatusLineText({
     <span
       className={cn(
         "block min-w-0 truncate leading-4",
+        content.progressKey && "tabular-nums",
         content.tone === "live" && !settled && "town-status-shimmer",
         content.tone === "muted" && "text-app-subtle",
         content.tone === "danger" && "text-app-ink",

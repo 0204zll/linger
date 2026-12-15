@@ -462,18 +462,27 @@ type planStep struct {
 	Status  string `json:"status"`
 }
 
+type activityProgress struct {
+	Done    *int64 `json:"done,omitempty"`
+	Total   *int64 `json:"total,omitempty"`
+	Cached  *int64 `json:"cached,omitempty"`
+	Percent *int   `json:"percent,omitempty"`
+}
+
 type activityStartedEvent struct {
 	Type       string                 `json:"type"`
 	ActivityID string                 `json:"activity_id"`
 	Kind       string                 `json:"kind"`
 	Title      string                 `json:"title"`
 	Content    []activityContentBlock `json:"content,omitempty"`
+	Progress   *activityProgress      `json:"progress,omitempty"`
 }
 
 type activityUpdatedEvent struct {
-	Type       string `json:"type"`
-	ActivityID string `json:"activity_id"`
-	Detail     string `json:"detail"`
+	Type       string            `json:"type"`
+	ActivityID string            `json:"activity_id"`
+	Detail     string            `json:"detail"`
+	Progress   *activityProgress `json:"progress,omitempty"`
 }
 
 type activityFinishedEvent struct {
@@ -528,7 +537,8 @@ func normalizeOfferedPresentationEvent(raw json.RawMessage) (normalizedPresentat
 		var event activityStartedEvent
 		if strictJSON(raw, &event) != nil || event.Type != "activity.started" ||
 			!activityIDPattern.MatchString(event.ActivityID) || !validActivityKind(event.Kind) ||
-			strings.TrimSpace(event.Title) == "" || len([]rune(event.Title)) > 200 || !validActivityContent(event.Content) {
+			strings.TrimSpace(event.Title) == "" || len([]rune(event.Title)) > 200 || !validActivityContent(event.Content) ||
+			!validActivityProgress(event.Progress) {
 			return normalizedPresentationEvent{}, ErrInvalid
 		}
 		normalized, err := normalizedEvent(event.Type, event)
@@ -537,7 +547,8 @@ func normalizeOfferedPresentationEvent(raw json.RawMessage) (normalizedPresentat
 	case "activity.updated":
 		var event activityUpdatedEvent
 		if strictJSON(raw, &event) != nil || event.Type != "activity.updated" ||
-			!activityIDPattern.MatchString(event.ActivityID) || strings.TrimSpace(event.Detail) == "" || len([]rune(event.Detail)) > 200 {
+			!activityIDPattern.MatchString(event.ActivityID) || strings.TrimSpace(event.Detail) == "" || len([]rune(event.Detail)) > 200 ||
+			!validActivityProgress(event.Progress) {
 			return normalizedPresentationEvent{}, ErrInvalid
 		}
 		normalized, err := normalizedEvent(event.Type, event)
@@ -580,6 +591,25 @@ func validActivityContent(blocks []activityContentBlock) bool {
 			block.Label != nil && (strings.TrimSpace(*block.Label) == "" || len([]rune(*block.Label)) > 80) {
 			return false
 		}
+	}
+	return true
+}
+
+func validActivityProgress(progress *activityProgress) bool {
+	if progress == nil {
+		return true
+	}
+	if progress.Done != nil && *progress.Done < 0 {
+		return false
+	}
+	if progress.Total != nil && *progress.Total < 0 {
+		return false
+	}
+	if progress.Cached != nil && *progress.Cached < 0 {
+		return false
+	}
+	if progress.Percent != nil && (*progress.Percent < 0 || *progress.Percent > 100) {
+		return false
 	}
 	return true
 }

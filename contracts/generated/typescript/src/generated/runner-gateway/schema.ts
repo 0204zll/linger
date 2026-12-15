@@ -334,6 +334,7 @@ export const runnerGatewayEnvelopeSchema = {
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
+        "activity_progress",
       ],
     },
     ReasoningEffort: {
@@ -8228,6 +8229,26 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    RunActivityProgress: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        done: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        total: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        cached: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        percent: {
+          type: "integer",
+          minimum: 0,
+          maximum: 100,
+        },
+      },
+    },
     RunActivityContentBlock: {
       type: "object",
       additionalProperties: false,
@@ -8398,6 +8419,9 @@ export const runnerGatewayEnvelopeSchema = {
                 $ref: "#/$defs/RunActivityContentBlock",
               },
             },
+            progress: {
+              $ref: "#/$defs/RunActivityProgress",
+            },
           },
         },
         {
@@ -8415,6 +8439,9 @@ export const runnerGatewayEnvelopeSchema = {
               type: "string",
               minLength: 1,
               maxLength: 200,
+            },
+            progress: {
+              $ref: "#/$defs/RunActivityProgress",
             },
           },
         },

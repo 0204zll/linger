@@ -1755,6 +1755,8 @@
     "preparingRead": "正在准备读取文件",
     "preparingSearch": "正在准备搜索",
     "awaitingModel": "正在等待模型响应",
+    "prefillingContext": "正在读取上下文",
+    "prefillingContextPercent": "正在读取上下文（{percent}%）",
     "compactingContext": "正在压缩上下文",
     "reviewingPermission": "正在审校权限",
     "checkingCompletion": "正在检查回复状态",

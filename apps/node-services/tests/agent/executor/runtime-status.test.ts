@@ -418,6 +418,57 @@ describe("TeamHub Runtime status publisher", () => {
     expect(fixture.offers).toHaveLength(1);
   });
 
+  it("serializes and validates bounded activity progress payloads", async () => {
+    const fixture = createClientFixture();
+    const publisher = createRuntimeStatusPublisher({ client: fixture.client });
+    const session = await publisher.open(validOpenInput());
+
+    await session.publish([
+      {
+        type: "activity.started",
+        activityId: "phase-prefill",
+        kind: "response",
+        title: "prefilling_context",
+        progress: { done: 450, total: 1000, cached: 100, percent: 45 },
+      },
+      {
+        type: "activity.updated",
+        activityId: "phase-prefill",
+        detail: "prefilling_context",
+        progress: { done: 820, total: 1000, cached: 100, percent: 82 },
+      },
+    ]);
+
+    expect(fixture.offers.slice(-2).map(({ event }) => event)).toEqual([
+      {
+        type: "activity.started",
+        activity_id: "phase-prefill",
+        kind: "response",
+        title: "prefilling_context",
+        progress: { done: 450, total: 1000, cached: 100, percent: 45 },
+      },
+      {
+        type: "activity.updated",
+        activity_id: "phase-prefill",
+        detail: "prefilling_context",
+        progress: { done: 820, total: 1000, cached: 100, percent: 82 },
+      },
+    ]);
+
+    const beforeInvalid = fixture.offers.length;
+    await expect(
+      session.publish([
+        {
+          type: "activity.updated",
+          activityId: "phase-prefill",
+          detail: "prefilling_context",
+          progress: { done: 100, total: 1000, percent: 105 },
+        },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(fixture.offers).toHaveLength(beforeInvalid);
+  });
+
   it("keeps later batches live after one callback failure", async () => {
     let failures = 0;
     const fixture = createClientFixture((body) => {
@@ -598,6 +649,113 @@ describe("TeamHub Runtime status publisher", () => {
       { type: "status.changed", status: "queued", title: "Waiting for model" },
       { type: "status.changed", status: "working" },
       { type: "status.changed", status: "queued", queue_ahead: 1 },
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "runtime_status.legacy_teamhub_fallback",
+      { executionId: "run_1", operation: "offerPresentationEvents" },
+    );
+  });
+
+  it("retries mixed batches with activity progress stripped when an older TeamHub rejects progress with HTTP 400", async () => {
+    const fixture = createClientFixture();
+    const { log, logger } = createTestLogger();
+    const defaultOffer =
+      fixture.offerPresentationEvents.getMockImplementation()!;
+    fixture.offerPresentationEvents.mockImplementation(async (body) => {
+      if (body.events.some((entry) => "progress" in entry.event)) {
+        throw new TeamHubRuntimeStateError(400, "unknown field progress");
+      }
+      return defaultOffer(body);
+    });
+    const publisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+
+    const session = await publisher.open(validOpenInput());
+    await session.publish([
+      {
+        type: "activity.started",
+        activityId: "phase-wait",
+        kind: "response",
+        title: "awaiting_model",
+      },
+    ]);
+    await session.publish([
+      {
+        type: "activity.finished",
+        activityId: "phase-wait",
+        outcome: "succeeded",
+      },
+      {
+        type: "activity.started",
+        activityId: "phase-prefill",
+        kind: "response",
+        title: "prefilling_context",
+        progress: { done: 450, total: 1000, cached: 100, percent: 45 },
+      },
+      {
+        type: "activity.updated",
+        activityId: "phase-prefill",
+        detail: "Working",
+        progress: { done: 820, total: 1000, cached: 100, percent: 82 },
+      },
+      {
+        type: "activity.finished",
+        activityId: "phase-prefill",
+        outcome: "succeeded",
+      },
+      {
+        type: "status.changed",
+        status: "thinking",
+      },
+    ]);
+
+    const calls = fixture.offerPresentationEvents.mock.calls.map(
+      ([batch]) => batch.events,
+    );
+    // Call 0: initial working; Call 1: awaiting_model start; Call 2: mixed batch rejected (400); Call 3: retried without progress
+    expect(calls).toHaveLength(4);
+    expect(calls[3]!.map((item) => item.command_id)).toEqual(
+      calls[2]!.map((item) => item.command_id),
+    );
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      {
+        type: "status.changed",
+        status: "working",
+      },
+      {
+        type: "activity.started",
+        activity_id: "phase-wait",
+        kind: "response",
+        title: "awaiting_model",
+      },
+      {
+        type: "activity.finished",
+        activity_id: "phase-wait",
+        outcome: "succeeded",
+      },
+      {
+        type: "activity.started",
+        activity_id: "phase-prefill",
+        kind: "response",
+        title: "prefilling_context",
+      },
+      {
+        type: "activity.updated",
+        activity_id: "phase-prefill",
+        detail: "Working",
+      },
+      {
+        type: "activity.finished",
+        activity_id: "phase-prefill",
+        outcome: "succeeded",
+      },
+      {
+        type: "status.changed",
+        status: "thinking",
+      },
     ]);
     expect(log).toHaveBeenCalledWith(
       "warn",
