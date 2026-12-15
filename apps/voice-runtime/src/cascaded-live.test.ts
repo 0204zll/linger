@@ -1017,6 +1017,7 @@ describe("CascadedLiveSession", () => {
     let activeStreams = 0;
     let maxConcurrentStreams = 0;
     let phantomChunkEmitted = false;
+    const seenInputs: string[] = [];
 
     const session = await CascadedLiveSession.open({
       voiceSessionId: "vs_moss_silence_breaker",
@@ -1029,7 +1030,8 @@ describe("CascadedLiveSession", () => {
         history: [{ role: "user", text: "Check meetings." }],
         tenantId: "tenant_1",
       },
-      llmStream: async function* () {
+      llmStream: async function* (input) {
+        seenInputs.push(input.input);
         // Long run-on exceeding MOSS firstClauseForceWeight (210) hits a forced
         // comma split so TTS closes the trailing comma with a period while UI
         // preserves the original comma.
@@ -1103,6 +1105,17 @@ describe("CascadedLiveSession", () => {
     expect(phantomChunkEmitted).toBe(false);
     expect(events.some((ev) => ev.type === "provider_error")).toBe(false);
 
+    // The provisional caption includes the capped clause. The final caption
+    // and the next turn must agree on which clause actually finished.
+    const completed = synthesizedClauses[1]!;
+    expect(events.find((event) => event.type === "audio_done")).toEqual({
+      type: "audio_done",
+      completedText: completed,
+    });
+    session.respond();
+    await collectUntil(iter, (event) => event.type === "response_finished");
+    expect(seenInputs[1]).toContain(completed);
+    expect(seenInputs[1]).not.toContain(synthesizedClauses[0]!.slice(0, 8));
     await session.close();
   });
 
@@ -1559,6 +1572,36 @@ describe("CascadedLiveSession", () => {
       );
       expect(clauses.map((c) => c.text)).toEqual([opening, continuation]);
       expect(chunker.flush()).toEqual([]);
+    }
+  });
+
+  it("starts a long spoken list at a full item while the rest is arriving", () => {
+    const prefix = "\u3042\u3001".repeat(12);
+    const text = prefix + "\u3044\u3001".repeat(8) + "\u3046\u3002";
+    for (const stream of [[text], [...text]]) {
+      const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+      const result = stream.flatMap((fragment) => chunker.push(fragment));
+      expect(result.map((c) => c.text)).toEqual([prefix]);
+      expect([...result, ...chunker.flush()].map((c) => c.text).join("")).toBe(
+        text,
+      );
+    }
+  });
+
+  it("does not expose a silent span or split one ordinary list separator", () => {
+    for (const text of [
+      "\u3042".repeat(23) + "\u3001\u3044\u3002",
+      "See https://example.org/" +
+        "\u3042\u3001".repeat(16) +
+        "\u3044 and let me know.",
+      'Checking. <tool_call>{"item":"' +
+        "\u3042\u3001".repeat(16) +
+        '\u3044"}</tool_call>',
+    ]) {
+      const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
+      const out = [...text].flatMap((fragment) => chunker.push(fragment));
+      out.push(...chunker.flush());
+      expect(out.map((c) => c.text)).toEqual([sanitizeTextForSpeech(text)]);
     }
   });
 

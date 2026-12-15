@@ -54,6 +54,8 @@ export interface IncrementalTtsChunkerOptions {
   /** Release a shorter complete opening once the next sentence alone
    * reaches firstClauseMinWeight. Keep consecutive short sentences together. */
   readonly shortOpeningMinWeight?: number;
+  /** Permit a full-size opening at an ideographic list separator. */
+  readonly splitOpeningList?: boolean;
   readonly firstClauseForceWeight?: number;
   readonly laterClauseMinWeight?: number;
   readonly laterClauseMaxWeight?: number;
@@ -90,6 +92,7 @@ export class IncrementalTtsChunker {
   readonly #speed: number;
   readonly #firstMinWeight: number;
   readonly #shortOpeningMinWeight: number;
+  readonly #splitOpeningList: boolean;
   readonly #firstForceWeight: number;
   readonly #laterMinWeight: number;
   readonly #laterMaxWeight: number;
@@ -106,6 +109,7 @@ export class IncrementalTtsChunker {
     this.#firstMinWeight =
       options.firstClauseMinWeight ?? FIRST_CLAUSE_MIN_WEIGHT;
     this.#shortOpeningMinWeight = options.shortOpeningMinWeight ?? Infinity;
+    this.#splitOpeningList = options.splitOpeningList ?? false;
     this.#firstForceWeight =
       options.firstClauseForceWeight ?? FIRST_CLAUSE_FORCE_WEIGHT;
     this.#laterMinWeight =
@@ -224,6 +228,7 @@ export class IncrementalTtsChunker {
     let weight = 0;
     let openingEnd = -1;
     let openingWeight = 0;
+    let listSeparators = 0;
     let lastClauseIdx = -1;
     let lastSpaceIdx = -1;
     let lastUnspacedIdx = -1;
@@ -291,6 +296,18 @@ export class IncrementalTtsChunker {
         if (ch === ":" && isHttpSchemeColon(buffer, i, nextIdx)) {
           i = nextIdx;
           continue;
+        }
+        // A long enumeration can occupy the entire answer. Start on a
+        // complete item without opening up ordinary prose to comma cuts.
+        if (isFirst && this.#splitOpeningList && ch === "\u3001") {
+          listSeparators++;
+          if (
+            listSeparators >= 2 &&
+            openingEnd < 0 &&
+            weight >= minWeight &&
+            isPlainOpening(buffer, nextIdx)
+          )
+            return nextIdx;
         }
         lastClauseIdx = nextIdx;
         if (weight >= commaMinWeight) {

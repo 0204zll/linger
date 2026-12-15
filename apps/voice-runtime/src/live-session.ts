@@ -46,7 +46,11 @@ export type LiveEvent =
   | { type: "transcript_completed"; itemId: string; text: string }
   | { type: "audio_started"; update: boolean }
   | { type: "audio_delta"; pcm: Int16Array }
-  | { type: "audio_done" }
+  | {
+      type: "audio_done";
+      /** Present on a synthesis cutoff. Only completed clauses of this audio round are safe to persist. */
+      completedText?: string;
+    }
   | {
       type: "text_delta";
       text: string;
