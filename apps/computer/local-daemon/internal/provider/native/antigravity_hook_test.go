@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,24 +41,14 @@ func TestAntigravityHookEndpointWritesHooksConfigAndRoutesBySession(t *testing.T
 	if len(entry["PreInvocation"]) != 1 || len(entry["Stop"]) != 1 {
 		t.Fatalf("unexpected hooks.json structure: %s", raw)
 	}
-	if runtime.GOOS == "windows" {
-		if len(entry["PreToolUse"]) != 0 {
-			t.Fatalf("expected resident PreToolUse omitted on Windows: %s", raw)
+	for _, hook := range entry["PreToolUse"] {
+		nested, _ := hook["hooks"].([]any)
+		if len(nested) != 1 {
+			t.Fatalf("unexpected PreToolUse hooks: %v", hook)
 		}
-	} else {
-		if len(entry["PreToolUse"]) != 1 {
-			t.Fatalf("unexpected PreToolUse structure: %s", raw)
-		}
-		if entry["PreToolUse"][0]["matcher"] != "run_command" {
-			t.Fatalf("unexpected PreToolUse matcher: %v", entry["PreToolUse"][0])
-		}
-		nestedPreToolUse, _ := entry["PreToolUse"][0]["hooks"].([]any)
-		if len(nestedPreToolUse) != 1 {
-			t.Fatalf("unexpected PreToolUse hooks: %v", entry["PreToolUse"][0])
-		}
-		preToolUseCmd, _ := nestedPreToolUse[0].(map[string]any)["command"].(string)
-		if !strings.Contains(preToolUseCmd, ep.URL()+"?event=PreToolUse") {
-			t.Fatalf("PreToolUse hook command=%q missing ?event=PreToolUse", preToolUseCmd)
+		cmd, _ := nested[0].(map[string]any)["command"].(string)
+		if !strings.Contains(cmd, ep.URL()+"?event=PreToolUse") {
+			t.Fatalf("PreToolUse hook command=%q missing ?event=PreToolUse", cmd)
 		}
 	}
 	cmd, _ := entry["PreInvocation"][0]["command"].(string)
@@ -376,32 +366,75 @@ func TestAntigravityHookEndpointCloseJoinsRemoveRootError(t *testing.T) {
 	}
 }
 
-func TestAntigravityHooksDocumentOmitsPreToolUseOnWindows(t *testing.T) {
-	exe := `C:\Program Files (x86)\Linger\linger-computer-daemon.exe`
-
-	winDoc := antigravityHooksDocument("windows", exe, "http://127.0.0.1:12345/hook")
-	winGroup := winDoc["linger-steer"].(map[string]any)
-	if _, ok := winGroup["PreInvocation"]; !ok {
-		t.Fatal("windows hooks document missing PreInvocation")
-	}
-	if _, ok := winGroup["Stop"]; !ok {
-		t.Fatal("windows hooks document missing Stop")
-	}
-	if _, ok := winGroup["PreToolUse"]; ok {
-		t.Fatalf("windows hooks document must omit PreToolUse: %v", winGroup)
-	}
-
-	for _, goos := range []string{"darwin", "linux"} {
-		posixDoc := antigravityHooksDocument(goos, "/opt/linger/daemon", "http://127.0.0.1:12345/hook")
-		group := posixDoc["linger-steer"].(map[string]any)
-		preToolUse, ok := group["PreToolUse"].([]any)
-		if !ok || len(preToolUse) != 1 {
-			t.Fatalf("%s hooks document missing PreToolUse: %v", goos, group)
+func TestAntigravityPreToolUseMatchers(t *testing.T) {
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		doc := antigravityHooksDocument(goos, "daemon", "http://127.0.0.1:12345/hook")
+		group := doc["linger-steer"].(map[string]any)
+		if group["PreInvocation"] == nil || group["Stop"] == nil {
+			t.Fatalf("%s missing session hooks", goos)
 		}
-		nested := preToolUse[0].(map[string]any)["hooks"].([]any)
-		cmd, _ := nested[0].(map[string]any)["command"].(string)
-		if !strings.Contains(cmd, "http://127.0.0.1:12345/hook?event=PreToolUse") {
-			t.Fatalf("%s PreToolUse command = %q", goos, cmd)
+		entries, _ := group["PreToolUse"].([]any)
+		var got []string
+		for _, entry := range entries {
+			got = append(got, entry.(map[string]any)["matcher"].(string))
 		}
+		want := []string{"write_file", "write_to_file"}
+		if goos != "windows" {
+			want = append(want, "run_command")
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s matchers = %v, want %v", goos, got, want)
+		}
+	}
+}
+
+func TestAntigravityContextViewWrites(t *testing.T) {
+	root := t.TempDir()
+	views := filepath.Join(root, "context-views")
+	dir := filepath.Join(views, "0123456789abcdef0123456789ab7910", "workspace")
+	typo := filepath.Join(views, "0123456789abcdef0123456789ab7e79")
+	other := filepath.Join(views, "another", "workspace")
+	for _, path := range []string{dir, other} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := antigravityTurn{spec: RunSpec{Dir: dir}}
+	for _, tc := range []struct {
+		name, tool, key, path, decision string
+	}{
+		{"typo", "write_file", "Path", filepath.Join(typo, "workspace", "args.json"), "deny"},
+		{"existing", "write_to_file", "TargetFile", filepath.Join(other, "args.json"), "deny"},
+		{"relative escape", "write_file", "path", "../../another/workspace/args.json", "deny"},
+		{"prefix", "write_file", "Path", filepath.Dir(dir) + "-other/workspace/args.json", "deny"},
+		{"nested", "write_file", "Path", filepath.Join(dir, "playground", "new", "args.json"), "allow"},
+		{"outside", "write_file", "Path", filepath.Join(root, "context-views-backup", "file"), "allow"},
+		{"read", "read_file", "Path", filepath.Join(other, "file"), "allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := &AntigravityHookToolCall{Name: tc.tool, Args: map[string]any{tc.key: tc.path}}
+			resp := turn.onHook(t.Context(), AntigravityHookRequest{HookEventName: "PreToolUse", ToolCall: call})
+			if resp.Decision != tc.decision || tc.decision == "deny" && !strings.Contains(resp.Reason, dir) {
+				t.Errorf("hook response = %+v, want %s", resp, tc.decision)
+			}
+
+			// Missing or oversized hooks can leave ACP as the only check.
+			var out bytes.Buffer
+			turn.proc = &acpProcess{conn: newACPConn(&out, nil)}
+			params, err := json.Marshal(map[string]any{
+				"toolCall": map[string]any{"name": call.Name, "rawInput": call.Args},
+				"options":  []map[string]string{{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "deny"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn.permission(acpFrame{ID: json.RawMessage("1"), Params: params})
+			if !strings.Contains(out.String(), `"optionId":"`+tc.decision+`"`) {
+				t.Errorf("permission response = %s, want %s", out.String(), tc.decision)
+			}
+		})
+	}
+	if _, err := os.Stat(typo); !os.IsNotExist(err) {
+		t.Fatalf("unexpected view directory: %v", err)
 	}
 }

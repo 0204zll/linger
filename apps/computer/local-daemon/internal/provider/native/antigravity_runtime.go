@@ -630,6 +630,18 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 	}
 }
 
+func (t *antigravityTurn) writesOtherView(tool string, args map[string]any) bool {
+	if tool != "write_file" && tool != "write_to_file" {
+		return false
+	}
+	for _, key := range []string{"Path", "TargetFile", "path", "file_path"} {
+		if target, ok := args[key].(string); ok && target != "" {
+			return permission.OtherContextView(t.spec.Dir, target)
+		}
+	}
+	return false
+}
+
 func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) AntigravityHookResponse {
 	t.proc.noteTranscriptPath(req)
 	switch req.HookEventName {
@@ -682,6 +694,9 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 	case "PreToolUse":
 		if t.compaction {
 			return AntigravityHookResponse{Decision: "deny", Reason: "Tools are disabled during compaction."}
+		}
+		if call := req.ToolCall; call != nil && t.writesOtherView(call.Name, call.Args) {
+			return AntigravityHookResponse{Decision: "deny", Reason: "This path belongs to a different context view. Retry with the current workspace: " + t.spec.Dir}
 		}
 		if t.spec.ShellTextHook != "" && runtime.GOOS != "windows" && req.ToolCall != nil {
 			toolName := strings.ToLower(strings.TrimSpace(req.ToolCall.Name))
@@ -1778,11 +1793,14 @@ func (t *antigravityTurn) permission(frame acpFrame) {
 		_ = t.proc.conn.respondError(frame.ID, -32602, "invalid permission request")
 		return
 	}
-	allow := !t.compaction
-	if allow {
-		if reviewer := t.spec.PermissionReviewer; reviewer != nil {
-			allow = reviewer.Review(t.runCtx, antigravityReview(request.ToolCall, t.spec.Dir)).Decision == permission.Allow
-		}
+	// The hook can be unavailable or skip an oversized payload. Enforce the
+	// same boundary before either automatic or reviewed ACP approval.
+	call := request.ToolCall
+	tool, input := antigravityToolName(call), antigravityInput(call.RawInput)
+	allow := !t.compaction && !t.writesOtherView(tool, input)
+	if reviewer := t.spec.PermissionReviewer; allow && reviewer != nil {
+		review := toolReview("antigravity", tool, call.Kind == "execute", input, t.spec.Dir)
+		allow = reviewer.Review(t.runCtx, review).Decision == permission.Allow
 	}
 	wanted := []string{"reject_once", "reject_always"}
 	if allow {
@@ -1797,11 +1815,6 @@ func (t *antigravityTurn) permission(frame acpFrame) {
 		}
 	}
 	_ = t.proc.conn.respond(frame.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
-}
-
-// antigravityReview builds the permission review of one tool call.
-func antigravityReview(call acpUpdate, workspace string) permission.Request {
-	return toolReview("antigravity", antigravityToolName(call), call.Kind == "execute", antigravityInput(call.RawInput), workspace)
 }
 
 // toolReview builds the permission review of one call of a Runtime that

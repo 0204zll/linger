@@ -1062,6 +1062,12 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   first positive `usage_update` `used` value as `pre_tokens`, parks the process
   back only when the turn ends cleanly with no open tool calls and a valid
   release fence, and otherwise retires the process before returning.
+- Before `write_file` or `write_to_file` creates directories, the managed
+  `PreToolUse` hook rejects paths into a sibling of the current Context view
+  under `context-views` and returns the current workspace for a retry. ACP
+  permission requests repeat this check even when the hook cannot run or
+  the Run has no permission reviewer. Ordinary external paths and shared
+  Task links retain their usual permission checks.
 - Managed Antigravity hooks (`--add-dir`) canonicalize their temp directory path
   via symlink resolution and keep the loopback callback URL unquoted on Windows
   (wrapping the full command in outer quotes only when the Daemon executable

@@ -348,22 +348,24 @@ func antigravityHooksDocument(goos, daemonExecutable, endpointURL string) map[st
 		"PreInvocation": handler,
 		"Stop":          handler,
 	}
-	// Windows runs PowerShell where ShellTextHook is inactive; omitting
-	// resident PreToolUse avoids spawning a hook subprocess on every command,
-	// while compaction still denies tools via ACP session/request_permission.
+	tools := []string{"write_file", "write_to_file"}
+	// Windows uses PowerShell, where the shell text check is inactive.
 	if goos != "windows" {
-		preToolUseCmd := antigravityHookCommandForOS(goos, daemonExecutable, endpointURL+"?event=PreToolUse")
-		group["PreToolUse"] = []any{
-			map[string]any{
-				"matcher": "run_command",
-				"hooks": []any{map[string]any{
-					"type":    "command",
-					"command": preToolUseCmd,
-					"timeout": timeoutSeconds,
-				}},
-			},
-		}
+		tools = append(tools, "run_command")
 	}
+	preToolUseCmd := antigravityHookCommandForOS(goos, daemonExecutable, endpointURL+"?event=PreToolUse")
+	var hooks []any
+	for _, tool := range tools {
+		hooks = append(hooks, map[string]any{
+			"matcher": tool,
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": preToolUseCmd,
+				"timeout": timeoutSeconds,
+			}},
+		})
+	}
+	group["PreToolUse"] = hooks
 	return map[string]any{
 		"linger-steer": group,
 	}

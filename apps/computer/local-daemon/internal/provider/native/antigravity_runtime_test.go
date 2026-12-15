@@ -622,8 +622,8 @@ func TestAntigravityRunCommandMapsToSharedCommandShape(t *testing.T) {
 	if input["command"] != "teamhub message send --content hi" {
 		t.Fatalf("input = %#v", input)
 	}
-	review := antigravityReview(acpUpdate{Kind: "execute", RawInput: json.RawMessage(`{"CommandLine":"rm -rf build"}`)}, t.TempDir())
-	if review.Action.Command != "rm -rf build" || review.Action.Tool != "Bash" {
+	review := toolReview("antigravity", "run_command", true, input, t.TempDir())
+	if review.Action.Command != input["command"] || review.Action.Tool != "Bash" {
 		t.Fatalf("review = %#v", review.Action)
 	}
 	for _, test := range []struct {
