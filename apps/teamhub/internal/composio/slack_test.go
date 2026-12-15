@@ -524,3 +524,27 @@ func TestSlackPaginationRejectsRepeatedOrCyclicCursor(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackSectionFallbackFollowsReadingOrder(t *testing.T) {
+	message := slackMessage{
+		User: "U1",
+		TS:   "1785916900.000100",
+		Blocks: json.RawMessage(`[{
+            "type":"section",
+            "accessory":{"type":"button","text":{"type":"plain_text","text":"Open"},"action_id":"open"},
+            "fields":[{"type":"mrkdwn","text":"Total"},{"type":"mrkdwn","text":"$100"}],
+            "text":{"type":"mrkdwn","text":"Invoice"}
+        }]`),
+		Attachments: json.RawMessage(`[{
+            "blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Details"}}],
+            "actions":[{"type":"button","text":"Review"}]
+        }]`),
+	}
+	for range 32 {
+		var output strings.Builder
+		renderSlackMessage(&output, SlackIdentity{TeamDomain: "example"}, SlackConversation{ID: "C1"}, message, map[string]string{"U1": "User"}, false)
+		if !strings.Contains(output.String(), "\nInvoice Total $100 Open Review Details\n") {
+			t.Fatalf("unexpected section text: %q", output.String())
+		}
+	}
+}

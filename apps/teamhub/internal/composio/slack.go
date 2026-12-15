@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -517,8 +519,14 @@ func fallbackSlackText(blocks, attachments json.RawMessage) string {
 					parts = append(parts, text)
 				}
 			}
-			for _, child := range typed {
-				walk(child)
+			// A section's main text precedes its fields and accessory.
+			// Other nested objects need a stable order across imports too.
+			walk(typed["text"])
+			walk(typed["fields"])
+			for _, key := range slices.Sorted(maps.Keys(typed)) {
+				if key != "text" && key != "fields" {
+					walk(typed[key])
+				}
 			}
 		case []any:
 			for _, child := range typed {
