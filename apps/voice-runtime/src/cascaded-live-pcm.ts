@@ -36,7 +36,6 @@ const MOSS_MAX_QUIET_SAMPLES = REPLY_SAMPLE_RATE * 3.5;
 // time. The stream deadline still bounds the wait for the next spoken frame.
 const MOSS_PACKED_QUIET_SAMPLES = REPLY_SAMPLE_RATE * 6;
 const MOSS_MAX_RAW_SAMPLES = REPLY_SAMPLE_RATE * 30;
-const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
 // Includes the track timeout when a stalled stream has less than one
 // playback buffer ready at release.
 export const MAX_STREAM_START_MS = 1_500;
@@ -349,13 +348,9 @@ export function emitInterClausePause(
 ): void {
   // Add natural inter-clause pause right before the next clause plays,
   // deducting trailing quiet audio already emitted by the prior clause.
-  // Autoregressive continuation (MOSS with contextId) synthesizes its own
-  // natural sentence breath, so keep the artificial floor compact.
-  const targetPauseMs = turnState.ttsContextId
-    ? Math.min(clausePauseAfterMs, MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS)
-    : clausePauseAfterMs;
+  // A context ID does not guarantee a pause in the next audio chunk.
   const remainingPauseMs = remainingInterSegmentPauseMs(
-    targetPauseMs,
+    clausePauseAfterMs,
     emittedTrailingQuietSamples,
     REPLY_SAMPLE_RATE,
   );

@@ -24,9 +24,7 @@ export function mergeAdjacentClauses(
   maxWeight: number,
 ): EmittedSpeechClause {
   if (maxWeight <= 0 || first.index === 0) return first;
-  // Merge adjacent already-buffered later clauses up to the engine's sentence
-  // budget so MOSS preserves continuous prosody and Kokoro avoids extra fixed
-  // ONNX call overhead and choppy mid-reply underruns.
+  // Whole-clause engines can combine a short queued tail to save a model call.
   let mergedText = first.text;
   let mergedPauseAfterMs = first.pauseAfterMs;
   while (pendingClauses.length > 0) {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CascadedTtsPlayer } from "./cascaded-live-tts.js";
+import { truncateSpokenLedger } from "./incremental-tts-chunker.js";
 import {
   createLocalTtsStreamer,
   type LocalTTSSynthesizeFn,
@@ -52,16 +53,254 @@ function chunk(ms: number, amplitude = 0) {
 afterEach(() => vi.useRealTimers());
 
 describe("MOSS playout", () => {
+  it("keeps the introduction and sentence pauses with one MOSS voice context", async () => {
+    const calls: { text: string; contextId?: string }[] = [];
+    const t = setup(async function* ({ text, contextId }) {
+      calls.push({ text, contextId });
+      yield chunk(500, 2000);
+    });
+    const intro = "\u3042\u3044\u3002" + "\u304b".repeat(10) + ":";
+    const line = "\u3055".repeat(10) + ",\u3057".repeat(6) + "\u3002";
+    const final = "\u3059".repeat(14) + "\u3002";
+    const source = intro + line + final;
+    const chunker = t.player.createClauseChunker();
+    t.params.pendingClauses = [...source].flatMap((delta) =>
+      chunker.push(delta),
+    );
+    t.params.pendingClauses.push(...chunker.flush());
+    await t.run();
+    expect(calls.map((c) => c.text)).toEqual([
+      intro.slice(0, -1) + ".",
+      line,
+      final,
+    ]);
+    expect(calls.map((c) => c.contextId)).toEqual(
+      Array(3).fill(t.turnState.ttsContextId),
+    );
+    expect(t.turnState.spokenLedger.map((c) => c.text)).toEqual([
+      intro,
+      line,
+      final,
+    ]);
+    const [, prev, next] = t.turnState.spokenLedger;
+    expect(next!.startMs - prev!.startMs - prev!.durationMs).toBeCloseTo(360);
+  });
+
+  it.each(["characters", "message"])(
+    "keeps queued sentences separate when streamed as %s",
+    async (mode) => {
+      const sentences = [
+        "The small boat turned east, following the current past the wooden pier.",
+        "A row of lights appeared along the distant shore just before nightfall.",
+        "The last ferry disappeared behind the island a few minutes later.",
+        "We turned back.",
+      ];
+      const source = sentences.join(" ");
+      const requests: string[] = [];
+      const contexts = new Set<string | undefined>();
+      const t = setup(async function* ({ text, contextId }) {
+        requests.push(text);
+        contexts.add(contextId);
+        yield chunk(600, 2200);
+      });
+      const chunker = t.player.createClauseChunker();
+      const deltas = mode === "characters" ? Array.from(source) : [source];
+      t.params.pendingClauses = [
+        ...deltas.flatMap((delta) => chunker.push(delta)),
+        ...chunker.flush(),
+      ];
+      await t.run();
+      expect(requests).toEqual(sentences);
+      expect(contexts).toEqual(new Set([t.turnState.ttsContextId]));
+      expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual(
+        sentences,
+      );
+      expect(t.turnState.incomplete).toBe(false);
+    },
+  );
+
+  it.each(["characters", "message"])(
+    "uses a natural break after repeated script changes in %s",
+    (mode) => {
+      const t = setup(async function* () {
+        yield chunk(500, 2000);
+      });
+      const intro = "\u3042".repeat(10) + "\u3002";
+      const mixed =
+        "\u3042\u3044 alpha beta \u3046\u3048 gamma \u304a delta\uff0c";
+      const tail = "\u3055".repeat(12) + "\u3002";
+      const whole = intro + mixed + tail;
+      const ch = t.player.createClauseChunker();
+      const parts = (mode === "characters" ? [...whole] : [whole]).flatMap(
+        (s) => ch.push(s),
+      );
+      parts.push(...ch.flush());
+      expect(parts.map((p) => p.text)).toEqual([intro, mixed, tail]);
+      for (const middle of [
+        "\u3042".repeat(7) + " alpha " + "\u3044".repeat(5) + "\uff0c",
+        "\u3042\u3044 alpha beta \u3046\u3048 gamma \u304a 12,345 ",
+        "\u3042a\u3044b\uff0c",
+      ]) {
+        const c = t.player.createClauseChunker();
+        const chunks = [...c.push(intro + middle + tail), ...c.flush()];
+        expect(chunks.map((p) => p.text)).toEqual([intro, middle + tail]);
+      }
+    },
+  );
+
+  it("only counts a segment after its final playback sample on interruption", async () => {
+    const t = setup(async function* () {
+      yield chunk(800, 2000);
+      yield chunk(450);
+      yield chunk(300, 2200);
+    });
+    const first = "The forecast is ready.";
+    const second = "The first stop, the afternoon session.";
+    t.params.pendingClauses = [
+      { index: 0, text: first, pauseAfterMs: 360 },
+      { index: 1, text: second, pauseAfterMs: 0 },
+    ];
+    await t.run();
+    const ledger = t.turnState.spokenLedger;
+    expect(ledger).toHaveLength(2);
+    const end = ledger[1]!.startMs + ledger[1]!.durationMs;
+    expect(truncateSpokenLedger(ledger, 900)).toBe("");
+    expect(truncateSpokenLedger(ledger, ledger[1]!.startMs - 1)).toBe(first);
+    expect(truncateSpokenLedger(ledger, ledger[1]!.startMs + 1100)).toBe(first);
+    expect(truncateSpokenLedger(ledger, end - 1 / 24)).toBe(first);
+    expect(truncateSpokenLedger(ledger, end)).toBe(first + " " + second);
+  });
+
+  it.each([
+    [1550, 1.05],
+    [1900, 1.05],
+    [2400, 1.05],
+    [1550, 1.2],
+    [500, 1.05],
+  ])(
+    "preserves already paced audio of %i ms at %s while buffered",
+    async (duration, speed) => {
+      const phrase = "\u3042".repeat(10) + "\u3002";
+      const t = setup(async function* ({ text: input }) {
+        yield chunk(input === text ? 4800 : duration, 2000);
+      });
+      t.player.setSpeed(speed);
+      t.params.turnState = t.player.createTurnState({
+        turnId: "test",
+        update: false,
+        basePlaybackOffsetMs: 0,
+        spokenLedger: [],
+      });
+      t.params.pendingClauses.push({ index: 1, text: phrase, pauseAfterMs: 0 });
+      await t.run();
+      const [opening, last] = t.params.turnState.spokenLedger;
+      expect(last!.durationMs).toBe(duration);
+      expect(last!.text).toBe(phrase);
+      expect(last!.startMs).toBeCloseTo(opening!.durationMs);
+      expect(t.params.onTextDelta).toHaveBeenCalledTimes(2);
+      const frames = t.params.onAudioDelta.mock.calls.map(
+        ([pcm]) => pcm.length,
+      );
+      expect(Math.max(...frames)).toBeLessThanOrEqual(480);
+      expect(frames.reduce((a, b) => a + b, 0)).toBeCloseTo(
+        t.params.turnState.playedCursorMs * 24,
+      );
+    },
+  );
+
+  it("never holds a live opening or re-times a partially released continuation", async () => {
+    vi.useFakeTimers();
+    const phrase = "\u3042".repeat(10) + "\u3002";
+    let calls = 0;
+    const t = setup(async function* () {
+      if (++calls === 1) {
+        yield chunk(3200, 2000);
+        return;
+      }
+      yield chunk(1000, 2000);
+      await vi.advanceTimersByTimeAsync(2800);
+      expect(t.params.onTextDelta).toHaveBeenCalledTimes(2);
+      yield chunk(550, 2000);
+    });
+    t.params.pendingClauses.push({ index: 1, text: phrase, pauseAfterMs: 0 });
+    await t.run();
+    expect(t.turnState.spokenLedger[1]!.durationMs).toBeCloseTo(1550);
+  });
+
+  it("does not break long MOSS speech inside a number or time", () => {
+    const t = setup(async function* () {
+      yield chunk(500, 2000);
+    });
+    const chunker = t.player.createClauseChunker();
+    const source = "a".repeat(116) + " 12,345 at 11:30 today.";
+    const chunks = [...source].flatMap((delta) => chunker.push(delta));
+    expect(chunks.map((part) => part.text)).toEqual([source]);
+  });
+
+  it("keeps the in-flight round at its original rate when a tool completes", async () => {
+    const rates: (number | undefined)[] = [];
+    const t = setup(async function* ({ speed }) {
+      rates.push(speed);
+      if (rates.length === 1) t.player.setSpeed(0.85);
+      yield chunk(900, 2200);
+    });
+    t.params.pendingClauses.push({ index: 1, text, pauseAfterMs: 0 });
+    await t.run();
+    t.params.turnState = t.player.createTurnState({
+      turnId: "turn_1",
+      afterTool: true,
+      update: false,
+      basePlaybackOffsetMs: t.turnState.playedCursorMs,
+      spokenLedger: t.turnState.spokenLedger,
+    });
+    t.params.pendingClauses.push({ index: 0, text, pauseAfterMs: 0 });
+    await t.run();
+    expect(rates).toEqual([1.05, 1.05, 0.85]);
+    expect(t.params.turnState.ttsContextId).toBe(t.turnState.ttsContextId);
+  });
+
+  it.each(["characters", "message"])(
+    "keeps long MOSS phrases together until a usable pause in %s mode",
+    (mode) => {
+      const t = setup(async function* () {
+        yield chunk(500, 2000);
+      });
+      const opening =
+        "\u3042".repeat(18) +
+        "\uff0c" +
+        "a".repeat(10) +
+        "\uff0c" +
+        "\u3044".repeat(12) +
+        "\uff0c";
+      const rest = "\u3046".repeat(14) + "\u3002";
+      const middle = "a".repeat(55) + ", " + "b".repeat(31) + ",";
+      const tail = "c".repeat(100) + ".";
+      const source = opening + rest + middle + " " + tail;
+      const chunker = t.player.createClauseChunker();
+      const chunks = (mode === "characters" ? [...source] : [source]).flatMap(
+        (delta) => chunker.push(delta),
+      );
+      chunks.push(...chunker.flush());
+      expect(chunks.map((c) => c.text)).toEqual([opening, rest, middle, tail]);
+    },
+  );
+
   it("preserves normal-rate audio when the engine ignores a faster speed", async () => {
     const t = setup(async function* () {
       yield chunk(9000, 2000);
       yield chunk(200, 3500);
     });
     t.player.setSpeed(2);
+    t.params.turnState = t.player.createTurnState({
+      turnId: "turn_2",
+      update: false,
+      basePlaybackOffsetMs: 0,
+      spokenLedger: t.turnState.spokenLedger,
+    });
     await t.run();
     expect(t.params.onAudioDelta.mock.calls.at(-1)?.[0].at(-1)).toBe(3500);
-    expect(t.turnState.incomplete).toBe(false);
-    expect(t.turnState.spokenLedger).toHaveLength(1);
+    expect(t.params.turnState.incomplete).toBe(false);
+    expect(t.params.turnState.spokenLedger).toHaveLength(1);
   });
 
   it.each([2150, 2850, 2860])(
@@ -195,6 +434,130 @@ describe("MOSS playout", () => {
       t.params.onAudioDelta.mock.calls.some(([p]) => p.includes(3200)),
     ).toBe(false);
     expect(calls).toBe(2);
+  });
+
+  it.each(["tool", "recovered"])(
+    "retains the voice and suffix in a %s continuation with its own pause",
+    async (mode) => {
+      const contexts: (string | undefined)[] = [];
+      const t = setup(async function* ({ text, contextId, signal }) {
+        contexts.push(contextId);
+        if (text === "Failed.") {
+          yield chunk(800, 1700);
+          yield chunk(4200);
+        } else if (text === "Opening.") {
+          yield chunk(1400, 2100);
+        } else {
+          yield chunk(2600, 2500);
+          yield chunk(3340);
+          if (!signal.aborted) yield chunk(1100, 3700);
+        }
+      });
+      const opening = { index: 0, text: "Opening.", pauseAfterMs: 160 };
+      const next = {
+        index: 1,
+        text: "The connection was established, the location was verified.",
+        pauseAfterMs: 160,
+      };
+      if (mode === "tool") {
+        t.params.pendingClauses = [opening];
+        await t.run();
+        t.params.turnState = t.player.createTurnState({
+          turnId: "turn_2",
+          update: false,
+          afterTool: true,
+          basePlaybackOffsetMs: t.turnState.playedCursorMs,
+          spokenLedger: [],
+        });
+        t.params.pendingClauses = [next];
+      } else {
+        t.params.pendingClauses = [
+          { index: 0, text: "Failed.", pauseAfterMs: 160 },
+          opening,
+          next,
+        ];
+      }
+      await t.run();
+      const state = t.params.turnState;
+      expect(state.spokenLedger.at(-1)?.text).toBe(next.text);
+      expect(t.params.onAudioDelta.mock.calls.at(-1)?.[0].at(-1)).toBe(3700);
+      expect(state.incomplete).toBe(mode === "recovered");
+      expect(contexts.at(-2)).toBe(contexts.at(-1));
+      expect(state.ttsContextId).toBe(contexts.at(-1));
+    },
+  );
+
+  it.each([37, 480, 3340])(
+    "keeps the suffix and voice after a long internal pause in %i ms packets",
+    async (packetMs) => {
+      const contexts: (string | undefined)[] = [];
+      const t = setup(async function* ({ contextId, signal }) {
+        contexts.push(contextId);
+        if (contexts.length !== 2) {
+          yield chunk(360, 1800);
+          return;
+        }
+        yield chunk(3670, 2000);
+        for (let ms = 0; ms < 3340 && !signal.aborted; ms += packetMs)
+          yield chunk(Math.min(3340 - ms, packetMs));
+        if (!signal.aborted) yield chunk(1180, 3700);
+      });
+      const middle =
+        "\u3042".repeat(16) +
+        " Demo \u3044\uff0c" +
+        "\u3046".repeat(6) +
+        "\uff0c";
+      t.params.pendingClauses = [
+        { index: 0, text: "Opening.", pauseAfterMs: 160 },
+        { index: 1, text: middle, pauseAfterMs: 160 },
+        { index: 2, text: "More.", pauseAfterMs: 0 },
+      ];
+      await t.run();
+      expect(contexts).toEqual(Array(3).fill(t.turnState.ttsContextId));
+      const frames = t.params.onAudioDelta.mock.calls.map(([pcm]) => pcm);
+      expect(frames.some((frame) => frame.includes(3700))).toBe(true);
+      expect(t.turnState.incomplete).toBe(false);
+      expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual([
+        "Opening.",
+        middle,
+        "More.",
+      ]);
+      expect(t.turnState.spokenLedger[1]!.durationMs).toBeLessThanOrEqual(
+        3670 + 1180 + 500 + 100,
+      );
+      expect(t.params.onTextDelta).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each([
+    ["First phrase, another phrase.", 6000],
+    ["One; two.", 6000],
+    ["1,000 at 12:30.", 2500],
+    ["No following phrase,", 2500],
+    [", Leading punctuation.", 2500],
+  ] as const)("bounds generated silence in %s", async (input, limit) => {
+    let quiet = 0;
+    const t = setup(async function* ({ signal, text }) {
+      if (text === "Opening.") {
+        yield chunk(380, 1800);
+        return;
+      }
+      yield chunk(2200, 2000);
+      while (!signal.aborted && quiet < 9000) {
+        quiet += 100;
+        yield chunk(100);
+      }
+    });
+    t.params.pendingClauses = [
+      { index: 0, text: "Opening.", pauseAfterMs: 0 },
+      { index: 1, text: input, pauseAfterMs: 0 },
+    ];
+    await t.run();
+    expect(quiet).toBe(limit);
+    expect(t.turnState.incomplete).toBe(true);
+    expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual([
+      "Opening.",
+    ]);
   });
 
   it("keeps a bounded stop for endless quiet in a packed request", async () => {

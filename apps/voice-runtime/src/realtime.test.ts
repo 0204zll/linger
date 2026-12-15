@@ -179,6 +179,7 @@ describe("localTimeRule", () => {
 describe("cascadedInstructions", () => {
   it("injects holistic recall routing and strict start_task boundaries without volatile local time", () => {
     const rules = cascadedInstructions("Base cascaded prompt.", [
+      { name: "set_speed" },
       { name: "recall_memory" },
       { name: "search_messages" },
       { name: "check_reminders" },
@@ -189,6 +190,15 @@ describe("cascadedInstructions", () => {
       { name: "end_voice_mode" },
     ]);
     expect(rules.startsWith("Base cascaded prompt.")).toBe(true);
+    expect(rules).toContain(
+      "Put the actual passage from beginning to end directly in speech",
+    );
+    expect(rules).toContain(
+      "Keep the current rate unless the user explicitly requests",
+    );
+    expect(rules).toContain(
+      "Deliver the reading in the reply to the tool result",
+    );
     for (const want of [
       "## Conversation Flow & Tool Routing",
       "Holistic recall and personal lookups (answer on the spot, NEVER via start_task)",

@@ -128,7 +128,14 @@ export function cascadedInstructions(
 
   const flowLines: string[] = [
     "- Chat, common knowledge, opinions, arithmetic: answer directly.",
+    "- When the user wants to hear a reading or recitation, the usual brevity and language rules do not apply. Put the actual passage from beginning to end directly in speech, in the requested or original language. Preserve wording and line breaks. Omit introductions, summaries and claims of playback. If a specific requested text is unavailable, ask for it. When no particular text is named, choose a suitable one yourself and perform it immediately without asking for a title or permission.",
   ];
+
+  if (has("set_speed")) {
+    flowLines.push(
+      "- Keep the current rate unless the user explicitly requests a speed change. When asked to change speed and read, call set_speed first with only a brief acknowledgment in speech. Deliver the reading in the reply to the tool result. Use the language of the requested passage even if different from the conversation.",
+    );
+  }
 
   if (directPersonalReads.length > 0) {
     flowLines.push(

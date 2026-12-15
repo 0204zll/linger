@@ -16,6 +16,7 @@ import {
 } from "./cascaded-live-pcm.js";
 import {
   IncrementalTtsChunker,
+  hasInternalSpeechPause,
   type EmittedSpeechClause,
   type SpokenClauseLedgerEntry,
 } from "./incremental-tts-chunker.js";
@@ -30,6 +31,7 @@ import {
 } from "./local-tts.js";
 import {
   isFrameStreamingAutoregressiveTts,
+  localSpeechSpeed,
   isWholeChunkSentenceTts,
   softenAutoregressiveTtsPunctuation,
 } from "./tts-text.js";
@@ -37,10 +39,16 @@ import { LongSilenceCapper } from "./tts-silence.js";
 import { VoiceFailure } from "./voice-failure.js";
 
 const REPLY_SAMPLE_RATE = DICTATION_TTS_TARGET_SAMPLE_RATE; // 24 kHz
-const MOSS_FIRST_CLAUSE_MIN_WEIGHT = 80;
+// Let short fragments accumulate, but send a full sentence before the
+// decoder has to generate a second sentence across a long quiet gap.
+const MOSS_SENTENCE_MIN_WEIGHT = 64;
+const MOSS_OPENING_LIST_MIN_WEIGHT = 80;
 const MOSS_SHORT_OPENING_MIN_WEIGHT = 28;
+// Use a natural pause before a long prompt can overflow the opening
+// acoustic prefix or lose the tail of a later clause.
+const MOSS_OPENING_PAUSE_WEIGHT = 116;
+const MOSS_CONTINUATION_PAUSE_WEIGHT = 80;
 const MOSS_FIRST_CLAUSE_FORCE_WEIGHT = 210;
-const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
 const MOSS_LATER_CLAUSE_MAX_WEIGHT = 220;
 const sentenceBoundaries = new Intl.Segmenter("und", {
   granularity: "sentence",
@@ -80,6 +88,7 @@ export interface PendingInterClausePause {
 
 export interface TtsTurnPlaybackState {
   readonly autoregressiveTts: boolean;
+  readonly speed: number;
   readonly mergeLaterMaxWeight: number;
   ttsContextId: string | undefined;
   incomplete: boolean;
@@ -148,14 +157,18 @@ export function createCascadedClauseChunker(
 ): IncrementalTtsChunker {
   if (isFrameStreamingAutoregressiveTts(modelId)) {
     return new IncrementalTtsChunker({
-      speed,
-      firstClauseMinWeight: MOSS_FIRST_CLAUSE_MIN_WEIGHT,
+      // Preserve the punctuation gap when speech is accelerated.
+      speed: Math.min(1, speed),
+      firstClauseMinWeight: MOSS_SENTENCE_MIN_WEIGHT,
       shortOpeningMinWeight: MOSS_SHORT_OPENING_MIN_WEIGHT,
-      splitOpeningList: true,
+      unspacedSentenceMinWeight: MOSS_SHORT_OPENING_MIN_WEIGHT,
+      openingListMinWeight: MOSS_OPENING_LIST_MIN_WEIGHT,
       firstClauseForceWeight: MOSS_FIRST_CLAUSE_FORCE_WEIGHT,
-      laterClauseMinWeight: MOSS_LATER_CLAUSE_MIN_WEIGHT,
+      laterClauseMinWeight: MOSS_SENTENCE_MIN_WEIGHT,
       laterClauseMaxWeight: MOSS_LATER_CLAUSE_MAX_WEIGHT,
-      splitFirstClauseOnComma: false,
+      firstClauseCommaMinWeight: MOSS_OPENING_PAUSE_WEIGHT,
+      laterClauseCommaMinWeight: MOSS_CONTINUATION_PAUSE_WEIGHT,
+      prosePausesOnly: true,
     });
   }
   if (isWholeChunkSentenceTts(modelId)) {
@@ -190,6 +203,7 @@ export class CascadedTtsPlayer {
   #speed: number;
   #streamSupported: boolean;
   #contextId: string | undefined;
+  #completedContextId: string | undefined;
 
   constructor(
     sessionId: string,
@@ -199,7 +213,7 @@ export class CascadedTtsPlayer {
     this.#sessionId = sessionId;
     this.#connectionId = connectionId;
     this.#config = config;
-    this.#speed = config.speed ?? 1.0;
+    this.#speed = localSpeechSpeed(config.modelId, config.speed) ?? 1.0;
     this.#streamSupported = Boolean(config.synthesizeStream);
   }
 
@@ -224,19 +238,22 @@ export class CascadedTtsPlayer {
     const autoregressiveTts = isFrameStreamingAutoregressiveTts(
       this.#config.modelId,
     );
-    const mergeLaterMaxWeight = autoregressiveTts
-      ? MOSS_LATER_CLAUSE_MAX_WEIGHT
-      : isWholeChunkSentenceTts(this.#config.modelId)
-        ? // Recombine only a short tail, never two complete comma clauses.
-          WHOLE_CHUNK_CONTINUATION_TARGET_WEIGHT
-        : 0;
+    // MOSS groups short fragments in the chunker. Recombining queued
+    // sentences here would make its prompts depend on synthesis speed.
+    const mergeLaterMaxWeight = isWholeChunkSentenceTts(this.#config.modelId)
+      ? WHOLE_CHUNK_CONTINUATION_TARGET_WEIGHT
+      : 0;
     // A tool introduces a new generation round within the same audible reply.
     if (autoregressiveTts && (!params.afterTool || !this.#contextId)) {
+      this.#completedContextId = undefined;
       this.#contextId =
         `${this.#sessionId}:${this.#connectionId}:${params.turnId}`.slice(-128);
     }
     return {
       autoregressiveTts,
+      // A tool can finish while the previous round is still synthesizing.
+      // Apply its new rate from the next round, including any retries.
+      speed: this.#speed,
       mergeLaterMaxWeight,
       ttsContextId: this.#contextId,
       incomplete: false,
@@ -390,11 +407,18 @@ export class CascadedTtsPlayer {
       // MOSS may ignore the speed setting and still emit normal-rate audio.
       caps: maxClauseAudioCaps(
         clause.text,
-        turnState.autoregressiveTts ? Math.min(1, this.#speed) : this.#speed,
+        turnState.autoregressiveTts
+          ? Math.min(1, turnState.speed)
+          : turnState.speed,
       ),
       packed:
         turnState.autoregressiveTts &&
-        Array.from(sentenceBoundaries.segment(ttsText)).length > 1,
+        (Array.from(sentenceBoundaries.segment(ttsText)).length > 1 ||
+          // A tool starts a new ledger, while an earlier failure stays in
+          // turn metrics even after a new voice context has succeeded.
+          (this.#completedContextId !== undefined &&
+            this.#completedContextId === turnState.ttsContextId &&
+            hasInternalSpeechPause(ttsText))),
       clauseAbort,
       framer: new ClauseFrameEmitter(),
       samples: 0,
@@ -464,7 +488,6 @@ export class CascadedTtsPlayer {
       turnState.previousTail = partialTail;
       turnState.lastCaption = partialCaption;
     }
-    stage.release();
     // A final fraction of a silent frame can wake an already drained track
     // several seconds after the last word. Count only frames we delivered.
     const discardQuietTail =
@@ -478,9 +501,10 @@ export class CascadedTtsPlayer {
     if (!discardQuietTail && clauseState.samples) {
       clauseState.framer.flush(
         () => !params.signal.aborted && params.isActive(),
-        params.onAudioDelta,
+        stage.output.onAudioDelta,
       );
     }
+    stage.release();
     if (clauseState.capReason) {
       // A stopped decoder cannot provide reliable continuation state.
       if (moss) this.#resetContext(turnState);
@@ -499,10 +523,12 @@ export class CascadedTtsPlayer {
     if (clauseState.samples > 0) {
       const durationMs = (clauseState.samples * 1_000) / REPLY_SAMPLE_RATE;
       if (!clauseState.capReason) {
+        if (moss) this.#completedContextId = turnState.ttsContextId;
         turnState.spokenLedger.push({
           text: clause.text,
           startMs: clauseStartMs,
           durationMs,
+          ...(moss ? { wholeClauseOnly: true } : {}),
         });
       }
       turnState.playedCursorMs += durationMs;
@@ -549,6 +575,7 @@ export class CascadedTtsPlayer {
     const chunks = this.#streamClausePcm(
       ttsText,
       clauseAbort.signal,
+      turnState.speed,
       turnState.ttsContextId,
       () => {
         // A normal batch has its own timeout. A speculative replacement
@@ -674,6 +701,7 @@ export class CascadedTtsPlayer {
   async *#streamClausePcm(
     text: string,
     signal: AbortSignal,
+    speed: number,
     contextId: string | undefined,
     onBatchFallback: () => void,
   ): AsyncIterable<Int16Array> {
@@ -681,7 +709,7 @@ export class CascadedTtsPlayer {
       text,
       modelId: this.#config.modelId,
       voice: this.#config.voice,
-      speed: this.#speed,
+      speed,
       useGpu: this.#config.useGpu,
       keepLoadedSeconds: this.#config.keepLoadedSeconds,
       ...(contextId ? { contextId } : {}),

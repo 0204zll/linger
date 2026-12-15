@@ -79,7 +79,7 @@ const maximumSpeed = 1.5;
 export const xaiSpeedTool: LiveTool = {
   name: "set_speed",
   description:
-    "Change how fast I talk, for this call only; the next call is back to normal. Call it when the user asks me to speak faster, slower or at normal speed: 1 is normal, 0.7 slowest, 1.5 fastest, about 0.15 per step faster or slower. It applies from the next sentence; after calling it, briefly ask at the new speed whether this is OK. The voice cannot be changed; when the user wants another voice, say only the speed can be changed right now.",
+    "Change the speech rate for this call only. Use only when the user explicitly asks to change speed. Never infer a speed change from the content, length or style of a reading. 1 is normal, 0.7 slowest, 1.5 fastest, about 0.15 per step. This setting neither reads text nor confirms playback. After the change, speak any requested content directly. Only confirm the rate if that was the entire request. The voice cannot be changed.",
   parameters: {
     type: "object",
     properties: {

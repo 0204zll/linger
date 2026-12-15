@@ -2687,7 +2687,11 @@ export class LiveVoiceWorker {
     if (typeof speed !== "number" || !this.session?.setSpeed(speed))
       return JSON.stringify({ error: "unsupported_speed" });
     this.speed = speed;
-    return JSON.stringify({ status: "done", speed });
+    return JSON.stringify({
+      status: "speed_changed",
+      speed,
+      scope: "rate_only",
+    });
   }
 
   private onClientEvent(event: VoiceLiveClientEvent) {

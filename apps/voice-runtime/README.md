@@ -22,4 +22,29 @@ Commands, conventions and boundaries are in [AGENTS.md](./AGENTS.md).
 
 - Compare the same session's `Voice cascaded live TTS clause metrics` and `Voice cascaded live TTS clause capped` entries. `firstVoicedMs` measures time to speech. `maxChunkGapMs` records the largest gap between synthesis chunks, including quiet chunks.
 - A playback underrun separates time before the next frame arrived (`arrivalLateMs`) from time spent waiting in the worker (`queuedWaitMs`). Compare these with client audio counters before attributing a gap to the network.
+- For MOSS, a long pause inside a sentence can precede more words. After a completed clause, a continuation with speech on both sides of a clause separator gets the same six-second generated silence limit as a multi-sentence request. This follows the voice context across tool calls. After a reset, one completed clause establishes continuity again, while the turn still records the earlier failure. The player still limits audible silence to 500 ms and the stream idle timeout to four seconds. Single-sentence openings and retries keep the tighter tail guard. Numeric separators and trailing punctuation do not grant extra time.
 - MOSS can retry an unheard clause once. If speech was cut short, `incompleteAudio` marks the turn. Playout drains queued frames and the final caption keeps completed clauses. Recording and dictation use separate paths.
+- Mixed-script MOSS continuations can split earlier at prose punctuation after repeated script transitions. MOSS speed is applied once before playback buffering, so the release deadline cannot change the speaking rate.
+- During an interruption, Live estimates progress from audio sent to the track minus its queued duration. MOSS history keeps only clauses that end at or before that position. A partial clause may be audible even when no complete text is available. Provisional captions, model completion and sender-side timing do not verify the words heard on the client.
+
+## Local MOSS playback regression
+
+Run `pnpm --filter @linger/voice-runtime acceptance:moss-tts [voice] [case]` with an isolated localmodels TTS sidecar and the downloaded MOSS-TTS-Nano-100M weights. The default voice is Xiaoyu. Omit the case to run all four, or select `xiangsi` (short unspaced verse), `wind` (language switch with a repeated refrain), `ozymandias` (long clauses in English verse) or `story` (continuous prose). For example, `pnpm --filter @linger/voice-runtime acceptance:moss-tts Ava wind` runs a single case. Use the same sidecar settings, CPU thread count and warm-up state when comparing timings.
+
+Set these variables in the calling process. Use absolute paths. The runner never downloads weights.
+
+| Variable             | Value                                                                      |
+| -------------------- | -------------------------------------------------------------------------- |
+| `MOSS_TTS_URL`       | The sidecar's HTTP loopback base URL, with a numeric address               |
+| `MOSS_TTS_TOKEN`     | The bearer token read from the sidecar's key file                          |
+| `MOSS_EVAL_PYTHON`   | Python interpreter with NumPy and sherpa-onnx installed, default `python3` |
+| `MOSS_ASR_DIR`       | Local SenseVoice directory with `model.int8.onnx` and `tokens.txt`         |
+| `MOSS_SPEAKER_MODEL` | Path to the local CAMPPlus speaker embedding ONNX model                    |
+
+The runner feeds one code point at a time into the Live chunker, then queues all clauses to exercise merging. Only the relay HTTP hop is replaced. The production streamer, tempo, silence handling, retry logic and player deliver the audio. The sidecar controls the inference device. No chat, database or LiveKit session is required.
+
+Each run writes 24 kHz WAVs, clause offsets in samples and `report.json` to a fresh private directory under `.linger-runtime/moss-tts/`. Full reference and recognized text stay there. Replay scoring without inference by passing that directory to `apps/voice-runtime/acceptance/moss-tts/score.py` with the configured Python interpreter. Run the scoring unit tests with `python3 -B -m unittest discover -s apps/voice-runtime/acceptance/moss-tts` from the repository root.
+
+- The scorer transcribes the delivered PCM at caption boundaries, including partial clauses. It aligns the combined transcript to the original fixture, independent of the player's completed text. Character error rate uses edit distance after NFKC normalization, case folding and removal of non-alphanumeric characters. The longest loss and insertion estimate the excess characters in a contiguous unmatched span. Only inserted text matching another recognized passage counts as a suspected repeat.
+- Exit status is nonzero on incomplete playback, a loss or insertion of at least six characters, a suspected repeat, character error rate above 15%, or a speaker review flag. Review adjacent cosine similarity below 0.55 or a decrease of at least 0.20 from the prior pair. Multiple segments without a single measurable pair also need review. These are provisional triage thresholds. Recognition errors, language switches and prosody can cause alerts. Listen to the WAV before attributing them to the synthesizer.
+- `firstMs` measures the first released frame. `maxGapMs` estimates starvation for a consumer starting immediately at that frame. `rtf` divides elapsed synthesis and playback preparation time by delivered audio duration. It excludes offline scoring and physical device latency. Check completeness before comparing speed.

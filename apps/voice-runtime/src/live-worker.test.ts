@@ -1256,6 +1256,16 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() =>
       expect(test.session().setSpeed).toHaveBeenCalledWith(1.2),
     );
+    await vi.waitFor(() =>
+      expect(test.session().sendToolResults).toHaveBeenCalledOnce(),
+    );
+    const [results] = test.session().sendToolResults.mock.calls[0]!;
+    expect(results[0].callId).toBe("s1");
+    expect(JSON.parse(results[0].output)).toEqual({
+      status: "speed_changed",
+      speed: 1.2,
+      scope: "rate_only",
+    });
     test.session().fail(new LiveSessionError("live_socket_closed", true));
     await vi.waitFor(() => expect(test.sessions).toHaveLength(2));
     await vi.waitFor(() =>

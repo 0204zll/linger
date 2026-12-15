@@ -16,6 +16,7 @@
     "acceptance:long-recording-concurrent": "tsx acceptance/concurrent-long-recording-smoke.ts",
     "acceptance:live-audio": "vitest run --config acceptance/live-audio/vitest.config.ts",
     "acceptance:live-scenarios": "tsx acceptance/live-scenarios/cli.ts",
+    "acceptance:moss-tts": "tsx acceptance/moss-tts/run.ts",
     "acceptance:local-asr-soak": "tsx acceptance/local-asr-soak/soak.ts"
   },
   "engines": {

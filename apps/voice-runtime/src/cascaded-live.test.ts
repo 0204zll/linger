@@ -479,6 +479,7 @@ describe("CascadedLiveSession", () => {
     expect(seenInputs[1]).toContain("[tool_result call_id=call_search]");
     expect(seenInputs[1]).toContain("## Current Response");
     expect(seenInputs[1]).toContain("the final result itself");
+    expect(seenInputs[1]).toContain("put the passage itself in speech");
 
     await session.close();
   });
@@ -945,8 +946,7 @@ describe("CascadedLiveSession", () => {
         tenantId: "tenant_1",
       },
       llmStream: async function* () {
-        // Short openers below MOSS firstClauseMinWeight (80) merge through
-        // complete sentences before the first synthesis starts.
+        // Keep a short interjection attached to the first full sentence.
         yield {
           type: "delta",
           text: "\u5f53\u7136\u5440\u3002\u6211\u662f Linger\uff0c\u4f60\u7684\u529e\u516c\u642d\u5b50\u3002\u6bd4\u5982\u4f60\u5f00\u5b8c\u4f1a\uff0c\u6211\u53ef\u4ee5\u5e2e\u4f60\u7ffb\u4e00\u4e0b\u8bb0\u5f55\u3002\u6709\u9700\u8981\u968f\u65f6\u53eb\u6211\u5c31\u884c\u3002",
@@ -984,15 +984,11 @@ describe("CascadedLiveSession", () => {
       (ev) => ev.type === "response_finished",
     );
 
-    // Must merge short opening sentences below the 80-weight MOSS floor into
-    // one coherent opening clause before splitting the trailing sentence.
-    expect(synthesizedClauses).toHaveLength(2);
-    expect(synthesizedClauses[0]).toBe(
-      "\u5f53\u7136\u5440\u3002\u6211\u662f Linger\uff0c\u4f60\u7684\u529e\u516c\u642d\u5b50\u3002\u6bd4\u5982\u4f60\u5f00\u5b8c\u4f1a\uff0c\u6211\u53ef\u4ee5\u5e2e\u4f60\u7ffb\u4e00\u4e0b\u8bb0\u5f55\u3002",
-    );
-    expect(synthesizedClauses[1]).toBe(
+    expect(synthesizedClauses).toEqual([
+      "\u5f53\u7136\u5440\u3002\u6211\u662f Linger\uff0c\u4f60\u7684\u529e\u516c\u642d\u5b50\u3002",
+      "\u6bd4\u5982\u4f60\u5f00\u5b8c\u4f1a\uff0c\u6211\u53ef\u4ee5\u5e2e\u4f60\u7ffb\u4e00\u4e0b\u8bb0\u5f55\u3002",
       "\u6709\u9700\u8981\u968f\u65f6\u53eb\u6211\u5c31\u884c\u3002",
-    );
+    ]);
 
     // Runaway 25 s stream on clause 1 must be capped cleanly and aborted
     // upstream without failing the turn.
@@ -1645,7 +1641,10 @@ describe("CascadedLiveSession", () => {
     for (const stream of [[text], [...text]]) {
       const chunker = createCascadedClauseChunker(1, "moss-tts-nano-100m");
       const result = stream.flatMap((fragment) => chunker.push(fragment));
-      expect(result.map((c) => c.text)).toEqual([prefix]);
+      expect(result.map((c) => c.text)).toEqual([
+        prefix,
+        text.slice(prefix.length),
+      ]);
       expect([...result, ...chunker.flush()].map((c) => c.text).join("")).toBe(
         text,
       );
@@ -1733,7 +1732,7 @@ describe("CascadedLiveSession", () => {
     },
   );
 
-  it("merges consecutive short sentences for MOSS into continuous synthesis calls", async () => {
+  it("keeps MOSS sentence pauses even when later sentences are already buffered", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([]);
     const synthesizedClauses: string[] = [];
@@ -1799,16 +1798,13 @@ describe("CascadedLiveSession", () => {
     session.respond();
     await collectUntil(iter, (ev) => ev.type === "response_finished");
 
-    // Clause 0 absorbs the short opening sentences up to the 80-weight MOSS
-    // prosody floor; the remaining buffered sentences merge into ONE continuous
-    // MOSS synthesis call.
-    expect(synthesizedClauses).toHaveLength(2);
-    expect(synthesizedClauses[0]).toBe(
-      "\u597d\u7684\u3002\u6211\u5e2e\u4f60\u770b\u4e86\u4e00\u4e0b\u4eca\u5929\u4e0b\u5348\u7684\u5b89\u6392\u3002\u4e09\u70b9\u6709\u4e2a\u4ea7\u54c1\u8bc4\u5ba1\u3002",
-    );
-    expect(synthesizedClauses[1]).toBe(
-      "\u56db\u70b9\u534a\u8981\u548c\u8bbe\u8ba1\u5bf9\u4e00\u4e0b\u7a3f\u5b50\u3002\u53e6\u5916\u6709\u4e00\u5c01\u90ae\u4ef6\u9700\u8981\u4f60\u786e\u8ba4\u3002\u9700\u8981\u6211\u5148\u8d77\u8349\u56de\u590d\u5417\uff1f",
-    );
+    expect(synthesizedClauses).toEqual([
+      "\u597d\u7684\u3002\u6211\u5e2e\u4f60\u770b\u4e86\u4e00\u4e0b\u4eca\u5929\u4e0b\u5348\u7684\u5b89\u6392\u3002",
+      "\u4e09\u70b9\u6709\u4e2a\u4ea7\u54c1\u8bc4\u5ba1\u3002",
+      "\u56db\u70b9\u534a\u8981\u548c\u8bbe\u8ba1\u5bf9\u4e00\u4e0b\u7a3f\u5b50\u3002",
+      "\u53e6\u5916\u6709\u4e00\u5c01\u90ae\u4ef6\u9700\u8981\u4f60\u786e\u8ba4\u3002",
+      "\u9700\u8981\u6211\u5148\u8d77\u8349\u56de\u590d\u5417\uff1f",
+    ]);
 
     await session.close();
   });
@@ -3914,6 +3910,53 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it("keeps the last word unknown when interrupted inside the first MOSS clause", async () => {
+    const prompts: string[] = [];
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_moss_partial",
+      asr: createFakeAsr().provider,
+      vad: createScriptedVad([]),
+      eotDetector: { predict: async () => 0.9 },
+      setup: {
+        instructions: "Speak briefly.",
+        tools: [],
+        history: [{ role: "user", text: "Any updates?" }],
+        tenantId: "tenant_1",
+      },
+      llmStream: async function* ({ input }) {
+        prompts.push(input);
+        yield { type: "delta", text: "The bridge has reopened." };
+        yield {
+          type: "done",
+          effort: "none",
+          statefulSession: true,
+          sessionInstanceId: "partial",
+        };
+      },
+      tts: {
+        modelId: "moss-tts-nano-100m",
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(1),
+          sampleRate: 24_000,
+        }),
+      },
+    });
+
+    try {
+      const iter = session.events()[Symbol.asyncIterator]();
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+      session.cancel({ playedMs: 800, localSpeech: true });
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+      expect(prompts[1]).toContain("[interrupted]");
+      expect(prompts[1]).not.toContain("The bridge");
+      expect(prompts[1]).toContain("Some audio may have played");
+    } finally {
+      await session.close();
+    }
+  });
+
   it("drops committed history entry completely when post-TTS barge-in occurs at playedMs = 0", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([]);
@@ -5083,7 +5126,8 @@ describe("CascadedLiveSession", () => {
     );
 
     expect(synthesizedClauses).toEqual([
-      "\u306f\u3044\u3002\u5348\u5f8c3~5\u6642\u306b\u4f1a\u8b70\u304c\u3042\u308a\u307e\u3059\u3002\u30ea\u30de\u30a4\u30f3\u30c9\u3057\u307e\u3057\u3087\u3046\u304b\uff1f",
+      "\u306f\u3044\u3002\u5348\u5f8c3~5\u6642\u306b\u4f1a\u8b70\u304c\u3042\u308a\u307e\u3059\u3002",
+      "\u30ea\u30de\u30a4\u30f3\u30c9\u3057\u307e\u3057\u3087\u3046\u304b\uff1f",
       "\u4e86\u89e3",
     ]);
     const replyText = events

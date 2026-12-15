@@ -76,6 +76,20 @@ export function isFrameStreamingAutoregressiveTts(
   );
 }
 
+export const DEFAULT_MOSS_SPEED = 1.05;
+
+// The shared normal-speed setting is 1.0. Keep explicit non-default
+// preferences and apply the faster default only to MOSS.
+export function localSpeechSpeed(
+  modelId: string | undefined,
+  speed: number | undefined,
+): number | undefined {
+  return isFrameStreamingAutoregressiveTts(modelId) &&
+    (speed === undefined || speed === 1)
+    ? DEFAULT_MOSS_SPEED
+    : speed;
+}
+
 /**
  * Softens high-arousal punctuation (`!`, fullwidth `!`, drawl `~`) and
  * long-pause dashes (`—`, `--`, spaced `–`) before autoregressive TTS

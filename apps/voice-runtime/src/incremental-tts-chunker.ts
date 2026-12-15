@@ -21,6 +21,9 @@ const FIRST_CLAUSE_MIN_WEIGHT = 14;
 const FIRST_CLAUSE_FORCE_WEIGHT = 42;
 const LATER_CLAUSE_MIN_WEIGHT = 28;
 const LATER_CLAUSE_MAX_WEIGHT = 140;
+// Repeated changes of writing system can make a short-looking clause
+// expensive to pronounce. Prefer a natural comma after a complete phrase.
+const MIXED_PROSE_MIN_WEIGHT = 40;
 const TERMINAL_PUNCT = new Set([
   ".",
   "!",
@@ -44,6 +47,27 @@ const CLAUSE_PUNCT = new Set([
 ]);
 const DEFAULT_CROSSFADE_SAMPLES_24K = 120; // 5 ms at 24 kHz
 
+// A single sentence can still contain a long generated break. Count a
+// separator only when there is speech on both sides, excluding numeric groups.
+export function hasInternalSpeechPause(text: string): boolean {
+  let hasSpeech = false;
+  let afterPause = false;
+  let offset = 0;
+  for (const ch of text) {
+    if (HAS_SPEAKABLE_CHAR_RE.test(ch)) {
+      if (afterPause) return true;
+      hasSpeech = true;
+    } else if (hasSpeech && CLAUSE_PUNCT.has(ch)) {
+      const numeric =
+        /\p{N}/u.test(text[offset - 1] ?? "") &&
+        /\p{N}/u.test(text[offset + ch.length] ?? "");
+      if (!numeric) afterPause = true;
+    }
+    offset += ch.length;
+  }
+  return false;
+}
+
 export interface EmittedSpeechClause {
   readonly index: number;
   readonly text: string;
@@ -56,17 +80,19 @@ export interface IncrementalTtsChunkerOptions {
   /** Release a shorter complete opening once the next sentence alone
    * reaches firstClauseMinWeight. Keep consecutive short sentences together. */
   readonly shortOpeningMinWeight?: number;
+  /** Keep complete unspaced sentences separate once enough text can anchor the voice. */
+  readonly unspacedSentenceMinWeight?: number;
   /** Permit a full-size opening at an ideographic list separator. */
-  readonly splitOpeningList?: boolean;
+  readonly openingListMinWeight?: number;
+  /** Break long prose at commas or semicolons, keeping list items and numbers intact. */
+  readonly prosePausesOnly?: boolean;
   readonly firstClauseForceWeight?: number;
   readonly laterClauseMinWeight?: number;
   readonly laterClauseMaxWeight?: number;
   /**
    * When false, the opening clause waits for a terminal sentence boundary
    * rather than splitting on commas/semicolons unless `firstClauseForceWeight`
-   * is reached. Preferred for frame-streaming autoregressive TTS (MOSS), which
-   * starts audio in ~160 ms regardless of length and can miss EOS on dangling
-   * comma fragments.
+   * is reached.
    */
   readonly splitFirstClauseOnComma?: boolean;
   /**
@@ -94,7 +120,9 @@ export class IncrementalTtsChunker {
   readonly #speed: number;
   readonly #firstMinWeight: number;
   readonly #shortOpeningMinWeight: number;
-  readonly #splitOpeningList: boolean;
+  readonly #unspacedSentenceMinWeight: number;
+  readonly #openingListMinWeight: number;
+  readonly #prosePausesOnly: boolean;
   readonly #firstForceWeight: number;
   readonly #laterMinWeight: number;
   readonly #laterMaxWeight: number;
@@ -111,7 +139,10 @@ export class IncrementalTtsChunker {
     this.#firstMinWeight =
       options.firstClauseMinWeight ?? FIRST_CLAUSE_MIN_WEIGHT;
     this.#shortOpeningMinWeight = options.shortOpeningMinWeight ?? Infinity;
-    this.#splitOpeningList = options.splitOpeningList ?? false;
+    this.#prosePausesOnly = options.prosePausesOnly ?? false;
+    this.#unspacedSentenceMinWeight =
+      options.unspacedSentenceMinWeight ?? Infinity;
+    this.#openingListMinWeight = options.openingListMinWeight ?? Infinity;
     this.#firstForceWeight =
       options.firstClauseForceWeight ?? FIRST_CLAUSE_FORCE_WEIGHT;
     this.#laterMinWeight =
@@ -234,6 +265,8 @@ export class IncrementalTtsChunker {
     let openingEnd = -1;
     let openingWeight = 0;
     let listSeparators = 0;
+    let unspaced: boolean | undefined;
+    let scriptChanges = 0;
     let lastClauseIdx = -1;
     let lastSpaceIdx = -1;
     let lastUnspacedIdx = -1;
@@ -257,6 +290,11 @@ export class IncrementalTtsChunker {
       const nextIdx = i + step;
       const ch = step === 1 ? buffer[i]! : buffer.slice(i, nextIdx);
       weight += codePointSpeechWeight(code);
+      if (this.#prosePausesOnly && !isFirst && /\p{L}/u.test(ch)) {
+        const next = isUnspacedScriptCodePoint(code);
+        if (unspaced !== undefined && next !== unspaced) scriptChanges++;
+        unspaced = next;
+      }
 
       if (TERMINAL_PUNCT.has(ch)) {
         // Wait for lookahead on continuations: a trailing dot may still
@@ -290,7 +328,11 @@ export class IncrementalTtsChunker {
             endIdx += peekStep;
           }
         }
-        if (weight >= minWeight) {
+        if (
+          weight >= minWeight ||
+          (weight >= this.#unspacedSentenceMinWeight &&
+            hasUnspacedEnding(buffer, i))
+        ) {
           return endIdx;
         }
         if (
@@ -308,20 +350,37 @@ export class IncrementalTtsChunker {
           i = nextIdx;
           continue;
         }
+        // A lead-in and a long passage in one prompt can cause repeated
+        // words and a spurious tail. Leave colons in times and URLs intact.
+        if (
+          (ch === ":" || ch === "\uff1a") &&
+          weight >= this.#unspacedSentenceMinWeight &&
+          hasUnspacedEnding(buffer, i)
+        ) {
+          return nextIdx;
+        }
         // A long enumeration can occupy the entire answer. Start on a
         // complete item without opening up ordinary prose to comma cuts.
-        if (isFirst && this.#splitOpeningList && ch === "\u3001") {
+        if (isFirst && ch === "\u3001") {
           listSeparators++;
           if (
             listSeparators >= 2 &&
             openingEnd < 0 &&
-            weight >= minWeight &&
+            weight >= this.#openingListMinWeight &&
             isPlainOpening(buffer, nextIdx)
           )
             return nextIdx;
         }
+        // A comma after a digit may be a thousands separator whose next
+        // digit arrives in a later delta. Leave that boundary to the sentence.
         lastClauseIdx = nextIdx;
-        if (weight >= commaMinWeight) {
+        if (
+          (weight >= commaMinWeight ||
+            (scriptChanges >= 3 && weight >= MIXED_PROSE_MIN_WEIGHT)) &&
+          (!this.#prosePausesOnly ||
+            (/[,;\uff0c\uff1b]/u.test(ch) &&
+              !/\p{N}/u.test(buffer[i - 1] ?? "")))
+        ) {
           return nextIdx;
         }
       } else if (ch === " ") {
@@ -391,6 +450,15 @@ function isPlainOpening(buffer: string, end: number): boolean {
   );
 }
 
+function hasUnspacedEnding(text: string, punctuation: number): boolean {
+  const before = text.codePointAt(punctuation - 1);
+  return (
+    before !== undefined &&
+    isUnspacedScriptCodePoint(before) &&
+    !/\p{N}/u.test(text[punctuation - 1]!)
+  );
+}
+
 function isHttpSchemeColon(
   buffer: string,
   colonIdx: number,
@@ -432,12 +500,10 @@ export interface SpokenClauseLedgerEntry {
   readonly text: string;
   readonly startMs: number;
   readonly durationMs: number;
+  readonly wholeClauseOnly?: boolean;
 }
 
-/**
- * Truncates an interrupted assistant reply to only the portion physically
- * heard by the user up to `playedMs`, preventing context drift across turns.
- */
+/** Reconstruct the playback prefix for conversation history on interruption. */
 export function truncateSpokenLedger(
   entries: readonly SpokenClauseLedgerEntry[],
   playedMs: number,
@@ -453,6 +519,9 @@ export function truncateSpokenLedger(
       parts.push(entry.text);
       continue;
     }
+    // MOSS has no word timings. A long pause can move a proportional
+    // text cursor past words that have not started playing.
+    if (entry.wholeClauseOnly) break;
     const fraction = Math.max(
       0,
       Math.min(1, (playedMs - entry.startMs) / entry.durationMs),

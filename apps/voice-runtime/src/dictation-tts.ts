@@ -25,6 +25,7 @@ import {
   chunkSpeechText,
   interSegmentPauseMs,
   isFrameStreamingAutoregressiveTts,
+  localSpeechSpeed,
   sanitizeTextForSpeech,
   softenAutoregressiveTtsPunctuation,
   weightedSpeechLength,
@@ -398,7 +399,11 @@ export class DictationTtsController {
     if (this.#closed) return Promise.resolve();
     const spoken = sanitizeTextForSpeech(request.text);
     if (!spoken) return Promise.resolve();
-    const speed = request.speed ?? this.#defaults.speed;
+    const modelId = request.modelId ?? this.#defaults.modelId;
+    const speed = localSpeechSpeed(
+      modelId,
+      request.speed ?? this.#defaults.speed,
+    );
 
     const generation = ++this.#generation;
     this.#abortActive(undefined);
@@ -411,7 +416,6 @@ export class DictationTtsController {
     this.#sentHistory.length = 0;
     this.#replayQueue.length = 0;
 
-    const modelId = request.modelId ?? this.#defaults.modelId;
     // A voice belongs to a model. Without one the client cannot know which
     // model TeamHub picked, so its voice yields to the dispatched default.
     const voice =
@@ -898,7 +902,12 @@ export class DictationTtsController {
               }
               if (hasNextSegment && segmentEmittedSamples && isCurrent()) {
                 const pauseMs = remainingInterSegmentPauseMs(
-                  interSegmentPauseMs(segment, input.speed),
+                  interSegmentPauseMs(
+                    segment,
+                    autoregressiveTts
+                      ? Math.min(1, input.speed ?? 1)
+                      : input.speed,
+                  ),
                   silenceCapper.emittedTrailingQuietSamples,
                   replySampleRate,
                 );
@@ -1029,7 +1038,10 @@ export class DictationTtsController {
 
           if (i + 1 < batchChunks.length && pcm.length > 0 && isCurrent()) {
             const pauseMs = remainingInterSegmentPauseMs(
-              interSegmentPauseMs(batchChunks[i]!, input.speed),
+              interSegmentPauseMs(
+                batchChunks[i]!,
+                autoregressiveTts ? Math.min(1, input.speed ?? 1) : input.speed,
+              ),
               capped.trailingQuietSamples,
               replySampleRate,
             );

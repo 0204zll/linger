@@ -1,3 +1,5 @@
+import { TtsTempo } from "./tts-tempo.js";
+import { isFrameStreamingAutoregressiveTts } from "./tts-text.js";
 import { VoiceFailure } from "./voice-failure.js";
 
 export const LOCAL_TTS_FAILURE_PREFIX = "local_tts_";
@@ -40,6 +42,21 @@ export type LocalTTSSynthesizeFn = (
 export type LocalTTSSynthesizeStreamFn = (
   input: LocalTTSSynthesizeInput,
 ) => AsyncIterable<LocalTTSSynthesizeOutput>;
+
+// MOSS generates fixed-rate audio. Ask for unmodified PCM so the
+// streaming and WAV paths apply the requested tempo exactly once.
+function speechTempo(
+  input: LocalTTSSynthesizeInput,
+  sampleRate: number,
+): TtsTempo | undefined {
+  if (
+    !isFrameStreamingAutoregressiveTts(input.modelId) ||
+    input.speed === undefined ||
+    input.speed === 1
+  )
+    return undefined;
+  return new TtsTempo(sampleRate, input.speed);
+}
 
 export function isLocalTtsStreamUnsupportedError(error: unknown): boolean {
   if (!(error instanceof VoiceFailure)) return false;
@@ -472,7 +489,8 @@ export function createLocalTtsStreamer(
     };
     if (input.modelId) payload.model_id = input.modelId;
     if (input.voice) payload.voice = input.voice;
-    if (input.speed !== undefined) payload.speed = input.speed;
+    const tempo = speechTempo(input, targetSampleRate);
+    if (input.speed !== undefined) payload.speed = tempo ? 1 : input.speed;
     if (input.useGpu !== undefined) payload.use_gpu = input.useGpu;
     if (input.keepLoadedSeconds !== undefined) {
       payload.keep_loaded_seconds = input.keepLoadedSeconds;
@@ -564,7 +582,8 @@ export function createLocalTtsStreamer(
         );
         if (done) break;
         if (!value || value.byteLength === 0) continue;
-        const pcm = resampler.pushBytes(value);
+        const samples = resampler.pushBytes(value);
+        const pcm = tempo ? tempo.push(samples) : samples;
         if (pcm.length > 0) {
           yieldedSamples += pcm.length;
           yield {
@@ -574,7 +593,8 @@ export function createLocalTtsStreamer(
           };
         }
       }
-      const tail = resampler.flush();
+      const end = resampler.flush();
+      const tail = tempo ? tempo.push(end, true) : end;
       if (tail.length > 0) {
         yieldedSamples += tail.length;
         yield {
@@ -635,7 +655,8 @@ export function createLocalTtsSynthesizer(
     };
     if (input.modelId) payload.model_id = input.modelId;
     if (input.voice) payload.voice = input.voice;
-    if (input.speed !== undefined) payload.speed = input.speed;
+    const tempo = speechTempo(input, targetSampleRate);
+    if (input.speed !== undefined) payload.speed = tempo ? 1 : input.speed;
     if (input.useGpu !== undefined) payload.use_gpu = input.useGpu;
     if (input.keepLoadedSeconds !== undefined) {
       payload.keep_loaded_seconds = input.keepLoadedSeconds;
@@ -698,17 +719,20 @@ export function createLocalTtsSynthesizer(
 
     const wav = Buffer.from(body.audio_wav_base64, "base64");
     const decoded = decodeWavToMonoPcm16(wav);
-    const pcm = resamplePcm16(
+    const samples = resamplePcm16(
       decoded.pcm,
       decoded.sampleRate,
       targetSampleRate,
     );
+    const pcm = tempo ? tempo.push(samples, true) : samples;
     return {
       pcm,
       sampleRate: targetSampleRate,
-      ...(typeof body.duration_seconds === "number"
-        ? { durationSeconds: body.duration_seconds }
-        : {}),
+      ...(tempo
+        ? { durationSeconds: pcm.length / targetSampleRate }
+        : typeof body.duration_seconds === "number"
+          ? { durationSeconds: body.duration_seconds }
+          : {}),
       ...(typeof body.model === "string" ? { model: body.model } : {}),
     };
   };
