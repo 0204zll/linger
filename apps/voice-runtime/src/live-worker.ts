@@ -1206,7 +1206,17 @@ export class LiveVoiceWorker {
       case "speech_started": {
         const confirmed = event.source === "recognized_input";
         if (confirmed) {
-          if (this.tentativeInput !== event.itemId) return;
+          if (this.tentativeInput === undefined) {
+            // Speech can start while idle, then a mute lets a queued update
+            // start before recognition finishes. Only that open turn can interrupt it.
+            const turn = this.turnsByItem.get(event.itemId);
+            if (
+              !turn ||
+              turn !== this.latestTurn ||
+              turn.completedAt !== undefined
+            )
+              return;
+          } else if (this.tentativeInput !== event.itemId) return;
           this.tentativeInput = undefined;
         }
         this.hearing = true;
