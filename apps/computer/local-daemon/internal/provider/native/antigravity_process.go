@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
@@ -53,6 +55,7 @@ type acpProcess struct {
 	runtimeHome string
 	front       *mcpFront
 	hookEP      *AntigravityHookEndpoint
+	hookID      string
 	storeRoot   string
 	releaseTemp func() error
 	releaseOnce sync.Once
@@ -89,6 +92,10 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 	args := append([]string{"acp"}, extraArgs...)
 	cmd := ownedCommand(procCtx, inv, args...)
 	cmd.Dir = dir
+	// A native subagent inherits the ACP process environment but has its own
+	// conversation ID. Keep the routing ID stable across resident turns.
+	hookID := uuid.NewString()
+	cmd.Env = append(cmd.Environ(), antigravityHookProcessEnv+"="+hookID)
 	cmd.WaitDelay = antigravityPipeDrain
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinRead, stdoutWrite, nil
 	startErr := process.Start(cmd)
@@ -105,6 +112,7 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 	}
 	p := &acpProcess{
 		cmd:         cmd,
+		hookID:      hookID,
 		pid:         cmd.Process.Pid,
 		stdin:       stdinWrite,
 		stdout:      stdoutRead,

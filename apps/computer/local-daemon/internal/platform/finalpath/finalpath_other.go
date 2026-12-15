@@ -11,3 +11,6 @@ import "path/filepath"
 func Resolve(path string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
+
+// TrimExtendedPrefix converts Windows extended drive and UNC paths to ordinary paths.
+func TrimExtendedPrefix(value string) string { return value }

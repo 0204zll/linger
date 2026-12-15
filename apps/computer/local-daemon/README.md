@@ -1064,26 +1064,31 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   back only when the turn ends cleanly with no open tool calls and a valid
   release fence, and otherwise retires the process before returning.
 - With managed hooks, Antigravity is instructed to prefer workspace-relative
-  paths for `write_file`. Before `write_file` or `write_to_file` runs, the
+  paths for `write_file`. For all five native write and edit tools, the
   `PreToolUse` hook resolves local relative paths against the Run's working
   directory and overwrites only the path argument. The native tool performs
   permission checks and writes the file. Without managed hooks, agy requires
   an absolute path.
 - Writes and native edits reject blank paths, relative parent escapes and
   targets under `context-views` outside the current `workspace`. Both the
-  supplied path and its resolved destination are checked before creation.
+  supplied path and its resolved destination are checked before creation,
+  including the target of a dangling file link.
   External paths and shared Task links retain their usual permission checks.
-  ACP permission requests repeat the check, including unnamed edits, but
-  cannot rewrite arguments.
+  ACP permission requests repeat the check for edits, deletes and moves,
+  even without a tool name. ACP cannot rewrite arguments.
 - The hook subprocess accepts a tool request up to the 32 MiB protocol frame
   limit. For file changes it forwards only path arguments and hook metadata
-  within the 1 MiB loopback limit. A file change is denied if forwarding fails
-  or its session cannot be matched. Oversized tool frames are rejected.
+  within the 1 MiB loopback limit. File matchers deny malformed, oversized,
+  unmatched or undeliverable requests. Shell hooks retain their explicit
+  allow fallback on forwarding errors.
+- Native subagents have separate conversation IDs. Only their file checks
+  may fall back to the active turn of the same ACP process, identified by
+  a per-process value inherited by the hook command. Unregistering the turn
+  removes this route. Steering and Stop require the original session ID.
 - Managed Antigravity hooks (`--add-dir`) canonicalize their temp directory path
-  via symlink resolution and keep the loopback callback URL unquoted on Windows
-  (wrapping the full command in outer quotes only when the Daemon executable
-  path contains `cmd /c` special characters `&<>()@^|`) so `cmd /c` preserves
-  quotes around the executable path.
+  via symlink resolution. On Windows the command uses outer quotes if the
+  executable path or callback URL contains `cmd /c` special characters,
+  including the separator between the event and tool query parameters.
 - Legacy `agy` installations that lack `session/list` or `session/resume`
   report `not_eligible` on `provider.prepare` and fall back to a one-shot
   process per Operation using `session/load` (dropping replayed history). An id

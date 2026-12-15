@@ -11,7 +11,8 @@ import (
 // OtherContextView reports writes inside the managed views tree but outside the
 // running workspace. External paths still follow ordinary permission review.
 func OtherContextView(workspace, target string) bool {
-	workspace = filepath.Clean(workspace)
+	workspace = filepath.Clean(finalpath.TrimExtendedPrefix(filepath.FromSlash(workspace)))
+	target = finalpath.TrimExtendedPrefix(filepath.FromSlash(target))
 	views := filepath.Dir(filepath.Dir(workspace))
 	if filepath.Base(workspace) != "workspace" || filepath.Base(views) != "context-views" || !filepath.IsAbs(target) {
 		return false
@@ -30,7 +31,7 @@ func OtherContextView(workspace, target string) bool {
 		return false
 	}
 	resolved := resolveWriteTarget(target)
-	return inContextDir(resolvedViews, resolved) && !inContextDir(resolvedWorkspace, resolved)
+	return resolved == "" || (inContextDir(resolvedViews, resolved) && !inContextDir(resolvedWorkspace, resolved))
 }
 
 func inContextDir(root, target string) bool {
@@ -51,19 +52,40 @@ func inContextDir(root, target string) bool {
 	}
 }
 
+// An empty result means the link chain could not be verified.
 func resolveWriteTarget(target string) string {
-	// Split without cleaning. A parent component after a Task link refers
-	// to the link destination's parent, even when the new leaf is missing.
-	for prefix := target; ; {
-		if _, err := os.Lstat(prefix); err == nil {
-			if resolved, err := finalpath.Resolve(prefix); err == nil {
-				return filepath.Join(resolved, target[len(prefix):])
+	prefix := target
+	for links := 0; links < 40; {
+		info, err := os.Lstat(prefix)
+		if err != nil {
+			// Split without cleaning. After a Task link, ".." belongs to the
+			// destination, even when the final file does not exist yet.
+			parent, _ := filepath.Split(prefix)
+			if len(parent) <= len(filepath.VolumeName(prefix))+1 {
+				return target
 			}
+			prefix = parent[:len(parent)-1]
+			continue
 		}
-		parent, _ := filepath.Split(prefix)
-		if len(parent) <= len(filepath.VolumeName(prefix))+1 {
-			return target
+		if resolved, err := finalpath.Resolve(prefix); err == nil {
+			return filepath.Join(resolved, target[len(prefix):])
 		}
-		prefix = parent[:len(parent)-1]
+		// A dangling link still redirects a write that creates its target.
+		if info.Mode()&os.ModeSymlink == 0 {
+			return ""
+		}
+		dest, err := os.Readlink(prefix)
+		if err != nil {
+			return ""
+		}
+		dest = finalpath.TrimExtendedPrefix(dest)
+		if !filepath.IsAbs(dest) {
+			parent, _ := filepath.Split(prefix)
+			dest = parent + dest
+		}
+		target = dest + target[len(prefix):]
+		prefix = target
+		links++
 	}
+	return ""
 }

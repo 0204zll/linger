@@ -151,7 +151,7 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 		unregister         = func() {}
 	)
 	if hookEP != nil {
-		unreg := hookEP.Register(sessionID, func(_ context.Context, req AntigravityHookRequest) AntigravityHookResponse {
+		unreg := hookEP.Register(sessionID, "", func(_ context.Context, req AntigravityHookRequest) AntigravityHookResponse {
 			hookMu.Lock()
 			if req.TranscriptPath != "" {
 				hookTranscriptPath = req.TranscriptPath

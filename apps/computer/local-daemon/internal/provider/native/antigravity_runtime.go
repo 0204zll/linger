@@ -636,7 +636,9 @@ var antigravityPathKeys = []string{"Path", "TargetFile", "AbsolutePath", "path",
 
 func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, source string) AntigravityHookResponse {
 	tool = strings.ToLower(strings.TrimSpace(tool))
-	if !slices.Contains(antigravityFileTools, tool) && kind != "edit" {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	nativeFile := slices.Contains(antigravityFileTools, tool)
+	if !nativeFile && antigravityActivity(tool, kind) != ActivityFileChange {
 		return AntigravityHookResponse{}
 	}
 	deny := func(reason string) AntigravityHookResponse {
@@ -645,15 +647,18 @@ func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, s
 		}
 		return AntigravityHookResponse{Decision: "deny", Reason: "Invalid file path. Retry with a path relative to the current workspace: " + t.spec.Dir}
 	}
-	// Check every supplied spelling before returning any replacement. ACP
-	// can only reject, and native edit tools keep their own path semantics.
+	// Check every supplied spelling before returning any replacement.
+	// Only PreToolUse can rewrite arguments. ACP can only reject.
 	var overwrite map[string]string
+	found := false
 	for _, key := range antigravityPathKeys {
-		target, ok := args[key].(string)
+		value, ok := args[key]
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(target) == "" {
+		found = true
+		target, ok := value.(string)
+		if !ok || strings.TrimSpace(target) == "" {
 			return deny("empty_path")
 		}
 		if !filepath.IsAbs(target) {
@@ -661,7 +666,7 @@ func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, s
 				return deny("nonlocal_path")
 			}
 			target = filepath.Join(t.spec.Dir, target)
-			if source == "hook" && (tool == "write_file" || tool == "write_to_file") {
+			if source == "hook" {
 				if overwrite == nil {
 					overwrite = make(map[string]string)
 				}
@@ -671,6 +676,9 @@ func (t *antigravityTurn) filePathHook(tool, kind string, args map[string]any, s
 		if permission.OtherContextView(t.spec.Dir, target) {
 			return deny("outside_context_workspace")
 		}
+	}
+	if !found && nativeFile {
+		return deny("missing_path")
 	}
 	if len(overwrite) == 0 {
 		return AntigravityHookResponse{}
@@ -1133,7 +1141,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	}
 
 	if t.hookEP != nil {
-		unreg := t.hookEP.Register(sessionID, t.onHook)
+		unreg := t.hookEP.Register(sessionID, t.proc.hookID, t.onHook)
 		t.mu.Lock()
 		t.unregisterHook = unreg
 		t.mu.Unlock()

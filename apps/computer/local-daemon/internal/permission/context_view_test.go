@@ -99,3 +99,35 @@ func TestContextViewMissingLeafAfterTaskLinkParent(t *testing.T) {
 		t.Fatal("allowed a missing file under another workspace")
 	}
 }
+
+func TestContextWriteThroughMissingFileLinks(t *testing.T) {
+	views := filepath.Join(t.TempDir(), "context-views")
+	dir := filepath.Join(views, "current", "workspace")
+	other := filepath.Join(views, "other", "workspace")
+	for _, path := range []string{dir, other} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, dest string
+		deny       bool
+	}{
+		{"absolute", filepath.Join(other, "missing"), true},
+		{"relative", filepath.FromSlash("../../other/workspace/missing"), true},
+		{"chain", "relative", true},
+		{"inside", "missing", false},
+		{"loop", "loop", true},
+	} {
+		link := filepath.Join(dir, tc.name)
+		if err := os.Symlink(tc.dest, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("file symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if got := OtherContextView(dir, link); got != tc.deny {
+			t.Errorf("%s: deny = %v, want %v", tc.name, got, tc.deny)
+		}
+	}
+}
