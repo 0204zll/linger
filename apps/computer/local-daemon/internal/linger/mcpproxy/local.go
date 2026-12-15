@@ -75,6 +75,9 @@ func (s *Set) AddLocal(binding LocalBinding) error {
 
 // WaitingForHuman reports a pending, locally verified human interaction for this Run.
 func (s *Set) WaitingForHuman() bool {
+	if s == nil {
+		return false
+	}
 	for _, b := range s.local {
 		if b.WaitingForHuman != nil && b.WaitingForHuman() {
 			return true

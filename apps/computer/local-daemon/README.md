@@ -1946,7 +1946,8 @@ textarea or contenteditable element. An empty string means no editor has
 focus. Older Daemons omit the field. The token contains no form values or
 element identifiers. Blurring, changing editors or navigating invalidates
 it even when the image is unchanged. Text, Backspace and Enter consume
-the frame version and require the same editor at dispatch. When a code
+the frame version and require the same editor at dispatch. A layout pass
+alone invalidates coordinate input but keeps that editor usable. When a code
 field advances automatically, the next digit needs a fresh frame.
 
 After return the Agent must read the original tab without navigating,

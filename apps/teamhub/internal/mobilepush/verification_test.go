@@ -58,6 +58,9 @@ func TestVerificationDelivery(t *testing.T) {
 		{"current Relay", []int{204}, nil, false},
 		{"older Relay", []int{400, 204}, nil, false},
 		{"explicit rejection", []int{503}, nil, true},
+		{"provider receipt lost", []int{502}, nil, false},
+		{"proxy timeout", []int{504}, nil, false},
+		{"older Relay receipt lost", []int{400, 502}, nil, false},
 		{"older Relay unavailable", []int{400, 503}, nil, true},
 		{"rate limited", []int{429}, nil, true},
 		{"connection refused", nil, &net.OpError{Op: "dial", Err: errors.New("refused")}, true},
@@ -90,7 +93,8 @@ func TestVerificationDelivery(t *testing.T) {
 			if len(tc.status) == 2 {
 				want = append(want, KindDecision)
 			}
-			if !slices.Equal(sent, want) || (err != nil) != (tc.retry || tc.err != nil) {
+			wantError := tc.err != nil || tc.status[len(tc.status)-1] >= 300
+			if !slices.Equal(sent, want) || (err != nil) != wantError {
 				t.Fatalf("kinds %v, error %v", sent, err)
 			}
 			if alerts.ready(phone, "room") {

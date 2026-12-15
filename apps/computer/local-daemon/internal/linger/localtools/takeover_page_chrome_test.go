@@ -285,6 +285,20 @@ func testChromeEditors(t *testing.T, ctx context.Context, p *takeoverPage) {
 	if area == "" || frameFocus() != area {
 		t.Fatal("unstable textarea focus")
 	}
+	// An unrelated layout pass must invalidate coordinates, not keystrokes.
+	reflow := func() {
+		evaluate("document.getElementById('readonly').style.width = (Math.round(document.getElementById('readonly').offsetWidth) + 5) + 'px'; void document.body.offsetWidth")
+	}
+	reflow()
+	key("text", "1", nil)
+	frameFocus()
+	reflow()
+	key("backspace", "", nil)
+	evaluate("if (area.value) throw Error()")
+	frameFocus()
+	reflow()
+	key("tap", "", errTakeoverStale)
+	frameFocus()
 	evaluate("if (!document.hasFocus()) throw Error();area.blur();area.focus()")
 	key("text", "x", errTakeoverStale)
 	if again := frameFocus(); again == "" || again == area {

@@ -173,6 +173,13 @@ func TestLaunchAppRouteHintDoesNotBlockUnconnectedBrowserNavigate(t *testing.T) 
 		t.Fatalf("bot_wall route did not short-circuit browser_navigate: %v", err)
 	}
 
+	var wire struct {
+		Structured struct{ Code, Outcome string } `json:"structuredContent"`
+	}
+	if json.Unmarshal(toolError(err, true), &wire) != nil || wire.Structured.Code != "COMPUTER_ROUTE_HUMANLIKE" || wire.Structured.Outcome != "not_dispatched" {
+		t.Fatal("missing native route refusal")
+	}
+
 	op.recordBotWallSite("https://tickets.example.org/events")
 	op.recordLaunchDomainRoute("https://tickets.example.org/events")
 	_, err = op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://checkout.example.org/pay"}`))

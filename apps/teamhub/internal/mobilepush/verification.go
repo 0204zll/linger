@@ -122,6 +122,10 @@ func (v *VerificationAlerts) notify(ctx context.Context, target store.ListPushTa
 	switch {
 	case status == http.StatusGone || status == http.StatusUnauthorized:
 		return w.dropGrant(ctx, target, status)
+	case status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
+		// A provider or proxy may have lost the receipt after delivery.
+		v.attempts[target.ID] = verificationAttempt{}
+		return fmt.Errorf("push delivery unconfirmed (%d)", status)
 	case status >= 300:
 		v.retry(target.ID)
 		return fmt.Errorf("push service answered %d", status)

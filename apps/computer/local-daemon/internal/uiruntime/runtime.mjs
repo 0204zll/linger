@@ -8120,9 +8120,14 @@ const bridgeBytecode =
           return pageFn();
         }
         if (!humanPageSession && requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin)) {
-          const view = await pageFn(trimmedURL);
-          humanPageSession = {origin: requestedOrigin, url: trimmedURL, channel: 'phone_browser'};
-          return view;
+          try {
+            const view = await pageFn(trimmedURL);
+            setHumanPageSession({ origin: requestedOrigin, url: trimmedURL, channel: 'phone_browser' });
+            return view;
+          } catch (err) {
+            // Only this refusal proves that the browser never navigated.
+            if (getTrustedErrorCode(err) !== 'COMPUTER_ROUTE_HUMANLIKE') throw err;
+          }
         }
       }
       if (humanPageSession && humanPageSession.channel !== 'phone_browser' && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {

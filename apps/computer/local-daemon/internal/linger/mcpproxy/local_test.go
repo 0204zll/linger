@@ -8,6 +8,23 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
 
+func TestWaitingForHuman(t *testing.T) {
+	var absent *Set
+	waiting := absent.WaitingForHuman
+	if waiting() {
+		t.Fatal("an operation without tools cannot be waiting for a phone")
+	}
+	active := false
+	set := &Set{local: []LocalBinding{{}, {WaitingForHuman: func() bool { return active }}}}
+	if set.WaitingForHuman() {
+		t.Fatal("idle tools reported a wait")
+	}
+	active = true
+	if !set.WaitingForHuman() {
+		t.Fatal("a live wait was missed")
+	}
+}
+
 func TestSetHasComputerTargetResolver(t *testing.T) {
 	var nilSet *Set
 	if nilSet.HasComputerTargetResolver() {

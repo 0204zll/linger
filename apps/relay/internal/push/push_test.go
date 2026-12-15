@@ -222,3 +222,23 @@ func TestGrantRequestsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestVerificationReceipt(t *testing.T) {
+	now := time.Now()
+	_, expo, server := newService(t, &now)
+	grant := grantFor(t, server)
+	for _, tc := range []struct {
+		reply string
+		want  int
+	}{
+		{`{"data":[{"status":"error","details":{"error":"MessageRateExceeded"}}]}`, http.StatusServiceUnavailable},
+		{`{"data":[{"status":"error","details":{"error":"DeviceNotRegistered"}}]}`, http.StatusGone},
+		{`{"data":[{}]}`, http.StatusBadGateway},
+		{`{"data":[`, http.StatusBadGateway},
+	} {
+		expo.reply = tc.reply
+		if got, _ := send(t, server, grant, "verification", host); got != tc.want {
+			t.Fatalf("receipt %q: got %d, want %d", tc.reply, got, tc.want)
+		}
+	}
+}

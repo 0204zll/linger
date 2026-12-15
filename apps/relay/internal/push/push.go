@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -235,6 +236,13 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		s.options.Logger.Warn("push.delivery_failed", "error", err)
+		// A missing receipt can follow delivery. Only a known refusal
+		// or a failed dial is safe for the verification sender to retry.
+		var op *net.OpError
+		if request.Kind == "verification" && (status == deliveryRefused || (errors.As(err, &op) && op.Op == "dial")) {
+			writeError(w, http.StatusServiceUnavailable, "DELIVERY_FAILED")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "DELIVERY_FAILED")
 	case status == deliveryGone:
 		writeError(w, http.StatusGone, "DEVICE_NOT_REGISTERED")
@@ -247,6 +255,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 const (
 	deliveryOK = iota
 	deliveryGone
+	deliveryRefused
 )
 
 // deliver sends one alert through Expo and reports whether the device is gone.
@@ -282,6 +291,9 @@ func (s *Service) deliver(ctx context.Context, token, title, body, level string,
 		return 0, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != http.StatusRequestTimeout {
+		return deliveryRefused, fmt.Errorf("expo answered %d", response.StatusCode)
+	}
 	var result struct {
 		Data []struct {
 			Status  string `json:"status"`
@@ -300,7 +312,10 @@ func (s *Service) deliver(ctx context.Context, token, title, body, level string,
 		if result.Data[0].Details.Error == "DeviceNotRegistered" {
 			return deliveryGone, nil
 		}
-		return 0, fmt.Errorf("expo refused the alert: %s", result.Data[0].Details.Error)
+		return deliveryRefused, errors.New("expo refused the alert")
+	}
+	if result.Data[0].Status != "ok" {
+		return 0, errors.New("expo returned an unknown receipt")
 	}
 	return deliveryOK, nil
 }

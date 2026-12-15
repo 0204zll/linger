@@ -65,6 +65,7 @@ type takeoverPage struct {
 	release                     func()
 	seen                        takeoverView
 	viewportWidth               int
+	desktopWidth, desktopHeight int
 	measured                    takeoverView
 	worldID                     int
 	worldLoader                 string
@@ -357,6 +358,7 @@ func (p *takeoverPage) setPhoneViewport(ctx context.Context) error {
 	if err != nil || p.viewportWidth != 0 {
 		return err
 	}
+	p.desktopWidth, p.desktopHeight = int(v.ClientWidth), int(v.ClientHeight)
 	v, err = p.resizeViewport(ctx, v, phoneViewportWidth, 680)
 	// Background tabs otherwise suppress blur events. Emulate document
 	// focus for this session without activating a window on the desktop.
@@ -409,6 +411,10 @@ func (p *takeoverPage) fitDesktop(ctx context.Context, v takeoverView) (takeover
 		}
 	}
 	width := int(math.Ceil(min(1600, max(1024, required+20))))
+	// Avoid a gray strip beside wide dialogs in the desktop window.
+	if p.desktopWidth >= width && p.desktopWidth <= 1920 && p.desktopHeight > 0 && p.desktopHeight <= 1600 {
+		return p.resizeViewport(ctx, v, p.desktopWidth, p.desktopHeight)
+	}
 	return p.resizeViewport(ctx, v, width, 1024)
 }
 
@@ -563,7 +569,9 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if err != nil {
 		return takeoverFrame{}, err
 	}
-	if v != after {
+	// Keep the original layout count in seen so a moving target can never
+	// receive a coordinate gesture based on this image.
+	if v != after && (focus == "" || !v.sameViewport(after)) {
 		return takeoverFrame{}, errTakeoverStale
 	}
 	current, err := p.currentFocus(ctx, v.loader)
@@ -577,6 +585,13 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	return takeoverFrame{Image: shot.Data, Width: dim.Width, Height: dim.Height, Focus: focus}, nil
 }
 
+// A background reflow cannot retarget a key. The document, viewport
+// and exact editor generation must still match at dispatch.
+func (v takeoverView) sameViewport(other takeoverView) bool {
+	v.layout = other.layout
+	return v == other
+}
+
 func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY float64, text string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -586,10 +601,11 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 	if err != nil {
 		return err
 	}
-	if v != seen {
+	keyInput := action == "text" || action == "backspace" || action == "enter"
+	if v != seen && (!keyInput || !v.sameViewport(seen)) {
 		return errTakeoverStale
 	}
-	if action == "text" || action == "backspace" || action == "enter" {
+	if keyInput {
 		current, err := p.currentFocus(ctx, v.loader)
 		if err != nil {
 			return err
