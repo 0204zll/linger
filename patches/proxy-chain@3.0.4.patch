@@ -29,7 +29,11 @@ diff --git a/dist/chain_socks.js b/dist/chain_socks.js
 diff --git a/dist/forward_socks.js b/dist/forward_socks.js
 --- a/dist/forward_socks.js
 +++ b/dist/forward_socks.js
-@@ -20,4 +20,7 @@
+@@ -1,2 +1,3 @@
++import { lookup } from 'node:dns';
+ import http from 'node:http';
+ import { pipeline } from 'node:stream/promises';
+@@ -20,4 +21,7 @@
  export const forwardSocks = async (request, response, handlerOpts) => new Promise((resolve, reject) => {
      const agent = new SocksProxyAgent(handlerOpts.upstreamProxyUrlParsed);
 +    if (agent.proxy.host.startsWith('[')) {
@@ -37,3 +41,22 @@ diff --git a/dist/forward_socks.js b/dist/forward_socks.js
 +    }
      const options = {
          method: request.method,
+@@ -26,4 +30,7 @@
+         localAddress: handlerOpts.localAddress,
+         agent,
+     };
++    if (handlerOpts.upstreamProxyUrlParsed.protocol === 'socks4:') {
++        options.lookup = (host, _options, callback) => lookup(host, { family: 4 }, callback);
++    }
+     // Only handling "http" here - since everything else is handeled by tunnelSocks.
+diff --git a/dist/request_error.js b/dist/request_error.js
+--- a/dist/request_error.js
++++ b/dist/request_error.js
+@@ -14,5 +14,6 @@
+         this.statusCode = statusCode;
+         this.headers = headers;
+-        this.name = RequestError.name;
++        // Server.failRequest matches this literal even when bundlers rename the class.
++        this.name = 'RequestError';
+         Error.captureStackTrace(this, RequestError);
+     }

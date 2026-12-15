@@ -1640,7 +1640,10 @@ func withBundledWindowsRuntimeDir(env map[string]string, executablePath, goos st
 // environment also starts detached jobs that can outlive Desktop's relay.
 func agentRuntimeEnvironment(base map[string]string, stateDir string) map[string]string {
 	env := localmodels.OverlayEnvironment(base, stateDir)
-	maps.Copy(env, computerconfig.RuntimeProxyEnvironment())
+	// Some clients prefer lowercase variables even when their value is empty.
+	for name, proxy := range computerconfig.RuntimeProxyEnvironment() {
+		setEnvFold(env, name, proxy)
+	}
 	return env
 }
 

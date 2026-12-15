@@ -1,3 +1,4 @@
+import { getDefaultResultOrder, setDefaultResultOrder } from "node:dns";
 import {
   chmodSync,
   mkdtempSync,
@@ -9,10 +10,12 @@ import {
 import * as fs from "node:fs";
 import * as childProcess from "node:child_process";
 import { createServer, request, type Server } from "node:http";
+import { createRequire } from "node:module";
 import { createServer as createTCPServer, type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CredentialStore } from "./computer-credential.js";
@@ -1314,12 +1317,15 @@ describe("ComputerDaemonModule system proxy", () => {
     }
   });
 
-  it("resolves SOCKS4 CONNECT names locally as IPv4", async () => {
+  it("uses IPv4 for SOCKS4 HTTP and CONNECT even when DNS prefers IPv6", async () => {
     const packets: Buffer[] = [];
     const socks = createTCPServer((socket) => {
       socket.once("data", (bytes) => {
         packets.push(Buffer.from(bytes));
-        socket.end(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]));
+        socket.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]));
+        socket.once("data", () =>
+          socket.end("HTTP/1.1 204 No Content\r\n\r\n"),
+        );
       });
     });
     await new Promise<void>((resolve, reject) =>
@@ -1331,14 +1337,43 @@ describe("ComputerDaemonModule system proxy", () => {
       async () => `SOCKS 127.0.0.1:${port}`,
       [],
     );
+    const order = getDefaultResultOrder();
     try {
+      setDefaultResultOrder("ipv6first");
       const proxy = new URL(relay.env.LINGER_RUNTIME_HTTPS_PROXY!);
       expect(await proxyRequest(proxy, "localhost:443")).toBe(200);
-      expect(packets[0]?.subarray(4, 8)).toEqual(Buffer.from([127, 0, 0, 1]));
+      expect(await proxyRequest(proxy, "http://localhost/")).toBe(204);
+      expect(await proxyRequest(proxy, "[::1]:443")).toBe(502);
+      expect(await proxyRequest(proxy, "http://[::1]/")).toBe(502);
+      expect(packets).toHaveLength(2);
+      for (const packet of packets) {
+        expect(packet.subarray(4, 8)).toEqual(Buffer.from([127, 0, 0, 1]));
+      }
     } finally {
+      setDefaultResultOrder(order);
       relay.close?.();
       socks.close();
     }
+  });
+
+  it("preserves proxy errors after bundling", async ({ onTestFinished }) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "bundled-proxy-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const outfile = path.join(dir, "system-proxy.cjs");
+    buildSync({
+      entryPoints: [path.join(import.meta.dirname, "system-proxy.ts")],
+      bundle: true,
+      platform: "node",
+      outfile,
+    });
+    const bundled = createRequire(import.meta.url)(
+      outfile,
+    ) as typeof import("./system-proxy.js");
+    const relay = await bundled.openDaemonProxy({}, async () => "UNKNOWN", []);
+    onTestFinished(() => relay.close?.());
+    const proxy = new URL(relay.env.LINGER_RUNTIME_HTTPS_PROXY!);
+    expect(await proxyRequest(proxy, "provider.example:443", false)).toBe(407);
+    expect(await proxyRequest(proxy, "provider.example:443")).toBe(502);
   });
 
   it("does not bypass PAC on errors or cache a failed lookup", async () => {

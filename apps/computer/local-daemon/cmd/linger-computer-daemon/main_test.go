@@ -212,6 +212,17 @@ func TestDesktopProxyIsScopedToRuntimeChildren(t *testing.T) {
 	}
 }
 
+func TestRuntimeProxyReplacesEmptyLowercaseAliases(t *testing.T) {
+	const relay = "http://linger:test@127.0.0.1:1234"
+	t.Setenv("LINGER_RUNTIME_HTTPS_PROXY", relay)
+	t.Setenv("LINGER_RUNTIME_HTTP_PROXY", relay)
+	base := map[string]string{"https_proxy": "", "http_proxy": ""}
+	child := agentRuntimeEnvironment(base, "")
+	if !maps.Equal(child, map[string]string{"HTTPS_PROXY": relay, "HTTP_PROXY": relay}) {
+		t.Fatal("empty lowercase proxy variables can shadow the runtime relay")
+	}
+}
+
 func TestRuntimeProviderEnvironmentUsesConfiguredCodexAuthHome(t *testing.T) {
 	authHome := filepath.Join(t.TempDir(), ".codex")
 	got := runtimeProviderEnvironment(map[string]string{

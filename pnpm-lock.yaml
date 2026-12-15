@@ -12,7 +12,7 @@ patchedDependencies:
   '@livekit/agents@1.7.1': 54999325a2f29c5c1b7b80fcde8407930739c88dfa83935cba61713c32943236
   deepagents@1.12.0: 7a922549743b0a521c959c1d7400ddb6cad1ca8c43c7692e2dc8847bd3f2ea25
   playwright-core@1.66.0-alpha-2026-11-18: a1a0b448bc1c27be278b99b01450e9cb03258277050605862f52db50899f0c41
-  proxy-chain@3.0.4: 88a72ea2865b53987f0da7a9ccbf8f3442cea190dac6413111d69e5c13b8a9da
+  proxy-chain@3.0.4: 4fce2a4b0da62e2176f030a2256340dda95905d66201978a00d951d25598088b
 
 importers:
 
@@ -165,7 +165,7 @@ importers:
         version: link:../../contracts/generated/typescript
       proxy-chain:
         specifier: 3.0.4
-        version: 3.0.4(patch_hash=88a72ea2865b53987f0da7a9ccbf8f3442cea190dac6413111d69e5c13b8a9da)
+        version: 3.0.4(patch_hash=4fce2a4b0da62e2176f030a2256340dda95905d66201978a00d951d25598088b)
       yazl:
         specifier: 3.3.1
         version: 3.3.1
@@ -14396,7 +14396,7 @@ snapshots:
 
   proxy-agent-negotiate@1.1.0: {}
 
-  proxy-chain@3.0.4(patch_hash=88a72ea2865b53987f0da7a9ccbf8f3442cea190dac6413111d69e5c13b8a9da):
+  proxy-chain@3.0.4(patch_hash=4fce2a4b0da62e2176f030a2256340dda95905d66201978a00d951d25598088b):
     dependencies:
       socks: 2.8.11
       socks-proxy-agent: 10.1.0

@@ -275,6 +275,9 @@ export async function openDaemonProxy(
       const upstreamProxyUrl = proxyUrlFromResolution(result.value, true);
       if (!upstreamProxyUrl)
         throw new RequestError("Unsupported system proxy", 502);
+      // DNS family selection does not apply to literal IP addresses.
+      if (upstreamProxyUrl.startsWith("socks4:") && hostname.startsWith("["))
+        throw new RequestError("SOCKS4 requires an IPv4 destination", 502);
       return { upstreamProxyUrl };
     },
   });
