@@ -40,7 +40,12 @@ export interface LiveFunctionCall {
   arguments: string;
 }
 
-export type LiveEvent =
+export type LiveEvent = LiveEventData & {
+  /** In-process cancellation of undelivered cascaded reply output. */
+  readonly replySignal?: AbortSignal;
+};
+
+type LiveEventData =
   | {
       type: "speech_started";
       itemId: string;
@@ -86,8 +91,8 @@ export type LiveEvent =
   | { type: "provider_error"; code: string; detail: string };
 
 export interface LiveSession {
-  /** Resolve a shared onset before the recognizer commits its new turn. */
-  setInputConfirmation?(confirm: (itemId: string) => void): void;
+  /** Sample delivered audio without mutating the worker's ordered turn state. */
+  setPlaybackPositionReader?(read: () => number | undefined): void;
   /** Await each append: a provider may pace buffered microphone frames. */
   appendAudio(
     frame: Int16Array,

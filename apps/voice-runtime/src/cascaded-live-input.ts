@@ -32,7 +32,8 @@ export interface CascadedInputCallbacks {
   readonly nextItemId: () => string;
   readonly emitEvent: (event: LiveEvent) => void;
   readonly beforeCommit?: (itemId: string) => void;
-  readonly onInputProgress?: (canResumeAudio: boolean) => void;
+  readonly hasPendingReply?: () => boolean;
+  readonly onInputProgress?: (canResumeAudio: boolean, speech: boolean) => void;
   readonly onRecognitionTimeout?: (itemId: string) => void;
   readonly onCommit: (commit: CascadedInputCommit) => void;
   readonly onFatalError: (
@@ -185,11 +186,20 @@ export class CascadedInputPipeline {
       }
     }
 
-    // Muted or empty frames must not extend the microphone stall deadline.
+    // Closing a sub-threshold segment resets the recognizer's pause flag.
+    // Only new speech or transcript evidence may close a released audio gate.
     if (this.#uncommittedSpeechPending && vadObservations.length > 0)
-      this.#callbacks.onInputProgress?.(this.#canResumeAudio);
+      this.#callbacks.onInputProgress?.(
+        this.#canResumeAudio,
+        vadObservations.some((activity) => activity.speech),
+      );
     for (const activity of vadObservations) {
-      const turnEvents = await this.#turnController.onVadActivity(activity);
+      const turnEvents = await this.#turnController.onVadActivity(
+        activity,
+        Boolean(
+          this.#asrStream?.finalize && this.#callbacks.hasPendingReply?.(),
+        ),
+      );
       if (
         this.#callbacks.isClosed() ||
         this.#muted ||
@@ -449,7 +459,7 @@ export class CascadedInputPipeline {
             ]);
           }
         } else if (event.kind === "finalization_ack") {
-          this.#handleFinalizationAck();
+          this.#handleFinalizationAck(event.endOffsetMs);
         }
       }
       if (!this.#callbacks.isClosed()) {
@@ -490,8 +500,8 @@ export class CascadedInputPipeline {
     }
   }
 
-  #handleFinalizationAck(): void {
-    const turnEvents = this.#turnController.onFinalizationAck();
+  #handleFinalizationAck(endOffsetMs?: number): void {
+    const turnEvents = this.#turnController.onFinalizationAck(endOffsetMs);
     if (turnEvents.length > 0) {
       this.#handleTurnEvents(turnEvents);
     } else if (!this.#turnController.inTurn && this.#carriedUserText) {
@@ -558,8 +568,7 @@ export class CascadedInputPipeline {
       } else if (event.type === "commit") {
         const itemId = this.#activeItemId ?? this.#callbacks.nextItemId();
         const spoken = this.#composeUserTranscript() || event.transcript;
-        // The worker can still carry an unheard question into this utterance.
-        // A partial or an empty recognition must never trigger that cancellation.
+        // Settle the prior generation before reading its unheard question.
         if (spoken.trim()) this.#callbacks.beforeCommit?.(itemId);
         const carried = this.#carriedUserText;
         this.#carriedUserText = undefined;

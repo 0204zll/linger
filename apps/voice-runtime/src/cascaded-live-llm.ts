@@ -102,6 +102,11 @@ export interface OpenedLlmTurnStream {
   readonly consumedSeededDeltaUpToId: number;
 }
 
+export const toolRecognitionTimeout = {
+  code: "cascaded_asr_timeout",
+  detail: "Tool call withheld because speech recognition timed out.",
+} as const;
+
 export interface ConsumeTurnLlmParams {
   readonly prepared: OpenedLlmTurnStream;
   readonly turnId: string;
@@ -113,7 +118,7 @@ export interface ConsumeTurnLlmParams {
   readonly canStartCompaction?: () => boolean;
   readonly onFirstToken: (atMs: number) => void;
   readonly onSpeechDelta: (text: string) => void;
-  readonly outputHold?: () => Promise<void> | undefined;
+  readonly toolHold?: () => Promise<void> | undefined;
   readonly toolsBlocked?: () => boolean;
   readonly onToolCalls: (
     calls: readonly LiveFunctionCall[],
@@ -902,13 +907,13 @@ export class CascadedLlmController {
           } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
             if (!params.allowTools) continue;
             let hold;
-            while ((hold = params.outputHold?.())) await hold;
+            while ((hold = params.toolHold?.())) await hold;
             if (params.signal.aborted || !params.isActive()) break;
             if (params.toolsBlocked?.()) {
               llmErrored = true;
               params.onProviderError(
-                "cascaded_asr_timeout",
-                "Tool call withheld because speech recognition timed out.",
+                toolRecognitionTimeout.code,
+                toolRecognitionTimeout.detail,
               );
               break;
             }

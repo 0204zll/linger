@@ -102,6 +102,8 @@ export interface TtsTurnPlaybackState {
   previousTail: Int16Array;
   pendingPause: PendingInterClausePause | undefined;
   audioStarted: boolean;
+  /** Opening estimates use synthesis readiness, retry lead starts at publication. */
+  firstPcmAtMs: number | undefined;
   firstAudioAtMs: number | undefined;
   firstClauseSynthStartedAtMs: number | undefined;
 }
@@ -267,6 +269,7 @@ export class CascadedTtsPlayer {
       previousTail: new Int16Array(0),
       pendingPause: undefined,
       audioStarted: false,
+      firstPcmAtMs: undefined,
       firstAudioAtMs: undefined,
       firstClauseSynthStartedAtMs: undefined,
     };
@@ -334,8 +337,23 @@ export class CascadedTtsPlayer {
     this.#warmupAbort.abort();
   }
 
-  async consumeClauses(params: ConsumeTurnTtsParams): Promise<void> {
-    const { turnState } = params;
+  async consumeClauses(sink: ConsumeTurnTtsParams): Promise<void> {
+    const { turnState } = sink;
+    // Time the first release past both the opening buffer and any input hold.
+    // A direct sink publishes synchronously.
+    const markPublished = () => {
+      if (!sink.signal.aborted && sink.isActive())
+        turnState.firstAudioAtMs = performance.now();
+    };
+    const params = {
+      ...sink,
+      onAudioStarted: () => {
+        sink.onAudioStarted();
+        const hold = sink.outputHold?.();
+        if (hold) void hold.then(markPublished);
+        else markPublished();
+      },
+    };
     const streaming = turnState.autoregressiveTts;
     if (
       (!streaming && !isWholeChunkSentenceTts(this.#config.modelId)) ||

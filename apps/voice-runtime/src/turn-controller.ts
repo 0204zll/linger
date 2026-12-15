@@ -267,10 +267,17 @@ export class AcousticTurnController {
    * Resolves a pending `request_final` flush when the ASR stream confirms
    * finalization with no additional `final` text (e.g. noise or empty decode).
    */
-  onFinalizationAck(): TurnControllerEvent[] {
+  onFinalizationAck(endOffsetMs?: number): TurnControllerEvent[] {
     if (this.#state !== "awaiting_any" && this.#state !== "awaiting_final") {
       return [];
     }
+    // A delayed cloud acknowledgement may cover an earlier pause. Ask
+    // for the new boundary now that the previous request has completed.
+    if (
+      endOffsetMs !== undefined &&
+      endOffsetMs * SAMPLES_PER_MS_16K < this.#lastSpeechSample
+    )
+      return [{ type: "request_final" }];
     const fallbackTranscript = this.#latestTranscript;
     const eotProbability = this.#awaitingEotProbability;
     const eouWaitMs = this.#awaitingEouWaitMs;
@@ -334,6 +341,7 @@ export class AcousticTurnController {
    */
   async onVadActivity(
     activity: SpeechActivity,
+    finalizeEmpty = false,
   ): Promise<TurnControllerEvent[]> {
     const events: TurnControllerEvent[] = [];
 
@@ -443,7 +451,9 @@ export class AcousticTurnController {
           this.#awaitingEouWaitMs = Math.round(silenceMs);
           this.#awaitingEotProbability = eotProbability;
           this.#awaitingEotInferenceMs = eotInferenceMs;
-          if (this.#requireFinalForCommit) {
+          // Cloud recognition can still commit a partial. A pending reply also
+          // needs a boundary if the stream never emits text for a short sound.
+          if (this.#requireFinalForCommit || (finalizeEmpty && !committed)) {
             events.push({ type: "request_final" });
           }
         }

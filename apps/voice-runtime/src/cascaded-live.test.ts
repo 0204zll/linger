@@ -181,7 +181,11 @@ describe("CascadedLiveSession", () => {
   describe.each(["audio", "tool"])(
     "pending %s during shared speech",
     (kind) => {
-      async function startPendingReply(local = false) {
+      async function startPendingReply(
+        mode: "delayed" | "cloud" | "local" | "patient" = "delayed",
+        opening?: "playing" | "buffered",
+      ) {
+        const local = mode === "local" || mode === "patient";
         const asr = createFakeAsr();
         const transcribe = vi.fn(async () => ({ text: "" }));
         const started = createDeferred();
@@ -197,7 +201,10 @@ describe("CascadedLiveSession", () => {
                 transcribe,
               })
             : asr.provider,
-          turnControllerOptions: { requireFinalForCommit: true },
+          turnControllerOptions: {
+            requireFinalForCommit: mode !== "cloud",
+            patientCommitSilenceMs: 950,
+          },
           externalVad: true,
           setup: {
             instructions: "Speak.",
@@ -210,7 +217,9 @@ describe("CascadedLiveSession", () => {
               },
             ],
           },
-          eotDetector: { predict: async () => 0.9 },
+          eotDetector: {
+            predict: async () => (mode === "patient" ? 0.3 : 0.9),
+          },
           llmStream: async function* (
             input,
           ): AsyncIterable<CascadedLlmStreamEvent> {
@@ -219,8 +228,14 @@ describe("CascadedLiveSession", () => {
               yield { type: "done" };
               return;
             }
+            const intro = {
+              type: "delta",
+              text: "I will check the draft of the document for you right now. ",
+            } as const;
+            if (opening === "playing") yield intro;
             started.resolve();
             await emit.promise;
+            if (opening === "buffered") yield intro;
             if (kind === "tool") {
               ready.resolve();
               yield {
@@ -271,10 +286,14 @@ describe("CascadedLiveSession", () => {
           await session.close();
           await events;
         });
-        session.setInputConfirmation(() => session.cancel());
         session.respond();
         await started.promise;
-        await feed(true, local ? 1 : 7);
+        if (opening === "playing") {
+          await ready.promise;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(seen.some((e) => e.type === "audio_started")).toBe(true);
+        }
+        await feed(true, local || mode === "cloud" ? 1 : 7);
         return { session, asr, calls, feed, produce, output, seen, transcribe };
       }
 
@@ -320,9 +339,107 @@ describe("CascadedLiveSession", () => {
         },
       );
 
+      it("requests an empty cloud boundary and rejects a stale acknowledgement after speech resumes", async () => {
+        const { asr, feed, produce, output, seen } =
+          await startPendingReply("cloud");
+        await produce();
+        await feed(false, 10);
+        expect(asr.getFinalizeCount()).toBe(1);
+        await feed(true, 1);
+        await feed(false, 10);
+        await asr.push({
+          kind: "finalization_ack",
+          startOffsetMs: 0,
+          endOffsetMs: 352,
+        });
+        expect(output()).toHaveLength(0);
+        expect(seen.some((e) => e.type === "transcript_completed")).toBe(false);
+        await asr.push({
+          kind: "finalization_ack",
+          startOffsetMs: 352,
+          endOffsetMs: 704,
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(output()).toHaveLength(1);
+        expect(seen.some((e) => e.type === "provider_error")).toBe(false);
+      });
+
+      it("keeps audio released across a silent local segment close without admitting tools", async () => {
+        const { feed, produce, output, transcribe } =
+          await startPendingReply("patient");
+        await feed(false, 21);
+        await produce();
+        expect(output()).toHaveLength(kind === "audio" ? 1 : 0);
+        await feed(false, 11);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(output()).toHaveLength(1);
+        expect(transcribe).not.toHaveBeenCalled();
+      });
+
+      if (kind === "tool") {
+        it.each(["empty", "speech", "timeout"])(
+          "holds a tool after playback starts until %s",
+          async (result) => {
+            const { session, asr, feed, produce, output, seen } =
+              await startPendingReply("delayed", "playing");
+            await produce();
+            expect(output()).toHaveLength(0);
+            if (result === "timeout") await feed(false, 190);
+            else {
+              session.mute();
+              await asr.waitForFinalize();
+              await asr.push(
+                result === "speech"
+                  ? {
+                      kind: "final",
+                      text: "Stop.",
+                      startOffsetMs: 0,
+                      endOffsetMs: 224,
+                    }
+                  : {
+                      kind: "finalization_ack",
+                      startOffsetMs: 0,
+                      endOffsetMs: 224,
+                    },
+              );
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(output()).toHaveLength(result === "empty" ? 1 : 0);
+            expect(seen.filter((e) => e.type === "audio_started")).toHaveLength(
+              1,
+            );
+          },
+        );
+
+        it("drops the buffered tool introduction and settles the reply on recognition timeout", async () => {
+          const { feed, produce, output, seen } = await startPendingReply(
+            "delayed",
+            "buffered",
+          );
+          await produce();
+          await feed(false, 190);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(output()).toHaveLength(0);
+          expect(
+            seen.filter(
+              (e) =>
+                e.type === "audio_started" ||
+                e.type === "text_delta" ||
+                e.type === "audio_delta",
+            ),
+          ).toHaveLength(0);
+          expect(seen.filter((e) => e.type === "provider_error")).toMatchObject(
+            [{ code: "cascaded_asr_timeout" }],
+          );
+          expect(seen.filter((e) => e.type === "response_finished")).toEqual([
+            { type: "response_finished", canceled: false },
+          ]);
+        });
+      }
+
       it("releases only audio early for an isolated subthreshold onset", async () => {
         const { feed, produce, output, transcribe } =
-          await startPendingReply(true);
+          await startPendingReply("local");
         await produce();
         await feed(false, 2);
         expect(output()).toHaveLength(0);
@@ -337,7 +454,7 @@ describe("CascadedLiveSession", () => {
 
       it("preserves the onset and renews the hold when speech resumes before playback", async () => {
         const { feed, produce, output, transcribe } =
-          await startPendingReply(true);
+          await startPendingReply("local");
         await feed(false, 3);
         // Two more windows only reach the decode floor if the first was kept.
         await feed(true, 2);
@@ -397,10 +514,14 @@ describe("CascadedLiveSession", () => {
       const opening = createDeferred();
       const finish = createDeferred();
       const seen: LiveEvent[] = [];
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const metrics: CascadedLiveTurnMetrics[] = [];
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
       const session = await CascadedLiveSession.open({
         asr: asr.provider,
         externalVad: true,
+        onTurnMetrics: (m) => metrics.push(m),
         turnControllerOptions: { requireFinalForCommit: true },
         eotDetector: { predict: async () => 0.9 },
         setup: { instructions: "Speak.", history: [], tools: [] },
@@ -436,7 +557,6 @@ describe("CascadedLiveSession", () => {
         await session.close();
         await events;
       });
-      session.setInputConfirmation(() => session.cancel());
       session.respond();
       await opening.promise;
       for (let i = 1; i <= 7; i++) {
@@ -474,6 +594,7 @@ describe("CascadedLiveSession", () => {
       );
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(requests).toBe(result === "speech" ? 2 : 1);
+      if (result === "empty") expect(metrics[0]?.v2vLatencyMs).toBe(4300);
       expect(
         output()
           .slice(0, 3)
@@ -1579,6 +1700,74 @@ describe("CascadedLiveSession", () => {
     expect(llmCalls[1]?.input).toContain("[interrupted]");
 
     await session.close();
+  });
+
+  it("carries the unheard question before a delayed worker consumes the shared onset", async () => {
+    const asr = createFakeAsr();
+    const calls: CascadedLlmTurnInput[] = [];
+    const session = await CascadedLiveSession.open({
+      asr: asr.provider,
+      externalVad: true,
+      setup: { instructions: "Speak.", tools: [], history: [] },
+      eotDetector: { predict: async () => 0.9 },
+      llmStream: async function* (input) {
+        calls.push(input);
+        if (calls.length === 1) {
+          await new Promise<void>((resolve) =>
+            input.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            }),
+          );
+          return;
+        }
+        yield { type: "done" };
+      },
+      tts: {
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.2),
+          sampleRate: 24000,
+        }),
+      },
+    });
+    onTestFinished(() => session.close());
+    // Delay all reads until both utterances have committed.
+    for (const [index, text] of [
+      "First question.",
+      "Additional request.",
+    ].entries()) {
+      await session.appendAudio(new Int16Array(768), {
+        pcm16k: new Int16Array(512),
+        vadActivities: [
+          { speech: true, levelDb: -20, throughSample: 512 * (index + 1) },
+        ],
+      });
+      await asr.push({
+        kind: "final",
+        text,
+        startOffsetMs: 32 * index,
+        endOffsetMs: 32 * (index + 1),
+      });
+      session.mute();
+      session.unmute();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(calls[1]!.input).toContain("First question. Additional request.");
+    const seen = await collectUntil(
+      session.events()[Symbol.asyncIterator](),
+      (e) => e.type === "response_finished" && !e.canceled,
+    );
+    const starts = seen.filter((e) => e.type === "speech_started");
+    expect(starts.map((e) => e.source)).toEqual([
+      "shared_vad",
+      "shared_vad",
+      "recognized_input",
+    ]);
+    expect(starts[2]!.itemId).toBe(starts[1]!.itemId);
+    expect(seen.indexOf(starts[2]!)).toBeLessThan(
+      seen.findIndex((e) => e.type === "response_finished"),
+    );
   });
 
   it("keeps listening while the LLM is thinking and merges continued speech into one turn", async () => {
@@ -3788,6 +3977,7 @@ describe("CascadedLiveSession", () => {
     const call1Event = round1.find((ev) => ev.type === "function_calls");
     expect(call1Event).toEqual({
       type: "function_calls",
+      replySignal: expect.any(AbortSignal),
       calls: [{ callId: "call_1", name: "search_meetings", arguments: "{}" }],
       update: false,
       plannedSpeech: "Let me check your meetings.",
@@ -3804,6 +3994,7 @@ describe("CascadedLiveSession", () => {
     const call2Event = round2.find((ev) => ev.type === "function_calls");
     expect(call2Event).toEqual({
       type: "function_calls",
+      replySignal: expect.any(AbortSignal),
       calls: [{ callId: "call_2", name: "check_reminders", arguments: "{}" }],
       update: false,
     });

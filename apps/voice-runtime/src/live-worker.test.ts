@@ -1296,6 +1296,49 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("ignores queued output of an aborted reply without canceling the continuation", async () => {
+    const test = await harness();
+    const obsolete = new AbortController();
+    obsolete.abort();
+    const replySignal = obsolete.signal;
+    test.session().emit(
+      {
+        type: "transcript_completed",
+        itemId: "first",
+        text: "First question.",
+      },
+      { type: "response_started" },
+      { type: "speech_started", itemId: "next", source: "shared_vad" },
+      { type: "text_delta", text: "Old answer.", update: false, replySignal },
+      { type: "audio_started", update: false, replySignal },
+      { type: "audio_delta", pcm: pcm(960), replySignal },
+      {
+        type: "function_calls",
+        calls: [{ callId: "old", name: "read_document", arguments: "{}" }],
+        update: false,
+        replySignal,
+      },
+      { type: "speech_started", itemId: "next", source: "recognized_input" },
+      { type: "response_finished", canceled: true },
+      {
+        type: "transcript_completed",
+        itemId: "next",
+        text: "First question. More details.",
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "New answer.", update: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_delta")).toMatchObject([
+        { text: "New answer." },
+      ]),
+    );
+    expect(test.source().frames).toHaveLength(0);
+    expect(test.client.executeLiveToolCall).not.toHaveBeenCalled();
+    expect(test.session().cancel).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
   it("does not let provider VAD bypass a rejected local interruption", async () => {
     const test = await harness();
     test.track.frame(1);
@@ -3098,6 +3141,32 @@ describe("LiveVoiceWorker background work", () => {
     test.setTasks([done()]);
     await new Promise((resolve) => setTimeout(resolve, 80));
     // The report waits for the pause after the last words.
+    expect(test.session().tell).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("keeps background speech in place when shared input settles empty", async () => {
+    const test = await harness({ toolOutput: started, updateGapMs: 0 });
+    await handedOff(test);
+    test.setTasks([done()]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    const frames = test.source().frames.length;
+    test
+      .session()
+      .emit(
+        { type: "response_started" },
+        { type: "speech_started", itemId: "noise", source: "shared_vad" },
+        { type: "audio_started", update: true },
+        { type: "text_delta", text: "The report is ready.", update: true },
+        { type: "audio_delta", pcm: pcm(960) },
+        { type: "transcript_completed", itemId: "noise", text: "" },
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() =>
+      expect(test.source().frames).toHaveLength(frames + 2),
+    );
+    expect(test.session().cancel).not.toHaveBeenCalled();
     expect(test.session().tell).toHaveBeenCalledOnce();
     await test.shutdown();
   });

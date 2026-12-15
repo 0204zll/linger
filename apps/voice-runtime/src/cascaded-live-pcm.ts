@@ -302,7 +302,7 @@ export function emitClauseAudioChunk(
 
   if (!turnState.audioStarted) {
     turnState.audioStarted = true;
-    turnState.firstAudioAtMs = performance.now();
+    turnState.firstPcmAtMs = performance.now();
     params.onAudioStarted();
   }
 

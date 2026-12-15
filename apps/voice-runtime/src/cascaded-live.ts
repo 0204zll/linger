@@ -10,6 +10,7 @@ import {
   CascadedLlmController,
   formatInterruptionNote,
   formatToolResultSummary,
+  toolRecognitionTimeout,
   type CascadedContextCompactionConfig,
   type CommittedReplyRound,
   type ConsumeTurnLlmResult,
@@ -134,6 +135,7 @@ function outputGate() {
 interface OutputHold {
   readonly itemId: string;
   readonly recognition: ReturnType<typeof outputGate>;
+  toolPending?: boolean;
   audio?: ReturnType<typeof outputGate>;
   readonly timer: ReturnType<typeof setTimeout>;
 }
@@ -231,7 +233,7 @@ export class CascadedLiveSession implements LiveSession {
   readonly #llm: CascadedLlmController;
   readonly #tts: CascadedTtsPlayer;
 
-  #confirmInput?: (itemId: string) => void;
+  #readPlaybackPosition?: () => number | undefined;
   #outputHold?: OutputHold;
   #closed = false;
   #turnEpoch = 0;
@@ -321,11 +323,15 @@ export class CascadedLiveSession implements LiveSession {
           if (
             event.type === "speech_started" &&
             event.source === "shared_vad" &&
-            this.#activeTurn &&
-            !this.#activeTurn.audioStarted
+            this.#activeTurn
           ) {
-            this.#holdOutput(event.itemId);
+            this.#holdOutput(event.itemId, !this.#activeTurn.audioStarted);
           }
+          if (
+            event.type === "transcript_delta" &&
+            this.#outputHold?.itemId === event.itemId
+          )
+            this.#renewAudioHold();
           if (
             event.type === "transcript_completed" &&
             this.#outputHold?.itemId === event.itemId
@@ -333,23 +339,43 @@ export class CascadedLiveSession implements LiveSession {
             this.#releaseOutput();
           this.#events.push(event);
         },
-        beforeCommit: (itemId) => this.#confirmInput?.(itemId),
-        onInputProgress: (canResumeAudio) => {
+        beforeCommit: (itemId) => {
+          const playedMs = this.#readPlaybackPosition?.();
+          if (this.#outputHold?.itemId !== itemId && playedMs === undefined)
+            return;
+          // The old generation must be canceled before the next prompt is built.
+          // Only the ordered event stream may advance the worker's current turn.
+          this.#events.push({
+            type: "speech_started",
+            source: "recognized_input",
+            itemId,
+          });
+          this.cancel({ playedMs });
+        },
+        hasPendingReply: () => this.#outputHold !== undefined,
+        onInputProgress: (canResumeAudio, speech) => {
           const hold = this.#outputHold;
           if (!hold) return;
           hold.timer.refresh();
           if (canResumeAudio) {
             hold.audio?.release();
             hold.audio = undefined;
-          } else if (!this.#activeTurn?.audioStarted) {
-            hold.audio ??= outputGate();
-          }
+          } else if (speech) this.#renewAudioHold();
         },
         onRecognitionTimeout: (itemId) => {
           // A timeout gives no assurance that the user did not change the
           // request. Block both waiting calls and later calls on this reply.
-          if (this.#outputHold?.itemId === itemId && this.#activeTurn)
-            this.#activeTurn.toolsBlocked = true;
+          const active = this.#activeTurn;
+          if (this.#outputHold?.itemId !== itemId || !active) return;
+          active.toolsBlocked = true;
+          // Never release a buffered promise to perform a withheld action.
+          if (this.#outputHold.toolPending && !active.audioStarted) {
+            this.#events.push({
+              type: "provider_error",
+              ...toolRecognitionTimeout,
+            });
+            this.#abortActiveReply({ failed: true });
+          }
         },
         onCommit: (commit) => this.#onUserTurnCommitted(commit),
         onFatalError: (error, failedAsrStream) =>
@@ -358,16 +384,16 @@ export class CascadedLiveSession implements LiveSession {
     });
   }
 
-  setInputConfirmation(confirm: (itemId: string) => void): void {
-    this.#confirmInput = confirm;
+  setPlaybackPositionReader(read: () => number | undefined): void {
+    this.#readPlaybackPosition = read;
   }
 
-  #holdOutput(itemId: string): void {
+  #holdOutput(itemId: string, holdAudio: boolean): void {
     this.#releaseOutput();
     this.#outputHold = {
       itemId,
       recognition: outputGate(),
-      audio: outputGate(),
+      audio: holdAudio ? outputGate() : undefined,
       // Normal recognition ends on the sample clock, including an ASR timeout.
       // Only use wall time when microphone frames stop altogether.
       timer: setTimeout(
@@ -375,6 +401,11 @@ export class CascadedLiveSession implements LiveSession {
         this.#input.stalledInputTimeoutMs,
       ),
     };
+  }
+
+  #renewAudioHold(): void {
+    if (this.#outputHold && !this.#activeTurn?.audioStarted)
+      this.#outputHold.audio ??= outputGate();
   }
 
   #releaseOutput(): void {
@@ -592,6 +623,7 @@ export class CascadedLiveSession implements LiveSession {
     playedMs?: number;
     localSpeech?: boolean;
     forceResetLlmSession?: boolean;
+    failed?: boolean;
   }): void {
     const cancelStartedAt = performance.now();
     this.#turnEpoch += 1;
@@ -695,7 +727,8 @@ export class CascadedLiveSession implements LiveSession {
       if (!this.#closed) {
         this.#events.push({
           type: "response_finished",
-          canceled: true,
+          // A failed reply must settle the waiting client even without audio.
+          canceled: !options?.failed,
           ...(active.update && active.updateId
             ? { updateId: active.updateId }
             : {}),
@@ -811,7 +844,7 @@ export class CascadedLiveSession implements LiveSession {
     let releasing: Promise<void> | undefined;
     const publish = (event: LiveEvent) => {
       if (event.type === "audio_started") active.audioStarted = true;
-      this.#events.push(event);
+      this.#events.push({ ...event, replySignal: abort.signal });
     };
     const release = async () => {
       const startedAt = performance.now();
@@ -844,7 +877,11 @@ export class CascadedLiveSession implements LiveSession {
         afterTool: Boolean(params.afterTool),
         signal: abort.signal,
         isActive: () => epoch === this.#turnEpoch,
-        outputHold: () => this.#outputHold?.recognition.ready,
+        toolHold: () => {
+          const hold = this.#outputHold;
+          if (hold) hold.toolPending = true;
+          return hold?.recognition.ready;
+        },
         toolsBlocked: () => active.toolsBlocked === true,
         canStartCompaction: () =>
           !this.#closed &&
@@ -869,6 +906,7 @@ export class CascadedLiveSession implements LiveSession {
           };
           this.#events.push({
             type: "function_calls",
+            replySignal: abort.signal,
             calls: calls.map((call) =>
               call.callId
                 ? call

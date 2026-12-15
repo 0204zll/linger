@@ -1099,22 +1099,11 @@ export class LiveVoiceWorker {
       await session.close().catch(() => undefined);
       throw new Error("Voice live session stopped while opening");
     }
-    session.setInputConfirmation?.((itemId) => {
-      if (
-        session !== this.session ||
-        this.stopped ||
-        this.tentativeInput !== itemId
-      )
-        return;
-      this.tentativeInput = undefined;
-      // Commit runs synchronously before the input pipeline starts its next
-      // generation, so cancel() can only affect the preceding response.
-      this.onProviderEvent({
-        type: "speech_started",
-        itemId,
-        source: "recognized_input",
-      });
-    });
+    session.setPlaybackPositionReader?.(() =>
+      session === this.session && !this.stopped && this.isPlaying()
+        ? Math.max(0, this.playedMs() - (this.source?.queuedDuration ?? 0))
+        : undefined,
+    );
     if (this.muted) session.mute();
     if (this.speed !== undefined) session.setSpeed(this.speed);
     return session;
@@ -1199,8 +1188,14 @@ export class LiveVoiceWorker {
   }
 
   private onProviderEvent(event: LiveEvent) {
+    if (event.replySignal?.aborted) return;
     switch (event.type) {
       case "speech_started": {
+        const confirmed = event.source === "recognized_input";
+        if (confirmed) {
+          if (this.tentativeInput !== event.itemId) return;
+          this.tentativeInput = undefined;
+        }
         this.hearing = true;
         this.heardSince ??= Date.now();
         if (
@@ -1234,7 +1229,7 @@ export class LiveVoiceWorker {
           playback &&
           this.detector &&
           !playback.interruptionAdmitted &&
-          event.source !== "recognized_input"
+          !confirmed
         ) {
           log().info(
             {
@@ -1247,10 +1242,7 @@ export class LiveVoiceWorker {
             "voice.live.barge_in_unconfirmed",
           );
         } else if (playback || this.pendingSpeech) {
-          this.interrupt(
-            false,
-            event.source === "recognized_input" ? "asr" : "provider",
-          );
+          this.interrupt(false, confirmed ? "asr" : "provider");
         } else if (
           this.reply &&
           !this.reply.interrupted &&
@@ -1259,11 +1251,12 @@ export class LiveVoiceWorker {
           // A silent in-flight follow-up round (for example post-tool Round 2
           // after Round 1 playback drained) has no active playback; cancel it
           // before it can emit stale audio and re-gate the user's new turn.
-          this.cancelReply(this.reply);
-        } else if (!this.reply && responseInFlight) {
+          if (confirmed) this.reply.interrupted = true;
+          else this.cancelReply(this.reply);
+        } else if (!confirmed && !this.reply && responseInFlight) {
           // A silent in-flight reply (after response_started, before any text,
           // audio, or tool call) has neither playback nor this.reply yet;
-          // cancel it here so LiveVoiceWorker remains the sole interruption owner.
+          // independent provider onsets still need an explicit cancellation.
           this.session?.cancel();
         }
         return;
@@ -1421,7 +1414,7 @@ export class LiveVoiceWorker {
           event.update && (this.reply?.speech || this.pendingSpeech)
             ? this.replyFor(true)
             : this.replyFor(false);
-        if (!reply) return;
+        if (!reply || reply.interrupted) return;
         reply.toolsPending += 1;
         reply.called = true;
         const calledAt = Date.now();
@@ -1819,6 +1812,7 @@ export class LiveVoiceWorker {
     const reply = this.reply;
     if (!reply || reply.interrupted) return;
     if (
+      !this.tentativeInput &&
       this.humanTalking() &&
       (reply.speech ||
         (!this.activePlayback() &&
@@ -2299,7 +2293,8 @@ export class LiveVoiceWorker {
     if (this.pendingSpeech) this.pendingSpeechInterrupted = true;
     if (this.reply) this.reply.interrupted = true;
     if (playingReply) playingReply.interrupted = true;
-    if (shouldCancel)
+    // Recognition already canceled the old generation before starting the new one.
+    if (shouldCancel && source !== "asr")
       this.session?.cancel({
         playedMs: playingReply
           ? Math.max(0, this.playedMs() - unheardMs)

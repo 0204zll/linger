@@ -55,11 +55,11 @@ function openingBuffer(params: ConsumeTurnTtsParams) {
     !pause ||
     !pendingClauses.length ||
     turnState.firstClauseSynthStartedAtMs === undefined ||
-    turnState.firstAudioAtMs === undefined
+    turnState.firstPcmAtMs === undefined
   )
     return undefined;
   const elapsed =
-    turnState.firstAudioAtMs - turnState.firstClauseSynthStartedAtMs;
+    turnState.firstPcmAtMs - turnState.firstClauseSynthStartedAtMs;
 
   const firstWeight = Math.max(1, weightedSpeechLength(opening.text));
   const remaining = pendingClauses.slice();
@@ -168,7 +168,6 @@ export async function bufferOpening(
     const batch = held;
     held = undefined;
     if (!batch?.length || signal.aborted || !params.isActive()) return;
-    turnState.firstAudioAtMs = performance.now();
     params.onAudioStarted();
     for (const item of batch) {
       if (signal.aborted || !params.isActive()) return;
@@ -197,7 +196,7 @@ export async function bufferOpening(
         onAudioDelta: (pcm) => {
           if (!held) return params.onAudioDelta(pcm);
           held.push(pcm);
-          if (!streaming || turnState.firstAudioAtMs === undefined) return;
+          if (!streaming || turnState.firstPcmAtMs === undefined) return;
 
           bufferedSamples += pcm.length;
           const bufferedMs = (bufferedSamples * 1_000) / REPLY_SAMPLE_RATE;
@@ -205,7 +204,7 @@ export async function bufferOpening(
 
           // After a slow start, allow for two more such stalls.
           // Freeze the target so a real-time stream can still reach it.
-          const elapsed = performance.now() - turnState.firstAudioAtMs;
+          const elapsed = performance.now() - turnState.firstPcmAtMs;
           catchUpLimitMs ??=
             MOSS_START_BUFFER_MS +
             2 * Math.max(0, elapsed - MOSS_START_BUFFER_MS);
