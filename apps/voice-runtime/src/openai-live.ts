@@ -20,6 +20,7 @@ const silenceSamples = sampleRate * 0.8;
 // The final input fragments can trail the first few output packets.
 const stableSpeechSamples = sampleRate * 0.32;
 const captionWaitMs = 360;
+const acknowledgementGraceMs = 350;
 const inputQuietMs = 1100;
 const punctuationOnly = /^[\s\p{P}]+$/u;
 const phraseReady = (delta: string) =>
@@ -40,6 +41,7 @@ interface BackendEvent {
 
 interface ServerEvent {
   type: string;
+  client_event_id?: string | null;
   delegation_id?: string | null;
   delegation?: { id: string };
   delta?: string;
@@ -57,9 +59,17 @@ interface Turn {
   update?: { id: string; allowTools: boolean; accepted?: boolean };
 }
 
+interface ResponseRequest {
+  eventId: string;
+  turn: Turn;
+  delegation?: string;
+  acknowledged?: boolean;
+}
+
 interface Round {
   responseId: string;
   turn?: Turn;
+  candidates?: ResponseRequest[];
   calls: LiveFunctionCall[];
 }
 
@@ -71,7 +81,10 @@ export class OpenAILiveSession implements LiveSession {
   readonly #events = new Readable({ objectMode: true, read() {} });
   readonly #rounds = new Map<string, Round>();
   readonly #delegations = new Map<string, Turn>();
-  readonly #requests: Array<{ turn: Turn; delegation?: string }> = [];
+  readonly #starting = new Map<string, ResponseRequest[]>();
+  readonly #requests: ResponseRequest[] = [];
+  readonly #held = new Map<string, Round>();
+  #ownershipTimer?: ReturnType<typeof setTimeout>;
   #lastDelegation?: string;
   readonly #pending = new Map<string, Turn>();
   readonly #seen = new Set<string>();
@@ -96,7 +109,6 @@ export class OpenAILiveSession implements LiveSession {
   #suppress = false;
   #quiet = 0;
   #awaitingSpeech = false;
-  #waiting = false;
   #responseWanted = false;
   #resolveStart!: () => void;
   #rejectStart!: (error: LiveSessionError) => void;
@@ -213,6 +225,7 @@ export class OpenAILiveSession implements LiveSession {
     clearTimeout(this.#inputTimer);
     clearTimeout(this.#partialTimer);
     clearTimeout(this.#captionTimer);
+    clearTimeout(this.#ownershipTimer);
     this.#events.push(null);
     this.#resolveEnd();
     this.#socket.terminate();
@@ -315,12 +328,19 @@ export class OpenAILiveSession implements LiveSession {
   }
 
   respond() {
+    this.#settleHeld(true);
     this.#responseWanted = true;
     this.#flushResponse();
   }
 
   #busy() {
-    if (this.#waiting || this.#pending.size) return true;
+    if (
+      this.#starting.size ||
+      this.#pending.size ||
+      this.#held.size ||
+      this.#requests.some((r) => r.turn === this.#turn)
+    )
+      return true;
     // Keep superseded rounds for correlating and rejecting late tool calls.
     // They must never hold up speech or tools in a newer turn.
     for (const round of this.#rounds.values())
@@ -331,17 +351,21 @@ export class OpenAILiveSession implements LiveSession {
   #flushResponse() {
     if (!this.#responseWanted || this.#busy()) return;
     this.#responseWanted = false;
-    this.#waiting = true;
-    // A direct response has no delegation ID. Keep canceled requests in
-    // send order so a late acknowledgement cannot inherit a new owner.
+    // Keep canceled requests for late acknowledgements, with a bounded backlog.
     if (this.#requests.length >= 128)
       return this.#fail("live_response_backlog", true);
-    this.#requests.push({ turn: this.#turn, delegation: this.#lastDelegation });
-    this.#send({ type: "response.create" });
+    const eventId = randomUUID();
+    this.#requests.push({
+      eventId,
+      turn: this.#turn,
+      delegation: this.#lastDelegation,
+    });
+    this.#send({ type: "response.create", event_id: eventId });
   }
 
   #resetBackend() {
-    this.#waiting = false;
+    this.#starting.clear();
+    this.#settleHeld(true);
     this.#responseWanted = false;
     for (const callId of this.#pending.keys()) this.#rejectTool(callId);
     this.#pending.clear();
@@ -389,21 +413,38 @@ export class OpenAILiveSession implements LiveSession {
       case "session.input_transcript.delta":
         if (e.delta) this.#transcript(e.delta, e.start_ms, e.end_ms);
         return;
-      case "session.delegation.created":
-        if (this.#suppress) return;
-        if (e.delegation?.id) {
-          // Retain owners across tool continuations. Unknown or evicted
-          // delegations can never authorize a tool.
-          if (this.#delegations.has(e.delegation.id)) return;
-          if (this.#delegations.size >= 128)
-            this.#delegations.delete(this.#delegations.keys().next().value!);
-          this.#delegations.set(e.delegation.id, this.#turn);
+      case "session.delegation.created": {
+        const id = e.delegation?.id;
+        if (!id || this.#delegations.has(id)) return;
+        const request = e.client_event_id
+          ? this.#requests.find((r) => r.eventId === e.client_event_id)
+          : undefined;
+        if (e.client_event_id && !request) return;
+        if (request) {
+          request.delegation = id;
+          request.acknowledged = true;
+        } else if (this.#suppress) return;
+        const owner = request?.turn ?? this.#turn;
+        if (this.#starting.size >= 128)
+          return this.#fail("live_response_backlog", true);
+        if (this.#delegations.size >= 128)
+          this.#delegations.delete(this.#delegations.keys().next().value!);
+        this.#delegations.set(id, owner);
+        if (owner === this.#turn) {
+          // Snapshot possible owners on arrival. Removing an old request on
+          // timeout is not proof that another overlapping stream is human.
+          const candidates = request
+            ? []
+            : this.#requests.filter((r) => !r.acknowledged && r.turn !== owner);
+          this.#starting.set(id, candidates);
+          if (!candidates.length) this.#begin(false);
         }
-        this.#begin(false);
-        this.#waiting = true;
+        if (request) this.#settleHeld();
         return;
+      }
       case "response.event":
-        if (e.event) this.#backend(e.delegation_id ?? "", e.event);
+        if (e.event)
+          this.#backend(e.delegation_id ?? "", e.event, e.client_event_id);
         return;
       case "session.output_transcript.delta":
         if (!this.#suppress && e.delta) {
@@ -496,7 +537,11 @@ export class OpenAILiveSession implements LiveSession {
       // Mark playback or a pending update interrupted before its canceled
       // response finishes. Only then install the next input for transcription.
       const id = randomUUID();
-      this.#push({ type: "speech_started", itemId: id });
+      this.#push({
+        type: "speech_started",
+        itemId: id,
+        source: "provider_transcript",
+      });
       this.#supersede();
       this.#suppress = false;
       this.#turn.human = true;
@@ -661,20 +706,40 @@ export class OpenAILiveSession implements LiveSession {
         return;
       }
       if (!this.#speaking) {
-        if (this.#playback.hasCaption()) this.#playback.hold(pcm, false);
-        else this.#playback.reset(pcm);
+        this.#playback.keepQuietLead(pcm);
         return;
       }
     }
     this.#push({ type: "audio_delta", pcm });
   }
 
-  #backend(id: string, event: BackendEvent) {
+  #matchingRequests(
+    id: string,
+    clientEventId: string | null | undefined,
+    owner: Turn | undefined,
+    ambiguous: boolean,
+  ) {
+    if (clientEventId)
+      return this.#requests.filter((r) => r.eventId === clientEventId);
+    // A tagged delegation already owns its command, even if its backend
+    // starts after an unrelated anonymous response.
+    const unclaimed = this.#requests.filter((r) => !r.acknowledged);
+    if (!id) return unclaimed;
+    const reserved = this.#requests.filter(
+      (r) => r.acknowledged && r.delegation === id,
+    );
+    if (reserved.length) return reserved;
+    const reused = unclaimed.filter((r) => r.delegation === id);
+    if (reused.length || ambiguous) return reused;
+    return unclaimed.filter((r) => r.turn === owner);
+  }
+
+  #backend(id: string, event: BackendEvent, clientEventId?: string | null) {
     // output_item.done carries no response_id. The outer delegation_id
     // correlates it with its stream, including continuation rounds.
     if (event.type === "response.created") {
       if (!event.response?.id) return;
-      const existing = this.#rounds.get(id);
+      const existing = this.#rounds.get(id) ?? this.#held.get(id);
       if (existing) {
         if (existing.responseId === event.response.id) return;
         // Without response_id on the output items we cannot safely tell
@@ -682,26 +747,39 @@ export class OpenAILiveSession implements LiveSession {
         return this.#fail("live_ambiguous_response", true);
       }
       const owner = this.#delegations.get(id);
-      // A response.create may reuse the last completed delegation (even
-      // for a later task report), start one, or have no delegation at all.
-      // Only an outstanding request can override the original owner.
-      const index = id
-        ? this.#requests.findIndex(
-            (r) => r.delegation === id || r.turn === owner,
-          )
-        : 0;
-      const turn =
-        (index < 0 ? undefined : this.#requests.splice(index, 1)[0]?.turn) ??
-        owner;
-      if (turn === this.#turn) {
-        this.#waiting = false;
-        this.#acceptUpdate();
+      const starting = this.#starting.get(id);
+      this.#starting.delete(id);
+      const candidates = starting?.filter((r) => !r.acknowledged);
+      // An explicit response can reuse a delegation, create one, or be
+      // anonymous. Never guess another owner for an unknown command ID.
+      const matches = this.#matchingRequests(
+        id,
+        clientEventId,
+        owner,
+        !!candidates?.length,
+      );
+      if (matches.length > 1)
+        return this.#fail("live_ambiguous_response", true);
+      const [request] = matches;
+      if (request) {
+        this.#requests.splice(this.#requests.indexOf(request), 1);
+        request.acknowledged = true;
       }
+      const turn = request?.turn ?? (clientEventId ? undefined : owner);
+      if (starting && turn !== owner) {
+        if (turn) this.#delegations.set(id, turn);
+        else this.#delegations.delete(id);
+      }
+      const unresolved =
+        request || !candidates?.length ? undefined : candidates;
+      if (turn === this.#turn && !unresolved) this.#acceptUpdate();
       this.#rounds.set(id, {
         responseId: event.response.id,
         turn,
+        candidates: unresolved,
         calls: [],
       });
+      if (request) this.#settleHeld();
       return;
     }
     const round = this.#rounds.get(id);
@@ -739,6 +817,29 @@ export class OpenAILiveSession implements LiveSession {
     )
       return;
     this.#rounds.delete(id);
+    // An untagged new stream can belong to either the caller or a canceled
+    // command. A separate acknowledgement may still account for the latter.
+    if (
+      round.turn === this.#turn &&
+      round.candidates?.some((r) => !r.acknowledged)
+    ) {
+      if (
+        event.type !== "response.completed" ||
+        round.candidates.some(
+          (r) => !r.acknowledged && !this.#requests.includes(r),
+        )
+      ) {
+        this.#rejectAmbiguous(id, round);
+        this.#flushResponse();
+        return;
+      }
+      this.#held.set(id, round);
+      this.#ownershipTimer ??= setTimeout(() => {
+        this.#settleHeld(true);
+        this.#flushResponse();
+      }, acknowledgementGraceMs);
+      return;
+    }
     if (event.type !== "response.completed") {
       if (round.turn === this.#turn)
         this.#providerError(
@@ -746,6 +847,32 @@ export class OpenAILiveSession implements LiveSession {
         );
       return;
     }
+    this.#completeRound(id, round);
+  }
+
+  #settleHeld(reject = false) {
+    for (const [id, round] of this.#held) {
+      if (!reject && round.candidates?.some((r) => !r.acknowledged)) continue;
+      this.#held.delete(id);
+      if (reject) this.#rejectAmbiguous(id, round);
+      else this.#completeRound(id, round);
+    }
+    if (!this.#held.size) {
+      clearTimeout(this.#ownershipTimer);
+      this.#ownershipTimer = undefined;
+    }
+  }
+
+  #rejectAmbiguous(id: string, round: Round) {
+    const index = this.#requests.findIndex(
+      (r) => !r.acknowledged && round.candidates?.includes(r),
+    );
+    if (index >= 0) this.#requests.splice(index, 1);
+    this.#delegations.delete(id);
+    for (const call of round.calls) this.#rejectTool(call.callId);
+  }
+
+  #completeRound(id: string, round: Round) {
     const current = round.turn === this.#turn && !this.#suppress;
     // This is socket state. A voice-only turn or local cancellation does
     // not clear the last named response that the provider can reuse.

@@ -106,8 +106,16 @@ export class OpenAILivePlayback {
     return pcm;
   }
 
-  reset(pcm?: Int16Array) {
+  // Once the overlap ends, retain just the latest quiet packet. The caption
+  // still belongs to the upcoming voice. Starting it now would also start
+  // the end-of-speech silence timer before any audio has arrived.
+  keepQuietLead(pcm: Int16Array) {
     this.#preRoll = pcm;
+    this.#voiceRemaining = 0;
+  }
+
+  reset() {
+    this.#preRoll = undefined;
     this.#voiceRemaining = 0;
     this.#captions.length = 0;
   }

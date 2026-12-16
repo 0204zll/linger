@@ -61,7 +61,8 @@ type LiveEventData =
   | {
       type: "speech_started";
       itemId: string;
-      source?: "shared_vad" | "recognized_input";
+      /** A provider transcript starts a new input and supersedes old playback. */
+      source?: "shared_vad" | "recognized_input" | "provider_transcript";
     }
   | { type: "transcript_delta"; itemId: string; text: string }
   | {

@@ -1595,6 +1595,17 @@ describe("LiveVoiceWorker", () => {
         begin("speed");
         call("speed", "set_speed", "change", '{"speed":1.2}');
         complete("speed");
+        if (kind === "pending update") {
+          // The named response arrived first. The separate acknowledgement
+          // proves that the delayed update did not own the speed change.
+          socket.receive({
+            type: "response.event",
+            client_event_id: creates()[0]!.event_id,
+            delegation_id: null,
+            event: { type: "response.created", response: { id: "res-" } },
+          });
+          complete("");
+        }
         await vi.waitFor(() =>
           expect(socket.sent).toContainEqual(
             expect.objectContaining({
@@ -1623,6 +1634,63 @@ describe("LiveVoiceWorker", () => {
           turn_id: test.ofType("user_turn").at(-1)!.turn_id,
         });
       } finally {
+        const closing = test.shutdown();
+        socket.receive({ type: "session.closed" });
+        await closing;
+      }
+    },
+  );
+
+  it.each(["generating", "draining"])(
+    "stops a %s GPT-Live reply when the transcript arrives after local playback resumed",
+    async (phase) => {
+      const test = await harness({
+        openSession: (setup) =>
+          OpenAILiveSession.open({
+            apiKey: "test",
+            setup: Promise.resolve(setup),
+          }),
+      });
+      try {
+        const source = test.source();
+        source.queueFrames = true;
+        heard("First");
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Old reply",
+        });
+        audio(800, 9);
+        if (phase === "draining") audio(0, 8);
+        await vi.waitFor(() => expect(source.queued).toBeGreaterThan(0));
+        for (let i = 0; i < 8; i++) test.track.frame(1);
+        await vi.waitFor(() => expect(source.clears).toBe(1));
+        // Thirty quiet VAD windows resume the old audio and clear admission.
+        for (let i = 0; i < 30; i++) test.track.frame(0);
+        await vi.waitFor(() => expect(source.queued).toBeGreaterThan(0));
+        const first = test.ofType("user_turn")[0]!.turn_id;
+        heard("Second");
+        await vi.waitFor(() =>
+          expect(test.ofType("user_partial").at(-1)?.text).toBe("Second"),
+        );
+        expect(source.queued).toBe(0);
+        expect(test.ofType("reply_interrupted")).toMatchObject([
+          { turn_id: first },
+        ]);
+        expect(test.ofType("reply_done")).toHaveLength(
+          phase === "draining" ? 1 : 0,
+        );
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "New reply",
+        });
+        audio(900, 9);
+        audio(0, 9);
+        await vi.waitFor(() =>
+          expect(test.ofType("reply_done").at(-1)?.text).toBe("New reply"),
+        );
+        expect(source.frames.some((frame) => frame[0] === 900)).toBe(true);
+      } finally {
+        test.source().queued = 0;
         const closing = test.shutdown();
         socket.receive({ type: "session.closed" });
         await closing;
@@ -4489,7 +4557,10 @@ describe("LiveVoiceWorker background work", () => {
         text: '{"status":"done"}',
       });
       await vi.waitFor(() =>
-        expect(socket.sent.at(-1)).toEqual({ type: "response.create" }),
+        expect(socket.sent.at(-1)).toMatchObject({
+          type: "response.create",
+          event_id: expect.any(String),
+        }),
       );
       backend("finish", {
         type: "response.created",

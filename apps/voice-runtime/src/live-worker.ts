@@ -1242,13 +1242,15 @@ export class LiveVoiceWorker {
         // server VAD has opened the input item.
         this.flushNotes();
         const playback = this.activePlayback();
-        // A committed shared input was admitted at onset. Its ASR result
-        // can arrive after the local pause timed out and cleared the gate.
+        // Only a tentative onset needs local admission. Both shared ASR
+        // and a provider transcript can arrive after a local pause resumed,
+        // even while the last audio of an already finished reply drains.
         if (
           playback &&
           this.detector &&
           !playback.interruptionAdmitted &&
-          !confirmed
+          !confirmed &&
+          event.source !== "provider_transcript"
         ) {
           log().info(
             {

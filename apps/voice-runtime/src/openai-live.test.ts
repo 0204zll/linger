@@ -383,6 +383,58 @@ describe("GPT-Live 1.1", () => {
     },
   );
 
+  it.each([500, 900])(
+    "keeps the opening caption through %i ms of quiet without ending the reply early",
+    async (delay) => {
+      const { session, events, close } = await open();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        heard("First");
+        audio(580, 5);
+        socket.receive({
+          type: "session.input_transcript.delta",
+          start_ms: 2000,
+          end_ms: 2200,
+          delta: "Second",
+        });
+        session.appendAudio(new Int16Array(480), {
+          pcm16k: new Int16Array(320),
+          vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
+        });
+        vi.advanceTimersByTime(380);
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: "Okay.",
+          end_ms: 2400,
+        });
+        vi.advanceTimersByTime(20);
+        const packet = (value: number) => {
+          audio(value);
+          vi.advanceTimersByTime(100);
+        };
+        for (let elapsed = 0; elapsed < delay; elapsed += 100) packet(0);
+        await setImmediate();
+        const finished = () =>
+          events.filter((e) => e.type === "response_finished" && !e.canceled);
+        expect(finished()).toHaveLength(0);
+        packet(980);
+        packet(980);
+        for (let i = 0; i < 10; i++) packet(0);
+        await setImmediate();
+        expect(events.filter((e) => e.type === "text_delta")).toMatchObject([
+          { text: "Okay." },
+        ]);
+        expect(
+          events.some((e) => e.type === "audio_delta" && e.pcm.includes(980)),
+        ).toBe(true);
+        expect(finished()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
+
   it("keeps timed speech together across a cut-off answer and residual audio", async () => {
     const { events, close } = await open();
     const input = (start_ms: number, delta: string) =>
@@ -790,9 +842,241 @@ describe("GPT-Live 1.1", () => {
         type: "response.item.create",
         item: { type: "function_call_output", call_id: "c2", output: "second" },
       },
-      { type: "response.create" },
+      { type: "response.create", event_id: expect.any(String) },
     ]);
     await close();
+  });
+
+  it.each(["delegation", "response", "untagged"])(
+    "rejects an interrupted read-only update with a late %s acknowledgement and resumes direct requests",
+    async (ack) => {
+      const { session, events, close } = await open();
+      session.tell("Read the notification", false, "old");
+      const command = socket.sent.at(-1)!;
+      heard("Next question");
+      socket.receive({
+        type: "session.delegation.created",
+        delegation: { id: "late", target: "responses" },
+        ...(ack === "delegation" ? { client_event_id: command.event_id } : {}),
+      });
+      socket.receive({
+        type: "response.event",
+        delegation_id: "late",
+        ...(ack === "response" ? { client_event_id: command.event_id } : {}),
+        event: { type: "response.created", response: { id: "res-late" } },
+      });
+      call("late", "append_pocket_note", "stale");
+      complete("late");
+      await setImmediate();
+      expect(events.some((e) => e.type === "function_calls")).toBe(false);
+      session.respond();
+      expect(socket.sent).toContainEqual(
+        expect.objectContaining({
+          item: {
+            type: "function_call_output",
+            call_id: "stale",
+            output: JSON.stringify({ error: "tool_not_available" }),
+          },
+        }),
+      );
+      const next = socket.sent.at(-1)!;
+      expect(next).toMatchObject({
+        type: "response.create",
+        event_id: expect.any(String),
+      });
+      expect(next.event_id).not.toBe(command.event_id);
+      backend("", { type: "response.created", response: { id: "res-" } });
+      call("", "read_page", "fresh");
+      complete("");
+      await setImmediate();
+      expect(events.filter((e) => e.type === "function_calls")).toMatchObject([
+        { update: false, calls: [{ callId: "fresh" }] },
+      ]);
+      session.sendToolResults([{ callId: "fresh", output: "ok" }]);
+      expect(
+        socket.sent.filter((e) => e.type === "response.create"),
+      ).toHaveLength(3);
+      await close();
+    },
+  );
+
+  it("releases a new human call only after the interrupted update is accounted for", async () => {
+    const { session, events, close } = await open();
+    session.tell("Read only", false, "old");
+    const command = socket.sent.at(-1)!;
+    heard("Read the page");
+    begin("fresh");
+    call("fresh", "read_page", "user-call");
+    complete("fresh");
+    await setImmediate();
+    expect(events.some((e) => e.type === "function_calls")).toBe(false);
+    socket.receive({
+      type: "response.event",
+      client_event_id: command.event_id,
+      delegation_id: null,
+      event: { type: "response.created", response: { id: "res-" } },
+    });
+    call("", "append_pocket_note", "update-call");
+    complete("");
+    await setImmediate();
+    expect(events.filter((e) => e.type === "function_calls")).toMatchObject([
+      { update: false, calls: [{ callId: "user-call" }] },
+    ]);
+    session.sendToolResults([{ callId: "user-call", output: "ok" }]);
+    expect(socket.sent.at(-1)).toMatchObject({ type: "response.create" });
+    await close();
+  });
+
+  it.each(["delegation", "response"])(
+    "does not promote another ambiguous %s when the first candidate expires",
+    async (stage) => {
+      const { session, events, close } = await open();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        session.tell("Read only", false, "old");
+        heard("Next");
+        begin("first");
+        socket.receive({
+          type: "session.delegation.created",
+          delegation: { id: "second" },
+        });
+        const start = () =>
+          backend("second", {
+            type: "response.created",
+            response: { id: "res-second" },
+          });
+        if (stage === "response") start();
+        call("first", "read_page", "first-call");
+        complete("first");
+        vi.advanceTimersByTime(1000);
+        if (stage === "delegation") start();
+        call("second", "append_pocket_note", "second-call");
+        complete("second");
+        vi.advanceTimersByTime(1000);
+        await setImmediate();
+        expect(events.some((e) => e.type === "function_calls")).toBe(false);
+        expect(socket.sent.at(-1)).toMatchObject({
+          item: {
+            call_id: "second-call",
+            output: JSON.stringify({ error: "tool_not_available" }),
+          },
+        });
+        session.respond();
+        expect(socket.sent.at(-1)).toMatchObject({ type: "response.create" });
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
+
+  it("matches direct responses by command even if a newer command is acknowledged first", async () => {
+    const { session, events, close } = await open();
+    session.tell("Read only", false, "old");
+    const old = socket.sent.at(-1)!;
+    heard("Read the page");
+    session.respond();
+    const fresh = socket.sent.at(-1)!;
+    for (const [command, callId] of [
+      [fresh, "fresh"],
+      [old, "old"],
+    ] as const) {
+      socket.receive({
+        type: "response.event",
+        client_event_id: command.event_id,
+        delegation_id: null,
+        event: { type: "response.created", response: { id: "res-" } },
+      });
+      call("", "read_page", callId);
+      complete("");
+    }
+    await setImmediate();
+    expect(events.filter((e) => e.type === "function_calls")).toMatchObject([
+      { update: false, calls: [{ callId: "fresh" }] },
+    ]);
+    expect(socket.sent.at(-1)).toMatchObject({
+      item: {
+        call_id: "old",
+        output: JSON.stringify({ error: "tool_not_available" }),
+      },
+    });
+    session.sendToolResults([{ callId: "fresh", output: "ok" }]);
+    expect(socket.sent.at(-1)).toMatchObject({ type: "response.create" });
+    await close();
+  });
+
+  it("keeps a tagged delegation reserved when a direct response arrives before its backend", async () => {
+    const { session, events, close } = await open();
+    session.tell("Read only", false, "old");
+    const command = socket.sent.at(-1)!;
+    heard("Next");
+    socket.receive({
+      type: "session.delegation.created",
+      delegation: { id: "old" },
+      client_event_id: command.event_id,
+    });
+    session.respond();
+    backend("", { type: "response.created", response: { id: "res-" } });
+    call("", "read_page", "fresh");
+    complete("");
+    backend("old", { type: "response.created", response: { id: "res-old" } });
+    call("old", "append_pocket_note", "stale");
+    complete("old");
+    await setImmediate();
+    expect(events.filter((e) => e.type === "function_calls")).toMatchObject([
+      { update: false, calls: [{ callId: "fresh" }] },
+    ]);
+    session.sendToolResults([{ callId: "fresh", output: "ok" }]);
+    expect(socket.sent.at(-1)).toMatchObject({ type: "response.create" });
+    await close();
+  });
+
+  it("does not use an anonymous response shared by two possible owners as proof of authority", async () => {
+    const { session, events, done } = await open();
+    session.tell("Read only", false, "old");
+    heard("Next");
+    session.respond();
+    begin("uncertain");
+    call("uncertain", "append_pocket_note", "unsafe");
+    complete("uncertain");
+    backend("", { type: "response.created", response: { id: "res-" } });
+    socket.receive({ type: "session.closed" });
+    await expect(done).rejects.toMatchObject({
+      code: "live_ambiguous_response",
+      transient: true,
+    });
+    expect(events.some((e) => e.type === "function_calls")).toBe(false);
+  });
+
+  it("expires an uncorrelated update without handing the speaker its tools or blocking another turn", async () => {
+    const { session, events, close } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      session.tell("Read only", false, "old");
+      heard("Next");
+      begin("unknown");
+      call("unknown", "read_page", "old-call");
+      complete("unknown");
+      vi.advanceTimersByTime(1000);
+      await setImmediate();
+      expect(events.some((e) => e.type === "function_calls")).toBe(false);
+      expect(socket.sent.at(-1)).toMatchObject({
+        item: {
+          call_id: "old-call",
+          output: JSON.stringify({ error: "tool_not_available" }),
+        },
+      });
+      begin("next");
+      call("next", "read_page", "new-call");
+      complete("next");
+      await setImmediate();
+      expect(events.filter((e) => e.type === "function_calls")).toMatchObject([
+        { calls: [{ callId: "new-call" }] },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await close();
+    }
   });
 
   it("drops stale calls after interruption, unregistered tools and calls from read-only reports", async () => {
@@ -878,7 +1162,10 @@ describe("GPT-Live 1.1", () => {
       await setImmediate();
       session.sendToolResults([{ callId: "now", output: "ok" }]);
       // A superseded round still in flight must not block this continuation.
-      expect(socket.sent.at(-1)).toEqual({ type: "response.create" });
+      expect(socket.sent.at(-1)).toMatchObject({
+        type: "response.create",
+        event_id: expect.any(String),
+      });
       complete(id);
       await setImmediate();
       expect(socket.sent.at(-1)).toMatchObject({
@@ -1222,7 +1509,10 @@ describe("GPT-Live 1.1", () => {
     complete("fast");
     await setImmediate();
     session.sendToolResults([{ callId: "now", output: "ok" }]);
-    expect(socket.sent.at(-1)).toEqual({ type: "response.create" });
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: "response.create",
+      event_id: expect.any(String),
+    });
     backend("fast", { type: "response.created", response: { id: "res-fast" } });
     complete("fast");
     socket.receive({ type: "session.output_transcript.delta", delta: "Done" });
@@ -1434,7 +1724,10 @@ describe("GPT-Live 1.1", () => {
       },
     });
     session.tell("Next update", false, "second");
-    expect(socket.sent.at(-1)).toEqual({ type: "response.create" });
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: "response.create",
+      event_id: expect.any(String),
+    });
     await close();
   });
 
