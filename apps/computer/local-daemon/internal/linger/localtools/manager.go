@@ -115,16 +115,14 @@ type Manager struct {
 	catalogMu sync.Mutex
 	cachedKey catalogKey
 	cached    *toolCatalog
-	// agentChromeOwner is the Operation that holds the Computer's own browser,
-	// and agentChromePID that Chrome's pid as last checked; see
-	// claimAgentChrome and isAgentChrome. Guarded by mu.
-	agentChromeOwner   *operation
-	agentChromePID     int
-	agentChromeChecked time.Time
+	// agentChromeOwner is the Operation that holds the Computer's shared
+	// everyday browser lease; see claimAgentChrome and isAgentChrome.
+	// Guarded by mu.
+	agentChromeOwner *operation
 	// sharedWindows holds, by bundle id, the user's own browser the Computer
-	// works in, such as their everyday Chrome or Safari, and the window in it
-	// that the Computer opened as its own; see launchEverydayChrome and
-	// launchAgentSafari.
+	// works in, such as their everyday Chrome, Edge, Firefox, or Safari, and
+	// the windows in it that the Computer opened; see launchEverydayBrowser
+	// and launchAgentSafari.
 	sharedWindows map[string]sharedWindow
 	// paceMu guards the persisted pace record of the Computer's own browser,
 	// paceLast (when that browser last finished an input), and paceWindow

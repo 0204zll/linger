@@ -14,14 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 type linuxAgentBrowser struct {
 	Key        string
 	Name       string
-	Directory  string
 	Executable string
 	Chromium   bool
 }
@@ -222,8 +219,8 @@ func linuxFirefoxCandidates(env []string) []string {
 func pickLinuxAgentBrowser(selector string, env []string) (linuxAgentBrowser, error) {
 	chromePaths, _ := BrowserCandidates("linux", env)
 	browsers := []linuxAgentBrowser{
-		{Key: "linux.chrome", Name: "Chrome/Chromium", Directory: "agent-chrome", Executable: firstFile(chromePaths), Chromium: true},
-		{Key: "linux.firefox", Name: "Firefox", Directory: "agent-firefox", Executable: firstFile(linuxFirefoxCandidates(env)), Chromium: false},
+		{Key: "linux.chrome", Name: "Chrome/Chromium", Executable: firstFile(chromePaths), Chromium: true},
+		{Key: "linux.firefox", Name: "Firefox", Executable: firstFile(linuxFirefoxCandidates(env)), Chromium: false},
 	}
 	want := ""
 	switch strings.ToLower(strings.TrimSpace(selector)) {
@@ -249,24 +246,9 @@ func pickLinuxAgentBrowser(selector string, env []string) (linuxAgentBrowser, er
 	return linuxAgentBrowser{}, codedError("COMPUTER_BROWSER_UNAVAILABLE", "neither Chrome/Chromium nor Firefox was found; ask the user to install one")
 }
 
-func linuxAgentBrowserArgs(b linuxAgentBrowser, isolatedDir string, url string) []string {
+func linuxAgentBrowserArgs(b linuxAgentBrowser, url string) []string {
 	if !b.Chromium {
-		if isolatedDir != "" {
-			return []string{"-profile", isolatedDir, "-no-remote", "--new-window", url}
-		}
 		return []string{"--new-window", url}
-	}
-	if isolatedDir != "" {
-		return []string{
-			"--user-data-dir=" + isolatedDir,
-			"--disable-backgrounding-occluded-windows",
-			"--disable-features=Translate",
-			"--mute-audio",
-			"--no-first-run",
-			"--no-default-browser-check",
-			"--new-window",
-			url,
-		}
 	}
 	return []string{"--disable-backgrounding-occluded-windows", "--new-window", url}
 }
@@ -323,28 +305,14 @@ func (op *operation) launchLinuxAgentBrowser(ctx context.Context, args json.RawM
 		return nil, err
 	}
 
-	isolatedDir := ""
-	stateDir := op.manager.options.StateDirectory
-	if stateDir != "" && b.Directory != "" {
-		if !b.Chromium {
-			isolatedDir = filepath.Join(stateDir, "computer-tools", b.Directory)
-			if err := privatefs.EnsureDir(isolatedDir); err != nil {
-				return nil, err
-			}
-			if err := privatefs.WriteFile(filepath.Join(isolatedDir, "user.js"), []byte(firefoxPrefs), false); err != nil {
-				return nil, err
-			}
-		} else if pid, cmd, inspectErr := linuxEverydayBrowserPID(ctx); inspectErr != nil || (pid > 0 && !strings.Contains(cmd, "--disable-backgrounding-occluded-windows")) {
-			// Fail safe into the clean isolated profile when process inspection
-			// fails or everyday Chrome/Chromium runs without the occluded-window flag.
-			isolatedDir = filepath.Join(stateDir, "computer-tools", b.Directory)
-			if err := privatefs.EnsureDir(isolatedDir); err != nil {
-				return nil, err
-			}
+	occlusionSensitive := false
+	if b.Chromium {
+		pid, cmd, inspectErr := linuxEverydayBrowserPID(ctx)
+		if inspectErr != nil || (pid > 0 && !strings.Contains(cmd, "--disable-backgrounding-occluded-windows")) {
+			occlusionSensitive = true
 		}
 	}
-	isolatedProfile := isolatedDir != ""
-	launchArgs := linuxAgentBrowserArgs(b, isolatedDir, url)
+	launchArgs := linuxAgentBrowserArgs(b, url)
 	env := op.manager.env
 	if len(env) == 0 {
 		env = os.Environ()
@@ -367,19 +335,18 @@ func (op *operation) launchLinuxAgentBrowser(ctx context.Context, args json.RawM
 	op.linuxAgentBrowser = true
 	op.mu.Unlock()
 	op.recordLaunchDomainRoute(url)
-	channel := "everyday_browser"
-	if isolatedProfile {
-		channel = "isolated_antibot"
-	}
 	note := "Opened " + url + " in " + b.Name + " on Linux without remote debugging. Subsequent Linux desktop inputs in this task follow humanlike pacing, budgets, and site cooldowns. Note: Linux X11 routes inputs to the active window (well suited for unattended/Xvfb displays; on an interactive user desktop it cannot guarantee non-focus-stealing background browsing). Read the window with ui.computer.get_window_state({}) and call ui.computer.report_blocker({kind, url}) at once on any captcha, verification, sign-in wall, or rate limit."
 	return json.Marshal(map[string]any{
 		"content": []any{map[string]string{"type": "text", "text": note}},
 		"structuredContent": map[string]any{
-			"browser":          b.Name,
-			"url":              url,
-			"note":             note,
-			"isolated_profile": isolatedProfile,
-			"channel":          channel,
+			"browser":             b.Name,
+			"url":                 url,
+			"note":                note,
+			"isolated_profile":    false,
+			"channel":             "everyday_browser",
+			"reused":              false,
+			"occlusion_sensitive": occlusionSensitive,
+			"keys_refused":        false,
 		},
 	})
 }

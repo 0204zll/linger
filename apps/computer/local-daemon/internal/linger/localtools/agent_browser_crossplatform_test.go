@@ -49,32 +49,21 @@ func TestPickWindowsAgentBrowserRespectsDefaultProgIDAndSelectors(t *testing.T) 
 		t.Fatalf("explicit firefox picked %+v err=%v", gotFirefox, err)
 	}
 
-	// Verify command-line flags never expose remote debugging.
-	chromeArgs := windowsAgentBrowserArgs(gotChrome, "Profile 2", "", "https://example.com/")
+	// Verify command-line flags never expose remote debugging or isolated profiles.
+	chromeArgs := windowsAgentBrowserArgs(gotChrome, "Profile 2", "https://example.com/")
 	if !slices.Contains(chromeArgs, "--disable-backgrounding-occluded-windows") ||
 		!slices.Contains(chromeArgs, "--profile-directory=Profile 2") ||
 		!slices.Contains(chromeArgs, "--new-window") {
 		t.Fatalf("unexpected chrome args: %v", chromeArgs)
 	}
 	for _, arg := range chromeArgs {
-		if strings.Contains(arg, "remote-debugging") {
-			t.Fatalf("forbidden CDP flag in args: %v", chromeArgs)
+		if strings.Contains(arg, "remote-debugging") || strings.Contains(arg, "--user-data-dir=") {
+			t.Fatalf("forbidden flag in args: %v", chromeArgs)
 		}
 	}
-	isolatedChromeArgs := windowsAgentBrowserArgs(gotChrome, "", `C:\state\agent-chrome`, "https://example.com/")
-	if !slices.Contains(isolatedChromeArgs, `--user-data-dir=C:\state\agent-chrome`) ||
-		!slices.Contains(isolatedChromeArgs, "--disable-backgrounding-occluded-windows") ||
-		!slices.Contains(isolatedChromeArgs, "--mute-audio") ||
-		!slices.Contains(isolatedChromeArgs, "--new-window") {
-		t.Fatalf("unexpected isolated chrome args: %v", isolatedChromeArgs)
-	}
-	ffArgs := windowsAgentBrowserArgs(gotFirefox, "", "", "https://example.com/")
+	ffArgs := windowsAgentBrowserArgs(gotFirefox, "", "https://example.com/")
 	if !slices.Equal(ffArgs, []string{"--new-window", "https://example.com/"}) {
 		t.Fatalf("unexpected firefox args: %v", ffArgs)
-	}
-	ffIsolatedArgs := windowsAgentBrowserArgs(gotFirefox, "", `C:\state\agent-firefox`, "https://example.com/")
-	if !slices.Equal(ffIsolatedArgs, []string{"-profile", `C:\state\agent-firefox`, "-no-remote", "--new-window", "https://example.com/"}) {
-		t.Fatalf("unexpected isolated firefox args: %v", ffIsolatedArgs)
 	}
 
 	// Verify Local State last_used profile parsing.
@@ -323,42 +312,41 @@ func TestLaunchWindowsAgentBrowserIsolatedFallbackAndFirefoxProfile(t *testing.T
 		return launchedArgs, string(raw), stateDir
 	}
 
-	// 1. Everyday Chrome running WITHOUT --disable-backgrounding-occluded-windows -> isolated zero-CDP profile.
-	args, raw, stateDir := runCase(t, "chrome", 42, `chrome.exe`, nil, "chrome.exe")
-	wantDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
-	if !slices.Contains(args, "--user-data-dir="+wantDir) ||
-		!slices.Contains(args, "--disable-backgrounding-occluded-windows") ||
-		!strings.Contains(raw, `"isolated_profile":true`) ||
-		!strings.Contains(raw, `"channel":"isolated_antibot"`) {
-		t.Fatalf("isolated fallback failed: args=%v raw=%s", args, raw)
+	// 1. Everyday Chrome running WITHOUT --disable-backgrounding-occluded-windows -> everyday browser, occlusion_sensitive=true.
+	args, raw, _ := runCase(t, "chrome", 42, `chrome.exe`, nil, "chrome.exe")
+	if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--user-data-dir=") }) ||
+		!slices.Contains(args, "--new-window") ||
+		!strings.Contains(raw, `"isolated_profile":false`) ||
+		!strings.Contains(raw, `"channel":"everyday_browser"`) ||
+		!strings.Contains(raw, `"occlusion_sensitive":true`) {
+		t.Fatalf("everyday chrome without flag failed: args=%v raw=%s", args, raw)
 	}
 
-	// 2. Process inspection error fails safe into the clean isolated zero-CDP profile.
-	args, raw, stateDir = runCase(t, "chrome", 0, "", errors.New("powershell timeout"), "chrome.exe")
-	wantErrDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
-	if !slices.Contains(args, "--user-data-dir="+wantErrDir) ||
-		!strings.Contains(raw, `"isolated_profile":true`) ||
-		!strings.Contains(raw, `"channel":"isolated_antibot"`) {
-		t.Fatalf("inspection error did not fail safe to isolated profile: args=%v raw=%s", args, raw)
+	// 2. Process inspection error still uses everyday profile and marks occlusion_sensitive=true.
+	args, raw, _ = runCase(t, "chrome", 0, "", errors.New("powershell timeout"), "chrome.exe")
+	if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--user-data-dir=") }) ||
+		!strings.Contains(raw, `"isolated_profile":false`) ||
+		!strings.Contains(raw, `"channel":"everyday_browser"`) ||
+		!strings.Contains(raw, `"occlusion_sensitive":true`) {
+		t.Fatalf("inspection error failed: args=%v raw=%s", args, raw)
 	}
 
-	// 3. Everyday Chrome running WITH --disable-backgrounding-occluded-windows -> everyday profile.
+	// 3. Everyday Chrome running WITH --disable-backgrounding-occluded-windows -> everyday profile, occlusion_sensitive=false.
 	args, raw, _ = runCase(t, "chrome", 42, `chrome.exe --disable-backgrounding-occluded-windows`, nil, "chrome.exe")
 	if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--user-data-dir=") }) ||
 		!strings.Contains(raw, `"isolated_profile":false`) ||
-		!strings.Contains(raw, `"channel":"everyday_browser"`) {
+		!strings.Contains(raw, `"channel":"everyday_browser"`) ||
+		!strings.Contains(raw, `"occlusion_sensitive":false`) {
 		t.Fatalf("everyday chrome with flag failed: args=%v raw=%s", args, raw)
 	}
 
-	// 4. Firefox uses persistent -profile <dir> -no-remote and writes firefoxPrefs user.js.
-	args, raw, stateDir = runCase(t, "firefox", 0, "", nil, "firefox.exe")
-	ffDir := filepath.Join(stateDir, "computer-tools", "agent-firefox")
-	if !slices.Equal(args, []string{"-profile", ffDir, "-no-remote", "--new-window", "https://example.com/"}) ||
-		!strings.Contains(raw, `"isolated_profile":true`) {
-		t.Fatalf("firefox isolated launch failed: args=%v raw=%s", args, raw)
-	}
-	if prefs, err := os.ReadFile(filepath.Join(ffDir, "user.js")); err != nil || !strings.Contains(string(prefs), "browser.aboutwelcome.enabled") {
-		t.Fatalf("firefox user.js missing or invalid: err=%v", err)
+	// 4. Firefox uses everyday --new-window without -profile or -no-remote.
+	args, raw, _ = runCase(t, "firefox", 0, "", nil, "firefox.exe")
+	if !slices.Equal(args, []string{"--new-window", "https://example.com/"}) ||
+		!strings.Contains(raw, `"isolated_profile":false`) ||
+		!strings.Contains(raw, `"channel":"everyday_browser"`) ||
+		!strings.Contains(raw, `"occlusion_sensitive":false`) {
+		t.Fatalf("firefox everyday launch failed: args=%v raw=%s", args, raw)
 	}
 }
 
@@ -382,7 +370,7 @@ func TestLinuxAgentBrowserIsolatedFallbackAndFirefoxProfile(t *testing.T) {
 	}
 	t.Cleanup(func() { linuxAgentBrowserLaunch = origLaunch })
 
-	// 1. Everyday Chromium running WITHOUT --disable-backgrounding-occluded-windows -> isolated agent-chrome.
+	// 1. Everyday Chromium running WITHOUT --disable-backgrounding-occluded-windows -> everyday profile, occlusion_sensitive=true.
 	origInspect := linuxEverydayBrowserPID
 	linuxEverydayBrowserPID = func(context.Context) (int, string, error) {
 		return 88, "/usr/bin/chromium", nil
@@ -396,34 +384,31 @@ func TestLinuxAgentBrowserIsolatedFallbackAndFirefoxProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
-	if !slices.Contains(launchedArgs, "--user-data-dir="+wantDir) ||
+	if slices.ContainsFunc(launchedArgs, func(a string) bool { return strings.HasPrefix(a, "--user-data-dir=") }) ||
 		!slices.Contains(launchedArgs, "--disable-backgrounding-occluded-windows") ||
-		!strings.Contains(string(raw), `"isolated_profile":true`) ||
-		!strings.Contains(string(raw), `"channel":"isolated_antibot"`) {
-		t.Fatalf("linux isolated fallback failed: args=%v raw=%s", launchedArgs, raw)
+		!strings.Contains(string(raw), `"isolated_profile":false`) ||
+		!strings.Contains(string(raw), `"channel":"everyday_browser"`) ||
+		!strings.Contains(string(raw), `"occlusion_sensitive":true`) {
+		t.Fatalf("linux everyday without flag failed: args=%v raw=%s", launchedArgs, raw)
 	}
 	if got := m.DomainRoute("", "", "https://example.com/"); got != domainRouteHumanlike {
 		t.Fatalf("DomainRoute = %q, want %q", got, domainRouteHumanlike)
 	}
 
-	// 2. Firefox uses -profile <dir> -no-remote and writes user.js.
+	// 2. Firefox uses everyday --new-window without -profile or -no-remote.
 	m2 := &Manager{options: Options{StateDirectory: t.TempDir()}, env: []string{"PATH=" + binDir}}
 	op2 := &operation{manager: m2}
 	raw2, err := op2.launchLinuxAgentBrowser(t.Context(), json.RawMessage(`{"agent_browser":true,"name":"firefox","urls":["https://example.org/"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ffDir := filepath.Join(m2.options.StateDirectory, "computer-tools", "agent-firefox")
-	if !slices.Equal(launchedArgs, []string{"-profile", ffDir, "-no-remote", "--new-window", "https://example.org/"}) ||
-		!strings.Contains(string(raw2), `"isolated_profile":true`) {
-		t.Fatalf("linux firefox isolated failed: args=%v raw=%s", launchedArgs, raw2)
-	}
-	if prefs, err := os.ReadFile(filepath.Join(ffDir, "user.js")); err != nil || !strings.Contains(string(prefs), "browser.aboutwelcome.enabled") {
-		t.Fatalf("linux firefox user.js missing: err=%v", err)
+	if !slices.Equal(launchedArgs, []string{"--new-window", "https://example.org/"}) ||
+		!strings.Contains(string(raw2), `"isolated_profile":false`) ||
+		!strings.Contains(string(raw2), `"occlusion_sensitive":false`) {
+		t.Fatalf("linux firefox everyday failed: args=%v raw=%s", launchedArgs, raw2)
 	}
 
-	// 3. Linux ps error fails safe into the clean isolated agent-chrome profile,
+	// 3. Linux ps error still uses everyday Chromium (occlusion_sensitive=true),
 	//    and launchLinuxAgentBrowser invokes the X11 window readiness hook.
 	linuxEverydayBrowserPID = func(context.Context) (int, string, error) {
 		return 0, "", errors.New("ps unavailable")
@@ -443,9 +428,10 @@ func TestLinuxAgentBrowserIsolatedFallbackAndFirefoxProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantErrDir := filepath.Join(stateDir3, "computer-tools", "agent-chrome")
-	if !slices.Contains(launchedArgs, "--user-data-dir="+wantErrDir) || !strings.Contains(string(raw3), `"isolated_profile":true`) {
-		t.Fatalf("linux ps error did not fail safe to isolated profile: args=%v raw=%s", launchedArgs, raw3)
+	if slices.ContainsFunc(launchedArgs, func(a string) bool { return strings.HasPrefix(a, "--user-data-dir=") }) ||
+		!strings.Contains(string(raw3), `"isolated_profile":false`) ||
+		!strings.Contains(string(raw3), `"occlusion_sensitive":true`) {
+		t.Fatalf("linux ps error everyday launch failed: args=%v raw=%s", launchedArgs, raw3)
 	}
 	if !waitCalled {
 		t.Fatal("launchLinuxAgentBrowser did not call linuxAgentBrowserWaitWindow")

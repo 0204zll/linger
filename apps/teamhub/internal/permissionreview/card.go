@@ -56,10 +56,10 @@ func Card(action Action, evidence Evidence, workspace, rationale string) typedca
 	return card
 }
 
-// IsolatedAntiBotBrowserBundleID is the virtual bundle identifier for Linger's
-// dedicated clean anti-bot browser so it shares the per-app approval and grant
-// workflow. Keep byte-identical with
-// apps/computer/local-daemon/internal/linger/localtools/cua_app_target.go.
+// IsolatedAntiBotBrowserBundleID is the legacy virtual bundle identifier used
+// by older Local Computer Daemons for isolated anti-bot browser profiles.
+// Retained here for backward compatibility with older Daemons while current
+// Daemons route humanlike browsing through the user's everyday browser bundle.
 const (
 	IsolatedAntiBotBrowserBundleID = "com.heylinger.isolated-antibot-browser"
 	isolatedAntiBotBrowserAppName  = "Linger Anti-Bot Browser"

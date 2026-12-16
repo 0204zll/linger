@@ -105,11 +105,12 @@ type uiExecution struct {
 	blocked         map[string]bool
 	receipts        []uiDispatchReceipt
 	// driverFailed records that a driver call of this execution failed.
-	driverFailed       bool
-	lastDriverCallID   uint64
-	lastDriverErr      error
-	lastDriverCode     string
-	lastDriverOccluder json.RawMessage
+	driverFailed              bool
+	lastDriverCallID          uint64
+	lastDriverErr             error
+	lastDriverCode            string
+	lastDriverOccluder        json.RawMessage
+	lastDriverWindowOcclusion json.RawMessage
 	// browserDispatched records whether this execution dispatched a browser call
 	// past token validation; pure pre-dispatch JS throws keep an already
 	// delivered viewportObservation valid for the next retry.
@@ -553,6 +554,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.lastDriverErr = nil
 	u.lastDriverCode = ""
 	u.lastDriverOccluder = nil
+	u.lastDriverWindowOcclusion = nil
 	u.browserDispatched = false
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
@@ -648,6 +650,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		strippedErrMsg := stripAutoViewContext(err.Error())
 		errCode := ""
 		var errOccluder json.RawMessage
+		var errWindowOcclusion json.RawMessage
 		classErr := err
 		trustedExpectation := normalizeBoundedExpectation(result.Expectation)
 		hasTrustedExpectation := len(trustedExpectation) > 0
@@ -659,6 +662,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 				classErr = u.lastDriverErr
 				errCode = u.lastDriverCode
 				errOccluder = u.lastDriverOccluder
+				errWindowOcclusion = u.lastDriverWindowOcclusion
 			}
 		}
 		if errCode == "" {
@@ -679,6 +683,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if errCode == "COMPUTER_TARGET_OCCLUDED" && len(errOccluder) > 0 {
 			summary["occluder"] = json.RawMessage(errOccluder)
 		}
+		if errCode == "COMPUTER_WINDOW_OCCLUDED" && len(errWindowOcclusion) > 0 {
+			summary["window_occlusion"] = errWindowOcclusion
+		}
 		if hasTrustedExpectation {
 			summary["expectation"] = trustedExpectation
 		}
@@ -686,7 +693,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		// A failed driver call, catalog miss, expectation mismatch, UI_NO_ACTION, or
 		// UI_LOOP_GUARD carries its own guidance; only a JavaScript runtime throw gets
 		// the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && errCode != "COMPUTER_EXPECTATION_FAILED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && errCode != "COMPUTER_WINDOW_OCCLUDED" && errCode != "COMPUTER_EXPECTATION_FAILED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
 			if stateReset {
 				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 			} else {
@@ -1806,6 +1813,62 @@ func parseValidatedOccluder(raw json.RawMessage) json.RawMessage {
 	return encoded
 }
 
+func isValidWindowOcclusionBrowser(name string) bool {
+	switch name {
+	case "", "Chrome", "Edge", "Firefox", "Safari", "Chrome/Chromium":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseValidatedWindowOcclusion(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 2048 || trimmed[0] != '{' {
+		return nil
+	}
+	var parsed windowOcclusionInfo
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return nil
+	}
+	parsed.State = strings.TrimSpace(parsed.State)
+	if !isValidWindowOcclusionState(parsed.State) {
+		return nil
+	}
+	parsed.Browser = strings.TrimSpace(parsed.Browser)
+	if !isValidWindowOcclusionBrowser(parsed.Browser) {
+		return nil
+	}
+	if parsed.WindowID < 0 {
+		return nil
+	}
+	if len(parsed.CoveringApps) > 0 {
+		cleaned := make([]string, 0, min(len(parsed.CoveringApps), maxCoveringApps))
+		seen := map[string]bool{}
+		for _, app := range parsed.CoveringApps {
+			name := sanitizeCoveringAppName(app)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			cleaned = append(cleaned, name)
+			if len(cleaned) == maxCoveringApps {
+				break
+			}
+		}
+		parsed.CoveringApps = cleaned
+	}
+	encoded, err := json.Marshal(parsed)
+	if err != nil || len(encoded) > 2048 {
+		return nil
+	}
+	return encoded
+}
+
 func isUnknownActionError(err error) bool {
 	return errors.Is(err, mcpproxy.ErrCleanupUnconfirmed) ||
 		errors.Is(err, uiruntime.ErrCleanupUnconfirmed) ||
@@ -1839,6 +1902,7 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_DESKTOP_LOCKED",
 			code == "COMPUTER_SESSION_NONINTERACTIVE",
 			code == "COMPUTER_USER_TOOK_OVER",
+			code == "COMPUTER_WINDOW_OCCLUDED",
 			code == "BROWSER_CONNECTION_REQUIRED",
 			code == "BROWSER_CONNECTION_INVALID",
 			code == "BROWSER_TOKEN_REJECTED",
@@ -1916,6 +1980,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	structuredCode := ""
 	var structuredOccluder json.RawMessage
+	var structuredWindowOcclusion json.RawMessage
 	skipDriverFailed := false
 	defer func() {
 		if err != nil && !skipDriverFailed {
@@ -1923,6 +1988,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			u.lastDriverCallID = call.ID
 			u.lastDriverErr = err
 			u.lastDriverOccluder = structuredOccluder
+			u.lastDriverWindowOcclusion = structuredWindowOcclusion
 			if structuredCode != "" {
 				u.lastDriverCode = structuredCode
 			} else if code := extractUIErrorCode(err.Error()); code != "" {
@@ -2168,13 +2234,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, classifiedUIError{err: codedError("COMPUTER_ACTION_UNKNOWN", "UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
-		Takeover    string             `json:"takeover"`
-		Outcome     string             `json:"outcome"`
-		Code        string             `json:"code"`
-		Error       cuaStructuredError `json:"error"`
-		Occluder    json.RawMessage    `json:"occluder"`
-		Snapshot    string             `json:"snapshot"`
-		ErrorReason string             `json:"error_reason"`
+		Takeover        string             `json:"takeover"`
+		Outcome         string             `json:"outcome"`
+		Code            string             `json:"code"`
+		Error           cuaStructuredError `json:"error"`
+		Occluder        json.RawMessage    `json:"occluder"`
+		WindowOcclusion json.RawMessage    `json:"window_occlusion"`
+		Snapshot        string             `json:"snapshot"`
+		ErrorReason     string             `json:"error_reason"`
 	}
 	_ = json.Unmarshal(envelope.Structured, &structured)
 	coordinate := name == "browser_mouse_click_xy"
@@ -2209,6 +2276,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 		if call.Namespace == "browser" && name == "browser_click" && structuredCode == "COMPUTER_TARGET_OCCLUDED" {
 			structuredOccluder = parseValidatedOccluder(structured.Occluder)
+		}
+		if call.Namespace == "computer" && structuredCode == "COMPUTER_WINDOW_OCCLUDED" {
+			structuredWindowOcclusion = parseValidatedWindowOcclusion(structured.WindowOcclusion)
 		}
 		var callErr error = fmt.Errorf("UI tool failed: %s", text)
 		if structured.ErrorReason == "front_window_blocked" {

@@ -111,6 +111,31 @@ func windowsRefusedResult(name string, result json.RawMessage) json.RawMessage {
 	return encoded
 }
 
+// windowsSharedBrowserOcclusionRefusal rewrites cua-driver's background_occluded
+// and window_minimized refusals on a shared everyday browser window into a
+// structured COMPUTER_WINDOW_OCCLUDED result.
+func windowsSharedBrowserOcclusionRefusal(result json.RawMessage, browser string, windowID int64, occlusionSensitive bool) (json.RawMessage, bool) {
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil || !reply.IsError {
+		return result, false
+	}
+	var state string
+	switch reply.Structured.Code {
+	case "background_occluded":
+		state = windowStateFullyCovered
+	case "window_minimized":
+		state = windowStateMinimized
+	default:
+		return result, false
+	}
+	return windowOccludedToolResult(windowOcclusionInfo{
+		State:              state,
+		Browser:            browser,
+		WindowID:           windowID,
+		OcclusionSensitive: occlusionSensitive,
+	}), true
+}
+
 // windowsSchema removes the foreground and desktop delivery fields from a
 // Cua input schema.
 func windowsSchema(input map[string]any) {

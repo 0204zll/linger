@@ -119,16 +119,10 @@ func holdsFocus(ctx context.Context) bool {
 	return held
 }
 
-// chromiumProcess reports whether pid runs a Chromium browser other than the
-// Computer's own browser, which only Cua drives. A pid found running one is
-// not looked up again.
+// chromiumProcess reports whether pid runs a Chromium browser, which
+// coordinates with browser tools through the focus gate. A pid found running
+// one is not looked up again.
 func (m *Manager) chromiumProcess(ctx context.Context, pid int) bool {
-	m.mu.Lock()
-	own := m.agentChromePID == pid
-	m.mu.Unlock()
-	if own {
-		return false
-	}
 	procStart, hasProcStart := darwinPIDStart(pid)
 	m.focus.mu.Lock()
 	known := m.focus.chromium[pid]

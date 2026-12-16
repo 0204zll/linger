@@ -87,7 +87,7 @@ func isMacBrowserBundle(bundleID string) bool {
 	if low == "" {
 		return false
 	}
-	if strings.EqualFold(low, IsolatedAntiBotBrowserBundleID) || isIsolatedCapableBrowserBundle(bundleID) {
+	if isKnownAgentBrowserBundle(bundleID) {
 		return true
 	}
 	for _, prefix := range macBrowserBundlePrefixes {

@@ -2498,14 +2498,12 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 		t.Fatalf("expected bring_to_front after focus tracking to resolve newer focused window 11291, got %v", gotFrontNewWid)
 	}
 
-	// 2. Self-owned Playwright Chrome and owned isolated Agent Chrome PIDs are
-	//    exempt from false COMPUTER_USER_TOOK_OVER, while user's everyday Chrome
-	//    and other Agents' browsers still trigger COMPUTER_USER_TOOK_OVER.
+	// 2. Self-owned Playwright Chrome PIDs are exempt from false
+	//    COMPUTER_USER_TOOK_OVER, while user's everyday Chrome and other
+	//    Agents' browsers still trigger COMPUTER_USER_TOOK_OVER.
 	origAgentChromePID := agentChromePID
-	origIsolated := isIsolatedAntiBotBrowserPID
 	t.Cleanup(func() {
 		agentChromePID = origAgentChromePID
-		isIsolatedAntiBotBrowserPID = origIsolated
 	})
 	stateDir := t.TempDir()
 	mgr := &Manager{
@@ -2522,18 +2520,11 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 		}
 		return 0, "", nil
 	}
-	isIsolatedAntiBotBrowserPID = func(_ context.Context, _ *operation, pid int) bool {
-		return pid == 7002
-	}
 
 	cOwn := &cuaSession{op: opA, leased: 42}
 	stubFront(t, 7001)
 	if front, err := cOwn.checkFront(t.Context(), 42); err != nil || front != 7001 {
 		t.Fatalf("self-owned Playwright Chrome pid 7001 must not trigger COMPUTER_USER_TOOK_OVER: front=%d err=%v", front, err)
-	}
-	stubFront(t, 7002)
-	if front, err := cOwn.checkFront(t.Context(), 42); err != nil || front != 7002 {
-		t.Fatalf("self-owned isolated Agent Chrome pid 7002 must not trigger COMPUTER_USER_TOOK_OVER: front=%d err=%v", front, err)
 	}
 	// Everyday user Chrome (pid 8001) MUST still trigger COMPUTER_USER_TOOK_OVER with actionable bring_to_front hint.
 	stubFront(t, 8001)
@@ -3717,22 +3708,26 @@ func TestMacMultiSpaceDiscoveryFocusAndBringToFront(t *testing.T) {
 		t.Fatalf("expected COMPUTER_WINDOW_OFF_SPACE when Space never switches, got %v", err)
 	}
 
-	// (i) Linger's own isolated browser (agentChrome) must NEVER emit window_other_space
-	// or switch Spaces automatically, even via finishInput or bring_to_front.
+	// (i) Linger's shared everyday browser window must NEVER emit window_other_space
+	// auto-surface or switch Spaces automatically, returning COMPUTER_WINDOW_OCCLUDED instead.
+	origOccDelay := windowOcclusionRecheckDelay
+	windowOcclusionRecheckDelay = time.Millisecond
+	t.Cleanup(func() { windowOcclusionRecheckDelay = origOccDelay })
 	mu.Lock()
 	isOwnBrowser = true
 	onSpace1 = false
 	mu.Unlock()
+	c.op.manager.setSharedWindowDetails("com.google.Chrome", "Chrome", 74756, 14084, "example.com", true, true)
 	c.recordMacVisibility(vis)
 	agentFin, agentFinErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 74756.0, "window_id": 14084.0, "include_accessibility_tree": false}, false, false, "", otherRead, nil)
-	if agentFinErr != nil || strings.Contains(string(agentFin), `"window_other_space"`) {
-		t.Fatalf("expected agentChrome to omit window_other_space metadata, got %s err=%v", agentFin, agentFinErr)
+	if agentFinErr != nil || strings.Contains(string(agentFin), `"window_other_space"`) || !strings.Contains(string(agentFin), `"COMPUTER_WINDOW_OCCLUDED"`) {
+		t.Fatalf("expected shared browser to emit COMPUTER_WINDOW_OCCLUDED without window_other_space, got %s err=%v", agentFin, agentFinErr)
 	}
-	if _, _, _, agentBtfErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 74756.0, "window_id": 14084.0, "session": "s"}, false, true); !errors.Is(agentBtfErr, errAgentChromeOffSpace) {
-		t.Fatalf("expected errAgentChromeOffSpace on bring_to_front for off-Space agentChrome, got %v", agentBtfErr)
+	if _, _, _, agentBtfErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 74756.0, "window_id": 14084.0, "session": "s"}, false, true); agentBtfErr == nil || !strings.Contains(agentBtfErr.Error(), "COMPUTER_WINDOW_OCCLUDED") {
+		t.Fatalf("expected COMPUTER_WINDOW_OCCLUDED on bring_to_front for off-Space shared browser, got %v", agentBtfErr)
 	}
-	if err := c.bringOtherSpaceWindowOnScreen(t.Context(), 74756, 14084); !errors.Is(err, errAgentChromeOffSpace) {
-		t.Fatalf("expected errAgentChromeOffSpace for isolated browser, got %v", err)
+	if err := c.bringOtherSpaceWindowOnScreen(t.Context(), 74756, 14084); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_OCCLUDED") {
+		t.Fatalf("expected COMPUTER_WINDOW_OCCLUDED for shared browser, got %v", err)
 	}
 }
 

@@ -3991,6 +3991,7 @@ const bridgeBytecode =
     'COMPUTER_HOME_PAGE_ONLY',
     'COMPUTER_DEEPLINK_BLOCKED',
     'COMPUTER_APP_NOT_APPROVED',
+    'COMPUTER_WINDOW_OCCLUDED',
     'COMPUTER_WINDOW_MISMATCH',
     'COMPUTER_MULTI_APP_BATCH',
     'COMPUTER_MULTI_APP_SCRIPT',
@@ -5076,6 +5077,7 @@ const bridgeBytecode =
       };
       const unreadableReason = view => {
         if (surfaceKind === 'desktop') {
+          if (view?._meta?.window_occlusion?.blocked === true) return 'window_occluded';
           if (view?._meta?.window_other_space === true) return 'window_other_space';
           if (view?._meta?.window_offscreen === true) return 'window_offscreen';
           const degraded =
@@ -5133,6 +5135,22 @@ const bridgeBytecode =
       const deadline = startedAt + timeoutMs;
       const maxPolls = 25;
       let current = initialView;
+      let occludedFirstAt = 0;
+      let occludedStreak = 0;
+      const trackOccluded = view => {
+        if (surfaceKind === 'desktop' && view?._meta?.window_occlusion?.blocked === true) {
+          const now = dateNow();
+          if (occludedStreak === 0) occludedFirstAt = now;
+          occludedStreak += 1;
+          if (occludedStreak >= 2 && now - occludedFirstAt >= 800) {
+            const st = String(view._meta.window_occlusion.state || 'fully_covered');
+            throw new Error('COMPUTER_WINDOW_OCCLUDED: browser window became ' + st + ' while waiting; ask the user to uncover a small part of the browser window and reply, then continue with await ui.humanPage().');
+          }
+        } else {
+          occludedStreak = 0;
+          occludedFirstAt = 0;
+        }
+      };
       if (spec.mode === 'delay') {
         assertNotAborted(current);
         let remainingDelay = spec.delayMs;
@@ -5148,6 +5166,7 @@ const bridgeBytecode =
         return surfaceKind === 'desktop' ? current : finalizeMatch(current, false);
       }
       if (checkMatch(current)) return finalizeMatch(current, true);
+      trackOccluded(current);
       const pollOpts = useWaitPoll
         ? { full: true, screenshot: false, wait_poll: true }
         : { full: true, screenshot: false };
@@ -5163,6 +5182,7 @@ const bridgeBytecode =
           ? await observeFn(pollOpts)
           : await observeFn();
         if (checkMatch(current)) return finalizeMatch(current, false);
+        trackOccluded(current);
       }
       const reason = unreadableReason(current);
       const preview = textForMatch(current).replace(/\\s+/g, ' ').slice(0, 200);
@@ -6337,6 +6357,7 @@ const bridgeBytecode =
       const unreadableForExpect = view => {
         const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
         if (surfaceKind === 'desktop') {
+          if (flags ? flags.windowOccluded : view?._meta?.window_occlusion?.blocked === true) return 'window_occluded';
           if (flags ? flags.otherSpace : view?._meta?.window_other_space === true) return 'window_other_space';
           if (flags ? flags.offscreen : view?._meta?.window_offscreen === true) return 'window_offscreen';
           const degraded = flags
@@ -7731,7 +7752,7 @@ const bridgeBytecode =
         const advisoryNote = typeof resolvedWrapOpts.advisoryNote === 'string' ? resolvedWrapOpts.advisoryNote : '';
         const isFiltered = Boolean(resolvedWrapOpts.isFiltered);
         const rewrap = (nextBase, nextLinRows = null) => wrap(sess, nextBase, nextLinRows, { compact: hpCompact });
-        const everyday = isDarwin && sess.channel === 'everyday_chrome';
+        const keysRefused = sess.keysRefused === true || (isDarwin && sess.channel === 'everyday_chrome');
         const baseInfo = baseView && typeof baseView === 'object' ? wmGet(viewParsedInfo, baseView) : null;
         const obs = async o => {
           const oObj = o && typeof o === 'object' ? o : {};
@@ -7796,9 +7817,10 @@ const bridgeBytecode =
               const res = await c.set_value({element: Number(tok.slice(tok.indexOf(':') + 1)), value: p.t});
               return wrapLinuxOrObs(res);
             }
-            // On macOS everyday Chrome, c.set_value (baseView.setValue) is directly
-            // permitted in the background, avoiding run_script double-pacing and extra rereads.
-            const targetMethod = everyday || backgroundType ? 'setValue' : method;
+            // On macOS everyday browsers that refuse synthetic keys (or Windows
+            // background humanPage typing), c.set_value (baseView.setValue) is
+            // directly permitted in the background, avoiding double-pacing and extra rereads.
+            const targetMethod = keysRefused || backgroundType ? 'setValue' : method;
             const nextWin = p.n === undefined ? await baseView[targetMethod](p.r, p.t) : await baseView[targetMethod](p.r, p.n, p.t);
             return rewrap(nextWin);
           } catch (err) {
@@ -7858,7 +7880,7 @@ const bridgeBytecode =
           return wrapHydratedOrObs(nextWin);
         };
         const press = async (...args) => {
-          if (everyday) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no synthetic keys; use v.type(...) or v.click(...) instead.");
+          if (keysRefused) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday browser takes no synthetic keys; use v.type(...) or v.click(...) instead.");
           if (sess.linuxActive) {
             const first = args[0];
             const res = (typeof first === 'string' && first.includes('+'))
@@ -7869,7 +7891,7 @@ const bridgeBytecode =
           return rewrap(await baseView.press(...args));
         };
         const hotkey = async (...args) => {
-          if (everyday) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no synthetic keys; use v.type(...) or v.click(...) instead.");
+          if (keysRefused) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday browser takes no synthetic keys; use v.type(...) or v.click(...) instead.");
           if (sess.linuxActive) {
             const rawKeys = args.length === 1 && typeof args[0] === 'string' && args[0].includes('+') ? splitKeyCombo(args[0]) : (Array.isArray(args[0]) ? args[0] : args);
             return wrapLinuxOrObs(await c.hotkey({keys: normalizeDesktopChord(rawKeys)}));
@@ -7886,7 +7908,7 @@ const bridgeBytecode =
           const preName = preEntry ? unquoteRowField(preEntry.quotedName || '') : '';
           const effRole = fRole || preEntry?.role || '';
           const effName = fName !== undefined && fName !== '' ? fName : (preName || preEntry?.desc || preEntry?.elemId || '');
-          const method = background && ((platform === 'windows' && !isWebDocument(effRole)) || everyday) ? 'setValue' : 'type';
+          const method = keysRefused || (background && platform === 'windows' && !isWebDocument(effRole)) ? 'setValue' : 'type';
           let afterType = await setText(method, fieldTarget, valStr);
           if ((background || valStr.trim()) && !sensitiveTarget(preEntry, effRole, effName)) {
             const matchesPreIdentity = r => {
@@ -7978,7 +8000,7 @@ const bridgeBytecode =
           ...(advisoryNote ? { note: advisoryNote } : {}),
           text: hvText,
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
-          channel: sess.channel, isolated: sess.isolated, url: hvURL,
+          channel: sess.channel, isolated: sess.isolated, keysRefused, url: hvURL,
           observe: obs,
           full: fullOpts => obs({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
           waitFor,
@@ -8054,6 +8076,7 @@ const bridgeBytecode =
         wmSet(viewDriverFlags, hv, Object.freeze({
           botWall: Boolean(baseFlags ? baseFlags.botWall : baseView?._meta?.bot_wall?.detected),
           windowClosed: Boolean(baseFlags ? baseFlags.windowClosed : baseView?._meta?.window_closed === true),
+          windowOccluded: Boolean(baseFlags ? baseFlags.windowOccluded : baseView?._meta?.window_occlusion?.blocked === true),
           otherSpace: Boolean(baseFlags ? baseFlags.otherSpace : baseView?._meta?.window_other_space === true),
           offscreen: Boolean(baseFlags ? baseFlags.offscreen : baseView?._meta?.window_offscreen === true),
           degradedReason: baseFlags ? baseFlags.degradedReason : ((typeof hvMeta?.degraded_reason === 'string' && hvMeta.degraded_reason.trim()) || ''),
@@ -8137,6 +8160,7 @@ const bridgeBytecode =
       if (!hasURL) throw new Error('No active humanPage session; open one first with await ui.humanPage("https://...")');
       const launchArgs = { agent_browser: true, urls: [trimmedURL] };
       if (allowDeepLink) launchArgs.allow_deep_link = true;
+      if (optsObj.reopen === true) launchArgs.reopen = true;
       if (typeof optsObj.bundle_id === 'string' && optsObj.bundle_id.trim()) launchArgs.bundle_id = optsObj.bundle_id.trim();
       if (typeof optsObj.name === 'string' && optsObj.name.trim()) launchArgs.name = optsObj.name.trim();
       const prior = humanPageSession;
@@ -8153,7 +8177,9 @@ const bridgeBytecode =
       let window_id = pickWid(sc);
       if (pid > 0 && !(window_id > 0) && platform !== 'linux') window_id = pickWid((await c.list_windows({pid}))?.structuredContent);
       if (platform !== 'linux' && (!(pid > 0) || !(window_id > 0))) throw new Error('ui.humanPage could not locate the opened browser window from launch_app');
-      setHumanPageSession({ origin: requestedOrigin, url: trimmedURL, deepLinkAllowed: allowDeepLink, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) });
+      const channel = typeof sc.channel === 'string' ? sc.channel : '';
+      const keysRefused = sc.keys_refused === true || (isDarwin && channel === 'everyday_chrome');
+      setHumanPageSession({ origin: requestedOrigin, url: trimmedURL, deepLinkAllowed: allowDeepLink, pid, window_id, channel, isolated: sc.isolated_profile === true, keysRefused, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) });
       return await openSessionView(humanPageSession);
       } finally {
         releaseHumanPage();
@@ -10087,6 +10113,7 @@ const bridgeBytecode =
         wmSet(viewDriverFlags, viewObj, Object.freeze({
           botWall: Boolean(result?._meta?.bot_wall?.detected),
           windowClosed: result?._meta?.window_closed === true,
+          windowOccluded: result?._meta?.window_occlusion?.blocked === true,
           otherSpace: result?._meta?.window_other_space === true,
           offscreen: result?._meta?.window_offscreen === true,
           degradedReason:

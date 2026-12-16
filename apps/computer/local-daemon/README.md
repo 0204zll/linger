@@ -1873,49 +1873,46 @@ neither browser installed, a browser call fails with `BROWSER_UNAVAILABLE`
 before anything runs, which Live reports as `browser_unavailable`. Cua can
 observe the native Chrome window that Playwright connects to.
 
-On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens the
-Computer's zero-CDP browser window for a site that watches for automated
-browsers and records the site in `computer-tools/domain-routes-<owner>.json`. The Agent
-drives it only with the computer tools, never through Playwright or a debugging
-port. On macOS, Chrome opens a window in the user's everyday Chrome when Chrome
-is not running (starting it with `--disable-backgrounding-occluded-windows`) or
-is already running with that flag; when everyday Chrome is already running
-without `--disable-backgrounding-occluded-windows`, the Daemon neither reuses it
-nor restarts it and instead falls through directly to a dedicated zero-CDP
-isolated profile (`computer-tools/agent-chrome`) with persistent cookies,
-`--disable-backgrounding-occluded-windows`, and full background keyboard input
-support. Windows and Linux apply the same zero-CDP isolated fallback
-(`computer-tools/agent-chrome` / `agent-edge`) when an everyday Chromium browser
-runs without `--disable-backgrounding-occluded-windows`, and launch Firefox
-with a persistent isolated profile (`computer-tools/agent-firefox` and
-`user.js` preferences, `-no-remote`). After a start of everyday Chrome on macOS,
-before the Computer opens its window, it waits until the list of Chrome windows
-stops changing, so every restored window is there. The Computer's window is the
-new window with one tab: the one whose address bar shows the site just opened,
-or the only new window when the home page moved to another site. Two or more new
-one-tab windows that the site does not tell apart are refused with
-`COMPUTER_WINDOW_AMBIGUOUS`. Every window the Computer opened there stays its
-own for pacing and the key rule, until Chrome restarts. The address bar and the
-tabs are found by role and place in the window, not by their names, which
-follow the user's language. The Daemon finds the running Chrome by its
-executable wherever the app is installed. The user's everyday Chrome takes no
-keys from the Computer (`COMPUTER_KEYS_REFUSED`), in any of its windows, in tool
-calls, `run_actions` steps and scripts: a shortcut runs as a menu command in the
-Chrome window that has the keyboard, and Cua types text as keys that all read as
-the A key. A key named by its `element_token` goes to the app the token was read
-from, and a key that names no app is refused while that Chrome runs. Not even
-Return bound to a search box goes: Cua refuses a background key while its app
-has another window, and the user's Chrome always has one. A script's guard
-refuses a key whose arguments name an app or window of their own, and no script
-opens an app or URL, so the key rule knows every app a script reaches. The
-Agent fills fields in everyday Chrome with `set_value`, presses the page's
-buttons and goes back through its links; isolated `agent-chrome` runs under its
-own PID so background keyboard input works normally there. Edge and Firefox each
-run as a separate instance with their own profile under
-`computer-tools/agent-<browser>` in the state directory, so the user signs in
-there once. Safari cannot run a second profile; the Computer uses its own window
-in the user's Safari. Without a `bundle_id`, the Daemon picks the first
-installed of Chrome, Edge, Firefox and Safari.
+On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens or
+reuses a dedicated window in the user's everyday browser (Chrome, Edge, Firefox,
+or Safari on macOS; Chrome, Edge, or Firefox on Windows; Chrome/Chromium or
+Firefox on Linux) with no remote debugging port and records the site in
+`computer-tools/domain-routes-<owner>.json`. The Agent drives it only with the
+computer tools, never through Playwright or a debugging port. When an everyday
+Chromium browser is not running, the Daemon cold-starts it with
+`--disable-backgrounding-occluded-windows` (`occlusion_sensitive: false`); when
+it is already running without that flag, the Daemon reuses it without restarting
+and without launching an isolated profile (`occlusion_sensitive: true`). Any
+legacy `<state>/computer-tools/agent-chrome`, `agent-edge`, or `agent-firefox`
+directories from earlier releases are neither written nor auto-deleted and may
+be removed manually by the user. Same-origin follow-up launches (for a root/home
+URL or the exact same URL, unless `reopen: true` is passed) reuse the
+Computer's existing window in that browser (`reused: true`) while the browser
+PID stays unchanged. After a start of an everyday browser on macOS, before the
+Computer opens its window, it waits until the list of windows stops changing, so
+every restored window is there. A lone new layer-0 window is claimed once its
+address bar matches or once it stands for 1.5 s (even if off-Space or occluded),
+preventing duplicate windows on retry; multiple ambiguous new windows are
+refused with `COMPUTER_WINDOW_AMBIGUOUS`. Every window the Computer opened
+there stays its own for pacing and the key rule until the browser restarts.
+When a shared everyday browser window is minimized, hidden (`app_hidden`), on
+another desktop/Space (`other_space`), or 100% covered by upper windows while
+`occlusion_sensitive` is true (`fully_covered`), reads with missing/empty web
+content and interactive actions fail fast (after a 300 ms recheck) with
+`COMPUTER_WINDOW_OCCLUDED` (`escalation: "ask_user"`, carrying sanitized
+`window_occlusion` metadata with `state` and `covering_apps` without window
+titles) while preserving `humanPageSession` so the Agent can explain the
+situation and resume in the same window once the user uncovers any small corner.
+The address bar and the tabs are found by role and place in the window, not by
+their names, which follow the user's language. The Daemon finds the running
+browser by its executable wherever the app is installed. On macOS, everyday
+Chrome, Edge, and Firefox take no synthetic keys from the Computer
+(`COMPUTER_KEYS_REFUSED`, signaled by `keys_refused: true`): a shortcut runs as
+a menu command in whichever browser window currently holds keyboard focus. The
+Agent fills fields there with `set_value`, presses the page's buttons, and
+navigates through links. Safari keeps its own window in the user's Safari with
+background keys. Without a `bundle_id`, macOS picks the first installed of
+Chrome, Edge, Firefox and Safari.
 It opens a site at its home page or a clean non-search direct URL (attaching a
 1-line advisory note in `ui.humanPage` reminding callers to continue navigating
 in-page) and refuses constructed search or filter URLs with
@@ -2097,7 +2094,7 @@ Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and route
 subsequent inputs through the shared pacing, burst breather, budget (`120`/task,
 `600`/day), site-lock, address-bar bot-wall circuit breaker, and
 `report_blocker` (60-minute domain cooldown) guardrails. The
-`humanlike-browse` built-in Skill (`1.4.0`) documents this cross-platform route.
+`humanlike-browse` built-in Skill (`1.5.0`) documents this cross-platform route.
 
 `ui_exec` exposes a concise OS-scoped tool description and lazily injects the
 full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`

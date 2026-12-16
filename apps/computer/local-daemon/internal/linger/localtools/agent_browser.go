@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,31 +16,31 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-// agentBrowser is one browser the Computer browses watched sites in, with no
-// remote debugging, so sites see a person's browser: a window of its own in
-// the user's browser (Shared), or a separate instance on a profile of its
-// own.
+type agentBrowserKind string
+
+const (
+	browserKindChromium agentBrowserKind = "chromium"
+	browserKindFirefox  agentBrowserKind = "firefox"
+	browserKindSafari   agentBrowserKind = "safari"
+)
+
+// agentBrowser describes one installed macOS browser used for zero-CDP
+// humanlike browsing in a dedicated window of the user's everyday browser.
 type agentBrowser struct {
 	// Name is how messages and the model name the browser.
 	Name string
 	// Bundle is its macOS bundle id, and App the app folder in Applications.
 	Bundle, App string
-	// Directory is the profile's folder under computer-tools.
-	Directory string
-	// Args start the browser on profile, after open's --args.
-	Args func(profile string) []string
-	// Settings are what a running isolated instance's command line must carry
-	// for the tools to rely on it. The Computer restarts its own isolated
-	// instance that lacks them.
-	Settings []string
-	// EverydaySettings are what the user's everyday browser must carry when
-	// running for the Computer to open a window there; when everyday Chrome
-	// already runs without them, the Computer falls back to the isolated
-	// Directory profile instead of restarting or reusing the covered window.
+	// Kind selects Chromium, Firefox, or Safari launch and visibility rules.
+	Kind agentBrowserKind
+	// ExecutableSuffix identifies the browser's main executable in ps output.
+	ExecutableSuffix string
+	// DataSubpath locates the browser's Application Support folder for Local State.
+	DataSubpath string
+	// EverydaySettings are flags passed when cold-starting an everyday Chromium
+	// browser so background occluded windows keep rendering.
 	EverydaySettings []string
 	// AddressRole and AddressLabel find the address bar; an empty label
 	// takes the first element with that role, which in the browser's
@@ -47,85 +49,73 @@ type agentBrowser struct {
 	// AddressID finds the address bar by its accessibility identifier
 	// instead, where the name follows the user's language.
 	AddressID string
-	// Prepare writes the profile's own settings before a start.
-	Prepare func(profile string) error
-	// Shared marks a browser that runs only as the user's own instance, as
-	// Safari does: it has no separate profile, so the Computer works in a
-	// window of its own there, with the user's sign-ins.
-	Shared bool
-	// Everyday marks the user's everyday Chrome: when it is not running or
-	// already runs with EverydaySettings, the Computer opens a window there;
-	// otherwise it uses the isolated zero-CDP Directory profile.
-	Everyday bool
 }
 
-// chromiumArgs start a Chromium browser as the Computer's own. Without
-// --disable-backgrounding-occluded-windows Chromium stops painting and
-// updating the accessibility tree of a window that is covered or on another
-// Space, so a page loaded there reads as empty. With it, the window keeps
-// working wherever the user puts it.
-// Translate is off so its prompt does not open as an extra window, and the
-// audio is muted, so a video page read in the background stays silent.
-// --use-mock-keychain keeps sign-ins: Chromium encrypts cookies with a key
-// from the login keychain, and when that keychain is locked, as it can be
-// for a daemon, it keeps cookies in memory only and every restart signs the
-// user out. The profile directory is private to the user instead.
-// Chromium takes its interface language from macOS, and the tools find the
-// address bar and tab buttons by their English names, so the command pins
-// English. Chromium also opens that setting's value, "(en-US)", as the first
-// tab: it stays as the window's spare tab, so closing the last opened page
-// with its tab keeps the window and the next URL does not start it again.
-var chromiumArgs = []string{"--disable-backgrounding-occluded-windows", "--disable-features=Translate", "--mute-audio", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain"}
-
-func chromium(profile string) []string {
-	return append(append([]string{"--user-data-dir=" + profile}, chromiumArgs...), "-AppleLanguages", "(en-US)")
-}
-
-// firefoxPrefs skip Firefox's first-run pages and prompts, which would open
-// as extra tabs or bars, pin the English interface the tools read, and keep
-// pages silent.
-const firefoxPrefs = `user_pref("browser.aboutwelcome.enabled", false);
-user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
-user_pref("browser.shell.checkDefaultBrowser", false);
-user_pref("browser.startup.homepage_override.mstone", "ignore");
-user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
-user_pref("datareporting.policy.dataSubmissionEnabled", false);
-user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
-user_pref("termsofuse.bypassNotification", true);
-user_pref("intl.locale.requested", "en-US");
-user_pref("browser.tabs.warnOnClose", false);
-user_pref("browser.translations.automaticallyPopup", false);
-user_pref("media.autoplay.default", 5);
-`
-
-// everydayChromeArgs are what the user's everyday Chrome needs for the
-// Computer's window in it: see chromiumArgs for why a covered window stops
-// working without it. Sites see no other difference.
+// everydayChromeArgs are passed when Linger cold-starts an everyday Chromium
+// browser so covered windows keep updating. When the browser is already running
+// without this flag, Linger still reuses it and tracks occlusion_sensitive.
 var everydayChromeArgs = []string{"--disable-backgrounding-occluded-windows"}
 
+const (
+	everydayChromeExecutable  = "/Google Chrome.app/Contents/MacOS/Google Chrome"
+	everydayEdgeExecutable    = "/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+	everydayFirefoxExecutable = "/Firefox.app/Contents/MacOS/firefox"
+)
+
 var agentBrowsers = []agentBrowser{
-	// Chrome uses the user's everyday Chrome when it is not running or already
-	// carries everydayChromeArgs; when everyday Chrome is already running
-	// without --disable-backgrounding-occluded-windows, launchAgentChrome falls
-	// through to the isolated zero-CDP agent-chrome profile so covered windows
-	// keep updating and background keyboard input works without restarting Chrome.
-	{Name: "Chrome", Bundle: "com.google.Chrome", App: "Google Chrome.app", Directory: "agent-chrome", Args: chromium,
-		Settings: append(slices.Clone(chromiumArgs), "-AppleLanguages"), EverydaySettings: everydayChromeArgs,
-		AddressRole: "AXTextField", AddressLabel: "Address and search bar", Everyday: true},
-	{Name: "Edge", Bundle: "com.microsoft.edgemac", App: "Microsoft Edge.app", Directory: "agent-edge", Args: chromium,
-		Settings: append(slices.Clone(chromiumArgs), "-AppleLanguages"), AddressRole: "AXTextField", AddressLabel: "Address and search bar"},
-	// Firefox keeps its window working while covered without a flag. Its
-	// address bar is the toolbar's only combo box, and its name follows the
-	// search engine, so the role alone finds it.
-	{Name: "Firefox", Bundle: "org.mozilla.firefox", App: "Firefox.app", Directory: "agent-firefox",
-		Args:     func(profile string) []string { return []string{"-profile", profile, "-no-remote"} },
-		Settings: []string{"-no-remote"}, AddressRole: "AXComboBox",
-		Prepare: func(profile string) error {
-			return privatefs.WriteFile(filepath.Join(profile, "user.js"), []byte(firefoxPrefs), false)
-		}},
-	// Safari keeps one instance with the user's data, so it comes last: the
-	// Computer opens a window of its own in it.
-	{Name: "Safari", Bundle: "com.apple.Safari", App: "Safari.app", AddressRole: "AXTextField", AddressID: "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD", Shared: true},
+	{
+		Name:             "Chrome",
+		Bundle:           "com.google.Chrome",
+		App:              "Google Chrome.app",
+		Kind:             browserKindChromium,
+		ExecutableSuffix: everydayChromeExecutable,
+		DataSubpath:      filepath.Join("Google", "Chrome"),
+		EverydaySettings: everydayChromeArgs,
+		AddressRole:      "AXTextField",
+		AddressLabel:     "Address and search bar",
+	},
+	{
+		Name:             "Edge",
+		Bundle:           "com.microsoft.edgemac",
+		App:              "Microsoft Edge.app",
+		Kind:             browserKindChromium,
+		ExecutableSuffix: everydayEdgeExecutable,
+		DataSubpath:      "Microsoft Edge",
+		EverydaySettings: everydayChromeArgs,
+		AddressRole:      "AXTextField",
+		AddressLabel:     "Address and search bar",
+	},
+	{
+		Name:             "Firefox",
+		Bundle:           "org.mozilla.firefox",
+		App:              "Firefox.app",
+		Kind:             browserKindFirefox,
+		ExecutableSuffix: everydayFirefoxExecutable,
+		AddressRole:      "AXComboBox",
+	},
+	{
+		Name:        "Safari",
+		Bundle:      "com.apple.Safari",
+		App:         "Safari.app",
+		Kind:        browserKindSafari,
+		AddressRole: "AXTextField",
+		AddressID:   "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",
+	},
+}
+
+func (b agentBrowser) keysRefusedOnMac() bool {
+	return b.Kind != browserKindSafari
+}
+
+func (b agentBrowser) channelName() string {
+	switch b.Bundle {
+	case "com.google.Chrome":
+		return "everyday_chrome"
+	case "com.apple.Safari":
+		return "everyday_safari"
+	default:
+		return "everyday_browser"
+	}
 }
 
 // agentBrowserInstalled reports whether the app of b is in Applications.
@@ -170,17 +160,6 @@ func agentBrowserApp(bundle, name string) bool {
 	return false
 }
 
-// startedWith reports whether a running isolated instance's command line
-// carries every setting the Computer starts b with.
-func (b agentBrowser) startedWith(command string) bool {
-	for _, setting := range b.Settings {
-		if !strings.Contains(command, setting) {
-			return false
-		}
-	}
-	return true
-}
-
 // everydayStartedWith reports whether the user's running everyday browser
 // carries every flag required for background occluded-window updates.
 func (b agentBrowser) everydayStartedWith(command string) bool {
@@ -192,26 +171,8 @@ func (b agentBrowser) everydayStartedWith(command string) bool {
 	return true
 }
 
-// launchesIsolated reports whether launching b should use its dedicated
-// isolated profile instead of the user's everyday or shared browser instance.
-func (b agentBrowser) launchesIsolated(ctx context.Context) (bool, error) {
-	if !b.Everyday {
-		return !b.Shared, nil
-	}
-	pid, command, err := everydayChromePID(ctx)
-	if err != nil {
-		return false, err
-	}
-	return pid > 0 && !b.everydayStartedWith(command), nil
-}
-
-// launchAgentSafari opens urls in the Computer's own window of the user's
-// Safari: the window this task or an earlier one opened there, or a new one.
-// Each URL opens in a new tab of that window, as in the other browsers, and
-// the window's first tab stays as its spare tab.
 // sharedBrowserWindowWait bounds the wait for a new window of the user's
-// Safari or Chrome to become
-// readable.
+// everyday browser to become visible or claimable.
 var sharedBrowserWindowWait = 30 * time.Second
 
 func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls []string) (json.RawMessage, error) {
@@ -234,6 +195,7 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 	}
 	m.mu.Unlock()
 	index := slices.IndexFunc(windows, func(w listedWindow) bool { return w.WindowID == own })
+	reused := index >= 0
 	if index < 0 {
 		before := map[float64]bool{}
 		for _, w := range windows {
@@ -272,7 +234,13 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 		// window's accessibility tree resolves; opening a tab waits for it.
 		c.agentChromeTabsUntil(ctx, pid, window.WindowID, sharedBrowserWindowWait, func(n int) bool { return n > 0 })
 	}
-	m.setSharedWindow(b.Bundle, pid, window.WindowID)
+	lastSite := ""
+	lastURL := ""
+	if len(urls) > 0 {
+		lastURL = urls[len(urls)-1]
+		lastSite = siteOf(lastURL)
+	}
+	m.setSharedWindowDetails(b.Bundle, b.Name, pid, window.WindowID, lastSite, false, false, lastURL)
 	for _, url := range urls {
 		if err := c.agentChromeOpenTab(ctx, b, pid, window.WindowID, offSpace(window), url); err != nil {
 			return nil, err
@@ -290,6 +258,7 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 		}
 		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
 	}
+	vis := c.inspectSharedWindowVisibility(ctx, pid, window.WindowID, b.Name, false, true)
 	note := "This is the Computer's own window in the user's Safari. Safari has no separate profile, so this window has the user's Safari sign-ins; work only in this window, never in the user's other Safari windows. It works while other windows cover it, but only on the desktop (Space) the user is on. Keys without an element go to this window in the background. Type into a page field with type_text and the field's element_token. Move between pages as a person does: through the page's search box, menus and links, back with cmd+[; never type an address into the address bar. Close a tab with its tab's close action, not cmd+w."
 	if started {
 		note = "Opened a new Safari window for the Computer. " + note
@@ -299,8 +268,22 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 		opened = "The last one is this task's and in front."
 	}
 	text := fmt.Sprintf("Opened %d URL(s) in the Computer's own Safari window (pid %d), window %q [window_id: %v]. The window has %d tab(s). %s\n%s", len(urls), pid, window.Title, window.WindowID, tabs, opened, note)
-	return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "text", "text": text}},
-		"structuredContent": map[string]any{"browser": b.Name, "pid": pid, "windows": []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}}, "tabs": tabs, "note": note, "isolated_profile": false, "channel": "everyday_safari"}})
+	return json.Marshal(map[string]any{
+		"content": []any{map[string]string{"type": "text", "text": text}},
+		"structuredContent": map[string]any{
+			"browser":             b.Name,
+			"pid":                 pid,
+			"windows":             []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}},
+			"tabs":                tabs,
+			"note":                note,
+			"isolated_profile":    false,
+			"channel":             b.channelName(),
+			"reused":              reused,
+			"occlusion_sensitive": false,
+			"keys_refused":        false,
+			"window_occlusion":    vis,
+		},
+	})
 }
 
 // waitSafariWindows reads Safari's windows until done accepts them, for
@@ -333,25 +316,31 @@ func (c *cuaSession) waitSafariWindows(ctx context.Context, b agentBrowser, pid 
 // Google Chrome on its default profile, wherever the app is installed. Chrome
 // instances on a profile of their own, such as a test browser, name
 // --user-data-dir and are not it. It returns the pid and command line, or 0
-// when that Chrome is not running. The executable comes from its own ps
-// column, because a path with spaces cannot be split from the arguments.
+// when that Chrome is not running.
 var everydayChromePID = func(ctx context.Context) (int, string, error) {
+	return lookupEverydayBrowserPID(ctx, everydayChromeExecutable)
+}
+
+func lookupEverydayBrowserPID(ctx context.Context, executableSuffix string) (int, string, error) {
+	if executableSuffix == "" {
+		return 0, "", nil
+	}
 	paths, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "pid=,comm=").Output()
 	if err != nil {
 		return 0, "", err
 	}
 	for _, line := range strings.Split(string(paths), "\n") {
 		pidText, path, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !strings.HasPrefix(path, "/") || !strings.HasSuffix(path, everydayChromeExecutable) {
+		if !strings.HasPrefix(path, "/") || !strings.HasSuffix(path, executableSuffix) {
 			continue
 		}
-		// Only Chrome's own processes need their arguments read.
+		// Only matching browser processes need their arguments read.
 		args, err := exec.CommandContext(ctx, "/bin/ps", "-ww", "-o", "args=", "-p", pidText).Output()
 		if err != nil {
 			continue // it ended between the two reads
 		}
 		command := strings.TrimSpace(string(args))
-		if !everydayChromeProcess(path, command) {
+		if !everydayBrowserProcess(path, command, executableSuffix) {
 			continue
 		}
 		if pid, err := strconv.Atoi(pidText); err == nil {
@@ -361,81 +350,259 @@ var everydayChromePID = func(ctx context.Context) (int, string, error) {
 	return 0, "", nil
 }
 
+// everydayBrowserPID finds the running everyday main process for b on macOS.
+var everydayBrowserPID = func(ctx context.Context, b agentBrowser) (int, string, error) {
+	if b.Bundle == "com.google.Chrome" {
+		return everydayChromePID(ctx)
+	}
+	return lookupEverydayBrowserPID(ctx, b.ExecutableSuffix)
+}
+
 // everydayChromeProcess reports whether the process with executable path
 // and command line args is Google Chrome's main process on the default
 // profile.
 func everydayChromeProcess(path, args string) bool {
-	return strings.HasPrefix(path, "/") && strings.HasSuffix(path, everydayChromeExecutable) &&
-		!strings.Contains(args, "--type=") && !strings.Contains(args, "--user-data-dir=")
+	return everydayBrowserProcess(path, args, everydayChromeExecutable)
 }
 
-const everydayChromeExecutable = "/Google Chrome.app/Contents/MacOS/Google Chrome"
+func everydayBrowserProcess(path, args, executableSuffix string) bool {
+	return strings.HasPrefix(path, "/") && strings.HasSuffix(path, executableSuffix) &&
+		!strings.Contains(args, "--type=") &&
+		!strings.Contains(args, "--user-data-dir=") &&
+		!strings.Contains(args, "-contentproc") &&
+		!strings.Contains(args, " -profile ")
+}
 
 // sharedBrowserRunning returns the pid of the user's own browser named by
 // bundle, or 0.
-func sharedBrowserRunning(ctx context.Context, bundle string) (int, error) {
-	if bundle == "com.google.Chrome" {
-		pid, _, err := everydayChromePID(ctx)
-		return pid, err
+var sharedBrowserRunning = func(ctx context.Context, bundle string) (int, error) {
+	for _, b := range agentBrowsers {
+		if b.Bundle == bundle {
+			if b.Kind == browserKindChromium || b.Kind == browserKindFirefox {
+				pid, _, err := everydayBrowserPID(ctx, b)
+				return pid, err
+			}
+			break
+		}
 	}
 	return lsappPID(ctx, bundle)
 }
 
-// launchEverydayChrome opens url in a new window of the user's everyday
-// Chrome, the Computer's own window there, which the task then works in. The
-// window opens through Chrome's command line, as a link from another app
-// does, so no key reaches the user's other Chrome windows. Callers invoke this
-// only when everyday Chrome is not running or already runs with
-// EverydaySettings, so the opened window keeps updating while covered.
-func (c *cuaSession) launchEverydayChrome(ctx context.Context, b agentBrowser, urls []string) (json.RawMessage, error) {
+// agentFirefoxOpen runs a macOS Firefox executable directly with args so
+// --new-window reaches an already-running Firefox instance without /usr/bin/open
+// dropping --args or -n triggering Firefox's duplicate-instance modal.
+var agentFirefoxOpen = func(ctx context.Context, executable string, args []string) ([]byte, error) {
+	return exec.CommandContext(ctx, executable, args...).CombinedOutput()
+}
+
+func everydayBrowserExecutable(b agentBrowser, command string) string {
+	if b.ExecutableSuffix != "" {
+		if idx := strings.Index(command, b.ExecutableSuffix); idx >= 0 {
+			candidate := strings.TrimSpace(command[:idx+len(b.ExecutableSuffix)])
+			if strings.HasPrefix(candidate, "/") {
+				return candidate
+			}
+		}
+	}
+	suffix := strings.TrimPrefix(b.ExecutableSuffix, "/"+b.App)
+	if suffix == b.ExecutableSuffix || suffix == "" {
+		return ""
+	}
+	folders := []string{"/Applications", "/System/Cryptexes/App/System/Applications"}
+	if home, err := os.UserHomeDir(); err == nil {
+		folders = append(folders, filepath.Join(home, "Applications"))
+	}
+	for _, folder := range folders {
+		candidate := filepath.Join(folder, b.App, strings.TrimPrefix(suffix, "/"))
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return filepath.Join("/Applications", b.App, strings.TrimPrefix(suffix, "/"))
+}
+
+// launchEverydayBrowser opens url in a dedicated window of the user's everyday
+// Chromium (Chrome, Edge) or Firefox browser, reusing an existing Computer-owned
+// window on the same origin when available. When the browser is not running,
+// Chromium starts with --disable-backgrounding-occluded-windows; when already
+// running without that flag, Linger reuses it and marks occlusion_sensitive.
+func (c *cuaSession) launchEverydayBrowser(ctx context.Context, b agentBrowser, urls []string) (json.RawMessage, error) {
+	return c.launchEverydayBrowserOpts(ctx, b, urls, false)
+}
+
+func (c *cuaSession) launchEverydayBrowserOpts(ctx context.Context, b agentBrowser, urls []string, reopen bool) (json.RawMessage, error) {
 	if len(urls) != 1 {
-		return nil, fmt.Errorf("launch_app opens one site at a time in the user's Chrome; call it once for each site: %w", errNotSent)
+		return nil, fmt.Errorf("launch_app opens one site at a time in the user's %s; call it once for each site: %w", b.Name, errNotSent)
 	}
 	site := siteOf(urls[0])
 	if site == "" {
-		return nil, fmt.Errorf("launch_app opens a web address in the user's Chrome: %w", errNotSent)
+		return nil, fmt.Errorf("launch_app opens a web address in the user's %s: %w", b.Name, errNotSent)
 	}
-	m := c.op.manager
-	pid, _, err := everydayChromePID(ctx)
-	if err != nil {
-		return nil, err
+	pid, command, inspectErr := everydayBrowserPID(ctx, b)
+	occlusionSensitive := false
+	if inspectErr != nil {
+		if b.Kind == browserKindChromium {
+			occlusionSensitive = true
+		}
+		if fallbackPID, _ := lsappPID(ctx, b.Bundle); fallbackPID > 0 {
+			pid = fallbackPID
+		}
 	}
 	if pid == 0 {
-		// A second instance is started (-n) so a Chrome on another
-		// profile, such as a test browser, cannot take the command and drop
-		// the settings.
-		args := append([]string{"-n", "-g", "-b", b.Bundle, "--args"}, b.EverydaySettings...)
+		var args []string
+		if b.Kind == browserKindChromium {
+			// A second instance is started (-n) so a browser on another
+			// profile cannot swallow the launch and drop EverydaySettings.
+			args = append([]string{"-n", "-g", "-b", b.Bundle, "--args"}, b.EverydaySettings...)
+		} else {
+			args = []string{"-g", "-b", b.Bundle}
+		}
 		if output, err := agentChromeOpen(ctx, args); err != nil {
 			return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
 		}
-		if pid, err = c.waitEverydayChrome(ctx); err != nil {
+		var err error
+		if pid, err = c.waitEverydayBrowser(ctx, b); err != nil {
 			return nil, err
 		}
+	} else if inspectErr == nil && b.Kind == browserKindChromium {
+		occlusionSensitive = !b.everydayStartedWith(command)
 	}
+
 	windows, err := c.appWindows(ctx, pid)
 	if err != nil {
 		return nil, err
 	}
+
+	// Cross-task same-origin reuse: when reopen is false and this browser PID
+	// already holds a Computer-opened window on the same origin (exact URL or
+	// root/home target), reuse it instead of opening another window.
+	if !reopen {
+		if reusedWin, ok := c.findReusableEverydayWindow(ctx, b, pid, windows, urls[0]); ok {
+			tabs := c.agentChromeTabs(ctx, pid, reusedWin.WindowID)
+			return c.finalizeEverydayBrowserLaunch(ctx, b, pid, reusedWin, tabs, windows, urls[0], site, occlusionSensitive, true)
+		}
+	}
+
 	before := map[float64]bool{}
 	for _, w := range windows {
 		before[w.WindowID] = true
 	}
-	// Naming the profile Chrome last used keeps a profile picker, which
-	// Chrome may show for a user with several profiles, from taking the
-	// command instead of a window.
-	open := []string{"-n", "-g", "-b", b.Bundle, "--args", "--profile-directory=" + everydayChromeProfile(), "--new-window", urls[0]}
-	if output, err := agentChromeOpen(ctx, open); err != nil {
-		return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
+	if b.Kind == browserKindChromium {
+		// Naming the profile Chromium last used keeps a profile picker from
+		// intercepting the command instead of opening a window.
+		openArgs := []string{"-n", "-g", "-b", b.Bundle, "--args", "--profile-directory=" + everydayBrowserProfile(b), "--new-window", urls[0]}
+		if output, err := agentChromeOpen(ctx, openArgs); err != nil {
+			return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
+		}
+	} else if b.Kind == browserKindFirefox {
+		exe := everydayBrowserExecutable(b, command)
+		if exe == "" {
+			return nil, fmt.Errorf("launch_app: could not locate %s executable", b.Name)
+		}
+		if output, err := agentFirefoxOpen(ctx, exe, []string{"--new-window", urls[0]}); err != nil {
+			return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
+		}
+	} else {
+		openArgs := []string{"-g", "-b", b.Bundle, "--args", "--new-window", urls[0]}
+		if output, err := agentChromeOpen(ctx, openArgs); err != nil {
+			return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
+		}
 	}
-	window, tabs, latestWindows, err := c.everydayChromeWindow(ctx, b, pid, before, site)
+	window, tabs, latestWindows, err := c.everydayBrowserWindow(ctx, b, pid, before, site)
 	if err != nil {
 		return nil, err
 	}
-	m.setSharedWindow(b.Bundle, pid, window.WindowID)
-	c.op.recordLaunchDomainRoute(urls[0])
-	// list_windows gives the front tab's title, so the first input reports
-	// only a change it made. A title that moved on since then costs the
-	// first input's check one read of the strip.
+	return c.finalizeEverydayBrowserLaunch(ctx, b, pid, window, tabs, latestWindows, urls[0], site, occlusionSensitive, false)
+}
+
+func everydayEffectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
+// everydayURLReusable reports whether an existing Computer-opened window at
+// currentURL may be reused for targetURL. Reuse requires an exact origin match
+// (scheme, host, port — never sibling subdomains) and either a root/home
+// targetURL or an exact normalized URL match so direct URLs are never dropped.
+func everydayURLReusable(targetURL, currentURL string) bool {
+	t, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || t.Host == "" || (!strings.EqualFold(t.Scheme, "http") && !strings.EqualFold(t.Scheme, "https")) {
+		return false
+	}
+	cur, err := url.Parse(strings.TrimSpace(currentURL))
+	if err != nil || cur.Host == "" || (!strings.EqualFold(cur.Scheme, "http") && !strings.EqualFold(cur.Scheme, "https")) {
+		return false
+	}
+	if !strings.EqualFold(t.Scheme, cur.Scheme) || !strings.EqualFold(t.Hostname(), cur.Hostname()) || everydayEffectivePort(t) != everydayEffectivePort(cur) {
+		return false
+	}
+	isTargetRoot := (t.Path == "" || t.Path == "/") && t.RawQuery == "" && t.Fragment == ""
+	if isTargetRoot {
+		return true
+	}
+	normPath := func(p string) string {
+		if p == "" {
+			return "/"
+		}
+		if len(p) > 1 {
+			return strings.TrimRight(p, "/")
+		}
+		return p
+	}
+	return normPath(t.Path) == normPath(cur.Path) && t.RawQuery == cur.RawQuery && t.Fragment == cur.Fragment
+}
+
+func (c *cuaSession) findReusableEverydayWindow(ctx context.Context, b agentBrowser, pid int, windows []listedWindow, targetURL string) (listedWindow, bool) {
+	m := c.op.manager
+	m.mu.Lock()
+	shared := m.sharedWindows[b.Bundle]
+	sharedWindows := slices.Clone(shared.Windows)
+	sharedURLs := maps.Clone(shared.URLs)
+	m.mu.Unlock()
+	if shared.PID != pid || len(sharedWindows) == 0 {
+		return listedWindow{}, false
+	}
+	for i := len(sharedWindows) - 1; i >= 0; i-- {
+		wid := sharedWindows[i]
+		idx := slices.IndexFunc(windows, func(w listedWindow) bool { return w.WindowID == wid })
+		if idx < 0 {
+			continue
+		}
+		addr := c.windowAddress(ctx, b, pid, wid)
+		if addr == "" {
+			addr = sharedURLs[wid]
+		}
+		if everydayURLReusable(targetURL, addr) {
+			return windows[idx], true
+		}
+	}
+	return listedWindow{}, false
+}
+
+func (c *cuaSession) finalizeEverydayBrowserLaunch(
+	ctx context.Context,
+	b agentBrowser,
+	pid int,
+	window listedWindow,
+	tabs int,
+	latestWindows []listedWindow,
+	targetURL string,
+	site string,
+	occlusionSensitive bool,
+	reused bool,
+) (json.RawMessage, error) {
+	m := c.op.manager
+	keysRefused := b.keysRefusedOnMac()
+	m.setSharedWindowDetails(b.Bundle, b.Name, pid, window.WindowID, site, keysRefused, occlusionSensitive, targetURL)
+	c.op.recordLaunchDomainRoute(targetURL)
 	c.holdAgentChromeWindow(pid, window.WindowID, tabs, window.Title)
 	c.recordWindowsList(pid, latestWindows)
 	if runtime.GOOS == "darwin" {
@@ -444,19 +611,51 @@ func (c *cuaSession) launchEverydayChrome(ctx context.Context, b agentBrowser, u
 		}
 		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
 	}
-	note := "This is the Computer's own window in the user's everyday Chrome, with the user's sign-ins; work only in this window, never in the user's other Chrome windows. It works while other windows cover it, but only on the desktop (Space) the user is on. The user's Chrome takes no keys from the Computer, because a key could reach the window the user is typing in: fill a field with set_value, press the page's own buttons, such as its search button, and go back through the page's links. Close a tab with the Close button of its tab; closing the window's last tab closes the window. If a site asks to sign in, ask the user to sign in once in this window."
-	text := fmt.Sprintf("Opened %s in a new window of the user's Chrome (pid %d), window %q [window_id: %v]. The window has %d tab(s).\n%s", urls[0], pid, window.Title, window.WindowID, tabs, note)
-	return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "text", "text": text}},
-		"structuredContent": map[string]any{"browser": b.Name, "pid": pid, "windows": []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}}, "tabs": tabs, "note": note, "isolated_profile": false, "channel": "everyday_chrome"}})
+	vis := c.inspectSharedWindowVisibility(ctx, pid, window.WindowID, b.Name, occlusionSensitive, true)
+	note := fmt.Sprintf("This is the Computer's own window in the user's everyday %s, with the user's sign-ins; work only in this window, never in the user's other %s windows. The user's %s takes no keys from the Computer, because a key could reach the window the user is typing in: fill a field with set_value, press the page's own buttons, such as its search button, and go back through the page's links. Close a tab with the Close button of its tab; closing the window's last tab closes the window. If a site asks to sign in, ask the user to sign in once in this window.", b.Name, b.Name, b.Name)
+	if occlusionSensitive {
+		note += fmt.Sprintf(" This %s started without --disable-backgrounding-occluded-windows, so the window updates only while at least part of it is visible on screen; if COMPUTER_WINDOW_OCCLUDED occurs, ask the user to uncover any small corner of the window without asking them to restart %s.", b.Name, b.Name)
+	}
+	verb := "Opened " + targetURL + " in a new window"
+	if reused {
+		verb = "Reused existing window for " + targetURL
+	}
+	text := fmt.Sprintf("%s of the user's %s (pid %d), window %q [window_id: %v]. The window has %d tab(s).\n%s", verb, b.Name, pid, window.Title, window.WindowID, tabs, note)
+	return json.Marshal(map[string]any{
+		"content": []any{map[string]string{"type": "text", "text": text}},
+		"structuredContent": map[string]any{
+			"browser":             b.Name,
+			"pid":                 pid,
+			"windows":             []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}},
+			"tabs":                tabs,
+			"note":                note,
+			"isolated_profile":    false,
+			"channel":             b.channelName(),
+			"reused":              reused,
+			"occlusion_sensitive": occlusionSensitive,
+			"keys_refused":        keysRefused,
+			"window_occlusion":    vis,
+		},
+	})
 }
 
-// everydayChromeWindow finds the window the command line just opened: a
-// window not in before, with one tab. When several such windows show, such
-// as one the user opened meanwhile, the one whose address bar shows site is
-// it; a lone new window counts once it has stood for everydayChromeSettle,
-// so a home page that moves to another site, such as a sign-in page, still
-// finds its window. Windows that stay ambiguous are refused.
-func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, pid int, before map[float64]bool, site string) (listedWindow, int, []listedWindow, error) {
+func isClaimableBrowserWindow(w listedWindow) bool {
+	if w.Layer != 0 {
+		return false
+	}
+	if (w.Bounds.Width > 0 || w.Bounds.Height > 0) && (w.Bounds.Width < 200 || w.Bounds.Height < 200) {
+		return false
+	}
+	return true
+}
+
+// everydayBrowserWindow claims the window just opened by the command line: a
+// new layer-0 window of normal size. A single candidate is claimed as soon as
+// its address bar matches site or once it has stood for everydayChromeSettle
+// (even when off-Space or occluded so its tab strip reads as 0). Multiple new
+// candidates are disambiguated by address bar site or refused with
+// COMPUTER_WINDOW_AMBIGUOUS.
+func (c *cuaSession) everydayBrowserWindow(ctx context.Context, b agentBrowser, pid int, before map[float64]bool, site string) (listedWindow, int, []listedWindow, error) {
 	var wait windowSettle
 	for deadline := time.Now().Add(sharedBrowserWindowWait); ; {
 		windows, err := c.appWindows(ctx, pid)
@@ -464,10 +663,16 @@ func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, p
 			return listedWindow{}, 0, nil, err
 		}
 		var fresh, matching []listedWindow
+		tabsByID := map[float64]int{}
 		for _, w := range windows {
-			if before[w.WindowID] || c.agentChromeTabs(ctx, pid, w.WindowID) != 1 {
+			if before[w.WindowID] || !isClaimableBrowserWindow(w) {
 				continue
 			}
+			tabs := c.agentChromeTabs(ctx, pid, w.WindowID)
+			if tabs > 1 {
+				continue
+			}
+			tabsByID[w.WindowID] = tabs
 			fresh = append(fresh, w)
 			if siteOf(c.windowAddress(ctx, b, pid, w.WindowID)) == site {
 				matching = append(matching, w)
@@ -476,14 +681,24 @@ func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, p
 		settled := wait.settled(fresh, time.Now())
 		switch {
 		case len(matching) == 1:
-			return matching[0], 1, windows, nil
+			w := matching[0]
+			tabs := tabsByID[w.WindowID]
+			if tabs == 0 {
+				tabs = 1
+			}
+			return w, tabs, windows, nil
 		case len(matching) == 0 && len(fresh) == 1 && settled:
-			return fresh[0], 1, windows, nil
+			w := fresh[0]
+			return w, tabsByID[w.WindowID], windows, nil
 		case len(fresh) > 1 && (settled || time.Now().After(deadline)):
-			return listedWindow{}, 0, nil, codedErrorf("COMPUTER_WINDOW_AMBIGUOUS", "%d new one-tab windows of the user's Chrome could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh))
+			return listedWindow{}, 0, nil, codedErrorf("COMPUTER_WINDOW_AMBIGUOUS", "%d new windows of the user's %s could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh), b.Name)
 		}
 		if time.Now().After(deadline) {
-			return listedWindow{}, 0, nil, fmt.Errorf("launch_app: the user's Chrome showed no readable new window for %s; a window it opened may still be there, so ask the user to close it before trying again", site)
+			if len(fresh) == 1 {
+				w := fresh[0]
+				return w, tabsByID[w.WindowID], windows, nil
+			}
+			return listedWindow{}, 0, nil, fmt.Errorf("launch_app: the user's %s showed no new window for %s; a window it opened may still be there, so ask the user to check before trying again", b.Name, site)
 		}
 		if err := sleepContext(ctx, 200*time.Millisecond); err != nil {
 			return listedWindow{}, 0, nil, err
@@ -514,9 +729,9 @@ func (w *windowSettle) settled(fresh []listedWindow, now time.Time) bool {
 	return !w.seen.IsZero() && now.Sub(w.seen) >= everydayChromeSettle
 }
 
-// everydayChromeSettle is how long the Computer lets the user's Chrome
+// everydayChromeSettle is how long the Computer lets the user's browser
 // settle before it trusts what it sees: the window list must stay the same
-// that long after a start, since Chrome reopens restored windows one after
+// that long after a start, since browsers reopen restored windows one after
 // another, and a new window must have stood that long before it is taken
 // without its site.
 var everydayChromeSettle = 1500 * time.Millisecond
@@ -555,15 +770,19 @@ func (c *cuaSession) windowAddress(ctx context.Context, b agentBrowser, pid int,
 	return ""
 }
 
-// waitEverydayChrome waits until the user's Chrome that just started runs
+// waitEverydayBrowser waits until the user's browser that just started runs
 // and its window list has stood for everydayChromeSettle, so every window it
 // restores is there before the Computer opens its own, and returns its pid.
-func (c *cuaSession) waitEverydayChrome(ctx context.Context) (int, error) {
+func (c *cuaSession) waitEverydayBrowser(ctx context.Context, b agentBrowser) (int, error) {
 	last, since := "", time.Now()
 	for deadline := time.Now().Add(sharedBrowserWindowWait); ; {
-		pid, _, err := everydayChromePID(ctx)
+		pid, _, err := everydayBrowserPID(ctx, b)
 		if err != nil {
-			return 0, err
+			if fallback, _ := lsappPID(ctx, b.Bundle); fallback > 0 {
+				pid = fallback
+			} else {
+				return 0, err
+			}
 		}
 		if pid > 0 {
 			windows, err := c.appWindows(ctx, pid)
@@ -581,108 +800,13 @@ func (c *cuaSession) waitEverydayChrome(ctx context.Context) (int, error) {
 			}
 		}
 		if time.Now().After(deadline) {
-			return 0, errors.New("launch_app: the user's Chrome did not start")
+			return 0, fmt.Errorf("launch_app: the user's %s did not start", b.Name)
 		}
 		if err := sleepContext(ctx, 200*time.Millisecond); err != nil {
 			return 0, err
 		}
 	}
 }
-
-// sharedWindow is the windows the Computer opened as its own in one of the
-// user's browsers, latest last, and that browser's pid. A task may open
-// several, one site each, and every one stays the Computer's.
-type sharedWindow struct {
-	PID     int
-	Windows []float64
-}
-
-// latest is the window the Computer opened last, or 0.
-func (s sharedWindow) latest() float64 {
-	if len(s.Windows) == 0 {
-		return 0
-	}
-	return s.Windows[len(s.Windows)-1]
-}
-
-// setSharedWindow records window as the Computer's in the user's browser
-// bundle running as pid; a new pid starts a new record. Callers do not hold
-// m.mu.
-func (m *Manager) setSharedWindow(bundle string, pid int, window float64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.sharedWindows == nil {
-		m.sharedWindows = map[string]sharedWindow{}
-	}
-	shared := m.sharedWindows[bundle]
-	if shared.PID != pid {
-		shared = sharedWindow{PID: pid}
-	}
-	shared.Windows = append(slices.DeleteFunc(slices.Clone(shared.Windows), func(w float64) bool { return w == window }), window)
-	m.sharedWindows[bundle] = shared
-}
-
-// sharedWindowOf returns the Computer's windows in the user's browser that
-// runs as pid. Callers do not hold m.mu.
-func (m *Manager) sharedWindowOf(pid int) (sharedWindow, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, shared := range m.sharedWindows {
-		if pid > 0 && shared.PID == pid {
-			return shared, true
-		}
-	}
-	return sharedWindow{}, false
-}
-
-// userChromePID returns the pid of the user's everyday Chrome, or 0 when it
-// does not run. Chrome is looked up on each call, so the key rule holds before
-// the Computer opened a window and after Chrome restarts.
-func userChromePID(ctx context.Context) (int, error) {
-	if runtime.GOOS != "darwin" {
-		return 0, nil
-	}
-	pid, _, err := everydayChromePID(ctx)
-	if err != nil {
-		return 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "could not tell whether the user's Chrome runs: %w: %w", err, errNotSent)
-	}
-	return pid, nil
-}
-
-// userChromeKeys refuses a key tool that reaches the user's
-// everyday Chrome, in any of its windows. A key named by its element_token
-// goes to the app the token was read from, and a key that names no app is
-// refused while that Chrome runs.
-func (c *cuaSession) userChromeKeys(ctx context.Context, arguments map[string]any) error {
-	chrome, err := userChromePID(ctx)
-	if err != nil || chrome == 0 {
-		return err
-	}
-	pid := arguments["pid"]
-	if token, ok := arguments["element_token"].(string); ok {
-		// Cua refuses a token read from another pid than the one named, so
-		// the token's own app is the one the key reaches.
-		if key, found := c.op.reads.window(token); found {
-			pid = float64(key.pid)
-		}
-	}
-	number, ok := pid.(float64)
-	if !ok {
-		return codedErrorf("COMPUTER_TARGET_REQUIRED", "while the user's Chrome runs, a key names its app by pid, so it cannot reach Chrome unseen: %w", errNotSent)
-	}
-	if int(number) != chrome {
-		return nil
-	}
-	return wrapErrorCode(fmt.Errorf("%s: %w", everydayChromeKeysRefused, errNotSent), "COMPUTER_KEYS_REFUSED")
-}
-
-// everydayChromeKeysRefused tells the Agent how to work without keys in the
-// user's everyday Chrome. Shortcuts are menu commands, which Chrome runs in
-// the window that has the keyboard, typed text arrives as keys that all read
-// as the A key, and Cua refuses even a key bound to an element while Chrome
-// has another window, which the user's Chrome always has. The script guard
-// (keyed in guardedScript) applies the same rule.
-const everydayChromeKeysRefused = "COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no keys from the Computer: a key or shortcut goes to the Chrome window that has the keyboard, which may be the one the user is typing in; nothing was sent. Fill a field with set_value, press the page's own buttons, such as its search button, and go back through the page's links"
 
 // everydayChromeData is the user's Chrome data folder, whose Local State
 // names the profile Chrome last used.
@@ -691,15 +815,25 @@ var everydayChromeData = func() string {
 	return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
 }
 
-// everydayChromeProfile returns the folder name of the profile the user's
-// Chrome last used, or Default when Local State does not say.
-func everydayChromeProfile() string {
+// everydayBrowserProfile returns the folder name of the profile the user's
+// Chromium browser last used, or Default when Local State does not say.
+func everydayBrowserProfile(b agentBrowser) string {
+	var dataDir string
+	if b.Bundle == "com.google.Chrome" {
+		dataDir = everydayChromeData()
+	} else if b.DataSubpath != "" {
+		home, _ := os.UserHomeDir()
+		dataDir = filepath.Join(home, "Library", "Application Support", b.DataSubpath)
+	}
+	if dataDir == "" {
+		return "Default"
+	}
 	var state struct {
 		Profile struct {
 			LastUsed string `json:"last_used"`
 		} `json:"profile"`
 	}
-	data, err := os.ReadFile(filepath.Join(everydayChromeData(), "Local State"))
+	data, err := os.ReadFile(filepath.Join(dataDir, "Local State"))
 	if err == nil && json.Unmarshal(data, &state) == nil && chromeProfilePattern.MatchString(state.Profile.LastUsed) {
 		return state.Profile.LastUsed
 	}

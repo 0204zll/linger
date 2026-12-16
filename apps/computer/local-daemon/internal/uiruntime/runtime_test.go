@@ -13302,6 +13302,87 @@ return "bad";
 	}
 }
 
+func TestHumanPageWindowOcclusionSessionPreservationAndWaitForAbort(t *testing.T) {
+	launches := 0
+	occludedRead := true
+	occludedWait := false
+	var sawSetValue bool
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			launches++
+			return json.RawMessage(`{"structuredContent":{"browser":"Edge","pid":600,"windows":[{"window_id":88,"title":"Site","on_screen":true}],"channel":"everyday_browser","isolated_profile":false,"keys_refused":true,"occlusion_sensitive":true}}`), nil
+		case "get_window_state":
+			if occludedRead {
+				return nil, WithErrorCode(errors.New("COMPUTER_WINDOW_OCCLUDED: browser window is completely covered by Linger"), "COMPUTER_WINDOW_OCCLUDED")
+			}
+			if occludedWait {
+				return json.RawMessage(`{"_meta":{"window_occlusion":{"state":"fully_covered","blocked":true,"occlusion_sensitive":true}},"content":[{"type":"text","text":"window_id=88 pid=600 snapshot_id=s01\n- [1] AXTextField \"Search\"\n- [2] AXButton \"Go\""}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=600 snapshot_id=s02\n- [1] AXTextField \"Search\"\n- [2] AXButton \"Go\""}]}`), nil
+		case "set_value":
+			sawSetValue = true
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=600 snapshot_id=s03\n- [1] AXTextField \"Search\" = \"kettle\"\n- [2] AXButton \"Go\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// 1. Initial humanPage(url) saves humanPageSession before openSessionView;
+	//    COMPUTER_WINDOW_OCCLUDED during openSessionView preserves session across hotReset.
+	if _, err := r.Exec(t.Context(), t.Context(), `return await ui.humanPage("https://example.com/");`); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_OCCLUDED") {
+		t.Fatalf("expected COMPUTER_WINDOW_OCCLUDED on initial occluded read, got %v", err)
+	}
+	if launches != 1 {
+		t.Fatalf("launches=%d, want 1", launches)
+	}
+
+	// 2. Next turn after user uncovers window: await ui.humanPage() reuses window 88 with 0 relaunches,
+	//    and keys_refused=true drives v.type via set_value while refusing v.press even on everyday_browser.
+	occludedRead = false
+	out := execute(t, r, `
+let v = await ui.humanPage();
+v = await v.type("AXTextField", "Search", "kettle");
+let pressErr = "";
+try { await v.press("Return"); } catch (e) { pressErr = String(e.message || e); }
+return { wid: v.window_id, keysRefused: v.keysRefused, pressErr };
+`)
+	if launches != 1 || !sawSetValue || !strings.Contains(string(out.Value), `"wid":88`) || !strings.Contains(string(out.Value), `"keysRefused":true`) || !strings.Contains(string(out.Value), "COMPUTER_KEYS_REFUSED") {
+		t.Fatalf("unexpected resumed humanPage result: launches=%d sawSetValue=%v out=%s", launches, sawSetValue, out.Value)
+	}
+
+	// 3. waitFor aborts early (~1s) with COMPUTER_WINDOW_OCCLUDED when consecutive polls report window_occlusion.blocked.
+	occludedWait = true
+	started := time.Now()
+	_, waitErr := r.Exec(t.Context(), t.Context(), `
+const v = await ui.humanPage();
+return await v.waitFor("NeverAppears", { timeoutMs: 12000, intervalMs: 250 });
+`)
+	elapsed := time.Since(started)
+	if waitErr == nil || !strings.Contains(waitErr.Error(), "COMPUTER_WINDOW_OCCLUDED") {
+		t.Fatalf("expected early COMPUTER_WINDOW_OCCLUDED abort in waitFor, got %v", waitErr)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("waitFor took %s to abort on occlusion, want early abort (~1s)", elapsed)
+	}
+
+	// 4. v.expect() MUST reject stale AX content when window_occlusion.blocked is true
+	//    on both ui.humanPage() and ui.window(pid, wid), reporting window_occluded.
+	expectOut := execute(t, r, `
+const v = await ui.humanPage();
+let hpErr = "";
+try { await v.expect("Search", { timeoutMs: 300, intervalMs: 100 }); } catch (e) { hpErr = String(e.message || e); }
+const w = await ui.window(600, 88).observe();
+let winErr = "";
+try { await w.expect("Search", { timeoutMs: 300, intervalMs: 100 }); } catch (e) { winErr = String(e.message || e); }
+return { hpErr, winErr };
+`)
+	if !strings.Contains(string(expectOut.Value), "COMPUTER_EXPECTATION_FAILED") ||
+		strings.Count(string(expectOut.Value), "window_occluded") < 2 {
+		t.Fatalf("expected v.expect to reject stale content with window_occluded on both humanPage and window, got %s", expectOut.Value)
+	}
+}
+
 func buildRealisticWindowsUIATree(snapID string, step int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "window_id=10 pid=55 size=1280x800 elements=42 snapshot_id=%s\n", snapID)

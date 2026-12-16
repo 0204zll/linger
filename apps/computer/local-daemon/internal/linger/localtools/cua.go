@@ -111,6 +111,9 @@ type cuaSession struct {
 	// coordScales maps "<pid>:<window_id>" to the scale factor converting
 	// delivered logical screenshot coordinates back to cua-driver physical pixels.
 	coordScales map[string]windowCoordScale
+	// visCache memoizes short-lived geometric visibility lookups for shared
+	// everyday browser windows (500 ms TTL).
+	visCache map[windowKey]windowVisibilityCacheEntry
 	// logicalScales maps "<pid>:<window_id>" to the verified AX-point-to-physical-
 	// pixel scale factor (plus the window size it was measured at) used solely by
 	// retryEditableTextClickByCenter. Kept separate from coordScales so wide
@@ -149,13 +152,8 @@ func (c *cuaSession) canUseMacAXFallback(ctx context.Context, pid int) bool {
 		return false
 	}
 	if c.op != nil && c.op.spec.ReviewsPermissions() {
-		if isIsolatedCapableBrowserBundle(bundleID) {
-			if isManagedBrowserProfilePID(ctx, c.op, pid) {
-				return false
-			}
-			if isIsolatedAntiBotBrowserPID(ctx, c.op, pid) {
-				bundleID = IsolatedAntiBotBrowserBundleID
-			}
+		if isKnownAgentBrowserBundle(bundleID) && isManagedBrowserProfilePID(ctx, c.op, pid) {
+			return false
 		}
 		approved := c.op.approvedComputerAppSet()
 		return approved[strings.ToLower(strings.TrimSpace(bundleID))]
@@ -421,8 +419,9 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		if item.Name == "launch_app" && runtime.GOOS == "darwin" {
 			item.Description = "Open a macOS app in the background through Launch Services, as `open -g` does, and return its pid and windows. Optional urls are handed to the app; for Finder, pass a folder to open it in a window."
 			item.InputSchema = schema(map[string]any{"bundle_id": map[string]string{"type": "string", "description": "Preferred, for example com.apple.TextEdit."}, "name": map[string]string{"type": "string", "description": "App name, when the bundle id is unknown."}, "urls": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Files or folders to open in the app."},
-				"agent_browser":   map[string]string{"type": "boolean", "description": "Open the URLs in the Computer's own browser window, which keeps working while other windows cover it on the user's desktop. Opens a site's home page or a clean non-search direct URL; constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true. With no bundle_id it is the first installed of Chrome, Edge, Firefox and Safari; a bundle_id of com.google.Chrome, com.microsoft.edgemac, org.mozilla.firefox or com.apple.Safari picks one. In Chrome and Safari it is a window of the Computer's own in the user's everyday browser, with the user's sign-ins; in Chrome it opens one site per call. Edge and Firefox run as separate instances with their own sign-ins."},
-				"allow_deep_link": map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."}})
+				"agent_browser":   map[string]string{"type": "boolean", "description": "Open one site's home page or a clean non-search direct URL in a dedicated window of the user's everyday browser (Chrome, Edge, Firefox, or Safari) without remote debugging, keeping the user's sign-ins and applying humanlike pacing and blocker guardrails. Constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true. With no bundle_id it picks the first installed of Chrome, Edge, Firefox and Safari; a bundle_id of com.google.Chrome, com.microsoft.edgemac, org.mozilla.firefox or com.apple.Safari picks one. If a Chromium browser was already running without --disable-backgrounding-occluded-windows and becomes completely covered, calls fail with COMPUTER_WINDOW_OCCLUDED so you can ask the user to uncover any corner of the window."},
+				"allow_deep_link": map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."},
+				"reopen":          map[string]string{"type": "boolean", "description": "Bypass cross-task same-origin window reuse and open a fresh browser window when agent_browser is true."}})
 		}
 		if item.Name == "launch_app" && runtime.GOOS == "windows" {
 			props, _ := input["properties"].(map[string]any)
@@ -432,6 +431,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 			}
 			props["agent_browser"] = map[string]string{"type": "boolean", "description": "Open one site's home page or clean non-search direct URL in a new window of the user's everyday Chrome, Edge, or Firefox on Windows without remote debugging, keeping the user's sign-ins and applying humanlike pacing and blocker guardrails (constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true). Optional name or bundle_id selects chrome, edge, or firefox."}
 			props["allow_deep_link"] = map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."}
+			props["reopen"] = map[string]string{"type": "boolean", "description": "Bypass cross-task same-origin window reuse and open a fresh browser window when agent_browser is true."}
 			item.InputSchema, _ = json.Marshal(input)
 		}
 		if item.Name == "get_desktop_state" {
@@ -779,8 +779,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if name == "run_script" && c.op != nil {
 		resolvedScriptTarget = c.op.resolveAppTarget(ctx, "run_script", args)
 	}
-	resolvedAntiBot := resolvedScriptTarget != nil && resolvedScriptTarget.DenyReason == "" && strings.EqualFold(resolvedScriptTarget.BundleID, IsolatedAntiBotBrowserBundleID)
-	resolvedOtherApp := resolvedScriptTarget != nil && resolvedScriptTarget.BundleID != "" && !strings.EqualFold(resolvedScriptTarget.BundleID, IsolatedAntiBotBrowserBundleID)
+	resolvedOtherApp := resolvedScriptTarget != nil && resolvedScriptTarget.BundleID != "" && !isKnownAgentBrowserBundle(resolvedScriptTarget.BundleID)
 	hasExplicitScriptTarget := resolvedOtherApp || (scriptTarget != nil &&
 		(scriptTarget["pid"] != nil || scriptTarget["window_id"] != nil || scriptTarget["windowId"] != nil ||
 			scriptTarget["bundle_id"] != nil || scriptTarget["bundleId"] != nil || scriptTarget["app"] != nil))
@@ -797,9 +796,6 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			if ownScript, err = c.isAgentChrome(ctx, scriptTarget["pid"], scriptWid); err != nil {
 				return nil, err
 			}
-		}
-		if !ownScript && resolvedAntiBot {
-			ownScript = true
 		}
 	}
 	paced := agentChrome && (inputTools[name] || ownScript)
@@ -832,12 +828,13 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	if name == "run_script" {
 		// A script's body may reach any app, so its guard checks every key
-		// against the user's Chrome, whatever window args names.
-		chrome, err := userChromePID(ctx)
+		// against every running everyday browser that refuses keys, whatever
+		// window args names.
+		refusedPIDs, err := c.op.manager.refusedKeyBrowserPIDs(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if err := scriptArguments(ctx, arguments, c.reviewScope(), scriptInputs, chrome, c.op.buildScriptAppAllowlistWithOptions(ctx, args, ownScript)); err != nil {
+		if err := scriptArgumentsWithRefusedPIDs(ctx, arguments, c.reviewScope(), scriptInputs, refusedPIDs, c.op.buildScriptAppAllowlist(ctx, args)); err != nil {
 			return nil, err
 		}
 	}
@@ -850,8 +847,23 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	// Only a call that passed every refusal above may un-minimize a window.
 	if runtime.GOOS == "windows" {
 		pid, window := c.targetWindow(arguments)
-		if err := windowsRestore(name, pid, window, restoreMinimizedWindow); err != nil {
-			return nil, err
+		restoreErr := windowsRestore(name, pid, window, restoreMinimizedWindow)
+		if inputTools[name] && pid > 0 && window > 0 {
+			if info, _, blocked := c.checkSharedBrowserOcclusion(ctx, float64(pid), float64(window), true, false); blocked {
+				return windowOccludedToolResult(info), nil
+			}
+		}
+		if restoreErr != nil {
+			return nil, restoreErr
+		}
+	}
+	// Pre-action occlusion guard for shared everyday browser windows: fail
+	// fast with COMPUTER_WINDOW_OCCLUDED before dispatching or journaling when
+	// the window is minimized, hidden, off-Space, or 100% covered.
+	if !inBatch && (inputTools[name] || (name == "run_script" && ownScript)) {
+		occPID, occWid := c.occlusionTarget(target)
+		if info, _, blocked := c.checkSharedBrowserOcclusion(ctx, occPID, occWid, true, false); blocked {
+			return windowOccludedToolResult(info), nil
 		}
 	}
 	// timing splits one call into its phases, so a slow input names its cause.
@@ -1032,7 +1044,8 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 				}
 				addresses = append(addresses, strings.TrimSpace(u))
 			}
-			result, err := c.launchWindowsAgentBrowserOpts(ctx, selector, addresses, allowDeepLinkArg(arguments))
+			reopen, _ := arguments["reopen"].(bool)
+			result, err := c.launchWindowsAgentBrowserWithOptions(ctx, selector, addresses, allowDeepLinkArg(arguments), reopen)
 			confirmed = !errors.Is(err, errOutcomeUnknown)
 			return result, err
 		}
@@ -1134,7 +1147,16 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	driverMs = time.Since(driverStarted).Milliseconds()
 	if err == nil && runtime.GOOS == "windows" && inputTools[name] {
-		result = windowsRefusedResult(name, result)
+		occPID, occWid := c.occlusionTarget(arguments)
+		if _, wid, browser, sensitive, ok := c.sharedBrowserWindowMeta(occPID, occWid); ok {
+			if rewritten, matched := windowsSharedBrowserOcclusionRefusal(result, browser, int64(wid), sensitive); matched {
+				result = rewritten
+			} else {
+				result = windowsRefusedResult(name, result)
+			}
+		} else {
+			result = windowsRefusedResult(name, result)
+		}
 	}
 	if err == nil {
 		result = c.annotateInputResult(name, result)
@@ -1182,6 +1204,12 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		// 150-300 ms after a background click) is silently pushed back too.
 		if targetPID, ok := asFloat64(arguments["pid"]); ok && targetPID > 0 {
 			c.restoreFocusIfStolen(ctx, prevFrontPID, int(targetPID))
+		}
+	}
+	if err != nil {
+		var occErr *windowOcclusionError
+		if errors.As(err, &occErr) {
+			return windowOccludedToolResult(occErr.info), nil
 		}
 	}
 	return result, err
@@ -1705,7 +1733,13 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 				other = c.isWindowOtherSpace(widVal)
 			}
 			if other {
-				return nil, false, 0, errAgentChromeOffSpace
+				_, wid, browser, sensitive, _ := c.sharedBrowserWindowMeta(pidVal, widVal)
+				return nil, false, 0, &windowOcclusionError{info: windowOcclusionInfo{
+					State:              windowStateOtherSpace,
+					Browser:            browser,
+					WindowID:           int64(wid),
+					OcclusionSensitive: sensitive,
+				}}
 			}
 		}
 		if !agentChrome && hasPID && pidVal > 0 && hasWid && widVal > 0 && c.isWindowOtherSpace(widVal) {
@@ -2832,6 +2866,15 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 				return result, nil
 			}
 		}
+		if pidInt, wid, browser, sensitive, isShared := c.sharedBrowserWindowMeta(arguments["pid"], arguments["window_id"]); isShared {
+			vis := c.inspectSharedWindowVisibility(ctx, pidInt, wid, browser, sensitive, false)
+			if isWindowInvisibleState(vis.State, sensitive) {
+				// Skip degraded retries and screenshot fallback for an invisible
+				// shared everyday browser window; finishInput emits
+				// COMPUTER_WINDOW_OCCLUDED cleanly.
+				return result, nil
+			}
+		}
 		// A tree that was only slow to walk, or not yet rebuilt after an
 		// input, is still text: read it once more with a longer budget. Only
 		// a window that is still unreadable then is shown as pixels.
@@ -2912,11 +2955,17 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 	// live snapshot with zero non-chrome content controls (such as a custom-drawn
 	// canvas, OpenGL/Metal viewport, or image/PDF surface), attach a single
 	// screenshot in the same call so the model does not burn an extra turn.
+	skipSparseScreenshot := false
+	if pidInt, wid, browser, sensitive, isShared := c.sharedBrowserWindowMeta(arguments["pid"], arguments["window_id"]); isShared {
+		vis := c.inspectSharedWindowVisibility(ctx, pidInt, wid, browser, sensitive, false)
+		skipSparseScreenshot = isWindowInvisibleState(vis.State, sensitive)
+	}
 	if err == nil && textRead && name == "get_window_state" &&
 		(runtime.GOOS == "darwin" || runtime.GOOS == "windows") &&
 		arguments["window_id"] != nil && arguments["since"] == nil &&
 		arguments["query"] == nil && arguments["max_depth"] == nil &&
 		arguments["display_only"] != true &&
+		!skipSparseScreenshot &&
 		!c.isWindowOtherSpace(arguments["window_id"]) &&
 		!c.isWindowOffscreen(arguments["window_id"]) &&
 		isSparseChromeOnlyWindowTree(result) {
@@ -3078,6 +3127,21 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			result, scale, sawImage = normalizeWindowScreenshot(result)
 			if sawImage && arguments["display_only"] != true {
 				c.setCoordScale(arguments["pid"], arguments["window_id"], scale)
+			}
+		}
+		if _, _, _, _, isShared := c.sharedBrowserWindowMeta(arguments["pid"], arguments["window_id"]); isShared {
+			fullTreeRead := arguments["include_accessibility_tree"] != false && arguments["since"] == nil && arguments["query"] == nil && arguments["max_depth"] == nil
+			contentGone := windowContentGone(result, fullTreeRead)
+			occInfo, invisible, blocked := c.checkSharedBrowserOcclusion(ctx, arguments["pid"], arguments["window_id"], false, contentGone)
+			if blocked {
+				return windowOccludedToolResult(occInfo), nil
+			}
+			if invisible {
+				result = withWindowOcclusionMeta(result, windowOcclusionMeta{
+					State:              occInfo.State,
+					Blocked:            true,
+					OcclusionSensitive: occInfo.OcclusionSensitive,
+				})
 			}
 		}
 		if runtime.GOOS == "darwin" && c.isWindowOtherSpace(arguments["window_id"]) {
@@ -3584,10 +3648,6 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 		return
 	}
 	bundleID, appName, _ := pidAppIdentity(ctx, pid)
-	if (bundleID == "" || isIsolatedCapableBrowserBundle(bundleID)) && isIsolatedAntiBotBrowserPID(ctx, c.op, pid) {
-		bundleID = IsolatedAntiBotBrowserBundleID
-		appName = IsolatedAntiBotBrowserAppName
-	}
 	if c.op != nil && c.op.manager != nil {
 		c.op.manager.recordComputerUseWindow(c.op, pid, bundleID, appName, windowID)
 	}
@@ -3778,6 +3838,27 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	if c.op != nil && c.op.pauseGate != nil && (c.op.pauseGate.IsPaused() || c.op.pauseGate.Revision() != c.lastPauseRev.Load()) {
 		c.invalidateSnapshotsAfterPause()
 		return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user before batch; observe again: %w", errNotSent)
+	}
+	type batchOccPair struct {
+		pid int64
+		wid int64
+	}
+	seenOcc := make(map[batchOccPair]bool, 2)
+	for _, step := range params.Actions {
+		occPID, occWid := c.occlusionTarget(step)
+		p, _ := asFloat64(occPID)
+		w, _ := asFloat64(occWid)
+		if p <= 0 && w <= 0 {
+			continue
+		}
+		pair := batchOccPair{pid: int64(p), wid: int64(w)}
+		if seenOcc[pair] {
+			continue
+		}
+		seenOcc[pair] = true
+		if info, _, blocked := c.checkSharedBrowserOcclusion(ctx, occPID, occWid, true, false); blocked {
+			return windowOccludedToolResult(info), nil
+		}
 	}
 	if c.uiFeatures().SettleV2 && allBackground && c.op != nil && c.op.manager != nil && c.op.manager.journal != nil {
 		c.op.manager.retryCleanup()
@@ -6036,7 +6117,13 @@ func (c *cuaSession) bringOtherSpaceWindowOnScreen(ctx context.Context, pid int,
 	if own, err := c.isAgentChrome(ctx, float64(pid), windowID); err != nil {
 		return err
 	} else if own {
-		return errAgentChromeOffSpace
+		_, wid, browser, sensitive, _ := c.sharedBrowserWindowMeta(float64(pid), windowID)
+		return &windowOcclusionError{info: windowOcclusionInfo{
+			State:              windowStateOtherSpace,
+			Browser:            browser,
+			WindowID:           int64(wid),
+			OcclusionSensitive: sensitive,
+		}}
 	}
 	syncLeasedIfFront := func() {
 		if front, frontErr := frontmostPID(ctx); frontErr == nil && front == pid {
@@ -6431,10 +6518,7 @@ func (c *cuaSession) isOwnedBrowserPID(ctx context.Context, pid int) bool {
 			}
 		}
 	}
-	m.mu.Lock()
-	ownsAgentChrome := m.agentChromeOwner == c.op
-	m.mu.Unlock()
-	return ownsAgentChrome && isIsolatedAntiBotBrowserPID(ctx, c.op, pid)
+	return false
 }
 
 // checkFront returns the front app's pid, or refuses when the user has
@@ -7443,7 +7527,8 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 		if err != nil {
 			return nil, err
 		}
-		return c.launchAgentChrome(ctx, b, addresses)
+		reopen, _ := arguments["reopen"].(bool)
+		return c.launchAgentChromeOpts(ctx, b, addresses, reopen)
 	}
 	app, flag := bundle, "-b"
 	if app == "" {

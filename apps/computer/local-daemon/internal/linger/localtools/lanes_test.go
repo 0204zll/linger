@@ -417,7 +417,6 @@ func TestCuaInputNeedsFocusUnlessBackgroundToAnotherApp(t *testing.T) {
 		return "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit\n", nil
 	}
 	m := laneManager(t, t.TempDir())
-	m.agentChromePID = 9
 	c := &cuaSession{op: &operation{manager: m}}
 	c.op.reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=3 pid=42\n- [5] AXButton Save"}],"structuredContent":{"snapshot_id":"s1"}}`))
 	for _, tc := range []struct {

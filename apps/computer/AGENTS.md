@@ -532,11 +532,12 @@
   resolves every app-targeted tool call, batch (`run_actions`), and script
   (`run_script`) to its macOS bundle ID (`internal/linger/localtools/cua_app_target.go`),
   fails closed on mixed-app or unresolved targets, and enforces an in-script
-  allowlist in `cua_script.go`. Isolated anti-bot browser profiles share the
-  virtual bundle ID `com.heylinger.isolated-antibot-browser` (kept in sync with
-  `apps/teamhub/internal/permissionreview/card.go`), while everyday Chrome stays
-  scoped to `com.google.Chrome` unless an isolated profile `Directory` is
-  configured.
+  allowlist in `cua_script.go`. Humanlike browsing (`agent_browser: true`)
+  routes through the user's everyday browser (Chrome, Edge, Firefox, or Safari)
+  under that browser's real bundle ID rather than launching an isolated
+  anti-bot browser instance; TeamHub's `apps/teamhub/internal/permissionreview/card.go`
+  retains rendering for the legacy virtual bundle ID
+  `com.heylinger.isolated-antibot-browser` only for older Daemons.
 - Active macOS Computer Use windows are registered with the bundled
   `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
   supervised by `internal/linger/localtools/window_share_darwin.go` to hold

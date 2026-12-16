@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -314,20 +313,16 @@ func TestResolveAppTargetBlocksWindowOwnershipAndRerouteBypasses(t *testing.T) {
 	}
 }
 
-func TestResolveAppTargetForAgentBrowserAndIsolatedAntiBotBrowser(t *testing.T) {
+func TestResolveAppTargetForAgentBrowserAlwaysUsesRealBundle(t *testing.T) {
 	origInstalled := agentBrowserInstalled
 	origEveryday := everydayChromePID
-	origUsesIsolated := usesIsolatedAntiBotBrowser
 	origStart := lookupPIDStart
 	origInfo := lookupPIDAppInfo
-	origAgentPID := agentChromePID
 	t.Cleanup(func() {
 		agentBrowserInstalled = origInstalled
 		everydayChromePID = origEveryday
-		usesIsolatedAntiBotBrowser = origUsesIsolated
 		lookupPIDStart = origStart
 		lookupPIDAppInfo = origInfo
-		agentChromePID = origAgentPID
 		pidAppCacheMu.Lock()
 		pidAppCache = map[pidStartKey]cachedAppIdentity{}
 		pidAppCacheMu.Unlock()
@@ -339,12 +334,11 @@ func TestResolveAppTargetForAgentBrowserAndIsolatedAntiBotBrowser(t *testing.T) 
 	op := &operation{}
 
 	// Everyday Chrome already running without --disable-backgrounding-occluded-windows
-	// falls back to the isolated agent-chrome profile, so the approval card must
-	// name Linger Anti-Bot Browser rather than Google Chrome.
+	// still resolves to Google Chrome (never a virtual isolated bundle).
 	everydayChromePID = func(context.Context) (int, string, error) {
 		return 100, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
 	}
-	if got := op.resolveAppTarget(context.Background(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/"]}`)); got == nil || got.BundleID != IsolatedAntiBotBrowserBundleID || got.App != IsolatedAntiBotBrowserAppName {
+	if got := op.resolveAppTarget(context.Background(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/"]}`)); got == nil || got.BundleID != "com.google.Chrome" || got.App != "Google Chrome" {
 		t.Fatalf("running everyday chrome without occluded-windows flag = %+v", got)
 	}
 
@@ -362,21 +356,22 @@ func TestResolveAppTargetForAgentBrowserAndIsolatedAntiBotBrowser(t *testing.T) 
 		t.Fatalf("running everyday chrome with flag = %+v", got)
 	}
 
-	// Explicit isolated Edge or Firefox targets Linger Anti-Bot Browser.
-	for _, bundle := range []string{"com.microsoft.edgemac", "org.mozilla.firefox"} {
-		args := json.RawMessage(`{"agent_browser":true,"bundle_id":"` + bundle + `","urls":["https://www.example.com/"]}`)
-		if got := op.resolveAppTarget(context.Background(), "launch_app", args); got == nil || got.BundleID != IsolatedAntiBotBrowserBundleID || got.App != IsolatedAntiBotBrowserAppName {
-			t.Fatalf("isolated browser %s = %+v", bundle, got)
+	// Explicit Edge, Firefox, and Safari all resolve to their real everyday bundle IDs.
+	for _, tc := range []struct {
+		bundle string
+		app    string
+	}{
+		{"com.microsoft.edgemac", "Microsoft Edge"},
+		{"org.mozilla.firefox", "Firefox"},
+		{"com.apple.Safari", "Safari"},
+	} {
+		args := json.RawMessage(`{"agent_browser":true,"bundle_id":"` + tc.bundle + `","urls":["https://www.example.com/"]}`)
+		if got := op.resolveAppTarget(context.Background(), "launch_app", args); got == nil || got.BundleID != tc.bundle || got.App != tc.app {
+			t.Fatalf("everyday browser %s = %+v, want %s/%s", tc.bundle, got, tc.bundle, tc.app)
 		}
 	}
 
-	// Explicit Safari targets normal Safari app approval.
-	if got := op.resolveAppTarget(context.Background(), "launch_app", json.RawMessage(`{"agent_browser":true,"bundle_id":"com.apple.Safari","urls":["https://www.example.com/"]}`)); got == nil || got.BundleID != "com.apple.Safari" || got.App != "Safari" {
-		t.Fatalf("agent_browser safari = %+v", got)
-	}
-
-	// Follow-up actions on the running isolated browser PID resolve to the same
-	// virtual grant while everyday Chrome stays scoped to com.google.Chrome.
+	// Follow-up actions on browser PIDs resolve to the real browser bundle.
 	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t2", nil }
 	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
 		switch pid {
@@ -388,15 +383,9 @@ func TestResolveAppTargetForAgentBrowserAndIsolatedAntiBotBrowser(t *testing.T) 
 			return "", "", false
 		}
 	}
-	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
-	opWithManager := &operation{
-		manager: &Manager{
-			agentChromePID:     200,
-			agentChromeChecked: time.Now(),
-		},
-	}
-	if got := opWithManager.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"pid":200}`)); got == nil || got.BundleID != IsolatedAntiBotBrowserBundleID || got.App != IsolatedAntiBotBrowserAppName {
-		t.Fatalf("isolated browser pid = %+v", got)
+	opWithManager := &operation{manager: &Manager{}}
+	if got := opWithManager.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"pid":200}`)); got == nil || got.BundleID != "com.microsoft.edgemac" || got.App != "Microsoft Edge" {
+		t.Fatalf("edge pid = %+v", got)
 	}
 	if got := opWithManager.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"pid":100}`)); got == nil || got.BundleID != "com.google.Chrome" || got.App != "Google Chrome" {
 		t.Fatalf("everyday chrome pid = %+v", got)
@@ -424,106 +413,12 @@ func TestGuardedScriptEnforcesApprovedAppsNamesAndReroutes(t *testing.T) {
 	}
 }
 
-func TestUsesIsolatedAntiBotBrowserChecksEverydayBeforeShared(t *testing.T) {
-	origBrowsers := slices.Clone(agentBrowsers)
-	origInstalled := agentBrowserInstalled
-	origEveryday := everydayChromePID
-	t.Cleanup(func() {
-		agentBrowsers = origBrowsers
-		agentBrowserInstalled = origInstalled
-		everydayChromePID = origEveryday
-	})
-
-	ctx := context.Background()
-
-	// When Everyday Chrome has no isolated Directory configured, it always uses
-	// everyday Chrome (never isolated), even if running without the flag or ps fails.
-	for i := range agentBrowsers {
-		if agentBrowsers[i].Bundle == "com.google.Chrome" {
-			agentBrowsers[i].Everyday = true
-			agentBrowsers[i].Shared = true
-			agentBrowsers[i].Directory = ""
-		}
-	}
-	everydayChromePID = func(context.Context) (int, string, error) {
-		return 100, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
-	}
-	if usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("everyday Chrome with empty Directory must not claim isolated anti-bot browser")
-	}
-	everydayChromePID = func(context.Context) (int, string, error) {
-		return 0, "", errors.New("ps failed")
-	}
-	if usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("everyday Chrome with empty Directory must not claim isolated anti-bot browser on ps error")
-	}
-
-	// Simulate Chrome configured with Everyday: true, Shared: false,
-	// Directory: "agent-chrome", and full chromiumArgs in Settings so we verify
-	// Everyday is checked before !Shared and matches everydayChromeArgs rather
-	// than full chromiumArgs.
-	for i := range agentBrowsers {
-		if agentBrowsers[i].Bundle == "com.google.Chrome" {
-			agentBrowsers[i].Everyday = true
-			agentBrowsers[i].Shared = false
-			agentBrowsers[i].Directory = "agent-chrome"
-			agentBrowsers[i].Settings = append(slices.Clone(chromiumArgs), "-AppleLanguages")
-		}
-	}
-	agentBrowserInstalled = func(b agentBrowser) bool { return true }
-
-	// Stopped everyday Chrome uses normal Chrome (not isolated).
-	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
-	if usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("stopped everyday Chrome should not use isolated anti-bot browser")
-	}
-
-	// Running everyday Chrome with --disable-backgrounding-occluded-windows
-	// (even without extra chromiumArgs) uses everyday Chrome (not isolated).
-	everydayChromePID = func(context.Context) (int, string, error) {
-		return 100, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --disable-backgrounding-occluded-windows", nil
-	}
-	if usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("everyday Chrome with occluded-windows flag should not use isolated anti-bot browser")
-	}
-
-	// Running everyday Chrome without --disable-backgrounding-occluded-windows
-	// falls back to the isolated anti-bot browser.
-	everydayChromePID = func(context.Context) (int, string, error) {
-		return 100, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
-	}
-	if !usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("everyday Chrome without occluded-windows flag should use isolated anti-bot browser")
-	}
-
-	// Process inspection error fails safe to isolated.
-	everydayChromePID = func(context.Context) (int, string, error) {
-		return 0, "", errors.New("ps failed")
-	}
-	if !usesIsolatedAntiBotBrowser(ctx, "com.google.Chrome") {
-		t.Fatal("everydayChromePID error should fail safe to isolated anti-bot browser")
-	}
-
-	// Non-everyday browsers follow !Shared.
-	if !usesIsolatedAntiBotBrowser(ctx, "com.microsoft.edgemac") {
-		t.Fatal("Edge should use isolated anti-bot browser")
-	}
-	if !usesIsolatedAntiBotBrowser(ctx, "org.mozilla.firefox") {
-		t.Fatal("Firefox should use isolated anti-bot browser")
-	}
-	if usesIsolatedAntiBotBrowser(ctx, "com.apple.Safari") {
-		t.Fatal("Safari should not use isolated anti-bot browser")
-	}
-}
-
-func TestTrackActiveWindowSeparatesIsolatedAndEverydayChrome(t *testing.T) {
+func TestTrackActiveWindowSeparatesBrowserBundles(t *testing.T) {
 	origStart := lookupPIDStart
 	origInfo := lookupPIDAppInfo
-	origAgentPID := agentChromePID
 	t.Cleanup(func() {
 		lookupPIDStart = origStart
 		lookupPIDAppInfo = origInfo
-		agentChromePID = origAgentPID
 		pidAppCacheMu.Lock()
 		pidAppCache = map[pidStartKey]cachedAppIdentity{}
 		pidAppCacheMu.Unlock()
@@ -534,59 +429,54 @@ func TestTrackActiveWindowSeparatesIsolatedAndEverydayChrome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	isolatedDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
 
 	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-track", nil }
 	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
 		switch pid {
-		case 100, 200:
+		case 100:
 			return "com.google.Chrome", "Google Chrome", true
+		case 200:
+			return "com.microsoft.edgemac", "Microsoft Edge", true
 		default:
 			return "", "", false
 		}
 	}
-	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
-		if dir == isolatedDir {
-			return 200, "--user-data-dir=" + isolatedDir, nil
-		}
-		return 0, "", nil
-	}
 
-	var cancelledEveryday, cancelledIsolated atomic.Bool
-	opEveryday := &operation{manager: m, cancel: func() { cancelledEveryday.Store(true) }}
-	opIsolated := &operation{manager: m, cancel: func() { cancelledIsolated.Store(true) }}
-	sessionEveryday := &cuaSession{op: opEveryday}
-	sessionIsolated := &cuaSession{op: opIsolated}
+	var cancelledChrome, cancelledEdge atomic.Bool
+	opChrome := &operation{manager: m, cancel: func() { cancelledChrome.Store(true) }}
+	opEdge := &operation{manager: m, cancel: func() { cancelledEdge.Store(true) }}
+	sessionChrome := &cuaSession{op: opChrome}
+	sessionEdge := &cuaSession{op: opEdge}
 
 	ctx := context.Background()
-	sessionEveryday.trackActiveWindow(ctx, map[string]any{"pid": float64(100), "window_id": float64(501)})
-	sessionIsolated.trackActiveWindow(ctx, map[string]any{"pid": float64(200), "window_id": float64(601)})
+	sessionChrome.trackActiveWindow(ctx, map[string]any{"pid": float64(100), "window_id": float64(501)})
+	sessionEdge.trackActiveWindow(ctx, map[string]any{"pid": float64(200), "window_id": float64(601)})
 
 	apps := m.ActiveComputerUseApps()
 	if len(apps) != 2 {
 		t.Fatalf("active apps = %+v, want 2", apps)
 	}
 	if apps[0].BundleID != "com.google.Chrome" || apps[0].AppName != "Google Chrome" || apps[0].PID != 100 || !slices.Equal(apps[0].WindowIDs, []uint32{501}) {
-		t.Fatalf("apps[0] = %+v, want everyday Chrome", apps[0])
+		t.Fatalf("apps[0] = %+v, want Chrome", apps[0])
 	}
-	if apps[1].BundleID != IsolatedAntiBotBrowserBundleID || apps[1].AppName != IsolatedAntiBotBrowserAppName || apps[1].PID != 200 || !slices.Equal(apps[1].WindowIDs, []uint32{601}) {
-		t.Fatalf("apps[1] = %+v, want isolated anti-bot browser", apps[1])
+	if apps[1].BundleID != "com.microsoft.edgemac" || apps[1].AppName != "Microsoft Edge" || apps[1].PID != 200 || !slices.Equal(apps[1].WindowIDs, []uint32{601}) {
+		t.Fatalf("apps[1] = %+v, want Edge", apps[1])
 	}
 
-	m.StopComputerUseApp(IsolatedAntiBotBrowserBundleID, 200)
-	if !cancelledIsolated.Load() {
-		t.Fatal("isolated anti-bot browser operation was not cancelled")
+	m.StopComputerUseApp("com.microsoft.edgemac", 200)
+	if !cancelledEdge.Load() {
+		t.Fatal("Edge operation was not cancelled")
 	}
-	if cancelledEveryday.Load() {
-		t.Fatal("everyday Chrome operation was unexpectedly cancelled")
+	if cancelledChrome.Load() {
+		t.Fatal("Chrome operation was unexpectedly cancelled")
 	}
 	remaining := m.ActiveComputerUseApps()
 	if len(remaining) != 1 || remaining[0].BundleID != "com.google.Chrome" || remaining[0].PID != 100 {
-		t.Fatalf("remaining apps = %+v, want everyday Chrome only", remaining)
+		t.Fatalf("remaining apps = %+v, want Chrome only", remaining)
 	}
 }
 
-func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
+func TestScriptAllowlistExcludesManagedBrowserProfiles(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("darwin-only script allowlist test")
 	}
@@ -594,25 +484,22 @@ func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
 	origInfo := lookupPIDAppInfo
 	origInstances := lookupBundleInstances
 	origWinIDs := lookupPIDWindowIDs
-	origAgentPID := agentChromePID
 	origCmdArgs := lookupPIDCommandArgs
 	t.Cleanup(func() {
 		lookupPIDStart = origStart
 		lookupPIDAppInfo = origInfo
 		lookupBundleInstances = origInstances
 		lookupPIDWindowIDs = origWinIDs
-		agentChromePID = origAgentPID
 		lookupPIDCommandArgs = origCmdArgs
 	})
 
 	stateDir := t.TempDir()
-	isolatedDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
 	managedProfileDir := filepath.Join(stateDir, "computer-tools", "browser-profiles", "agent-b-hash")
 
 	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-iso", nil }
 	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
 		switch pid {
-		case 1000, 2000, 3000:
+		case 1000, 3000:
 			return "com.google.Chrome", "Google Chrome", true
 		case 500:
 			return "com.apple.TextEdit", "TextEdit", true
@@ -622,7 +509,7 @@ func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
 	}
 	lookupBundleInstances = func(_ context.Context, bundle string) ([]int, []string) {
 		if strings.EqualFold(bundle, "com.google.Chrome") {
-			return []int{1000, 2000, 3000}, []string{"Google Chrome"}
+			return []int{1000, 3000}, []string{"Google Chrome"}
 		}
 		if strings.EqualFold(bundle, "com.apple.TextEdit") {
 			return []int{500}, []string{"TextEdit"}
@@ -636,12 +523,6 @@ func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
 		}
 		return wins
 	}
-	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
-		if dir == isolatedDir {
-			return 2000, "--user-data-dir=" + isolatedDir, nil
-		}
-		return 0, "", nil
-	}
 	lookupPIDCommandArgs = func(_ context.Context, pid int) (string, error) {
 		if pid == 3000 {
 			return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=" + managedProfileDir, nil
@@ -653,9 +534,8 @@ func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
 	fix := newUIRuntimeDriverFixture(t, true, "computer", []string{"list_windows"}, nil)
 	clearRev, revErr := fix.set.RegisterToolReviewer(&permission.Reviewer{
 		ApprovedComputerApps: map[string]bool{
-			"com.google.chrome":            true,
-			"com.apple.textedit":           true,
-			IsolatedAntiBotBrowserBundleID: true,
+			"com.google.chrome":  true,
+			"com.apple.textedit": true,
 		},
 	})
 	if revErr != nil {
@@ -673,25 +553,19 @@ func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
 		t.Fatalf("expected managed browser-profiles pid refusal, got %+v", got)
 	}
 
-	// Non-anti-bot run_script (allowIsolatedAntiBot=false) must include everyday Chrome (1000) and TextEdit (500),
-	// and MUST exclude both anti-bot browser (2000) and managed Playwright profile (3000).
-	allow := op.buildScriptAppAllowlistWithOptions(context.Background(), json.RawMessage(`{"args":{"pid":1000},"script":"return 1"}`), false)
+	// run_script allowlist includes everyday Chrome (1000) and TextEdit (500)
+	// and excludes managed Playwright profile (3000).
+	allow := op.buildScriptAppAllowlist(context.Background(), json.RawMessage(`{"args":{"pid":1000},"script":"return 1"}`))
 	if allow == nil {
 		t.Fatal("expected non-nil allowlist")
 	}
 	if !slices.Contains(allow.PIDs, 1000) || !slices.Contains(allow.PIDs, 500) {
 		t.Fatalf("expected everyday Chrome and TextEdit PIDs, got %+v", allow.PIDs)
 	}
-	if slices.Contains(allow.PIDs, 2000) || slices.Contains(allow.PIDs, 3000) {
-		t.Fatalf("must exclude anti-bot (2000) and managed profile (3000) PIDs from non-anti-bot allowlist, got %+v", allow.PIDs)
+	if slices.Contains(allow.PIDs, 3000) {
+		t.Fatalf("must exclude managed profile (3000) PID from allowlist, got %+v", allow.PIDs)
 	}
-	if slices.Contains(allow.Windows, 20000) || slices.Contains(allow.Windows, 30000) {
-		t.Fatalf("must exclude anti-bot and managed profile window IDs, got %+v", allow.Windows)
-	}
-
-	// When ownScript is true (allowIsolatedAntiBot=true), anti-bot (2000) is included while managed profile (3000) stays excluded.
-	allowAntiBot := op.buildScriptAppAllowlistWithOptions(context.Background(), json.RawMessage(`{"args":{"pid":2000},"script":"return 1"}`), true)
-	if !slices.Contains(allowAntiBot.PIDs, 2000) || slices.Contains(allowAntiBot.PIDs, 3000) {
-		t.Fatalf("anti-bot allowlist mismatch: %+v", allowAntiBot.PIDs)
+	if slices.Contains(allow.Windows, 30000) {
+		t.Fatalf("must exclude managed profile window ID from allowlist, got %+v", allow.Windows)
 	}
 }

@@ -86,9 +86,30 @@ var scriptForbidden = []string{"delivery_mode", "foreground", "screenshot_out_fi
 // app the call is made on. This is the rule tool calls follow: no key
 // reaches the user's Chrome.
 func guardedScript(args, body string, deadline int64, inputLimit int, chrome int, allowedApps ...*scriptAppAllowlist) string {
+	var refusedPIDs []int
+	if chrome > 0 {
+		refusedPIDs = []int{chrome}
+	}
+	return guardedScriptWithRefusedPIDs(args, body, deadline, inputLimit, refusedPIDs, allowedApps...)
+}
+
+func guardedScriptWithRefusedPIDs(args, body string, deadline int64, inputLimit int, refusedPIDs []int, allowedApps ...*scriptAppAllowlist) string {
 	pattern := make([]string, 0, len(scriptForbidden))
 	for _, word := range scriptForbidden {
 		pattern = append(pattern, regexp.QuoteMeta(word))
+	}
+	refusedPIDMap := make(map[string]bool, len(refusedPIDs))
+	for _, pid := range refusedPIDs {
+		if pid > 0 {
+			refusedPIDMap[strconv.Itoa(pid)] = true
+		}
+	}
+	hasRefusedKeyBrowser := len(refusedPIDMap) > 0
+	refusedKeyPIDsJSON := "{}"
+	if hasRefusedKeyBrowser {
+		if b, err := json.Marshal(refusedPIDMap); err == nil {
+			refusedKeyPIDsJSON = string(b)
+		}
 	}
 	enforceApps := false
 	allowedPIDsJSON := "{}"
@@ -132,7 +153,7 @@ const keys = Object.keys, names = Object.getOwnPropertyNames, proto = Object.get
 const apply = Reflect.apply, stringify = JSON.stringify, parse = JSON.parse, test = RegExp.prototype.test, then = Promise.prototype.then, slice = Array.prototype.slice;
 const plainProtos = [Object.prototype, Array.prototype, null], real = globalThis.cua;
 const bad = /`+strings.Join(pattern, "|")+`/;
-const limit = `+strconv.Itoa(inputLimit)+`, chrome = `+strconv.Itoa(chrome)+`, rest = real.sleep, random = Math.random, floor = Math.floor; let sent = 0, reads = [], readChars = 0, inputs = 0;
+const limit = `+strconv.Itoa(inputLimit)+`, hasRefusedKeyBrowser = `+strconv.FormatBool(hasRefusedKeyBrowser)+`, refusedKeyPIDs = Object.assign(Object.create(null), `+refusedKeyPIDsJSON+`), rest = real.sleep, random = Math.random, floor = Math.floor; let sent = 0, reads = [], readChars = 0, inputs = 0;
 const enforceApps = `+strconv.FormatBool(enforceApps)+`, allowedPIDs = Object.assign(Object.create(null), `+allowedPIDsJSON+`), allowedWindows = Object.assign(Object.create(null), `+allowedWindowsJSON+`), allowedBundles = Object.assign(Object.create(null), `+allowedBundlesJSON+`), allowedNames = Object.assign(Object.create(null), `+allowedNamesJSON+`);
 const appAgnosticOps = {__proto__: null, list_windows: true, check_permissions: true, report_blocker: true};
 const allowedAppCallOps = {__proto__: null, click: true, double_click: true, right_click: true, move_cursor: true, drag: true, scroll: true, type_text: true, set_value: true, press_key: true, hotkey: true, get_window_state: true, bring_to_front: true, set_window_frame: true};
@@ -153,7 +174,7 @@ const keep = r => { if (r === null || typeof r !== "object" || typeof r.snapshot
 const keyOps = {__proto__: null, hotkey: true, type_text: true, press_key: true, invoke_menu: true}, keyMethods = {__proto__: null, hotkey: true, typeText: true, pressKey: true};
 const routes = v => v !== null && typeof v === "object" && (v.pid !== undefined || v.app !== undefined || v.target !== undefined || v.window_id !== undefined || v.windowId !== undefined);
 const rerouted = c => { for (let i = 0; i < c.length; i++) if (routes(c[i])) return true; return false; };
-const keyed = (k, c, o) => chrome > 0 && (k === "call" ? keyOps[c[0]] === true && (c[1] === null || typeof c[1] !== "object" || typeof c[1].pid !== "number" || c[1].pid === chrome || c[1].app !== undefined || c[1].target !== undefined) : keyMethods[k] === true && (typeof o.pid !== "number" || o.pid === chrome || rerouted(c)));
+const keyed = (k, c, o) => hasRefusedKeyBrowser && (k === "call" ? keyOps[c[0]] === true && (c[1] === null || typeof c[1] !== "object" || typeof c[1].pid !== "number" || refusedKeyPIDs[String(c[1].pid)] === true || c[1].app !== undefined || c[1].target !== undefined) : keyMethods[k] === true && (typeof o.pid !== "number" || refusedKeyPIDs[String(o.pid)] === true || rerouted(c)));
 const launches = (k, c) => k === "launch" || k === "launchApp" || k === "call" && c[0] === "launch_app";
 const inputMethods = {__proto__: null, click: true, doubleClick: true, rightClick: true, drag: true, scroll: true, typeText: true, pressKey: true, hotkey: true, setValue: true};
 const inputOps = {__proto__: null, click: true, double_click: true, right_click: true, drag: true, scroll: true, type_text: true, press_key: true, hotkey: true, set_value: true, move_cursor: true, invoke_menu: true};
@@ -217,6 +238,14 @@ func forbiddenKey(value any, word string) bool {
 // reviewed Run, whose review scope is not empty, a script file runs only as
 // the judge allowed it in that scope: the body it read and the args it saw.
 func scriptArguments(ctx context.Context, arguments map[string]any, reviewScope string, inputLimit int, chrome int, allowedApps ...*scriptAppAllowlist) error {
+	var refusedPIDs []int
+	if chrome > 0 {
+		refusedPIDs = []int{chrome}
+	}
+	return scriptArgumentsWithRefusedPIDs(ctx, arguments, reviewScope, inputLimit, refusedPIDs, allowedApps...)
+}
+
+func scriptArgumentsWithRefusedPIDs(ctx context.Context, arguments map[string]any, reviewScope string, inputLimit int, refusedPIDs []int, allowedApps ...*scriptAppAllowlist) error {
 	for key := range arguments {
 		switch key {
 		case "script", "script_file", "args", "timeout_ms", "max_calls":
@@ -275,7 +304,7 @@ func scriptArguments(ctx context.Context, arguments map[string]any, reviewScope 
 	arguments["timeout_ms"] = timeout
 	delete(arguments, "script_file")
 	delete(arguments, "args")
-	arguments["script"] = guardedScript(string(encoded), script, time.Now().Add(time.Duration(timeout)*time.Millisecond).UnixMilli(), inputLimit, chrome, allowedApps...)
+	arguments["script"] = guardedScriptWithRefusedPIDs(string(encoded), script, time.Now().Add(time.Duration(timeout)*time.Millisecond).UnixMilli(), inputLimit, refusedPIDs, allowedApps...)
 	return nil
 }
 

@@ -173,14 +173,12 @@ func TestWindowShareWatcherCloseHasNoWaitRace(t *testing.T) {
 	watcher.close()
 }
 
-func TestTrackActiveWindowIsolatedChromeStopLeavesEverydayChromeInWindowShare(t *testing.T) {
+func TestTrackActiveWindowEdgeStopLeavesEverydayChromeInWindowShare(t *testing.T) {
 	origStart := lookupPIDStart
 	origInfo := lookupPIDAppInfo
-	origAgentPID := agentChromePID
 	t.Cleanup(func() {
 		lookupPIDStart = origStart
 		lookupPIDAppInfo = origInfo
-		agentChromePID = origAgentPID
 		pidAppCacheMu.Lock()
 		pidAppCache = map[pidStartKey]cachedAppIdentity{}
 		pidAppCacheMu.Unlock()
@@ -191,22 +189,17 @@ func TestTrackActiveWindowIsolatedChromeStopLeavesEverydayChromeInWindowShare(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	isolatedDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
 
 	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-share", nil }
 	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
 		switch pid {
-		case 100, 200:
+		case 100:
 			return "com.google.Chrome", "Google Chrome", true
+		case 200:
+			return "com.microsoft.edgemac", "Microsoft Edge", true
 		default:
 			return "", "", false
 		}
-	}
-	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
-		if dir == isolatedDir {
-			return 200, "--user-data-dir=" + isolatedDir, nil
-		}
-		return 0, "", nil
 	}
 
 	logPath := filepath.Join(t.TempDir(), "commands.log")
@@ -216,7 +209,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "` + logPath + `"
   case "$line" in
     *stop_app*)
-      printf '{"stopped_by_user":601,"pid":200,"bundle_id":"com.heylinger.isolated-antibot-browser"}\n'
+      printf '{"stopped_by_user":601,"pid":200,"bundle_id":"com.microsoft.edgemac"}\n'
       ;;
   esac
 done
@@ -240,17 +233,17 @@ done
 	session.trackActiveWindow(ctx, map[string]any{"pid": float64(100), "window_id": float64(501)})
 
 	watcher.mu.Lock()
-	isoEntry, hasIso := watcher.watched[601]
+	edgeEntry, hasEdge := watcher.watched[601]
 	everydayEntry, hasEveryday := watcher.watched[501]
 	watcher.mu.Unlock()
-	if !hasIso || isoEntry.bundleID != IsolatedAntiBotBrowserBundleID || isoEntry.appName != IsolatedAntiBotBrowserAppName || isoEntry.pid != 200 {
-		t.Fatalf("isolated watched entry = %+v (present=%v)", isoEntry, hasIso)
+	if !hasEdge || edgeEntry.bundleID != "com.microsoft.edgemac" || edgeEntry.appName != "Microsoft Edge" || edgeEntry.pid != 200 {
+		t.Fatalf("edge watched entry = %+v (present=%v)", edgeEntry, hasEdge)
 	}
 	if !hasEveryday || everydayEntry.bundleID != "com.google.Chrome" || everydayEntry.appName != "Google Chrome" || everydayEntry.pid != 100 {
 		t.Fatalf("everyday watched entry = %+v (present=%v)", everydayEntry, hasEveryday)
 	}
 
-	m.StopComputerUseApp(IsolatedAntiBotBrowserBundleID, 200)
+	m.StopComputerUseApp("com.microsoft.edgemac", 200)
 	select {
 	case <-ack:
 	case <-time.After(3 * time.Second):
@@ -258,14 +251,14 @@ done
 	}
 
 	watcher.mu.Lock()
-	_, stillHasIso := watcher.watched[601]
+	_, stillHasEdge := watcher.watched[601]
 	stillEveryday, stillHasEveryday := watcher.watched[501]
 	watcher.mu.Unlock()
-	if stillHasIso {
-		t.Fatal("isolated anti-bot Chrome window remained in windowShare after StopComputerUseApp")
+	if stillHasEdge {
+		t.Fatal("Edge window remained in windowShare after StopComputerUseApp")
 	}
 	if !stillHasEveryday || stillEveryday.bundleID != "com.google.Chrome" || stillEveryday.pid != 100 {
-		t.Fatalf("everyday Chrome window after stopping isolated Chrome = %+v (present=%v)", stillEveryday, stillHasEveryday)
+		t.Fatalf("everyday Chrome window after stopping Edge = %+v (present=%v)", stillEveryday, stillHasEveryday)
 	}
 	apps := m.ActiveComputerUseApps()
 	if len(apps) != 1 || apps[0].BundleID != "com.google.Chrome" || apps[0].PID != 100 {
@@ -281,8 +274,8 @@ done
 	if len(lines) != 3 {
 		t.Fatalf("commands (%d) = %q, want 3 commands", len(lines), lines)
 	}
-	var watchIso, watchEveryday, stopCmd map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &watchIso); err != nil {
+	var watchEdge, watchEveryday, stopCmd map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &watchEdge); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(lines[1]), &watchEveryday); err != nil {
@@ -291,15 +284,15 @@ done
 	if err := json.Unmarshal([]byte(lines[2]), &stopCmd); err != nil {
 		t.Fatal(err)
 	}
-	if watchIso["bundle_id"] != IsolatedAntiBotBrowserBundleID || watchIso["app_name"] != IsolatedAntiBotBrowserAppName {
-		t.Fatalf("isolated watch command = %v", watchIso)
+	if watchEdge["bundle_id"] != "com.microsoft.edgemac" || watchEdge["app_name"] != "Microsoft Edge" {
+		t.Fatalf("edge watch command = %v", watchEdge)
 	}
 	if watchEveryday["bundle_id"] != "com.google.Chrome" || watchEveryday["app_name"] != "Google Chrome" {
 		t.Fatalf("everyday watch command = %v", watchEveryday)
 	}
 	stopApp, _ := stopCmd["stop_app"].(map[string]any)
-	if stopApp["bundle_id"] != IsolatedAntiBotBrowserBundleID || stopApp["pid"] != float64(200) {
-		t.Fatalf("stop_app command = %v, want isolated anti-bot browser pid 200", stopCmd)
+	if stopApp["bundle_id"] != "com.microsoft.edgemac" || stopApp["pid"] != float64(200) {
+		t.Fatalf("stop_app command = %v, want Edge pid 200", stopCmd)
 	}
 }
 
@@ -325,8 +318,8 @@ func TestCuaCloseAndPoolClearsActiveWindowAndWatcher(t *testing.T) {
 		permitted:   true,
 		windowShare: watcher,
 	}
-	m.recordComputerUseWindow(op, 200, IsolatedAntiBotBrowserBundleID, IsolatedAntiBotBrowserAppName, 601)
-	watcher.watchWindow(601, 200, IsolatedAntiBotBrowserAppName, IsolatedAntiBotBrowserBundleID)
+	m.recordComputerUseWindow(op, 200, "com.google.Chrome", "Google Chrome", 601)
+	watcher.watchWindow(601, 200, "Google Chrome", "com.google.Chrome")
 
 	if err := session.closeAndPool(); err != nil {
 		t.Fatalf("closeAndPool: %v", err)

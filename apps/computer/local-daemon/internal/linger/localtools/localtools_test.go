@@ -1040,10 +1040,11 @@ func TestLocalToolCuaMacAgentChromeKeysStayInTheBackground(t *testing.T) {
 	}
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "window-view", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
-	// The user's app stays in front: no key to the Computer's Chrome fronts it.
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
+	// The user's app stays in front: no key to the Computer's shared Safari fronts it.
 	stubFront(t, 99)
 	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"key":"escape","delivery_mode":"foreground"}`)); err != nil {
 		t.Fatal(err)
@@ -1067,9 +1068,12 @@ func TestLocalToolCuaMacAgentChromeServesOneTaskAndNeverComesForward(t *testing.
 	}
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "window-view", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) {
+		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --disable-backgrounding-occluded-windows", nil
+	}
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	c.op.manager.setSharedWindow("com.google.Chrome", 42, 9)
 	// A modifier click needs the window in front, which this Chrome never
 	// takes, alone or in a batch.
 	for _, call := range []struct{ name, args string }{
@@ -1176,9 +1180,10 @@ func TestLocalToolCuaMacAgentChromeRefusesInputsWhenSomeoneElseChangesTheTabs(t 
 	t.Cleanup(func() { agentChromePause = pause })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "tabs", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
 	c.op.manager.agentChromeOwner = c.op
 	c.holdAgentChromeWindow(42, 9, 1, "")
 	// The task's own cmd+t opens a tab that is the task's.
@@ -1233,9 +1238,10 @@ func TestLocalToolCuaMacAgentChromeKeepsTabsItsOwnInputChangesLate(t *testing.T)
 	t.Cleanup(func() { agentChromePause = pause })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "tabs-late", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
 	c.op.manager.agentChromeOwner = c.op
 	c.holdAgentChromeWindow(42, 9, 1, "")
 	// The click below presses a row of page text, which lists no press.
@@ -1286,9 +1292,13 @@ func TestLocalToolCuaMacAgentChromeReadsTheTabStripOnlyAsFarAsItNeeds(t *testing
 	t.Cleanup(func() { agentChromePause = pause })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "tabs-titled", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	origShared := sharedBrowserRunning
+	sharedBrowserRunning = func(context.Context, string) (int, error) { return 42, nil }
+	t.Cleanup(func() { sharedBrowserRunning = origShared })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
 	c.op.manager.agentChromeOwner = c.op
 	c.holdAgentChromeWindow(42, 9, 1, "Tab 0")
 	reads := func() []string {
@@ -1371,9 +1381,13 @@ func TestLocalToolCuaMacAgentChromeKeepsTabsItsScriptsChange(t *testing.T) {
 	t.Cleanup(func() { agentChromePause = pause })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "tabs-late", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	origShared := sharedBrowserRunning
+	sharedBrowserRunning = func(context.Context, string) (int, error) { return 42, nil }
+	t.Cleanup(func() { sharedBrowserRunning = origShared })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
 	c.op.manager.agentChromeOwner = c.op
 	c.holdAgentChromeWindow(42, 9, 1, "")
 	// change writes a tab change to the fixture's record; shown says whether
@@ -1437,9 +1451,10 @@ func TestLocalToolCuaMacAgentChromeHoldsOnlyItsOwnWindow(t *testing.T) {
 	t.Cleanup(func() { agentChromePause = pause })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
 	c := cuaFixtureSession(t, "tabs", marker)
-	original := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "--mute-audio", nil }
-	t.Cleanup(func() { agentChromePID = original })
+	origChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origChrome })
+	c.op.manager.setSharedWindow("com.apple.Safari", 42, 9)
 	c.op.manager.agentChromeOwner = c.op
 	c.holdAgentChromeWindow(42, 9, 2, "")
 	// A script to another app while that browser runs is neither paced nor
@@ -2308,13 +2323,12 @@ func TestLocalToolCuaMacEverydayChromeOpensTheComputersWindowAndTakesNoKeys(t *t
 	}
 }
 
-// TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP
-// proves that when everyday Chrome is already running without
-// --disable-backgrounding-occluded-windows, launchAgentChrome neither reuses
-// nor restarts everyday Chrome and instead launches the clean isolated zero-CDP
-// agent-chrome profile with persistent cookies and full background keyboard
-// input support.
-func TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP(t *testing.T) {
+// TestLocalToolCuaMacEverydayChromeWithoutFlagReusesEverydayChrome proves that
+// when everyday Chrome is already running without
+// --disable-backgrounding-occluded-windows, launchAgentChrome reuses everyday
+// Chrome (never launching an isolated --user-data-dir instance) and marks
+// occlusion_sensitive=true while keeping keyboard input refused.
+func TestLocalToolCuaMacEverydayChromeWithoutFlagReusesEverydayChrome(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the Computer's window in the user's Chrome is macOS only")
 	}
@@ -2323,30 +2337,23 @@ func TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP(t *t
 	pause := agentChromePause
 	agentChromePause = func() time.Duration { return 0 }
 	t.Cleanup(func() { agentChromePause = pause })
+	settle := everydayChromeSettle
+	everydayChromeSettle = 0
+	t.Cleanup(func() { everydayChromeSettle = settle })
 	marker := filepath.Join(t.TempDir(), "calls.jsonl")
-	c := cuaFixtureSession(t, "tabs-reopen", marker)
+	c := cuaFixtureSession(t, "tabs-everyday-running", marker)
 	origEverydayPID := everydayChromePID
 	everydayChromePID = func(context.Context) (int, string, error) {
 		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
 	}
 	t.Cleanup(func() { everydayChromePID = origEverydayPID })
-	isolatedRunning := 0
-	origAgentPID := agentChromePID
-	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
-		if !strings.HasSuffix(dir, filepath.Join("computer-tools", "agent-chrome")) {
-			return 0, "", nil
-		}
-		if isolatedRunning == 0 {
-			return 0, "", nil
-		}
-		return isolatedRunning, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=" + dir + " --disable-backgrounding-occluded-windows -AppleLanguages (en-US)", nil
-	}
-	t.Cleanup(func() { agentChromePID = origAgentPID })
+	origData := everydayChromeData
+	everydayChromeData = func() string { return t.TempDir() }
+	t.Cleanup(func() { everydayChromeData = origData })
 	var opened [][]string
 	origOpen := agentChromeOpen
 	agentChromeOpen = func(_ context.Context, args []string) ([]byte, error) {
 		opened = append(opened, slices.Clone(args))
-		isolatedRunning = 77
 		f, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, err
@@ -2361,31 +2368,35 @@ func TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP(t *t
 		t.Fatal(err)
 	}
 	if len(opened) != 1 {
-		t.Fatalf("opened=%v, want one isolated launch", opened)
+		t.Fatalf("opened=%v, want one everyday --new-window launch", opened)
 	}
 	joined := strings.Join(opened[0], " ")
-	wantDir := filepath.Join(c.op.manager.options.StateDirectory, "computer-tools", "agent-chrome")
-	if !strings.Contains(joined, "--user-data-dir="+wantDir) ||
-		!strings.Contains(joined, "--disable-backgrounding-occluded-windows") ||
-		!strings.Contains(joined, "--use-mock-keychain") ||
-		strings.Contains(joined, "remote-debugging") {
-		t.Fatalf("isolated launch args = %v", opened[0])
+	if strings.Contains(joined, "--user-data-dir=") ||
+		strings.Contains(joined, "remote-debugging") ||
+		!strings.Contains(joined, "--new-window https://example.com/") {
+		t.Fatalf("unexpected everyday launch args = %v", opened[0])
 	}
-	if !strings.Contains(string(result), `"isolated_profile":true`) ||
-		!strings.Contains(string(result), `"channel":"isolated_antibot"`) ||
-		strings.Contains(string(result), "pauses_when_covered") ||
-		strings.Contains(string(result), "uncovered") {
-		t.Fatalf("result=%s, want isolated_antibot without pauses_when_covered", result)
+	if !strings.Contains(string(result), `"isolated_profile":false`) ||
+		!strings.Contains(string(result), `"channel":"everyday_chrome"`) ||
+		!strings.Contains(string(result), `"occlusion_sensitive":true`) ||
+		!strings.Contains(string(result), `"keys_refused":true`) ||
+		!strings.Contains(string(result), `"reused":false`) {
+		t.Fatalf("result=%s, want everyday_chrome with occlusion_sensitive=true", result)
 	}
-	// Keyboard input reaches isolated agent-chrome (pid 77) while everyday Chrome (pid 42) stays protected.
-	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":77,"window_id":9,"key":"escape"}`)); err != nil {
-		t.Fatalf("isolated agent-chrome refused keyboard input: %v", err)
-	}
-	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"window_id":9,"key":"escape"}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_KEYS_REFUSED") {
+	// Keyboard input remains refused on everyday Chrome.
+	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"window_id":12,"key":"escape"}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_KEYS_REFUSED") {
 		t.Fatalf("everyday Chrome accepted keyboard input: %v", err)
 	}
 	if got := c.op.manager.DomainRoute("", "", "https://example.com/item"); got != domainRouteHumanlike {
-		t.Fatalf("DomainRoute after isolated launch = %q, want %q", got, domainRouteHumanlike)
+		t.Fatalf("DomainRoute after everyday launch = %q, want %q", got, domainRouteHumanlike)
+	}
+	// Re-launching the same site in a second call reuses the existing window without calling open again.
+	reusedRes, err := c.launchAgentChrome(t.Context(), agentBrowsers[0], []string{"https://example.com/"})
+	if err != nil {
+		t.Fatalf("same-site reuse launch failed: %v", err)
+	}
+	if len(opened) != 1 || !strings.Contains(string(reusedRes), `"reused":true`) {
+		t.Fatalf("expected same-site reuse without opening a second window: opened=%d res=%s", len(opened), reusedRes)
 	}
 }
 
@@ -2474,85 +2485,6 @@ func TestLocalToolCuaMacEverydayChromeRefusesTwoWindowsOfTheSite(t *testing.T) {
 	t.Cleanup(func() { everydayChromeSettle = settle })
 	if _, err := c.launchAgentChrome(t.Context(), agentBrowsers[0], []string{"https://example.com/"}); !strings.Contains(fmt.Sprint(err), "COMPUTER_WINDOW_AMBIGUOUS") {
 		t.Fatalf("err=%v, want two windows of the site refused", err)
-	}
-}
-
-// A launch opens a fresh window when the listed one has left the
-// accessibility tree.
-func TestLocalToolCuaMacAgentChromeOpensAFreshWindowForAnUnreadableOne(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the Computer's own Chrome is macOS only")
-	}
-	inputSettle = 0
-	t.Cleanup(func() { inputSettle = 300 * time.Millisecond })
-	wait := agentChromeWait
-	agentChromeWait = 300 * time.Millisecond
-	t.Cleanup(func() { agentChromeWait = wait })
-	pause := agentChromePause
-	agentChromePause = func() time.Duration { return 0 }
-	t.Cleanup(func() { agentChromePause = pause })
-	marker := filepath.Join(t.TempDir(), "calls.jsonl")
-	c := cuaFixtureSession(t, "tabs-reopen", marker)
-	pid := agentChromePID
-	agentChromePID = func(context.Context, string) (int, string, error) { return 42, "", nil }
-	t.Cleanup(func() { agentChromePID = pid })
-	open := agentChromeOpen
-	agentChromeOpen = func(context.Context, []string) ([]byte, error) {
-		f, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		_, err = f.WriteString(`{"name":"open"}` + "\n")
-		return nil, err
-	}
-	t.Cleanup(func() { agentChromeOpen = open })
-	b := agentBrowser{Name: "Chrome", Bundle: "com.google.Chrome", Directory: "agent-chrome-test", Args: func(string) []string { return nil }, AddressRole: "AXTextField", AddressLabel: "Address and search bar"}
-	result, err := c.launchAgentChrome(t.Context(), b, []string{"https://example.com/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The fresh window's first tab takes the URL in place, with no new tab.
-	var got []string
-	for _, call := range fixtureCalls(t, marker) {
-		got = append(got, call.Name)
-	}
-	if want := []string{"open", "set_value", "press_key"}; !slices.Equal(got, want) {
-		t.Fatalf("calls=%v, want %v", got, want)
-	}
-	if !strings.Contains(string(result), "Started the Computer's own Chrome") {
-		t.Fatalf("result=%s, want the note for a started browser", result)
-	}
-	// Typing there is paced at the default speed unless the Agent sets one.
-	c.holdAgentChromeWindow(42, 9, 1, "")
-	if _, err := c.call(t.Context(), "type_text", json.RawMessage(`{"pid":42,"window_id":9,"text":"kettle","element_token":"s1:1"}`)); err != nil {
-		t.Fatal(err)
-	}
-	calls := fixtureCalls(t, marker)
-	if last := calls[len(calls)-1]; last.Name != "type_text" || last.Arguments["delay_ms"] != float64(agentChromeTypeDelay) {
-		t.Fatalf("last call=%+v, want type_text with delay_ms %d", last, agentChromeTypeDelay)
-	}
-	if err := c.drain(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A starting Chrome may list a larger surface that has no accessibility
-// window; the browser window is the largest one whose tab strip reads.
-func TestLocalToolCuaMacAgentChromePicksTheWindowWithTabs(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the Computer's own Chrome is macOS only")
-	}
-	c := cuaFixtureSession(t, "tabs-ghost", filepath.Join(t.TempDir(), "calls.jsonl"))
-	windows, err := c.appWindows(t.Context(), 42)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if window, tabs := c.agentChromeWindow(t.Context(), 42, windows); window.WindowID != 9 || tabs != 1 {
-		t.Fatalf("window=%v tabs=%d, want window 9 with 1 tab", window.WindowID, tabs)
-	}
-	if err := c.drain(); err != nil {
-		t.Fatal(err)
 	}
 }
 

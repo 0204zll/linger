@@ -20,7 +20,6 @@ func TestElectronAXBundleClassificationSkipsAllBrowsers(t *testing.T) {
 		"org.mozilla.firefox",
 		"com.brave.Browser",
 		"company.thebrowser.Browser",
-		IsolatedAntiBotBrowserBundleID,
 	}
 	for _, b := range browsers {
 		if !isMacBrowserBundle(b) {
