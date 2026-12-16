@@ -3907,6 +3907,8 @@ paths:
     $ref: '../paths/teamhub-public-web-search.yaml#/default'
   /v0/web-search/settings:
     $ref: '../paths/teamhub-public-web-search.yaml#/settings'
+  /v0/web-search/local-search:
+    $ref: '../paths/teamhub-public-web-search.yaml#/localSearch'
   /v0/web-search/site-authorizations:
     $ref: '../paths/teamhub-public-web-search.yaml#/siteAuthorizations'
   /v0/web-search/site-authorizations/{grantId}:

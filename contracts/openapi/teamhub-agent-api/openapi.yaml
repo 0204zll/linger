@@ -1127,6 +1127,10 @@ paths:
     $ref: "../paths/agent-web-search.yaml#/siteAuthCheck"
   /api/agent/v1/web/site-receipts:
     $ref: "../paths/agent-web-search.yaml#/siteReceipts"
+  /api/agent/v1/web/local-search/config:
+    $ref: "../paths/agent-web-search.yaml#/localSearchConfig"
+  /api/agent/v1/web/search-notices:
+    $ref: "../paths/agent-web-search.yaml#/searchNotices"
   /api/agent/v1/computer/browser-connection:
     $ref: "../paths/agent-browser-connection.yaml#/request"
   /api/agent/v1/computer/permissions/status:

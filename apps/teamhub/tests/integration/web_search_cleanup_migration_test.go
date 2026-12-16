@@ -40,7 +40,7 @@ func TestWebAccessCleanupMigrationRemovesYouAndDuckDuckGo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := provider.Up(ctx); err != nil {
+	if _, err := provider.UpTo(ctx, 927); err != nil {
 		t.Fatal(err)
 	}
 

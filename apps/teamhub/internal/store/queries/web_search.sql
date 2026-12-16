@@ -50,3 +50,46 @@ ON CONFLICT (singleton) DO UPDATE SET allow_provider_open=excluded.allow_provide
 -- TeamHub's order instead of asking for the removed key.
 UPDATE web_search_settings SET default_backend=NULL,updated_at=now()
 WHERE default_backend=sqlc.arg(backend)::text;
+
+-- name: GetWebLocalSearchPreference :one
+SELECT enabled,sources,free_sources,result_limit
+FROM web_local_search_preferences
+WHERE tenant_id=sqlc.arg(tenant_id)::text AND human_actor_id=sqlc.arg(human_actor_id)::text;
+
+-- name: GetWebLocalSearchPreferenceForUpdate :one
+SELECT enabled,sources,free_sources,result_limit
+FROM web_local_search_preferences
+WHERE tenant_id=sqlc.arg(tenant_id)::text AND human_actor_id=sqlc.arg(human_actor_id)::text
+FOR UPDATE;
+
+-- name: UpsertWebLocalSearchPreference :exec
+INSERT INTO web_local_search_preferences (tenant_id,human_actor_id,enabled,sources,free_sources,result_limit)
+VALUES (
+  sqlc.arg(tenant_id)::text,
+  sqlc.arg(human_actor_id)::text,
+  sqlc.arg(enabled)::boolean,
+  sqlc.arg(sources)::text[],
+  sqlc.arg(free_sources)::text[],
+  sqlc.arg(result_limit)::integer
+)
+ON CONFLICT (tenant_id,human_actor_id) DO UPDATE SET
+  enabled=excluded.enabled,
+  sources=excluded.sources,
+  free_sources=excluded.free_sources,
+  result_limit=excluded.result_limit,
+  updated_at=now();
+
+-- name: ListHumanActorsByAccount :many
+SELECT id,tenant_id
+FROM actors
+WHERE account_id=sqlc.arg(account_id)::text AND kind='human'
+ORDER BY created_at ASC,id ASC;
+
+-- name: ClaimWebSearchNoticeThrottle :one
+-- Atomically claims one 24-hour slot for a lightweight Room search tip notice;
+-- returns no rows when a notice of this kind was already posted within 24 hours.
+INSERT INTO web_search_notice_throttles (tenant_id,human_actor_id,notice_kind,last_posted_at)
+VALUES (sqlc.arg(tenant_id)::text,sqlc.arg(human_actor_id)::text,sqlc.arg(notice_kind)::text,now())
+ON CONFLICT (tenant_id,human_actor_id,notice_kind) DO UPDATE SET last_posted_at=now()
+WHERE web_search_notice_throttles.last_posted_at <= now() - interval '24 hours'
+RETURNING last_posted_at;

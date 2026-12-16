@@ -62,6 +62,18 @@ export const chatMessages = defineMessages("chat", {
     other:
       "<author>{author}</author> read {count} pages on {site} using your signed-in browser",
   },
+  noticeWebSearchSetupTip: "Searched via local and free sources",
+  noticeWebSearchQuotaTip:
+    "{backend} quota reached — switched to local and free search",
+  noticeWebSearchQuotaTipGeneric:
+    "Search provider quota reached — switched to local and free search",
+  noticeWebSearchConfigureLink: "Configure Web search",
+  noticeWebSearchManageLink: "Manage Web search",
+  noticeWebLocalSearchUpdated:
+    "<author>{author}</author> updated local search ({sources} · {limit} results)",
+  noticeWebLocalSearchDisabled:
+    "<author>{author}</author> disabled local search",
+  noticeWebSearchOpenLink: "Open Web search",
   noticeFieldName: "name",
   noticeFieldDescription: "description",
   noticeFieldPrompt: "prompt",

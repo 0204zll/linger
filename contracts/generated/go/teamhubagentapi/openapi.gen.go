@@ -56,6 +56,7 @@ const (
 	AgentApiErrorCodeInvalidInput               AgentApiErrorCode = "invalid_input"
 	AgentApiErrorCodeInvalidRequest             AgentApiErrorCode = "invalid_request"
 	AgentApiErrorCodeInvalidToolArguments       AgentApiErrorCode = "invalid_tool_arguments"
+	AgentApiErrorCodeLocalSearchDisabled        AgentApiErrorCode = "local_search_disabled"
 	AgentApiErrorCodeLoginSiteRequested         AgentApiErrorCode = "login_site_requested"
 	AgentApiErrorCodeNotFound                   AgentApiErrorCode = "not_found"
 	AgentApiErrorCodeOperationForbidden         AgentApiErrorCode = "operation_forbidden"
@@ -118,6 +119,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeInvalidRequest:
 		return true
 	case AgentApiErrorCodeInvalidToolArguments:
+		return true
+	case AgentApiErrorCodeLocalSearchDisabled:
 		return true
 	case AgentApiErrorCodeLoginSiteRequested:
 		return true
@@ -1196,6 +1199,57 @@ func (e WebConnectResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for WebFreeSearchSource.
+const (
+	WebFreeSearchSourceDuckDuckGo WebFreeSearchSource = "duckduckgo"
+	WebFreeSearchSourceYou        WebFreeSearchSource = "you"
+)
+
+// Valid indicates whether the value is a known member of the WebFreeSearchSource enum.
+func (e WebFreeSearchSource) Valid() bool {
+	switch e {
+	case WebFreeSearchSourceDuckDuckGo:
+		return true
+	case WebFreeSearchSourceYou:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebLocalSearchEngine.
+const (
+	WebLocalSearchEngineBaidu    WebLocalSearchEngine = "baidu"
+	WebLocalSearchEngineBing     WebLocalSearchEngine = "bing"
+	WebLocalSearchEngineBraveWeb WebLocalSearchEngine = "brave_web"
+	WebLocalSearchEngineGoogle   WebLocalSearchEngine = "google"
+	WebLocalSearchEngineSogou    WebLocalSearchEngine = "sogou"
+	WebLocalSearchEngineYahoo    WebLocalSearchEngine = "yahoo"
+	WebLocalSearchEngineYandex   WebLocalSearchEngine = "yandex"
+)
+
+// Valid indicates whether the value is a known member of the WebLocalSearchEngine enum.
+func (e WebLocalSearchEngine) Valid() bool {
+	switch e {
+	case WebLocalSearchEngineBaidu:
+		return true
+	case WebLocalSearchEngineBing:
+		return true
+	case WebLocalSearchEngineBraveWeb:
+		return true
+	case WebLocalSearchEngineGoogle:
+		return true
+	case WebLocalSearchEngineSogou:
+		return true
+	case WebLocalSearchEngineYahoo:
+		return true
+	case WebLocalSearchEngineYandex:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebOpenRequestBackend.
 const (
 	WebOpenRequestBackendExa       WebOpenRequestBackend = "exa"
@@ -1376,6 +1430,24 @@ func (e WebSearchKeyBackend) Valid() bool {
 	case WebSearchKeyBackendTavily:
 		return true
 	case WebSearchKeyBackendYou:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebSearchNoticeKind.
+const (
+	WebSearchNoticeKindQuotaTip WebSearchNoticeKind = "quota_tip"
+	WebSearchNoticeKindSetupTip WebSearchNoticeKind = "setup_tip"
+)
+
+// Valid indicates whether the value is a known member of the WebSearchNoticeKind enum.
+func (e WebSearchNoticeKind) Valid() bool {
+	switch e {
+	case WebSearchNoticeKindQuotaTip:
+		return true
+	case WebSearchNoticeKindSetupTip:
 		return true
 	default:
 		return false
@@ -1714,9 +1786,10 @@ type AgentApiErrorDetails struct {
 	Backend         *string   `json:"backend,omitempty"`
 
 	// ExistingMessageId Identifier of the earlier visible Message in the same Run that matched a rejected duplicate_message send.
-	ExistingMessageId *string `json:"existing_message_id,omitempty"`
-	InteractionId     *string `json:"interaction_id,omitempty"`
-	MessageId         *string `json:"message_id,omitempty"`
+	ExistingMessageId *string               `json:"existing_message_id,omitempty"`
+	InteractionId     *string               `json:"interaction_id,omitempty"`
+	LocalSearch       *WebLocalSearchConfig `json:"local_search,omitempty"`
+	MessageId         *string               `json:"message_id,omitempty"`
 
 	// Next Ordered next actions the Agent or CLI may take after this failure.
 	Next *[]AgentApiErrorDetailsNext `json:"next,omitempty"`
@@ -3500,6 +3573,14 @@ type TrackingItemVersion struct {
 	Id               string `json:"id"`
 }
 
+// UpdateWebLocalSearchConfigRequest defines model for UpdateWebLocalSearchConfigRequest.
+type UpdateWebLocalSearchConfigRequest struct {
+	Enabled     *bool                   `json:"enabled,omitempty"`
+	FreeSources *[]WebFreeSearchSource  `json:"free_sources,omitempty"`
+	Limit       *int                    `json:"limit,omitempty"`
+	Sources     *[]WebLocalSearchEngine `json:"sources,omitempty"`
+}
+
 // WebBackendsQuery defines model for WebBackendsQuery.
 type WebBackendsQuery struct {
 	// Backend A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
@@ -3527,6 +3608,36 @@ type WebConnectResponse struct {
 
 // WebConnectResponseStatus defines model for WebConnectResponse.Status.
 type WebConnectResponseStatus string
+
+// WebFreeSearchSource Built-in keyless free search source run locally in parallel.
+type WebFreeSearchSource string
+
+// WebLocalSearchConfig defines model for WebLocalSearchConfig.
+type WebLocalSearchConfig struct {
+	// AvailableEngines All local browser search engines supported by the product.
+	AvailableEngines []WebLocalSearchEngine `json:"available_engines"`
+
+	// AvailableFreeSources All built-in keyless parallel free search sources supported by the product.
+	AvailableFreeSources []WebFreeSearchSource `json:"available_free_sources"`
+
+	// Enabled Whether local and built-in free search fallback is enabled for this Human.
+	Enabled bool `json:"enabled"`
+
+	// FreeSources Built-in keyless free sources run concurrently with local browser engines.
+	FreeSources []WebFreeSearchSource `json:"free_sources"`
+
+	// Limit Default total merged results returned per search (1-20).
+	Limit int `json:"limit"`
+
+	// MaxEngines Maximum number of local browser engines allowed at once.
+	MaxEngines int `json:"max_engines"`
+
+	// Sources Selected local browser engines (at least 1).
+	Sources []WebLocalSearchEngine `json:"sources"`
+}
+
+// WebLocalSearchEngine Local anonymous headless browser search engine identifier.
+type WebLocalSearchEngine string
 
 // WebOpenRequest defines model for WebOpenRequest.
 type WebOpenRequest struct {
@@ -3621,6 +3732,7 @@ type WebSearchBackendList struct {
 
 	// DefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	DefaultSearch *WebSearchSearchBackend `json:"default_search,omitempty"`
+	LocalSearch   *WebLocalSearchConfig   `json:"local_search,omitempty"`
 }
 
 // WebSearchCommand defines model for WebSearchCommand.
@@ -3631,6 +3743,24 @@ type WebSearchFilter string
 
 // WebSearchKeyBackend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 type WebSearchKeyBackend string
+
+// WebSearchNoticeKind defines model for WebSearchNoticeKind.
+type WebSearchNoticeKind string
+
+// WebSearchNoticeRequest defines model for WebSearchNoticeRequest.
+type WebSearchNoticeRequest struct {
+	// Backend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
+	Backend     *WebSearchKeyBackend `json:"backend,omitempty"`
+	EnginesUsed *[]string            `json:"engines_used,omitempty"`
+	Kind        WebSearchNoticeKind  `json:"kind"`
+}
+
+// WebSearchNoticeResponse defines model for WebSearchNoticeResponse.
+type WebSearchNoticeResponse struct {
+	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageId *Id  `json:"message_id,omitempty"`
+	Posted    bool `json:"posted"`
+}
 
 // WebSearchQuota What is left on the backend's account. from says where the numbers came from: provider is the provider's official usage endpoint read for this response; last_response is the rate-limit headers of the last call (Brave), as of observed_at; unavailable carries no numbers and reason says why.
 type WebSearchQuota struct {
@@ -3668,6 +3798,9 @@ type WebSearchRecency string
 type WebSearchRequest struct {
 	// Backend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Backend *WebSearchSearchBackend `json:"backend,omitempty"`
+
+	// ClientFallbackReceipt When true, the caller reports a lightweight Room notice only after local fallback search actually succeeds, so TeamHub suppresses pre-fallback tip cards on 503/402.
+	ClientFallbackReceipt *bool `json:"client_fallback_receipt,omitempty"`
 
 	// Limit Defaults to 10.
 	Limit   *int              `json:"limit,omitempty"`
@@ -4086,11 +4219,17 @@ type ListAgentWebBackendsJSONRequestBody = WebBackendsQuery
 // ConnectAgentWebBackendJSONRequestBody defines body for ConnectAgentWebBackend for application/json ContentType.
 type ConnectAgentWebBackendJSONRequestBody = WebConnectRequest
 
+// ConfigureAgentWebLocalSearchJSONRequestBody defines body for ConfigureAgentWebLocalSearch for application/json ContentType.
+type ConfigureAgentWebLocalSearchJSONRequestBody = UpdateWebLocalSearchConfigRequest
+
 // OpenAgentWebPageJSONRequestBody defines body for OpenAgentWebPage for application/json ContentType.
 type OpenAgentWebPageJSONRequestBody = WebOpenRequest
 
 // SearchAgentWebJSONRequestBody defines body for SearchAgentWeb for application/json ContentType.
 type SearchAgentWebJSONRequestBody = WebSearchRequest
+
+// RecordAgentWebSearchNoticeJSONRequestBody defines body for RecordAgentWebSearchNotice for application/json ContentType.
+type RecordAgentWebSearchNoticeJSONRequestBody = WebSearchNoticeRequest
 
 // CheckAgentWebSiteAuthorizationJSONRequestBody defines body for CheckAgentWebSiteAuthorization for application/json ContentType.
 type CheckAgentWebSiteAuthorizationJSONRequestBody = WebSiteAuthCheckRequest

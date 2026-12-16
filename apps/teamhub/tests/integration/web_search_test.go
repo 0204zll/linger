@@ -346,18 +346,27 @@ WHERE kind = 'search_key' AND view->>'reason' = 'quota_tip' AND status = 'pendin
 	}
 
 	// 8. allow_provider_open defaults false and updates via PUT /v0/web-search/settings.
+	status, agentListBody := postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
+	if status != http.StatusOK || !strings.Contains(string(agentListBody), `"allow_provider_open":false`) {
+		t.Fatalf("agent backends query default allow_provider_open false: %d %s", status, agentListBody)
+	}
 	code, _, settingsBody := env.request(alice, http.MethodPut, "/v0/web-search/settings", map[string]any{"allow_provider_open": true}, "")
 	if code != http.StatusOK || !strings.Contains(string(settingsBody), `"allow_provider_open":true`) {
 		t.Fatalf("enable allow_provider_open: %d %s", code, settingsBody)
 	}
-	status, agentListBody := postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
+	status, agentListBody = postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
 	if status != http.StatusOK || !strings.Contains(string(agentListBody), `"allow_provider_open":true`) {
-		t.Fatalf("agent backends query allow_provider_open: %d %s", status, agentListBody)
+		t.Fatalf("agent backends query allow_provider_open true: %d %s", status, agentListBody)
+	}
+	code, _, settingsBody = env.request(alice, http.MethodPut, "/v0/web-search/settings", map[string]any{"allow_provider_open": false}, "")
+	if code != http.StatusOK || !strings.Contains(string(settingsBody), `"allow_provider_open":false`) {
+		t.Fatalf("disable allow_provider_open: %d %s", code, settingsBody)
 	}
 }
 
-// When keys can be saved and none is saved yet, AnotherMe onboarding inserts
-// the skippable profile_setup_web_search step between apps and sources.
+// Local browser search works out of the box, so AnotherMe onboarding skips the
+// legacy profile_setup_web_search boost card and advances directly from apps
+// to profile_setup_sources.
 func TestOnboardingIncludesSkippableWebSearchBoostStep(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	f := newProfileSetupFixture(t, func(cfg *config.Config) {
@@ -365,23 +374,16 @@ func TestOnboardingIncludesSkippableWebSearchBoostStep(t *testing.T) {
 	})
 	f.decideApps(t, "skipped")
 
-	webSearchID, _, webSearchVer := f.card(t, typedcard.DecisionKindProfileSetupWebSearch)
-	var viewJSON []byte
-	if err := f.pool.QueryRow(t.Context(), `SELECT view FROM decisions WHERE id=$1`, webSearchID).Scan(&viewJSON); err != nil {
+	var webSearchCards int
+	if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM decisions WHERE room_id=$1 AND kind=$2`, f.roomID, typedcard.DecisionKindProfileSetupWebSearch).Scan(&webSearchCards); err != nil {
 		t.Fatal(err)
 	}
-	var view struct {
-		WebSearchBackends []string `json:"web_search_backends"`
-	}
-	if err := json.Unmarshal(viewJSON, &view); err != nil || len(view.WebSearchBackends) != 2 || view.WebSearchBackends[0] != "exa" || view.WebSearchBackends[1] != "tavily" {
-		t.Fatalf("profile_setup_web_search view = %s", viewJSON)
-	}
-	if status, body := f.decide(f.human, webSearchID, webSearchVer, map[string]any{"decision": "skipped"}, "profile-web-search-skip"); status != http.StatusOK {
-		t.Fatalf("skip profile_setup_web_search: %d %s", status, body)
+	if webSearchCards != 0 {
+		t.Fatalf("expected onboarding to skip profile_setup_web_search, found %d cards", webSearchCards)
 	}
 	sourcesID, _, _ := f.card(t, typedcard.DecisionKindProfileSetupSources)
 	if sourcesID == "" {
-		t.Fatal("expected profile_setup_sources card after skipping web search boost")
+		t.Fatal("expected profile_setup_sources card immediately after skipping apps")
 	}
 }
 

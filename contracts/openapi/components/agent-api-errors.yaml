@@ -34,6 +34,7 @@ components:
         - search_key_requested
         - search_quota_exhausted
         - login_site_requested
+        - local_search_disabled
         - tool_not_found
         - invalid_tool_arguments
         - provider_auth_failed
@@ -186,6 +187,8 @@ components:
           description: >-
             True when TeamHub posted a non-blocking search_key tip card for
             this failure so the Agent does not ask for a key in prose.
+        local_search:
+          $ref: "./web-search.yaml#/components/schemas/WebLocalSearchConfig"
         retry_after_seconds:
           type: integer
           minimum: 0

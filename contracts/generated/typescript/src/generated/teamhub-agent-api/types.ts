@@ -969,6 +969,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/web/local-search/config": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Read or update the sponsor Human's local search preferences.
+     * @description With an empty JSON object, returns the sponsor Human's current local search preferences. When any update field is present, requires a running direct-chat turn initiated by the sponsor Human and updates only that Human's preferences, posting a non-waking Room notice.
+     */
+    post: operations["configureAgentWebLocalSearch"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/web/search-notices": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Record a throttled non-waking Room notice after local/free web search succeeds.
+     * @description Called by the CLI only after local/free fallback search succeeds. Posts a lightweight room_notice (web_search_tip) at most once per 24 hours per Human and kind so the user can jump directly to Connectors -> Web search.
+     */
+    post: operations["recordAgentWebSearchNotice"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/computer/browser-connection": {
     parameters: {
       query?: never;
@@ -1763,6 +1803,7 @@ export interface components {
       | "search_key_requested"
       | "search_quota_exhausted"
       | "login_site_requested"
+      | "local_search_disabled"
       | "tool_not_found"
       | "invalid_tool_arguments"
       | "provider_auth_failed"
@@ -1777,6 +1818,39 @@ export interface components {
       path: string;
       code: string;
       message: string;
+    };
+    /**
+     * @description Local anonymous headless browser search engine identifier.
+     * @enum {string}
+     */
+    WebLocalSearchEngine:
+      | "google"
+      | "bing"
+      | "baidu"
+      | "brave_web"
+      | "sogou"
+      | "yahoo"
+      | "yandex";
+    /**
+     * @description Built-in keyless free search source run locally in parallel.
+     * @enum {string}
+     */
+    WebFreeSearchSource: "duckduckgo" | "you";
+    WebLocalSearchConfig: {
+      /** @description Whether local and built-in free search fallback is enabled for this Human. */
+      enabled: boolean;
+      /** @description Selected local browser engines (at least 1). */
+      sources: components["schemas"]["WebLocalSearchEngine"][];
+      /** @description Built-in keyless free sources run concurrently with local browser engines. */
+      free_sources: components["schemas"]["WebFreeSearchSource"][];
+      /** @description Default total merged results returned per search (1-20). */
+      limit: number;
+      /** @description All local browser search engines supported by the product. */
+      available_engines: components["schemas"]["WebLocalSearchEngine"][];
+      /** @description All built-in keyless parallel free search sources supported by the product. */
+      available_free_sources: components["schemas"]["WebFreeSearchSource"][];
+      /** @description Maximum number of local browser engines allowed at once. */
+      max_engines: number;
     };
     /** @description Machine-readable facts a failure carries for the CLI to act on. A search_key_requested failure names the card it posted and the backend it shows; a quota or rate limit names the backend and the other backends ready now. */
     AgentApiErrorDetails: {
@@ -1804,6 +1878,7 @@ export interface components {
       next?: ("browser_search" | "provider_open" | "browser_open")[];
       /** @description True when TeamHub posted a non-blocking search_key tip card for this failure so the Agent does not ask for a key in prose. */
       tip_posted?: boolean;
+      local_search?: components["schemas"]["WebLocalSearchConfig"];
       retry_after_seconds?: number;
     };
     /** @description Safe error detail returned by the TeamHub Agent API. */
@@ -2787,6 +2862,8 @@ export interface components {
       recency?: components["schemas"]["WebSearchRecency"];
       /** @description Hostnames to search within, up to the backend's max_sites. */
       sites?: string[];
+      /** @description When true, the caller reports a lightweight Room notice only after local fallback search actually succeeds, so TeamHub suppresses pre-fallback tip cards on 503/402. */
+      client_fallback_receipt?: boolean;
     };
     WebSearchResult: {
       title: string;
@@ -2916,6 +2993,7 @@ export interface components {
       can_save_keys: boolean;
       /** @description When true, automatic fallback during default web open may send public web pages that cannot be read locally to a connected provider extractor (Firecrawl, Tavily, or Exa). Explicit provider calls to POST /api/agent/v1/web/open specify a backend directly. Private and intranet addresses are never sent. Defaults to false. */
       allow_provider_open?: boolean;
+      local_search?: components["schemas"]["WebLocalSearchConfig"];
       backends: components["schemas"]["WebSearchBackend"][];
     };
     /**
@@ -2970,6 +3048,23 @@ export interface components {
       message_id?: components["schemas"]["Id"];
       site_domain: string;
       page_count: number;
+    };
+    UpdateWebLocalSearchConfigRequest: {
+      enabled?: boolean;
+      sources?: components["schemas"]["WebLocalSearchEngine"][];
+      free_sources?: components["schemas"]["WebFreeSearchSource"][];
+      limit?: number;
+    };
+    /** @enum {string} */
+    WebSearchNoticeKind: "setup_tip" | "quota_tip";
+    WebSearchNoticeRequest: {
+      kind: components["schemas"]["WebSearchNoticeKind"];
+      backend?: components["schemas"]["WebSearchKeyBackend"];
+      engines_used?: string[];
+    };
+    WebSearchNoticeResponse: {
+      posted: boolean;
+      message_id?: components["schemas"]["Id"];
     };
     /**
      * @description The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
@@ -4899,6 +4994,62 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["WebSiteReceiptResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  configureAgentWebLocalSearch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["UpdateWebLocalSearchConfigRequest"];
+      };
+    };
+    responses: {
+      /** @description The current or updated local search preferences. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebLocalSearchConfig"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentWebSearchNotice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebSearchNoticeRequest"];
+      };
+    };
+    responses: {
+      /** @description Whether a new notice was posted. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebSearchNoticeResponse"];
         };
       };
       400: components["responses"]["BadRequest"];

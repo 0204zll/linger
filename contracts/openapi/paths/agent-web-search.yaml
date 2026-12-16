@@ -261,3 +261,66 @@ siteReceipts:
         $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
       default:
         $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+localSearchConfig:
+  post:
+    operationId: configureAgentWebLocalSearch
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Read or update the sponsor Human's local search preferences.
+    description: >-
+      With an empty JSON object, returns the sponsor Human's current local
+      search preferences. When any update field is present, requires a running
+      direct-chat turn initiated by the sponsor Human and updates only that
+      Human's preferences, posting a non-waking Room notice.
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/UpdateWebLocalSearchConfigRequest"
+    responses:
+      "200":
+        description: The current or updated local search preferences.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebLocalSearchConfig"
+      "400":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+      default:
+        $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+searchNotices:
+  post:
+    operationId: recordAgentWebSearchNotice
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Record a throttled non-waking Room notice after local/free web search succeeds.
+    description: >-
+      Called by the CLI only after local/free fallback search succeeds. Posts a
+      lightweight room_notice (web_search_tip) at most once per 24 hours per
+      Human and kind so the user can jump directly to Connectors -> Web search.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/WebSearchNoticeRequest"
+    responses:
+      "200":
+        description: Whether a new notice was posted.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSearchNoticeResponse"
+      "400":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+      default:
+        $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"

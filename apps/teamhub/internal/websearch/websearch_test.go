@@ -389,11 +389,19 @@ func TestDefaultSearchWithoutKeysMakesNoExternalCall(t *testing.T) {
 	}
 	settings, err := s.SetAllowProviderOpen(t.Context(), true)
 	if err != nil || !settings.AllowProviderOpen {
-		t.Fatalf("SetAllowProviderOpen = %+v, %v", settings, err)
+		t.Fatalf("SetAllowProviderOpen(true) = %+v, %v", settings, err)
 	}
 	list, err = s.List(t.Context(), false)
 	if err != nil || !list.AllowProviderOpen {
-		t.Fatalf("List after SetAllowProviderOpen = %+v, %v", list, err)
+		t.Fatalf("List after SetAllowProviderOpen(true) = %+v, %v", list, err)
+	}
+	settings, err = s.SetAllowProviderOpen(t.Context(), false)
+	if err != nil || settings.AllowProviderOpen {
+		t.Fatalf("SetAllowProviderOpen(false) = %+v, %v", settings, err)
+	}
+	list, err = s.List(t.Context(), false)
+	if err != nil || list.AllowProviderOpen {
+		t.Fatalf("List after SetAllowProviderOpen(false) = %+v, %v", list, err)
 	}
 }
 

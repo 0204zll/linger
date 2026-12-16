@@ -17,6 +17,11 @@ backends:
         schema:
           type: boolean
           default: true
+      - name: tenant_id
+        in: query
+        description: Optional tenant ID used to resolve the Human's per-tenant local search preferences.
+        schema:
+          $ref: "../components/common.yaml#/components/schemas/Id"
     responses:
       "200":
         description: The backends.
@@ -181,3 +186,35 @@ siteAuthorization:
         $ref: "../components/common.yaml#/components/responses/Unauthenticated"
       "404":
         $ref: "../components/common.yaml#/components/responses/NotFound"
+localSearch:
+  put:
+    tags: [External Sources]
+    operationId: updateWebLocalSearchConfig
+    summary: Update the signed-in Human's local and built-in free search preferences.
+    description: >-
+      Saves the Human's enabled flag, selected local browser engines (1-7),
+      parallel built-in free sources (DuckDuckGo, You.com), and default result
+      limit (1-20) scoped to the Human in the specified tenant.
+    parameters:
+      - name: tenant_id
+        in: query
+        description: Optional tenant ID scoping the Human's preference row.
+        schema:
+          $ref: "../components/common.yaml#/components/schemas/Id"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/UpdateWebLocalSearchConfigRequest"
+    responses:
+      "200":
+        description: The updated local search preferences.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebLocalSearchConfig"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"

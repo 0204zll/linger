@@ -191,6 +191,54 @@ describe("RoomNoticeRow", () => {
     expect(ordered.map((item) => item.id)).toEqual([admitted.id, message.id]);
   });
 
+  it("renders lightweight web search setup tip linking to Web search", () => {
+    const setupRow = renderNotice(
+      notice(nova, {
+        engines_used: ["bing", "duckduckgo"],
+        reason: "setup_tip",
+        type: "web_search_tip",
+      }),
+    );
+    expect(setupRow).toHaveTextContent("Searched via local and free sources");
+    expect(
+      screen.getByRole("link", { name: "Configure Web search" }),
+    ).toHaveAttribute("href", "/t/tenant-1/apps?category=web-search");
+  });
+
+  it("renders lightweight web search quota tip linking to Web search", () => {
+    const quotaRow = renderNotice(
+      notice(nova, {
+        backend: "Tavily",
+        reason: "quota_tip",
+        type: "web_search_tip",
+      }),
+    );
+    expect(quotaRow).toHaveTextContent(
+      "Tavily quota reached — switched to local and free search",
+    );
+    expect(
+      screen.getByRole("link", { name: "Manage Web search" }),
+    ).toHaveAttribute("href", "/t/tenant-1/apps?category=web-search");
+  });
+
+  it("renders local search updated notice linking to Web search", () => {
+    const updatedRow = renderNotice(
+      notice(nova, {
+        enabled: true,
+        free_sources: ["duckduckgo", "you"],
+        limit: 15,
+        sources: ["google", "bing", "baidu"],
+        type: "web_local_search_updated",
+      }),
+    );
+    expect(updatedRow).toHaveTextContent(
+      "Nova updated local search (google, bing, baidu · 15 results)",
+    );
+    expect(
+      screen.getByRole("link", { name: "Open Web search" }),
+    ).toHaveAttribute("href", "/t/tenant-1/apps?category=web-search");
+  });
+
   it("shows the plain line for a notice it does not know", () => {
     const unknown = notice(nova, {
       type: "future_notice",

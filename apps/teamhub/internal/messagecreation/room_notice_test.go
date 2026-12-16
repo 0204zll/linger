@@ -79,3 +79,23 @@ func TestAProfileNoticeNeverCarriesInstructionText(t *testing.T) {
 		t.Fatal("only a change with nothing changed is empty")
 	}
 }
+
+func TestWebLocalSearchAndTipNoticesJSONAndText(t *testing.T) {
+	updated := WebLocalSearchUpdated(true, []string{"google", "bing"}, []string{}, 10)
+	encoded, err := json.Marshal(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON := `{"type":"web_local_search_updated","enabled":true,"sources":["google","bing"],"free_sources":[],"limit":10}`
+	if string(encoded) != wantJSON {
+		t.Fatalf("json = %s, want %s", encoded, wantJSON)
+	}
+	if got := updated.Text(nova); got != "Nova updated local search (google, bing; 10 results). Review Web search in Connectors." {
+		t.Fatalf("text = %q", got)
+	}
+
+	quotaNoBackend := WebSearchTip("quota_tip", "", []string{"google"})
+	if got := quotaNoBackend.Text(nova); got != "Search provider quota was reached; switched to local and free search. Manage Web search in Connectors." {
+		t.Fatalf("quota tip without backend text = %q", got)
+	}
+}

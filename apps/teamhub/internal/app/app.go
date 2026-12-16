@@ -682,13 +682,11 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{app: a})
 	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
-	a.typedCards.SetOnboardingWebSearchNeeded(func(ctx context.Context) bool {
-		if a.webSearch == nil || !a.webSearch.CanSaveKeys() {
-			return false
-		}
-		keys, err := a.webSearch.UsableKeyBackends(ctx)
-		return err == nil && len(keys) == 0
-	})
+	// Do not post the heavy profile_setup_web_search card during onboarding;
+	// lightweight web_search_tip notices guide users to Connectors -> Web search
+	// after free local search runs. Keep DecisionKindProfileSetupWebSearch
+	// registered so any already-open onboarding card settles cleanly.
+	a.typedCards.SetOnboardingWebSearchNeeded(func(context.Context) bool { return false })
 	a.registerDecisionExecutors()
 }
 

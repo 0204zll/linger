@@ -82,6 +82,8 @@ const templates: Record<RemoteCode, string> = {
     "Waiting for the user to add a web search API key; a card asking for it is in the chat. End your turn: the card's result wakes you. If the user declines, don't retry.",
   search_quota_exhausted:
     "The web search account has no credit or quota left; try another backend or continue without web search.",
+  local_search_disabled:
+    "Local browser and free-source web search is turned off for your account. Re-enable it in Connectors -> Web search or connect a search provider with teamhub web connect <tavily|brave|firecrawl|exa>.",
   login_site_requested:
     "Waiting for the user to authorize signed-in local browser access to this site; a card asking for permission is in the chat. End your turn and wait for the decision.",
   tool_not_found: "The application tool is unavailable for this account.",
@@ -171,6 +173,7 @@ const exitCodes: Record<ErrorCode, 1 | 2 | 3 | 4 | 5> = {
   provider_key_required: 4,
   search_key_requested: 4,
   search_quota_exhausted: 1,
+  local_search_disabled: 3,
   login_site_requested: 4,
   tool_not_found: 5,
   invalid_tool_arguments: 2,
@@ -242,6 +245,7 @@ export function formatCommandError(
       "available_skills",
       "next",
       "tip_posted",
+      "local_search",
       "retry_after_seconds",
       "group",
       "commands",

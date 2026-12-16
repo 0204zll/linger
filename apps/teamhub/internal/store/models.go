@@ -2147,6 +2147,16 @@ type VoiceTranscriptUncertainty struct {
 	RecoveredAt      pgtype.Timestamptz `json:"recovered_at"`
 }
 
+type WebLocalSearchPreference struct {
+	TenantID     string             `json:"tenant_id"`
+	HumanActorID string             `json:"human_actor_id"`
+	Enabled      bool               `json:"enabled"`
+	Sources      []string           `json:"sources"`
+	FreeSources  []string           `json:"free_sources"`
+	ResultLimit  int32              `json:"result_limit"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type WebSearchKey struct {
 	Backend          string             `json:"backend"`
 	ApiKeyCiphertext []byte             `json:"api_key_ciphertext"`
@@ -2156,6 +2166,13 @@ type WebSearchKey struct {
 	QuotaResetsAt    pgtype.Timestamptz `json:"quota_resets_at"`
 	QuotaObservedAt  pgtype.Timestamptz `json:"quota_observed_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WebSearchNoticeThrottle struct {
+	TenantID     string             `json:"tenant_id"`
+	HumanActorID string             `json:"human_actor_id"`
+	NoticeKind   string             `json:"notice_kind"`
+	LastPostedAt pgtype.Timestamptz `json:"last_posted_at"`
 }
 
 type WebSearchSetting struct {

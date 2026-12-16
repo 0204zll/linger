@@ -75,6 +75,8 @@ func (a *App) agentAPIRoutes() []contractRoute {
 		route(http.MethodPost, "/api/agent/v1/web/search", nil, a.searchAgentWeb),
 		route(http.MethodPost, "/api/agent/v1/web/site-authorizations/check", nil, a.checkAgentWebSiteAuthorization),
 		route(http.MethodPost, "/api/agent/v1/web/site-receipts", nil, a.recordAgentWebSiteReceipt),
+		route(http.MethodPost, "/api/agent/v1/web/local-search/config", nil, a.configureAgentWebLocalSearch),
+		route(http.MethodPost, "/api/agent/v1/web/search-notices", nil, a.recordAgentWebSearchNotice),
 	}
 }
 

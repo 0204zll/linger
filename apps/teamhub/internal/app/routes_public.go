@@ -274,6 +274,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodDelete, "/v0/web-search/default", nil, session, a.clearWebSearchDefault),
 		route(http.MethodPut, "/v0/web-search/default", nil, session, a.setWebSearchDefault),
 		route(http.MethodPut, "/v0/web-search/settings", nil, session, a.updateWebSearchSettings),
+		route(http.MethodPut, "/v0/web-search/local-search", httpapi.UpdateWebLocalSearchConfigParams{}, session, a.updateWebLocalSearchConfig),
 		route(http.MethodGet, "/v0/web-search/site-authorizations", nil, session, a.listWebSiteAuthorizations),
 		route(http.MethodDelete, "/v0/web-search/site-authorizations/:grantId", nil, session, a.revokeWebSiteAuthorization),
 		route(http.MethodGet, "/v0/work-items/:workItemId", nil, session, a.getWorkItem),

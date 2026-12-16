@@ -106,6 +106,8 @@ components:
         - $ref: "#/components/schemas/MemberAddedNotice"
         - $ref: "#/components/schemas/AgentProfileChangedNotice"
         - $ref: "#/components/schemas/WebSiteAccessNotice"
+        - $ref: "#/components/schemas/WebSearchTipNotice"
+        - $ref: "#/components/schemas/WebLocalSearchUpdatedNotice"
       discriminator:
         propertyName: type
         mapping:
@@ -113,6 +115,8 @@ components:
           member_added: "#/components/schemas/MemberAddedNotice"
           agent_profile_changed: "#/components/schemas/AgentProfileChangedNotice"
           web_site_access: "#/components/schemas/WebSiteAccessNotice"
+          web_search_tip: "#/components/schemas/WebSearchTipNotice"
+          web_local_search_updated: "#/components/schemas/WebLocalSearchUpdatedNotice"
     AgentCreatedNotice:
       type: object
       additionalProperties: false
@@ -181,6 +185,63 @@ components:
         page_count:
           type: integer
           minimum: 1
+    WebSearchTipNotice:
+      type: object
+      additionalProperties: false
+      description: >-
+        Lightweight non-waking Room notice posted after local/free search
+        fallback succeeds (throttled to at most once per 24 hours per Human).
+      required: [type, reason]
+      properties:
+        type:
+          type: string
+          const: web_search_tip
+        reason:
+          type: string
+          enum: [setup_tip, quota_tip]
+          x-enum-varnames:
+            [WebSearchTipNoticeReasonSetupTip, WebSearchTipNoticeReasonQuotaTip]
+        backend:
+          type: string
+          maxLength: 64
+        engines_used:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+    WebLocalSearchUpdatedNotice:
+      type: object
+      additionalProperties: false
+      description: >-
+        Lightweight non-waking Room notice confirming that the Agent updated
+        the Human's local search configuration on their behalf.
+      required: [type, enabled, sources, free_sources, limit]
+      properties:
+        type:
+          type: string
+          const: web_local_search_updated
+        enabled:
+          type: boolean
+        sources:
+          type: array
+          maxItems: 7
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        free_sources:
+          type: array
+          maxItems: 2
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
     AgentNoticeFieldChange:
       type: object
       additionalProperties: false

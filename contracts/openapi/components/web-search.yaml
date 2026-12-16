@@ -277,6 +277,8 @@ components:
             provider extractor (Firecrawl, Tavily, or Exa). Explicit provider
             calls to POST /api/agent/v1/web/open specify a backend directly.
             Private and intranet addresses are never sent. Defaults to false.
+        local_search:
+          $ref: "#/components/schemas/WebLocalSearchConfig"
         backends:
           type: array
           items:
@@ -361,6 +363,12 @@ components:
             minLength: 3
             maxLength: 253
           description: Hostnames to search within, up to the backend's max_sites.
+        client_fallback_receipt:
+          type: boolean
+          description: >-
+            When true, the caller reports a lightweight Room notice only after
+            local fallback search actually succeeds, so TeamHub suppresses
+            pre-fallback tip cards on 503/402.
     WebSearchResult:
       type: object
       additionalProperties: false
@@ -587,3 +595,127 @@ components:
         page_count:
           type: integer
           minimum: 1
+    WebLocalSearchEngine:
+      type: string
+      enum: [google, bing, baidu, brave_web, sogou, yahoo, yandex]
+      x-enum-varnames:
+        [
+          WebLocalSearchEngineGoogle,
+          WebLocalSearchEngineBing,
+          WebLocalSearchEngineBaidu,
+          WebLocalSearchEngineBraveWeb,
+          WebLocalSearchEngineSogou,
+          WebLocalSearchEngineYahoo,
+          WebLocalSearchEngineYandex,
+        ]
+      description: Local anonymous headless browser search engine identifier.
+    WebFreeSearchSource:
+      type: string
+      enum: [duckduckgo, you]
+      x-enum-varnames: [WebFreeSearchSourceDuckDuckGo, WebFreeSearchSourceYou]
+      description: Built-in keyless free search source run locally in parallel.
+    WebLocalSearchConfig:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          enabled,
+          sources,
+          free_sources,
+          limit,
+          available_engines,
+          available_free_sources,
+          max_engines,
+        ]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether local and built-in free search fallback is enabled for this Human.
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/WebLocalSearchEngine"
+          description: Selected local browser engines (at least 1).
+        free_sources:
+          type: array
+          maxItems: 2
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/WebFreeSearchSource"
+          description: Built-in keyless free sources run concurrently with local browser engines.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: Default total merged results returned per search (1-20).
+        available_engines:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebLocalSearchEngine"
+          description: All local browser search engines supported by the product.
+        available_free_sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebFreeSearchSource"
+          description: All built-in keyless parallel free search sources supported by the product.
+        max_engines:
+          type: integer
+          minimum: 1
+          maximum: 7
+          description: Maximum number of local browser engines allowed at once.
+    UpdateWebLocalSearchConfigRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/WebLocalSearchEngine"
+        free_sources:
+          type: array
+          maxItems: 2
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/WebFreeSearchSource"
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+    WebSearchNoticeKind:
+      type: string
+      enum: [setup_tip, quota_tip]
+      x-enum-varnames:
+        [WebSearchNoticeKindSetupTip, WebSearchNoticeKindQuotaTip]
+    WebSearchNoticeRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          $ref: "#/components/schemas/WebSearchNoticeKind"
+        backend:
+          $ref: "#/components/schemas/WebSearchKeyBackend"
+        engines_used:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+    WebSearchNoticeResponse:
+      type: object
+      additionalProperties: false
+      required: [posted]
+      properties:
+        posted:
+          type: boolean
+        message_id:
+          $ref: "./common.yaml#/components/schemas/Id"

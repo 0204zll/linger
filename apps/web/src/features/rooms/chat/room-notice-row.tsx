@@ -4,6 +4,7 @@ import {
   UserEdit01Icon,
 } from "@hugeicons/core-free-icons";
 import { useId, useState, type ReactNode } from "react";
+import { Link, useInRouterContext } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import {
@@ -68,6 +69,7 @@ export function RoomNoticeRow({
           notice={notice}
           onOpenDirectChat={onOpenDirectChat}
           onOpenProfile={onOpenProfile}
+          tenantId={message.tenant_id}
         />
       ) : (
         <span className={pillClass}>{message.raw_message}</span>
@@ -86,6 +88,7 @@ function NoticeLine({
   notice,
   onOpenDirectChat,
   onOpenProfile,
+  tenantId,
 }: {
   author: TeamHubActorRef;
   currentActorId?: string;
@@ -93,6 +96,7 @@ function NoticeLine({
   notice: RoomNotice;
   onOpenDirectChat?: (actorId: string) => void;
   onOpenProfile: (actorId: string) => void;
+  tenantId?: string;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
@@ -287,10 +291,89 @@ function NoticeLine({
           />
         </Pill>
       );
+    case "web_search_tip": {
+      const href = webSearchConnectorsPath(tenantId);
+      const isQuota = notice.reason === "quota_tip";
+      return (
+        <Pill icon={Globe02Icon}>
+          {isQuota
+            ? notice.backend
+              ? t(chatMessages.noticeWebSearchQuotaTip, {
+                  backend: notice.backend,
+                })
+              : t(chatMessages.noticeWebSearchQuotaTipGeneric)
+            : t(chatMessages.noticeWebSearchSetupTip)}
+          <Separator />
+          <WebSearchLink href={href}>
+            {t(
+              isQuota
+                ? chatMessages.noticeWebSearchManageLink
+                : chatMessages.noticeWebSearchConfigureLink,
+            )}
+          </WebSearchLink>
+        </Pill>
+      );
+    }
+    case "web_local_search_updated": {
+      const href = webSearchConnectorsPath(tenantId);
+      return (
+        <Pill icon={Globe02Icon}>
+          {notice.enabled ? (
+            <RichMessage
+              message={chatMessages.noticeWebLocalSearchUpdated}
+              tags={{ author: authorName }}
+              values={{
+                author: author.display_name,
+                limit: notice.limit,
+                sources: notice.sources.join(", "),
+              }}
+            />
+          ) : (
+            <RichMessage
+              message={chatMessages.noticeWebLocalSearchDisabled}
+              tags={{ author: authorName }}
+              values={{ author: author.display_name }}
+            />
+          )}
+          <Separator />
+          <WebSearchLink href={href}>
+            {t(chatMessages.noticeWebSearchOpenLink)}
+          </WebSearchLink>
+        </Pill>
+      );
+    }
     default:
       // A notice type this client does not know yet shows its plain line.
       return <span className={pillClass}>{fallback}</span>;
   }
+}
+
+function webSearchConnectorsPath(tenantId?: string): string {
+  return tenantId
+    ? `/t/${tenantId}/apps?category=web-search`
+    : "/apps?category=web-search";
+}
+
+function WebSearchLink({
+  children,
+  href,
+}: {
+  children: ReactNode;
+  href: string;
+}) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return (
+      <Link className={linkClass} to={href}>
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <a className={linkClass} href={href}>
+      {children}
+    </a>
+  );
 }
 
 function Pill({
