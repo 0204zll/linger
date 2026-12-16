@@ -132,23 +132,6 @@ func validatePublicHost(ctx context.Context, host string) error {
 	return err
 }
 
-// preferIPv4Orders returns a copy of ips with IPv4 addresses ahead of IPv6 so
-// dual-stack hosts with a blackholed IPv6 route fail over promptly.
-func preferIPv4Order(ips []netip.Addr) []netip.Addr {
-	ordered := make([]netip.Addr, 0, len(ips))
-	for _, ip := range ips {
-		if ip.Is4() {
-			ordered = append(ordered, ip)
-		}
-	}
-	for _, ip := range ips {
-		if !ip.Is4() {
-			ordered = append(ordered, ip)
-		}
-	}
-	return ordered
-}
-
 const maxPerIPDialTimeout = 3 * time.Second
 
 // publicOnlyDialContext dials only verified public IP addresses resolved once
@@ -164,7 +147,7 @@ func publicOnlyDialContext(timeout time.Duration) func(ctx context.Context, netw
 		if err != nil {
 			return nil, err
 		}
-		ordered := preferIPv4Order(ips)
+		ordered := netguard.PreferIPv4(ips)
 		var lastErr error
 		for i, ip := range ordered {
 			perAttempt := timeout

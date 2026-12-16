@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 )
 
 func withMockLookup(t *testing.T, fn func(context.Context, string) ([]netip.Addr, error)) {
@@ -557,12 +558,12 @@ func TestCDPDocResponseResetsChallengeFlagsAndFilteredEnvStripsSecrets(t *testin
 		t.Fatalf("stale challenge flags persisted: status=%d wwwAuth=%v cf=%v blocked=%v url=%q", status, wwwAuth, cfChallenge, proxyBlocked, finalURL)
 	}
 
-	ordered := preferIPv4Order([]netip.Addr{
+	ordered := netguard.PreferIPv4([]netip.Addr{
 		netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946"),
 		netip.MustParseAddr("93.184.216.34"),
 	})
 	if len(ordered) != 2 || !ordered[0].Is4() || ordered[1].Is4() {
-		t.Fatalf("preferIPv4Order = %v, want IPv4 first", ordered)
+		t.Fatalf("netguard.PreferIPv4 = %v, want IPv4 first", ordered)
 	}
 
 	filtered := filteredBrowserEnv(map[string]string{
@@ -586,6 +587,9 @@ func TestBridgeAuthOriginAndEndpoints(t *testing.T) {
 	stateDir := t.TempDir()
 	bridge, err := StartBridge(BridgeOptions{
 		StateDirectory: stateDir,
+		Window: NewWindowRunner(WindowOptions{
+			DesktopCheck: func([]string) error { return ErrDesktopUnavailable },
+		}),
 	})
 	if err != nil {
 		t.Fatalf("StartBridge failed: %v", err)

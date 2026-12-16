@@ -93,6 +93,9 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		headless = NewHeadlessPool(HeadlessOptions{Environment: envSlice, Proxy: proxy})
 	}
 	window := opts.Window
+	if window == nil {
+		window = NewWindowRunner(WindowOptions{Environment: envSlice, Proxy: proxy})
+	}
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

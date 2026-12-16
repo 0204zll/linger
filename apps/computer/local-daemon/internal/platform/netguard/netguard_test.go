@@ -63,7 +63,7 @@ func TestPreferIPv4OrdersIPv4AheadOfIPv6PreservingOrder(t *testing.T) {
 		netip.MustParseAddr("127.0.0.1"),
 		netip.MustParseAddr("10.0.0.2"),
 	}
-	got := preferIPv4(input)
+	got := PreferIPv4(input)
 	want := []netip.Addr{
 		netip.MustParseAddr("127.0.0.1"),
 		netip.MustParseAddr("10.0.0.2"),

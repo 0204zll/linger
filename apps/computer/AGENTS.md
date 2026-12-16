@@ -600,6 +600,12 @@
     loopback HTTP/CONNECT proxy (`publicProxy`) backed by `publicOnlyDialContext`
     (`--proxy-bypass-list=<-loopback>`, `--disable-quic`, non-proxied WebRTC UDP
     disabled), and searches Google (5 s reachability timeout) with Bing fallback.
+  - **CH3 (`anonymous_window`)**: opens a single throwaway zero-CDP real
+    desktop browser window (never passing `--remote-debugging-port` or
+    `--remote-debugging-pipe`), routes all traffic through the same loopback
+    public-only proxy, reads rendered page/SERP signals through the OS
+    accessibility tree, deletes its temporary profile on exit, and fails closed
+    with `desktop_unavailable` when no unlocked desktop session exists.
 
 ## Unified Runtime Setup
 

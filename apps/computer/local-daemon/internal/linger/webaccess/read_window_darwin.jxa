@@ -1,0 +1,217 @@
+ObjC.import("Foundation");
+ObjC.import("ApplicationServices");
+
+function axAttr(el, name) {
+  var ref = Ref();
+  var err = $.AXUIElementCopyAttributeValue(el, $(name), ref);
+  if (err !== 0) return null;
+  return ref[0];
+}
+
+function nsString(val) {
+  if (!val) return "";
+  try {
+    if ($.CFGetTypeID(val) === $.CFURLGetTypeID()) {
+      return ObjC.unwrap(ObjC.castRefToObject(val).absoluteString) || "";
+    }
+  } catch (e) {}
+  try {
+    var obj = ObjC.castRefToObject(val);
+    if (obj && obj.absoluteString) {
+      return ObjC.unwrap(obj.absoluteString) || "";
+    }
+    var s = ObjC.unwrap(obj);
+    return typeof s === "string" ? s : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function axChildren(el) {
+  var val = axAttr(el, "AXChildren");
+  if (!val) return [];
+  try {
+    var arr = ObjC.castRefToObject(val);
+    var out = [];
+    var n = arr.count;
+    for (var i = 0; i < n; i++) {
+      out.push(arr.objectAtIndex(i));
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
+function findWebArea(root, deadline) {
+  var stack = [{ el: root, depth: 0 }];
+  var visited = 0;
+  while (stack.length > 0 && visited < 400 && Date.now() < deadline) {
+    var cur = stack.pop();
+    visited++;
+    var role = nsString(axAttr(cur.el, "AXRole"));
+    if (role === "AXWebArea") return cur.el;
+    if (cur.depth < 14) {
+      var kids = axChildren(cur.el);
+      for (var i = kids.length - 1; i >= 0; i--) {
+        stack.push({ el: kids[i], depth: cur.depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+function extractWebArea(webArea, winTitle, deadline) {
+  var docURL = nsString(axAttr(webArea, "AXURL"));
+  var docTitle = nsString(axAttr(webArea, "AXTitle")) || winTitle || "";
+  var texts = [];
+  var links = [];
+  var iframeURLs = [];
+  var hasPassword = false;
+  var visited = 0;
+  var NODE_CAP = 3500;
+
+  function walk(el, depth, inside) {
+    if (visited >= NODE_CAP || depth > 35 || Date.now() >= deadline) return;
+    visited++;
+    var role = nsString(axAttr(el, "AXRole"));
+    var subrole = nsString(axAttr(el, "AXSubrole"));
+    if (inside && role === "AXWebArea") {
+      var u = nsString(axAttr(el, "AXURL"));
+      if (u) iframeURLs.push(u);
+      // Record iframe URLs for captcha/SSRF checks without exfiltrating nested iframe text.
+      return;
+    }
+    if (subrole === "AXSecureTextField") {
+      hasPassword = true;
+    }
+    if (role === "AXLink") {
+      var href = nsString(axAttr(el, "AXURL"));
+      var title = nsString(axAttr(el, "AXTitle")) || nsString(axAttr(el, "AXDescription")) || nsString(axAttr(el, "AXValue"));
+      if (!title) {
+        var lk = axChildren(el);
+        for (var j = 0; j < lk.length; j++) {
+          var t = nsString(axAttr(lk[j], "AXValue")) || nsString(axAttr(lk[j], "AXTitle"));
+          if (t) { title = t; break; }
+        }
+      }
+      if (href && title) {
+        links.push({ title: title.trim(), url: href.trim(), snippet: "" });
+      }
+    }
+    if (role === "AXStaticText" || role === "AXHeading") {
+      var txt = (nsString(axAttr(el, "AXValue")) || nsString(axAttr(el, "AXTitle")) || "").trim();
+      if (txt && (texts.length === 0 || texts[texts.length - 1] !== txt)) {
+        texts.push(txt);
+      }
+    }
+    var kids = axChildren(el);
+    for (var i = 0; i < kids.length; i++) {
+      walk(kids[i], depth + 1, true);
+    }
+  }
+
+  walk(webArea, 0, false);
+  var joined = texts.join("\n");
+  if (joined.length > 25000) joined = joined.slice(0, 25000);
+  return {
+    url: docURL,
+    title: docTitle,
+    text: joined,
+    has_password_input: hasPassword,
+    iframe_urls: iframeURLs,
+    links: links
+  };
+}
+
+function isValidSnapshotURL(u) {
+  if (!u) return false;
+  var lower = u.toLowerCase();
+  return (
+    lower !== "about:blank" &&
+    lower.indexOf("about:") !== 0 &&
+    lower.indexOf("chrome:") !== 0 &&
+    lower.indexOf("chrome-error:") !== 0 &&
+    lower.indexOf("edge:") !== 0
+  );
+}
+
+function hasCaptchaIframe(urls) {
+  if (!urls || urls.length === 0) return false;
+  for (var i = 0; i < urls.length; i++) {
+    var u = String(urls[i] || "").toLowerCase();
+    if (
+      u.indexOf("challenges.cloudflare.com") >= 0 ||
+      u.indexOf("hcaptcha.com") >= 0 ||
+      u.indexOf("recaptcha.net") >= 0 ||
+      u.indexOf("geo.captcha-delivery.com") >= 0 ||
+      u.indexOf("ct.captcha-delivery.com") >= 0 ||
+      u.indexOf("/recaptcha") >= 0 ||
+      u.indexOf("/sorry") >= 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function run(argv) {
+  if (!$.AXIsProcessTrusted()) {
+    return JSON.stringify({
+      ok: false,
+      code: "desktop_unavailable",
+      error: "macOS Accessibility permission is not granted"
+    });
+  }
+  var pid = parseInt(argv[0], 10) || 0;
+  var budgetSecs = parseFloat(argv[1]) || 20.0;
+  var isSERP = argv[2] === "1";
+  var deadline = Date.now() + Math.max(2000, budgetSecs * 1000);
+  var app = $.AXUIElementCreateApplication(pid);
+  var best = null;
+  var settledSince = 0;
+  var settledMode = "";
+
+  while (Date.now() < deadline) {
+    var winsVal = axAttr(app, "AXWindows");
+    if (winsVal) {
+      var wins = ObjC.castRefToObject(winsVal);
+      if (wins && wins.count > 0) {
+        for (var i = 0; i < wins.count; i++) {
+          var win = wins.objectAtIndex(i);
+          var webArea = findWebArea(win, deadline);
+          if (!webArea) continue;
+          var winTitle = nsString(axAttr(win, "AXTitle"));
+          var snap = extractWebArea(webArea, winTitle, deadline);
+          best = snap;
+          var validURL = isValidSnapshotURL(snap.url);
+          var ready = isSERP ? snap.links.length > 0 : snap.text.length >= 200;
+          if (validURL && (ready || snap.has_password_input || hasCaptchaIframe(snap.iframe_urls))) {
+            if (settledMode !== "fast") {
+              settledMode = "fast";
+              settledSince = Date.now();
+            } else if (Date.now() - settledSince >= 800) {
+              return JSON.stringify({ ok: true, data: snap });
+            }
+          } else if (validURL && (snap.text.length > 0 || snap.links.length > 0)) {
+            if (settledMode !== "slow") {
+              settledMode = "slow";
+              settledSince = Date.now();
+            } else if (Date.now() - settledSince >= 2500) {
+              return JSON.stringify({ ok: true, data: snap });
+            }
+          } else {
+            settledMode = "";
+            settledSince = 0;
+          }
+          break;
+        }
+      }
+    }
+    delay(0.25);
+  }
+  if (best) {
+    return JSON.stringify({ ok: true, data: best });
+  }
+  return JSON.stringify({ ok: false, error: "macOS browser window document did not appear before timeout" });
+}

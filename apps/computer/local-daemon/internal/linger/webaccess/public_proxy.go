@@ -262,6 +262,7 @@ func (p *publicProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stripHopByHop(dst)
+	dst.Del("X-Linger-Blocked")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 }
