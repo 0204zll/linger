@@ -36,6 +36,9 @@ type RuntimeMonitorOptions struct {
 	// refreshes should run. Nil means allowed.
 	RefreshAllowed     func() bool
 	FullRefreshAllowed func() bool
+	// BeforePeriodicRefresh refreshes managed profiles on idle full ticks.
+	// Explicit refresh requests already follow a profile write.
+	BeforePeriodicRefresh func(context.Context)
 	// RuntimeBusy reports an active operation. A running operation proves its
 	// Runtime works, so an inconclusive auth probe then keeps the ready state.
 	RuntimeBusy func() bool
@@ -164,8 +167,12 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 		executablesChanged := runtimeExecutablesChanged(current.Diagnostics)
 		var next DiscoveryResult
 		var err error
-		if (requested || envChanged || tick%options.FullRefreshEveryTicks == 0 || executablesChanged) &&
+		periodic := tick%options.FullRefreshEveryTicks == 0
+		if (requested || envChanged || periodic || executablesChanged) &&
 			(options.FullRefreshAllowed == nil || options.FullRefreshAllowed()) {
+			if periodic && !requested && options.BeforePeriodicRefresh != nil {
+				options.BeforePeriodicRefresh(ctx)
+			}
 			next, err = discover(ctx, activeDiscovery, executablesChanged)
 			if err == nil {
 				requested = false
@@ -177,7 +184,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
 			}
 		} else {
-			next, err = refreshRuntimeAuthentication(ctx, current, activeDiscovery, tick%options.FullRefreshEveryTicks == 0)
+			next, err = refreshRuntimeAuthentication(ctx, current, activeDiscovery, periodic)
 			if err == nil {
 				if options.RuntimeBusy != nil && options.RuntimeBusy() {
 					next = retainReadyRuntimesDuringInconclusiveProbes(current, published, next)

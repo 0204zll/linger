@@ -95,11 +95,16 @@
     BYOK saves record `supported_efforts` and `explicit_context_window` in
     `byok.json`. At startup the Daemon refreshes the active private BYOK
     model from `GET /models` in the background and updates Pi on changes.
-    Automatic windows follow the server, including `max_model_len`. A positive
-    window saved without the flag stays pinned. A pinned window still allows
-    effort refresh. Runtime discovery uses the managed Pi window without a
-    second model lookup. Pi defaults to off when allowed (including explicit
-    `none`-only endpoints), otherwise to the lowest advertised effort.
+    Before each idle periodic full discovery the Daemon refreshes the active
+    automatic window, including `max_model_len`, with a five-second limit.
+    This lets a failed lookup recover without blocking a user turn. A positive
+    legacy window stays pinned. Pins still allow private startup effort refresh.
+    Discovery reads the resulting Pi profile without another model lookup.
+    Connection checks and Pi use off when allowed, otherwise the lowest
+    declared effort. Missing metadata can reuse the last known values only for
+    the same endpoint, model and key. When the reasoning parameters of a
+    schema probe change, discard cached and in-flight results and let the
+    existing background probe verify support again.
   - Loaded PolyStrata models get their serving concurrency on the same status
     refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
     within the same 300 ms HTTP budget. The Daemon uses the deployment's

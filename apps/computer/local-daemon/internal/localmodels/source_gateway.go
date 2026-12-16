@@ -153,20 +153,32 @@ func (m *ModelSource) StartStartupByokMetadataRefresh(ctx context.Context, onUpd
 		defer cancel()
 		stop := context.AfterFunc(bgCtx, cancel)
 		defer stop()
-		if m.refreshByokMetadataWithGen(runCtx, gen) && onUpdated != nil {
+		if m.refreshByokMetadataWithGen(runCtx, gen, true) && onUpdated != nil {
 			onUpdated()
 		}
 	}()
 }
 
-func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGen uint64) bool {
+// RefreshAutomaticByokWindow lets the next idle discovery recover a missing
+// or stale automatic window without changing a manual or legacy pin.
+func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
+	if m == nil || m.stateDir == "" || m.oneShot || ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	gen := m.byokGeneration
+	m.mu.Unlock()
+	m.refreshByokMetadataWithGen(ctx, gen, false)
+}
+
+func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGen uint64, startup bool) bool {
 	ctx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
 	defer cancel()
 	if overlay := ReadOverlay(m.stateDir); overlay == nil || overlay.Mode != "byok" {
 		return false
 	}
 	endpoint, err := ResolveByokEndpoint(m.stateDir, nil, false, true)
-	if err != nil || !endpoint.Private {
+	if err != nil || (startup && !endpoint.Private) || (!startup && endpoint.ExplicitContextWindow) {
 		return false
 	}
 	m.mu.Lock()
@@ -177,7 +189,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	}
 
 	client := m.httpClient
-	if client == nil {
+	if client == nil && endpoint.Private {
 		// Private hostnames must also resolve to private addresses over HTTPS.
 		client = byokHTTPClient(nil, true, true)
 		defer client.CloseIdleConnections()
@@ -199,25 +211,29 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	// Merge into the latest saved credentials so concurrent capability probes
 	// and a newly pinned window survive the network round trip.
 	updated, err := LoadByokCredentials(m.stateDir)
-	if err != nil || updated == nil || updated.ModelID != endpoint.ModelID ||
-		updated.Protocol != endpoint.Protocol || updated.BaseURL != endpoint.BaseURL ||
-		updated.Path != endpoint.Path || updated.Endpoint != endpoint.Endpoint || updated.APIKey != endpoint.APIKey {
+	if err != nil || !endpoint.matches(updated) {
 		return false
 	}
 	if overlay := ReadOverlay(m.stateDir); overlay == nil || overlay.Mode != "byok" {
 		return false
 	}
-	changed := false
-	if !updated.ExplicitContextWindow && window > 0 && window != updated.ContextWindow {
-		updated.ContextWindow = window
-		changed = true
-	}
-	if len(efforts) > 0 && !slices.Equal(updated.SupportedEfforts, efforts) {
-		updated.SupportedEfforts = efforts
-		changed = true
-	}
-	if !changed {
+	windowChanged := !updated.ExplicitContextWindow && window > 0 && window != updated.ContextWindow
+	effortsChanged := startup && len(efforts) > 0 && !slices.Equal(updated.SupportedEfforts, efforts)
+	if !windowChanged && !effortsChanged {
 		return false
+	}
+	previous := updated.schemaThinking()
+	if windowChanged {
+		updated.ContextWindow = window
+	}
+	if effortsChanged {
+		updated.SupportedEfforts = efforts
+	}
+	resetSchema := effortsChanged && updated.Protocol == "openai-chat" && previous != updated.schemaThinking()
+	if resetSchema {
+		updated.NativeJSONSchema = ""
+		updated.NativeJSONSchemaProbeVersion = 0
+		updated.ReasoningBudgetSupported = false
 	}
 	_, err = m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		if err := ctx.Err(); err != nil {
@@ -225,6 +241,10 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		}
 		if err := SaveByokCredentials(m.stateDir, *updated); err != nil {
 			return wire.ModelSourceStatus{}, err
+		}
+		if resetSchema {
+			// An older probe can no longer publish results for this configuration.
+			m.resetByokProbeStateLocked()
 		}
 		return m.materializeByokLocked(*updated, m.readExecutableRuntimePaths())
 	})

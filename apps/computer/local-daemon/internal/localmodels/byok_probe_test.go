@@ -563,6 +563,64 @@ func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
 	}
 }
 
+func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
+	dir := t.TempDir()
+	saved := ByokCredentials{
+		BaseURL: "https://example.com", Path: "/v1", Protocol: "openai-responses",
+		Endpoint: "/responses", ModelID: "demo", APIKey: "first", ContextWindow: 8192,
+		SupportedEfforts: []string{"none"},
+	}
+	if err := SaveByokCredentials(dir, saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, listing, key string
+		want               []string
+		sent               any
+	}{
+		{"unavailable", "", "first", []string{"none"}, "none"},
+		{"missing model", `{"data":[{"id":"other"}]}`, "first", []string{"none"}, "none"},
+		{"missing efforts", `{"data":[{"id":"demo"}]}`, "first", []string{"none"}, "none"},
+		{"required reasoning", `{"data":[{"id":"demo","reasoning_efforts":["high","low"]}]}`, "first", []string{"high", "low"}, "low"},
+		{"different credentials", "", "second", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := wire.ByokConfigInput{BaseURL: saved.BaseURL, Path: saved.Path, Protocol: saved.Protocol,
+				Endpoint: saved.Endpoint, ModelID: saved.ModelID, APIKey: tc.key}
+			ep, err := ResolveByokEndpoint(dir, &input, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var effort any
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				body := tc.listing
+				if r.Method == http.MethodPost {
+					var req map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						return nil, err
+					}
+					reasoning, _ := req["reasoning"].(map[string]any)
+					effort = reasoning["effort"]
+					body = `{"output":[]}`
+				} else if body == "" {
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			got, err := ProbeByokUpstream(t.Context(), client, ep)
+			if err != nil || !slices.Equal(got.SupportedEfforts, tc.want) {
+				t.Fatalf("efforts = %v, want %v, error %v", got.SupportedEfforts, tc.want, err)
+			}
+			if effort != tc.sent {
+				t.Fatalf("sent effort %v, want %v", effort, tc.sent)
+			}
+			if tc.key != saved.APIKey && got.ContextWindow != defaultByokContextWindow {
+				t.Fatal("inherited window across credentials")
+			}
+		})
+	}
+}
+
 func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1462,6 +1520,9 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
+					if tc.onlyEffort != "" && body["reasoning_effort"] != tc.onlyEffort {
+						t.Errorf("sent effort = %v, want %q", body["reasoning_effort"], tc.onlyEffort)
+					}
 					if _, hasSchema := body["response_format"]; hasSchema {
 						schemaCalls++
 						lastSchemaPayload = body
@@ -1513,9 +1574,6 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			}
 			if creds.NativeJSONSchema != tc.wantNativeSchema {
 				t.Fatalf("NativeJSONSchema = %q, want %q", creds.NativeJSONSchema, tc.wantNativeSchema)
-			}
-			if tc.onlyEffort != "" && lastSchemaPayload["reasoning_effort"] != tc.onlyEffort {
-				t.Fatalf("schema effort = %v, want %q", lastSchemaPayload["reasoning_effort"], tc.onlyEffort)
 			}
 			budget, present := lastSchemaPayload["reasoning_budget_tokens"]
 			if present != tc.wantBudget || (present && (budget != float64(StreamingReasoningBudgetTokens) || lastSchemaPayload["reasoning_effort"] != "low")) {

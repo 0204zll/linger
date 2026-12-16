@@ -147,6 +147,12 @@ type ByokEndpoint struct {
 	Private               bool
 }
 
+// The same model ID can resolve to different backends for different keys.
+func (e ByokEndpoint) matches(saved *ByokCredentials) bool {
+	return saved != nil && saved.ModelID == e.ModelID && saved.Protocol == e.Protocol &&
+		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
+}
+
 // RequestURL returns the concrete upstream URL where inference requests go.
 func (e ByokEndpoint) RequestURL() string {
 	return e.BaseURL + e.Path + e.Endpoint
@@ -412,6 +418,40 @@ func byokAllowsEffort(efforts []string, effort string) bool {
 	return len(efforts) == 0 || slices.Contains(efforts, effort)
 }
 
+// A cached schema result only applies to the same reasoning parameters.
+type byokSchemaThinking struct {
+	effort          string
+	budget          bool
+	useChatTemplate bool
+	enableThinking  bool
+}
+
+func byokRequestEffort(efforts []string) string {
+	// Untyped endpoints may reject a reasoning field altogether.
+	if len(efforts) == 0 {
+		return ""
+	}
+	return native.NormalizeReasoningEffort("none", efforts, "")
+}
+
+func byokSchemaParameters(control string, efforts []string) byokSchemaThinking {
+	if control == piThinkingControlQwenChatTemplate {
+		return byokSchemaThinking{useChatTemplate: true, enableThinking: !byokAllowsEffort(efforts, "none")}
+	}
+	params := byokSchemaThinking{effort: byokRequestEffort(efforts)}
+	if control == piThinkingControlReasoningEffortNone {
+		if params.effort == "" {
+			params.effort = "none"
+		}
+		params.budget = byokAllowsEffort(efforts, "low")
+	}
+	return params
+}
+
+func (c ByokCredentials) schemaThinking() byokSchemaThinking {
+	return byokSchemaParameters(c.ThinkingControl, c.SupportedEfforts)
+}
+
 // probeByokNativeJSONSchema sends a minimal streaming OpenAI Chat
 // Completions request asking for plain prose ("Reply with ok.") while
 // attaching a strict response_format json_schema (`{"ok": <boolean>}`) to
@@ -452,30 +492,25 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 		},
 	}
 	var budgetTimedOut bool
-	effort := native.NormalizeReasoningEffort("none", endpoint.SupportedEfforts, "")
-	switch thinkingControl {
-	case piThinkingControlReasoningEffortNone:
-		if endpoint.Private && byokAllowsEffort(endpoint.SupportedEfforts, "low") {
-			// Probe the same combination used by streaming speech. A strict
-			// endpoint may reject this optional field but still support schemas.
-			payload["reasoning_effort"] = "low"
-			payload["reasoning_budget_tokens"] = StreamingReasoningBudgetTokens
-			schema, budgetTimedOut = requestByokSchema(ctx, client, endpoint, payload)
-			if schema == "" && !budgetTimedOut {
-				return "", 0, false
-			}
-			if schema == piNativeJSONSchemaSupportedStreaming || schema == piNativeJSONSchemaSupportedBuffered {
-				return schema, byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
-			}
-			delete(payload, "reasoning_budget_tokens")
+	thinking := byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts)
+	if endpoint.Private && thinking.budget {
+		// Probe the same combination used by streaming speech. A strict
+		// endpoint may reject this optional field but still support schemas.
+		payload["reasoning_effort"] = "low"
+		payload["reasoning_budget_tokens"] = StreamingReasoningBudgetTokens
+		schema, budgetTimedOut = requestByokSchema(ctx, client, endpoint, payload)
+		if schema == "" && !budgetTimedOut {
+			return "", 0, false
 		}
-		payload["reasoning_effort"] = effort
-	case piThinkingControlQwenChatTemplate:
-		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": effort != "none"}
-	default:
-		if len(endpoint.SupportedEfforts) > 0 {
-			payload["reasoning_effort"] = effort
+		if schema == piNativeJSONSchemaSupportedStreaming || schema == piNativeJSONSchemaSupportedBuffered {
+			return schema, byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
 		}
+		delete(payload, "reasoning_budget_tokens")
+	}
+	if thinking.useChatTemplate {
+		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": thinking.enableThinking}
+	} else if thinking.effort != "" {
+		payload["reasoning_effort"] = thinking.effort
 	}
 	schema, _ = requestByokSchema(ctx, client, endpoint, payload)
 	if schema == "" {
@@ -899,48 +934,34 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	if (requireModel || modelID != "") && !byokModelIDPattern.MatchString(modelID) {
 		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
 	}
-	window := defaultByokContextWindow
-	explicitWindow := false
-	var supportedEfforts []string
-	if saved != nil && saved.ContextWindow > 0 && sameByokOrigin(saved.BaseURL, baseURL) && saved.ModelID == modelID {
-		window = saved.ContextWindow
-		if saved.BaseURL == baseURL && saved.Path == urlPath && saved.Endpoint == endpoint && saved.Protocol == input.Protocol {
-			supportedEfforts = saved.SupportedEfforts
-		}
+	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
+	if err != nil {
+		return ByokEndpoint{}, err
+	}
+	target := ByokEndpoint{
+		BaseURL: baseURL, Path: urlPath, Endpoint: endpoint, Protocol: input.Protocol,
+		APIKey: apiKey, ModelID: modelID, Private: private, ContextWindow: defaultByokContextWindow,
+	}
+	if target.matches(saved) {
+		target.ContextWindow = saved.ContextWindow
+		target.SupportedEfforts = saved.SupportedEfforts
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Context window must be a positive integer."}
 		}
-		window = *input.ContextWindow
-		explicitWindow = true
+		target.ContextWindow = *input.ContextWindow
+		target.ExplicitContextWindow = true
 	}
 	// Omitting concurrency on an explicit BYOK input resets to automatic
 	// concurrency (0) rather than inheriting a previously saved manual limit.
-	var concurrency uint64
 	if input.Concurrency != nil {
 		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}
 		}
-		concurrency = *input.Concurrency
+		target.Concurrency = *input.Concurrency
 	}
-	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	return ByokEndpoint{
-		BaseURL:               baseURL,
-		Path:                  urlPath,
-		Endpoint:              endpoint,
-		Protocol:              input.Protocol,
-		APIKey:                apiKey,
-		ModelID:               modelID,
-		ContextWindow:         window,
-		ExplicitContextWindow: explicitWindow,
-		SupportedEfforts:      supportedEfforts,
-		Concurrency:           concurrency,
-		Private:               private,
-	}, nil
+	return target, nil
 }
 
 func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredentials, baseURL string, private bool) (string, error) {
@@ -1186,7 +1207,6 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	if deadline, ok := ctx.Deadline(); ok {
 		listBudget = min(listBudget, time.Until(deadline)/2)
 	}
-	sendNone := false
 	if listBudget > 250*time.Millisecond {
 		listCtx, cancel := context.WithTimeout(ctx, listBudget)
 		listed, err := fetchByokListedModels(listCtx, client, endpoint)
@@ -1196,18 +1216,20 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
 				window = foundWindow
 			}
-			endpoint.SupportedEfforts = foundEfforts
-			sendNone = slices.Contains(foundEfforts, "none")
+			if len(foundEfforts) > 0 {
+				endpoint.SupportedEfforts = foundEfforts
+			}
 		}
 	}
 
+	effort := byokRequestEffort(endpoint.SupportedEfforts)
 	body := map[string]any{"model": endpoint.ModelID}
 	switch endpoint.Protocol {
 	case "openai-responses":
 		body["input"] = "Reply with OK."
 		body["stream"] = false
-		if sendNone {
-			body["reasoning"] = map[string]string{"effort": "none"}
+		if effort != "" {
+			body["reasoning"] = map[string]string{"effort": effort}
 		}
 	case "openai-chat":
 		// Output token limits are optional on Chat Completions; newer OpenAI
@@ -1215,8 +1237,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		// max_completion_tokens, so omit both on the minimal probe.
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
 		body["stream"] = false
-		if sendNone {
-			body["reasoning_effort"] = "none"
+		if effort != "" {
+			body["reasoning_effort"] = effort
 		}
 	case "anthropic":
 		// Anthropic Messages requires max_tokens on every request.

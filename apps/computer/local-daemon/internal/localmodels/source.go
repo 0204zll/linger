@@ -1405,9 +1405,8 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 	// stream when saving the same endpoint. Leave the probe pending.
 	if endpoint.Private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == "" {
 		previous, _ := LoadByokCredentials(m.stateDir)
-		if previous != nil && previous.Protocol == creds.Protocol && previous.APIKey == creds.APIKey &&
-			byokNativeSchemaProbeKey(*previous) == byokNativeSchemaProbeKey(creds) &&
-			previous.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming {
+		if endpoint.matches(previous) && previous.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming &&
+			previous.schemaThinking() == creds.schemaThinking() {
 			creds.NativeJSONSchema = previous.NativeJSONSchema
 		}
 	}
