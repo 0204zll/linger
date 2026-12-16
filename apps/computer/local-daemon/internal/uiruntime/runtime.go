@@ -126,6 +126,8 @@ type Call struct {
 	Namespace   string
 	Method      string
 	Arguments   json.RawMessage
+	// HumanWindow is set by the host only for a read of the bound browser window.
+	HumanWindow *HumanSession `json:"-"`
 }
 
 // HumanSession holds the bounded browser window binding persisted across
@@ -405,12 +407,24 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 				return result, errors.New("invalid UI callback request")
 			}
 			lastID = msg.ID
-			value, callErr := r.opts.Dispatch(hard, Call{Generation: result.Generation, ExecutionID: execution, ID: msg.ID, Namespace: msg.Namespace, Method: msg.Method, Arguments: msg.Arguments})
+			call := Call{Generation: result.Generation, ExecutionID: execution, ID: msg.ID, Namespace: msg.Namespace, Method: msg.Method, Arguments: msg.Arguments}
+			call.HumanWindow = r.humanWindowForRead(call)
+			value, callErr := r.opts.Dispatch(hard, call)
+			reply := map[string]any{"type": "reply", "execution": execution, "id": msg.ID}
+			// Cancellation may prevent the guest from receiving the reply.
+			if sess := call.HumanWindow; sess != nil && windowClosed(value, callErr) {
+				r.mu.Lock()
+				if r.humanSession == sess {
+					r.humanSession = nil
+					reply["clear_human_session"] = true
+				}
+				r.mu.Unlock()
+			}
 			if err = executionCause(hard, schedulingCtx); err != nil {
 				return result, err
 			}
 			if callErr != nil {
-				reply := map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "error": callErr.Error()}
+				reply["error"] = callErr.Error()
 				if errors.Is(callErr, ErrNoAutoContext) {
 					reply["no_auto_context"] = true
 				}
@@ -431,11 +445,14 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 				if !json.Valid(value) {
 					return result, errors.New("UI dispatcher returned invalid JSON")
 				}
-				err = c.send(hard, map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "value": value}, r.opts.Limits.MaxProtocolBytes)
+				reply["value"] = value
+				err = c.send(hard, reply, r.opts.Limits.MaxProtocolBytes)
 				if errors.Is(err, errFrameTooLarge) {
 					// The action has completed; reject only this call so the
 					// script keeps its state and can read a smaller result.
-					err = c.send(hard, map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "error": "UI call completed, but its result exceeds the byte limit; do not replay it"}, r.opts.Limits.MaxProtocolBytes)
+					delete(reply, "value")
+					reply["error"] = "UI call completed, but its result exceeds the byte limit; do not replay it"
+					err = c.send(hard, reply, r.opts.Limits.MaxProtocolBytes)
 				}
 			}
 			if err != nil {
@@ -538,6 +555,35 @@ func executionCause(hard, scheduling context.Context) error {
 		return context.Cause(scheduling)
 	}
 	return nil
+}
+
+func (r *Runtime) humanWindowForRead(call Call) *HumanSession {
+	if call.Namespace != "computer" || call.Method != "get_window_state" {
+		return nil
+	}
+	r.mu.Lock()
+	sess := r.humanSession
+	r.mu.Unlock()
+	var target struct {
+		PID      int `json:"pid"`
+		WindowID int `json:"window_id"`
+	}
+	if sess == nil || json.Unmarshal(call.Arguments, &target) != nil || target.PID != sess.PID || target.WindowID != sess.WindowID {
+		return nil
+	}
+	return sess
+}
+
+func windowClosed(value json.RawMessage, err error) bool {
+	if err != nil {
+		return ErrorCode(err) == "COMPUTER_WINDOW_NOT_FOUND"
+	}
+	var result struct {
+		Meta struct {
+			Closed bool `json:"window_closed"`
+		} `json:"_meta"`
+	}
+	return bytes.Contains(value, []byte(`"window_closed"`)) && json.Unmarshal(value, &result) == nil && result.Meta.Closed
 }
 
 // Reset discards only guest state. An active or draining Exec returns ErrBusy.

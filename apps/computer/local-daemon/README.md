@@ -1370,7 +1370,11 @@ direction and amount without sending keys. After a runtime child restart,
 the Daemon revalidates a bound `(pid, window_id)` window lease within the same
 Operation (active-window Linux sessions without verifiable window IDs are not
 restored across child restarts) and completes an unfiltered full observation
-before reuse. Disabling `human_page_bg` restores Windows
+before reuse. Windows checks the bound window and its process before
+each read and rechecks them on driver failure. Confirmed closure clears the
+matching binding across cancellation and guest resets, including direct window
+observations. Transient errors leave the binding available for retry.
+Disabling `human_page_bg` restores Windows
 `type_text`, page-key scrolling, and the non-empty submit check. It also
 disables session recovery after child restart.
 

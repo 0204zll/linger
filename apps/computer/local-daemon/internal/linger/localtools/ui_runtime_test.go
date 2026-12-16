@@ -4410,6 +4410,84 @@ func TestUIValidateHumanSession(t *testing.T) {
 	}
 }
 
+func TestHumanPageWindowObservation(t *testing.T) {
+	for _, tc := range []struct{ platform, mode string }{
+		{"windows", "blocked link"}, {"windows", "after restore"}, {"windows", "mid-read"},
+		{"windows", "closed"}, {"windows", "driver code"}, {"windows", "transient"},
+		{"darwin", "driver code"}, {"darwin", "transient"},
+	} {
+		t.Run(tc.platform+"/"+tc.mode, func(t *testing.T) {
+			mode := tc.mode
+			original := windowsInspectWindow
+			t.Cleanup(func() { windowsInspectWindow = original })
+			var closed atomic.Bool
+			windowsInspectWindow = func(_, wid int64) windowsWindowIdentity {
+				if tc.platform != "windows" {
+					t.Error("unexpected Windows inspection")
+				}
+				return windowsWindowIdentity{Exists: wid != 77 || !closed.Load(), PID: 910}
+			}
+			op := &operation{ctx: t.Context()}
+			op.cua = &cuaSession{op: op}
+			var launches, reads atomic.Int32
+			f := newUIRuntimeDriverFixtureForOperation(t, tc.platform, false, computerconfig.DefaultUIFeatures(), "computer",
+				[]string{"launch_app", "get_window_state"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+					if name == "launch_app" {
+						id := 76 + launches.Add(1)
+						return json.RawMessage(fmt.Sprintf(`{"content":[],"structuredContent":{"pid":910,"window_id":%d}}`, id)), nil
+					}
+					if reads.Add(1) == 2 {
+						switch mode {
+						case "driver code":
+							return withoutStructured(json.RawMessage(`{"isError":true,"content":[],"structuredContent":{"code":"window_id_not_found"}}`)), nil
+						case "mid-read", "transient":
+							closed.Store(mode == "mid-read")
+							return withoutStructured(json.RawMessage(`{"isError":true,"content":[],"structuredContent":{"code":"tool_invocation_failed"}}`)), nil
+						}
+					}
+					return uiTextResult("live"), nil
+				}, op)
+			clear, err := f.set.RegisterToolReviewer(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear()
+			op.cua.holdAgentChromeWindow(910, 77, 1, "")
+			op.manager.setSharedWindow("chrome", 910, 77)
+			const open = `return (await ui.humanPage("https://example.com/")).window_id`
+			check := func(code, want string) {
+				t.Helper()
+				if got := f.execute(t, code); !strings.Contains(string(got), want) {
+					t.Fatalf("want %s, got %s", want, got)
+				}
+			}
+			check(open, `"value":77`)
+			switch mode {
+			case "closed":
+				closed.Store(true)
+				check("await ui.humanPage()", "COMPUTER_WINDOW_NOT_FOUND: browser window no longer exists")
+				return
+			case "blocked link", "after restore":
+				check("for (;;) {}", `"state_reset":true`)
+				if mode == "blocked link" {
+					check(`await ui.humanPage("https://example.com/path?q=1")`, "COMPUTER_DEEPLINK_BLOCKED")
+				} else {
+					check(open, `"value":77`)
+				}
+				closed.Store(true)
+			case "transient":
+				check(open, `"isError":true`)
+				check(open, `"value":77`)
+				return
+			}
+			check(open, `"value":78`)
+			if mode == "blocked link" && reads.Load() != 2 || mode == "after restore" && reads.Load() != 3 {
+				t.Fatalf("dispatched stale read: %d reads", reads.Load())
+			}
+		})
+	}
+}
+
 func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 	var launches atomic.Int32
 	windowMissing := false

@@ -11917,6 +11917,8 @@ const bridgeBytecode =
       const message = parse(text), item = pending.get(message.id);
       if (!item) throw new Error('Unknown UI reply');
       pending.delete(message.id);
+      // Direct window observations also need to retire the binding before a hot reset.
+      if (hasOwn.call(message, 'clear_human_session') && message.clear_human_session === true) setHumanPageSession(null);
       if (typeof message.error === 'string') {
         const err = new Error(message.error);
         if (typeof message.id === 'number' && message.id > 0) {

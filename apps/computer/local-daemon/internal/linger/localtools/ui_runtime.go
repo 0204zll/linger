@@ -2206,6 +2206,17 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: permission review exhausted the response budget")
 	}
+	// Check after permission and pause waits. The HWND may have been recycled.
+	window := call.HumanWindow
+	checkWindow := window != nil && u.targetOS() == "windows"
+	missingWindow := func() bool {
+		id := windowsInspectWindow(0, int64(window.WindowID))
+		return !id.Exists || (id.PID > 0 && id.PID != int64(window.PID))
+	}
+	if checkWindow && missingWindow() {
+		structuredCode = "COMPUTER_WINDOW_NOT_FOUND"
+		return nil, codedError(structuredCode, "browser window no longer exists")
+	}
 	u.receipts[index].Status = "dispatched"
 	result, err := u.rpc(ctx, endpoint, "tools/call", map[string]any{"name": name, "arguments": call.Arguments})
 	if err != nil {
@@ -2269,7 +2280,11 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		if len(text) > 4000 {
 			text = text[:4000]
 		}
-		if code := exactUIErrorCode(structured.Code); code != "" {
+		// Windows CUA can report only tool_invocation_failed if the window
+		// disappeared during the read. Never infer closure from that code alone.
+		if window != nil && envelope.IsError && (structured.Code == "window_id_not_found" || (checkWindow && missingWindow())) {
+			structuredCode = "COMPUTER_WINDOW_NOT_FOUND"
+		} else if code := exactUIErrorCode(structured.Code); code != "" {
 			structuredCode = code
 		} else if call.Namespace == "computer" {
 			structuredCode = exactUIErrorCode(structured.Error.Code)

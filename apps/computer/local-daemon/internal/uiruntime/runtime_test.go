@@ -15103,6 +15103,66 @@ func TestHumanPageSessionSurvivesChildReap(t *testing.T) {
 	}
 }
 
+func TestHumanPageClosureAcrossCancellationAndHotReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, code string
+		keep, hot          bool
+	}{
+		{"closed", "await ui.humanPage()", "COMPUTER_WINDOW_NOT_FOUND", false, false},
+		{"closed metadata", "await ui.humanPage()", "", false, false},
+		{"busy", "await ui.humanPage()", "COMPUTER_BUSY", true, false},
+		{"other window", "await ui.window(42,92).observe()", "COMPUTER_WINDOW_NOT_FOUND", true, false},
+		{"other process", "await ui.window(43,91).observe()", "COMPUTER_WINDOW_NOT_FOUND", true, false},
+		{"hot reset", "await ui.window(42,91).observe()", "COMPUTER_WINDOW_NOT_FOUND", false, true},
+		{"hot reset metadata", "await ui.window(42,91).observe()", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheduling, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reads := 0
+			r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, call Call) (json.RawMessage, error) {
+				switch call.Method {
+				case "launch_app":
+					return json.RawMessage(`{"structuredContent":{"pid":42,"window_id":91}}`), nil
+				case "get_window_state":
+					reads++
+					if reads == 2 {
+						if !tc.hot {
+							cancel()
+						}
+						if tc.code == "" {
+							return json.RawMessage(`{"_meta":{"window_closed":true},"content":[]}`), nil
+						}
+						return nil, WithErrorCode(errors.New("observation failed"), tc.code)
+					}
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=91 pid=42"}]}`), nil
+				default:
+					return nil, fmt.Errorf("unexpected method %s", call.Method)
+				}
+			}, Limits{})
+			execute(t, r, `await ui.humanPage("https://example.com/")`)
+			if tc.hot {
+				child := r.child
+				gen := r.Generation()
+				_, err := r.Exec(t.Context(), scheduling, "try{"+tc.script+"}catch{};ui.computer.list_windows({});throw new Error('unsettled')")
+				if err == nil || !strings.Contains(err.Error(), "unsettled") || r.Generation() == gen || r.child != child || r.humanSession != nil || reads != 2 {
+					t.Fatalf("expected hot reset after closure: %v", err)
+				}
+			} else if _, err := r.Exec(t.Context(), scheduling, tc.script); !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+			_, err := r.Exec(t.Context(), t.Context(), "await ui.humanPage()")
+			if tc.keep {
+				if err != nil || reads != 3 {
+					t.Fatalf("lost live window: reads=%d err=%v", reads, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "No active humanPage session") || reads != 2 {
+				t.Fatalf("retried closed window: reads=%d err=%v", reads, err)
+			}
+		})
+	}
+}
+
 func TestHumanSessionFrameValidation(t *testing.T) {
 	valid := HumanSession{Origin: "https://example.com", URL: "https://example.com/path", PID: 1, WindowID: 2}
 	for _, change := range []func(*HumanSession){
