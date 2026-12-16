@@ -47,6 +47,7 @@ const (
 	DecisionKindRoomCreation          = "room_creation"
 	DecisionKindComputerPermission    = "computer_permission"
 	DecisionKindSearchKey             = "search_key"
+	DecisionKindWebSiteAuth           = "web_site_auth"
 )
 
 // decisionTTL bounds how long a Connector write or Agent change waits for its
@@ -82,6 +83,7 @@ type DecisionCommand struct {
 	BrowserConnection  *BrowserConnectionDecision
 	ComputerPermission *ComputerPermissionDecision
 	SearchKey          *SearchKeyDecision
+	WebSiteAuth        *WebSiteAuthDecision
 }
 
 // decisionDraft is a command's card before it is stored.
@@ -102,7 +104,8 @@ func (command DecisionCommand) draft() (decisionDraft, error) {
 	set := 0
 	for _, present := range []bool{command.ConnectorWrite != nil, command.AgentChange != nil, command.Question != nil,
 		command.RuntimePermission != nil, command.ConnectionAuth != nil, command.ProviderKey != nil,
-		command.BrowserConnection != nil, command.ComputerPermission != nil, command.SearchKey != nil} {
+		command.BrowserConnection != nil, command.ComputerPermission != nil, command.SearchKey != nil,
+		command.WebSiteAuth != nil} {
 		if present {
 			set++
 		}
@@ -144,6 +147,8 @@ func (command DecisionCommand) draft() (decisionDraft, error) {
 		return command.ComputerPermission.draft()
 	case command.SearchKey != nil:
 		return command.SearchKey.draft()
+	case command.WebSiteAuth != nil:
+		return command.WebSiteAuth.draft()
 	default:
 		permission := command.RuntimePermission
 		if permission.ContextKey == "" || permission.ActionDigest == "" || len(permission.Runtime) == 0 || strings.TrimSpace(permission.Card.Title) == "" {
@@ -319,6 +324,8 @@ func (s *Service) CreateDecision(
 		pending, found, err = skipNonBlockingSearchKeyTip(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID)
 	case command.SearchKey != nil:
 		pending, found, err = reusePendingSearchKey(ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.AlterEgoTaskID, requestJSON, viewJSON)
+	case command.WebSiteAuth != nil:
+		pending, found, err = reusePendingWebSiteAuth(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.WebSiteAuth.SiteDomain, command.AlterEgoTaskID)
 	}
 	if err != nil {
 		return CreateResult{}, err
@@ -435,7 +442,7 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 		kind != DecisionKindQuestion && len(command.Answers) > 0 ||
 		kind != DecisionKindConnectionAuth && command.ConnectionID != "" ||
 		kind != DecisionKindConnectorWrite && command.Remember ||
-		kind != DecisionKindRuntimePermission && command.ApprovalScope != "" ||
+		kind != DecisionKindRuntimePermission && kind != DecisionKindWebSiteAuth && command.ApprovalScope != "" ||
 		kind != DecisionKindProfileSetupSources && (len(command.Links) > 0 || len(command.AttachmentUploadIDs) > 0) {
 		return decisionAnswer{}, "", ErrInvalid
 	}
@@ -493,6 +500,24 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 			return decisionAnswer{}, "", ErrInvalid
 		}
 		return decisionAnswer{Decision: "deny"}, "denied", nil
+	case DecisionKindWebSiteAuth:
+		if command.Decision == "approve" {
+			if command.Comment != "" {
+				return decisionAnswer{}, "", ErrInvalid
+			}
+			scope := command.ApprovalScope
+			if scope == "" {
+				scope = "once"
+			}
+			if scope != "once" && scope != "always" {
+				return decisionAnswer{}, "", ErrInvalid
+			}
+			return decisionAnswer{Decision: "approve", ApprovalScope: scope}, "answered", nil
+		}
+		if command.Decision != "deny" || command.ApprovalScope != "" {
+			return decisionAnswer{}, "", ErrInvalid
+		}
+		return decisionAnswer{Decision: "deny", Comment: command.Comment}, "denied", nil
 	case DecisionKindRoomCreation:
 		if command.Decision == "approve" && command.Comment == "" {
 			return decisionAnswer{Decision: "approve"}, "succeeded", nil
@@ -697,6 +722,18 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 		}
 		if status == "authorizing" {
 			lifetime = connectionAuthorizationTTL.Seconds()
+		}
+	case authority.Kind == DecisionKindWebSiteAuth && answer.Decision == "approve":
+		clearExpiry = true
+		var stored webSiteAuthView
+		if err := json.Unmarshal(authority.View, &stored); err != nil || stored.SiteDomain == "" {
+			return decisionOutcome{}, ErrInvalid
+		}
+		if err := upsertWebSiteAuthorizationInTx(
+			ctx, tx, authority.TenantID, authority.DeciderActorID, authority.RequestedByActorID,
+			stored.SiteDomain, answer.ApprovalScope,
+		); err != nil {
+			return decisionOutcome{}, err
 		}
 	}
 	var expiresAt pgtype.Timestamptz
@@ -1031,6 +1068,12 @@ func decisionNoticeText(decisionID string, decision decisionRecord) (string, err
 		return computerPermissionNoticeText(decisionID, view, decision.Status), nil
 	case DecisionKindSearchKey:
 		return searchKeyNoticeText(decisionID, decision, answer, result)
+	case DecisionKindWebSiteAuth:
+		var view webSiteAuthView
+		if err := json.Unmarshal(decision.View, &view); err != nil {
+			return "", err
+		}
+		return webSiteAuthNoticeText(decisionID, view, decision.Status, answer, decision.AlterEgoTaskID.Valid), nil
 	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources, DecisionKindRoomCreation:
 		return "", nil
 	default:
@@ -1075,6 +1118,7 @@ type decisionCard struct {
 	RoomCreation       json.RawMessage `json:"room_creation,omitempty"`
 	ComputerPermission json.RawMessage `json:"computer_permission,omitempty"`
 	SearchKey          json.RawMessage `json:"search_key,omitempty"`
+	WebSiteAuth        json.RawMessage `json:"web_site_auth,omitempty"`
 }
 
 // encodeDecisionCard projects one decision card. decidedBy is the Human who
@@ -1168,6 +1212,15 @@ func encodeDecisionCard(
 		}
 		card.Title = view.Prompt
 		if card.SearchKey, err = searchKeyCardView(view); err != nil {
+			return nil, err
+		}
+	case DecisionKindWebSiteAuth:
+		var view webSiteAuthView
+		if err := json.Unmarshal(decision.View, &view); err != nil {
+			return nil, err
+		}
+		card.Title = view.Prompt
+		if card.WebSiteAuth, err = webSiteAuthCardView(view); err != nil {
 			return nil, err
 		}
 	default:

@@ -398,4 +398,135 @@ func (a *App) connectAgentWebBackend(c *gin.Context) {
 	}
 }
 
+// checkAgentWebSiteAuthorization checks whether the Agent holds an active
+// signed-in browsing grant from its Human for the URL's registrable domain.
+// When unauthorized and request_if_missing is true (default), it posts or
+// reuses a blocking web_site_auth card and answers 409 login_site_requested.
+func (a *App) checkAgentWebSiteAuthorization(c *gin.Context) {
+	var input api.WebSiteAuthCheckRequest
+	token, auth, ok := a.authorizeWebSearch(c, &input, false)
+	if !ok {
+		return
+	}
+	siteDomain, err := typedcard.NormalizeSiteDomain(input.Url)
+	if err != nil {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "URL must be a public http or https address with a registrable domain")
+		return
+	}
+	if auth.SponsorActorID == "" {
+		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Signed-in site authorization requires a Human sponsor")
+		return
+	}
+	grant, found, err := a.typedCards.CheckWebSiteAuthorization(c.Request.Context(), auth.TenantID, auth.SponsorActorID, auth.AgentActorID, siteDomain)
+	if err != nil {
+		a.logger.Error("web_search.site_auth_check_failed", "request_id", c.GetString("request_id"), "error_type", fmt.Sprintf("%T", err))
+		a.writeAgentAPIError(c, http.StatusInternalServerError, api.AgentApiErrorCodeInternalError, "Could not check website authorization")
+		return
+	}
+	if found {
+		scope := api.WebSiteAuthScope(grant.Scope)
+		c.JSON(http.StatusOK, api.WebSiteAuthCheckResponse{
+			Authorized: true,
+			SiteDomain: grant.SiteDomain,
+			Scope:      &scope,
+			ExpiresAt:  grant.ExpiresAt,
+			GrantId:    &grant.ID,
+			TenantId:   &auth.TenantID,
+			AgentId:    &auth.AgentID,
+		})
+		return
+	}
+	if input.RequestIfMissing != nil && !*input.RequestIfMissing {
+		c.JSON(http.StatusOK, api.WebSiteAuthCheckResponse{
+			Authorized: false,
+			SiteDomain: siteDomain,
+			TenantId:   &auth.TenantID,
+			AgentId:    &auth.AgentID,
+		})
+		return
+	}
+	prompt := fmt.Sprintf("Allow me to read %s using your signed-in local browser?", siteDomain)
+	roomID, card, ok := a.postConnectorCard(c, token, webSearchAction, prompt, typedcard.DecisionCommand{
+		WebSiteAuth: &typedcard.WebSiteAuthDecision{
+			Prompt:     prompt,
+			SiteDomain: siteDomain,
+			URL:        input.Url,
+		},
+	})
+	if !ok {
+		return
+	}
+	a.writeAgentAPIErrorWithDetails(
+		c,
+		http.StatusConflict,
+		api.AgentApiErrorCodeLoginSiteRequested,
+		fmt.Sprintf("Waiting for the user to authorize signed-in browser access to %s; a card asking for permission is in the chat. End your turn and wait for the decision.", siteDomain),
+		&api.AgentApiErrorDetails{
+			SiteDomain:    &siteDomain,
+			RoomId:        &roomID,
+			MessageId:     &card.MessageID,
+			InteractionId: &card.DecisionID,
+		},
+	)
+}
+
+// recordAgentWebSiteReceipt records a non-waking Room receipt summarizing
+// signed-in local browser reads on one site during the current Run.
+func (a *App) recordAgentWebSiteReceipt(c *gin.Context) {
+	var input api.WebSiteReceiptRequest
+	_, auth, ok := a.authorizeWebSearch(c, &input, false)
+	if !ok {
+		return
+	}
+	siteDomain, err := typedcard.NormalizeSiteDomain(input.SiteDomain)
+	if err != nil {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "Invalid site domain")
+		return
+	}
+	increment := 1
+	if input.PagesIncrement != nil {
+		increment = *input.PagesIncrement
+	}
+	if increment < 1 || increment > 20 {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "pages_increment must be between 1 and 20")
+		return
+	}
+	roomID := auth.RoomID
+	if auth.ParticipantTaskID != "" {
+		roomID, err = a.sponsorConfirmationRoom(c.Request.Context(), auth)
+	} else if roomID == "" && auth.Target.Kind == "" && auth.SponsorActorID != "" {
+		roomID, err = a.collaboration.CurrentDirectRoom(c.Request.Context(), auth.TenantID, auth.SponsorActorID, auth.AgentActorID)
+	}
+	if err != nil || roomID == "" {
+		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Run this command from an eligible Room or Task chat to record a site access receipt")
+		return
+	}
+	runKey := ""
+	if input.RunId != nil {
+		runKey = *input.RunId
+	}
+	receipt, err := a.typedCards.RecordWebSiteAccessReceipt(c.Request.Context(), auth.TenantID, roomID, auth.AgentActorID, runKey, siteDomain, increment)
+	if errors.Is(err, typedcard.ErrInvalid) {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "Invalid site access receipt")
+		return
+	}
+	if errors.Is(err, typedcard.ErrForbidden) {
+		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Cannot record site access receipt for this Agent")
+		return
+	}
+	if err != nil {
+		a.logger.Error("web_search.site_receipt_failed", "request_id", c.GetString("request_id"), "error_type", fmt.Sprintf("%T", err))
+		a.writeAgentAPIError(c, http.StatusInternalServerError, api.AgentApiErrorCodeInternalError, "Could not record website access receipt")
+		return
+	}
+	resp := api.WebSiteReceiptResponse{
+		SiteDomain: receipt.SiteDomain,
+		PageCount:  receipt.PageCount,
+	}
+	if receipt.MessageID != "" {
+		resp.MessageId = &receipt.MessageID
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
 func stringRef(value string) *string { return &value }

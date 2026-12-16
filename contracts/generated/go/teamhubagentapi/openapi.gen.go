@@ -56,6 +56,7 @@ const (
 	AgentApiErrorCodeInvalidInput               AgentApiErrorCode = "invalid_input"
 	AgentApiErrorCodeInvalidRequest             AgentApiErrorCode = "invalid_request"
 	AgentApiErrorCodeInvalidToolArguments       AgentApiErrorCode = "invalid_tool_arguments"
+	AgentApiErrorCodeLoginSiteRequested         AgentApiErrorCode = "login_site_requested"
 	AgentApiErrorCodeNotFound                   AgentApiErrorCode = "not_found"
 	AgentApiErrorCodeOperationForbidden         AgentApiErrorCode = "operation_forbidden"
 	AgentApiErrorCodePayloadTooLarge            AgentApiErrorCode = "payload_too_large"
@@ -117,6 +118,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeInvalidRequest:
 		return true
 	case AgentApiErrorCodeInvalidToolArguments:
+		return true
+	case AgentApiErrorCodeLoginSiteRequested:
 		return true
 	case AgentApiErrorCodeNotFound:
 		return true
@@ -1502,6 +1505,24 @@ func (e WebSearchSearchBackend) Valid() bool {
 	}
 }
 
+// Defines values for WebSiteAuthScope.
+const (
+	WebSiteAuthScopeAlways WebSiteAuthScope = "always"
+	WebSiteAuthScopeOnce   WebSiteAuthScope = "once"
+)
+
+// Valid indicates whether the value is a known member of the WebSiteAuthScope enum.
+func (e WebSiteAuthScope) Valid() bool {
+	switch e {
+	case WebSiteAuthScopeAlways:
+		return true
+	case WebSiteAuthScopeOnce:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ResolveConnectorAccount200JSONResponseBodyStatus.
 const (
 	ResolveConnectorAccount200JSONResponseBodyStatusAccountAmbiguous      ResolveConnectorAccount200JSONResponseBodyStatus = "account_ambiguous"
@@ -1706,6 +1727,9 @@ type AgentApiErrorDetails struct {
 	Reason            *AgentApiErrorDetailsReason `json:"reason,omitempty"`
 	RetryAfterSeconds *int                        `json:"retry_after_seconds,omitempty"`
 	RoomId            *string                     `json:"room_id,omitempty"`
+
+	// SiteDomain Registrable domain (eTLD+1) named by a login_site_requested authorization card.
+	SiteDomain *string `json:"site_domain,omitempty"`
 
 	// TipPosted True when TeamHub posted a non-blocking search_key tip card for this failure so the Agent does not ask for a key in prose.
 	TipPosted *bool `json:"tip_posted,omitempty"`
@@ -3673,6 +3697,49 @@ type WebSearchResult struct {
 // WebSearchSearchBackend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 type WebSearchSearchBackend string
 
+// WebSiteAuthCheckRequest defines model for WebSiteAuthCheckRequest.
+type WebSiteAuthCheckRequest struct {
+	// RequestIfMissing When true (default), posts or reuses a blocking web_site_auth decision card and returns 409 login_site_requested when no active grant exists. When false (used by the Local Computer Daemon to re-verify a grant before opening a signed-in window), returns 200 with authorized=false without posting a card.
+	RequestIfMissing *bool  `json:"request_if_missing,omitempty"`
+	Url              string `json:"url"`
+}
+
+// WebSiteAuthCheckResponse defines model for WebSiteAuthCheckResponse.
+type WebSiteAuthCheckResponse struct {
+	AgentId    *string `json:"agent_id,omitempty"`
+	Authorized bool    `json:"authorized"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
+
+	// GrantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	GrantId *Id `json:"grant_id,omitempty"`
+
+	// Scope once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+	Scope      *WebSiteAuthScope `json:"scope,omitempty"`
+	SiteDomain string            `json:"site_domain"`
+	TenantId   *string           `json:"tenant_id,omitempty"`
+}
+
+// WebSiteAuthScope once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+type WebSiteAuthScope string
+
+// WebSiteReceiptRequest defines model for WebSiteReceiptRequest.
+type WebSiteReceiptRequest struct {
+	PagesIncrement *int    `json:"pages_increment,omitempty"`
+	RunId          *string `json:"run_id,omitempty"`
+	SiteDomain     string  `json:"site_domain"`
+	Url            *string `json:"url,omitempty"`
+}
+
+// WebSiteReceiptResponse defines model for WebSiteReceiptResponse.
+type WebSiteReceiptResponse struct {
+	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageId  *Id    `json:"message_id,omitempty"`
+	PageCount  int    `json:"page_count"`
+	SiteDomain string `json:"site_domain"`
+}
+
 // CLIFileDocumentId defines model for CLIFileDocumentId.
 type CLIFileDocumentId = string
 
@@ -4024,6 +4091,12 @@ type OpenAgentWebPageJSONRequestBody = WebOpenRequest
 
 // SearchAgentWebJSONRequestBody defines body for SearchAgentWeb for application/json ContentType.
 type SearchAgentWebJSONRequestBody = WebSearchRequest
+
+// CheckAgentWebSiteAuthorizationJSONRequestBody defines body for CheckAgentWebSiteAuthorization for application/json ContentType.
+type CheckAgentWebSiteAuthorizationJSONRequestBody = WebSiteAuthCheckRequest
+
+// RecordAgentWebSiteReceiptJSONRequestBody defines body for RecordAgentWebSiteReceipt for application/json ContentType.
+type RecordAgentWebSiteReceiptJSONRequestBody = WebSiteReceiptRequest
 
 // AsAgentTextMessageSegment returns the union data inside the AgentCreationMessageSegment as a AgentTextMessageSegment
 func (t AgentCreationMessageSegment) AsAgentTextMessageSegment() (AgentTextMessageSegment, error) {

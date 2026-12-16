@@ -559,6 +559,16 @@ search_key_requested`) with request replay on key save. `include_quota=false`
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.
+  Signed-in local browser reading is authorized per `(tenant, human, agent,
+  registrable domain)` in `web_site_authorizations` (migration `00928`):
+  `POST /api/agent/v1/web/site-authorizations/check` verifies active grants
+  and, when `request_if_missing` is true, posts a blocking `web_site_auth`
+  decision card (30-minute TTL; `once` grants expire after 1 hour, `always`
+  grants persist until revoked via `GET/DELETE /v0/web-search/site-authorizations`).
+  `POST /api/agent/v1/web/site-receipts` records per-Run aggregated
+  `web_site_access` Room notices in `web_site_access_receipts`, emitting a
+  `message.notice.updated` Room Event in the same transaction when incrementing
+  an existing receipt message.
 - Local models: `local_computer_model_snapshots` keeps each Computer's latest
   model library snapshot and the last host any snapshot carried; removing the
   Computer deletes the row in the same transaction. Recording a snapshot

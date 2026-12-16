@@ -263,6 +263,47 @@ describe("Web search connectors", () => {
     expect(within(section).getByText("No connected apps yet.")).toBeVisible();
   });
 
+  it("lists and revokes authorized signed-in websites", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let grants = [
+      {
+        agent_actor_id: "agent_1",
+        agent_display_name: "Researcher",
+        created_at: "2026-12-07T00:00:00Z",
+        id: "web_site_auth_1",
+        scope: "always" as const,
+        site_domain: "github.com",
+      },
+    ];
+    const revoked: string[] = [];
+    runtime.server
+      .on("GET", "/v0/web-search/site-authorizations", () => ({
+        items: grants,
+      }))
+      .on(
+        "DELETE",
+        "/v0/web-search/site-authorizations/{grantId}",
+        ({ params }) => {
+          revoked.push(params.grantId!);
+          grants = grants.filter((item) => item.id !== params.grantId);
+          return { status: 204 };
+        },
+      );
+    renderPage(runtime);
+
+    const section = await screen.findByRole("region", { name: "Web search" });
+    await within(section).findByText("github.com");
+    expect(within(section).getByText("Researcher · Always")).toBeVisible();
+
+    fireEvent.click(
+      within(section).getByRole("button", {
+        name: "Revoke github.com for Researcher",
+      }),
+    );
+    await within(section).findByText("No signed-in sites authorized yet.");
+    expect(revoked).toEqual(["web_site_auth_1"]);
+  });
+
   it("explains a server that cannot store keys instead of showing a field", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.seed.webSearch = {

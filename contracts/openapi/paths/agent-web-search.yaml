@@ -188,3 +188,76 @@ connect:
         $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
       default:
         $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+siteAuthCheck:
+  post:
+    operationId: checkAgentWebSiteAuthorization
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Check or request Human authorization to read a site in the signed-in local browser.
+    description: >-
+      Normalizes the target URL to its registrable domain (eTLD+1) and checks
+      whether an active unexpired grant exists for Human + Agent + site_domain.
+      When authorized, answers 200 with grant details. When unauthorized and
+      request_if_missing is false, answers 200 with authorized=false. Otherwise
+      posts or reuses a blocking web_site_auth decision card (30-minute TTL)
+      and answers 409 login_site_requested.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/WebSiteAuthCheckRequest"
+    responses:
+      "200":
+        description: The authorization status for this site.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSiteAuthCheckResponse"
+      "400":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+      "409":
+        description: "login_site_requested: a web_site_auth card asking the Human to authorize signed-in browsing for this site is in the chat."
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-api-errors.yaml#/components/schemas/AgentApiErrorEnvelope"
+      "503":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
+      default:
+        $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+siteReceipts:
+  post:
+    operationId: recordAgentWebSiteReceipt
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Record a non-waking Room receipt after reading a signed-in site locally.
+    description: >-
+      Aggregates per-Run page counts per site domain in the Room and posts or
+      updates a non-waking room_notice so the Human sees which signed-in sites
+      were read and how many pages were opened.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/WebSiteReceiptRequest"
+    responses:
+      "200":
+        description: The recorded receipt summary.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSiteReceiptResponse"
+      "400":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+      default:
+        $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"

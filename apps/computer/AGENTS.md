@@ -606,6 +606,20 @@
     public-only proxy, reads rendered page/SERP signals through the OS
     accessibility tree, deletes its temporary profile on exit, and fails closed
     with `desktop_unavailable` when no unlocked desktop session exists.
+  - **CH4 logged-in zero-CDP window (`POST /v1/web/login-open`,
+    `logged_in_window`)**: re-verifies the active `(Human, Agent, eTLD+1)`
+    grant directly with TeamHub via the Daemon's trusted `clicredential.Store`
+    (never trusting caller-supplied TeamHub URLs and verifying the caller's
+    Agent token in constant time), enforces centralized per-site limits
+    (`SiteBudgetConfig`: 50 pages/task, 300 pages/day persisted in `0600`
+    `<StateDirectory>/runtime/web-site-budgets.json`), serializes reads in a
+    dedicated zero-CDP `--new-window` of the user's everyday local browser
+    (strictly without `--user-data-dir=`, matching `ui.humanPage`) with calm
+    human pacing and fail-closed window isolation (closing only the window it
+    opened), records Room audit receipts directly from the Daemon enforcement
+    boundary, NEVER passes CDP flags
+    (`--remote-debugging-port`/`--remote-debugging-pipe`), and NEVER falls back
+    to CDP when the page requires sign-in, captcha, or is unreadable.
 
 ## Unified Runtime Setup
 

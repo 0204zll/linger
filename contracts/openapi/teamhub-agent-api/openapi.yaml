@@ -1123,6 +1123,10 @@ paths:
     $ref: "../paths/agent-web-search.yaml#/backends"
   /api/agent/v1/web/connect:
     $ref: "../paths/agent-web-search.yaml#/connect"
+  /api/agent/v1/web/site-authorizations/check:
+    $ref: "../paths/agent-web-search.yaml#/siteAuthCheck"
+  /api/agent/v1/web/site-receipts:
+    $ref: "../paths/agent-web-search.yaml#/siteReceipts"
   /api/agent/v1/computer/browser-connection:
     $ref: "../paths/agent-browser-connection.yaml#/request"
   /api/agent/v1/computer/permissions/status:

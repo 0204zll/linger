@@ -30,6 +30,7 @@ export const cardPromptsMessages = defineMessages("cardPrompts", {
     "{backend} search quota is used up. Add another API key or top up (optional).",
   browserConnection: "Connect Chrome to continue",
   computerPermission: "System permission needed on your Mac",
+  webSiteAuth: "Allow signed-in browser access to {site}?",
   roomCreation: "Request to create a collaboration Room: {name}",
   agentCreate: "Create Agent “{name}”",
   agentChange: "Change Agent “{name}”",

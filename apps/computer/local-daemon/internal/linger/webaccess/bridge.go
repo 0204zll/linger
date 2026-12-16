@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/clicredential"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -56,21 +57,26 @@ type BridgeOptions struct {
 	Environment    map[string]string
 	Headless       *HeadlessPool
 	Window         AnonymousWindowRunner
+	LoginWindow    *LoginWindowRunner
+	CLICredentials *clicredential.Store
+	SiteBudgets    SiteBudgetConfig
 }
 
 // Bridge serves authenticated loopback HTTP endpoints for local anonymous
-// web search and page rendering so the TeamHub CLI can invoke CH2 (and optional
-// CH3) without accessing the Daemon's privileged control socket.
+// web search/page rendering (CH2/CH3) and authorized signed-in local browser
+// reads (CH4) so the TeamHub CLI can invoke them without accessing the
+// Daemon's privileged control socket.
 type Bridge struct {
-	url        string
-	token      string
-	configPath string
-	server     *http.Server
-	baseCancel context.CancelFunc
-	proxy      *publicProxy
-	headless   *HeadlessPool
-	window     AnonymousWindowRunner
-	closeOnce  sync.Once
+	url         string
+	token       string
+	configPath  string
+	server      *http.Server
+	baseCancel  context.CancelFunc
+	proxy       *publicProxy
+	headless    *HeadlessPool
+	window      AnonymousWindowRunner
+	loginWindow *LoginWindowRunner
+	closeOnce   sync.Once
 }
 
 // StartBridge binds 127.0.0.1:0, writes the private 0600 runtime/web-access.json
@@ -96,31 +102,51 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 	if window == nil {
 		window = NewWindowRunner(WindowOptions{Environment: envSlice, Proxy: proxy})
 	}
+	loginWindow := opts.LoginWindow
+	if loginWindow == nil && opts.CLICredentials != nil {
+		authorizer := NewTeamHubSiteAuthorizer(opts.CLICredentials, nil)
+		loginWindow = NewLoginWindowRunner(LoginWindowOptions{
+			StateDirectory: opts.StateDirectory,
+			Environment:    envSlice,
+			Authorizer:     authorizer,
+			Receipts:       authorizer,
+			Budgets:        NewSiteBudgetTracker(opts.StateDirectory, opts.SiteBudgets, nil),
+		})
+	}
 
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
+	cleanupResources := func() {
 		_ = headless.Close()
 		if window != nil {
 			_ = window.Close()
 		}
+		if loginWindow != nil {
+			_ = loginWindow.Close()
+		}
 		_ = proxy.Close()
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		cleanupResources()
 		return nil, fmt.Errorf("listen web-access bridge: %w", err)
 	}
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		url:        "http://" + listener.Addr().String(),
-		token:      token,
-		baseCancel: baseCancel,
-		proxy:      proxy,
-		headless:   headless,
-		window:     window,
+		url:         "http://" + listener.Addr().String(),
+		token:       token,
+		baseCancel:  baseCancel,
+		proxy:       proxy,
+		headless:    headless,
+		window:      window,
+		loginWindow: loginWindow,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/web/capabilities", b.handleCapabilities)
 	mux.HandleFunc("POST /v1/web/search", b.handleSearch)
 	mux.HandleFunc("POST /v1/web/open", b.handleOpen)
+	mux.HandleFunc("POST /v1/web/login-open", b.handleLoginOpen)
 
 	b.server = &http.Server{
 		Handler:           b.authenticate(mux),
@@ -134,42 +160,26 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		if err := privatefs.EnsureDir(runtimeDir); err != nil {
 			baseCancel()
 			_ = listener.Close()
-			_ = headless.Close()
-			if window != nil {
-				_ = window.Close()
-			}
-			_ = proxy.Close()
+			cleanupResources()
 			return nil, fmt.Errorf("create web-access runtime dir: %w", err)
 		}
 		configPath := filepath.Join(runtimeDir, "web-access.json")
-		capabilities := []string{ChannelAnonymousHeadless}
-		if window != nil {
-			capabilities = append(capabilities, ChannelAnonymousWindow)
-		}
 		encoded, err := json.Marshal(BridgeConfig{
 			Version:      bridgeVersion,
 			URL:          b.url,
 			Token:        b.token,
-			Capabilities: capabilities,
+			Capabilities: b.capabilities(),
 		})
 		if err != nil {
 			baseCancel()
 			_ = listener.Close()
-			_ = headless.Close()
-			if window != nil {
-				_ = window.Close()
-			}
-			_ = proxy.Close()
+			cleanupResources()
 			return nil, err
 		}
 		if err := privatefs.WriteFile(configPath, encoded, false); err != nil {
 			baseCancel()
 			_ = listener.Close()
-			_ = headless.Close()
-			if window != nil {
-				_ = window.Close()
-			}
-			_ = proxy.Close()
+			cleanupResources()
 			return nil, fmt.Errorf("write web-access config: %w", err)
 		}
 		b.configPath = configPath
@@ -222,6 +232,9 @@ func (b *Bridge) Close() error {
 		if b.window != nil {
 			closeErr = errors.Join(closeErr, b.window.Close())
 		}
+		if b.loginWindow != nil {
+			closeErr = errors.Join(closeErr, b.loginWindow.Close())
+		}
 		if b.headless != nil {
 			closeErr = errors.Join(closeErr, b.headless.Close())
 		}
@@ -268,14 +281,21 @@ func (b *Bridge) desktopAvailable() bool {
 	return b.window != nil && b.window.DesktopAvailable()
 }
 
-func (b *Bridge) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
-	capabilities := []string{ChannelAnonymousHeadless}
+func (b *Bridge) capabilities() []string {
+	caps := []string{ChannelAnonymousHeadless}
 	if b.window != nil {
-		capabilities = append(capabilities, ChannelAnonymousWindow)
+		caps = append(caps, ChannelAnonymousWindow)
 	}
+	if b.loginWindow != nil {
+		caps = append(caps, ChannelLoggedInWindow)
+	}
+	return caps
+}
+
+func (b *Bridge) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
 	writeBridgeJSON(w, http.StatusOK, CapabilitiesResponse{
 		Version:          bridgeVersion,
-		Capabilities:     capabilities,
+		Capabilities:     b.capabilities(),
 		BrowserInstalled: b.headless.BrowserAvailable(),
 		DesktopAvailable: b.desktopAvailable(),
 	})
@@ -370,12 +390,40 @@ func (b *Bridge) handleOpen(w http.ResponseWriter, r *http.Request) {
 	writeBridgeJSON(w, http.StatusOK, resp)
 }
 
+func (b *Bridge) handleLoginOpen(w http.ResponseWriter, r *http.Request) {
+	if b.loginWindow == nil {
+		writeBridgeError(w, http.StatusNotImplemented, "capability_unavailable", "logged-in local browser reading is not enabled")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBridgeBodyBytes)
+	var req LoginOpenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeBridgeError(w, http.StatusBadRequest, "invalid_input", "invalid JSON request body")
+		return
+	}
+	req.URL = strings.TrimSpace(req.URL)
+	if req.URL == "" {
+		writeBridgeError(w, http.StatusBadRequest, "invalid_input", "url is required")
+		return
+	}
+	resp, err := b.loginWindow.Open(r.Context(), req)
+	if err != nil {
+		writeClassifiedBridgeError(w, err, "login_open_failed")
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, resp)
+}
+
 func writeClassifiedBridgeError(w http.ResponseWriter, err error, fallbackCode string) {
 	switch {
 	case errors.Is(err, ErrInvalidURL), errors.Is(err, ErrTooManyRedirects):
 		writeBridgeError(w, http.StatusBadRequest, "invalid_input", err.Error())
 	case errors.Is(err, ErrIntranetAddress):
 		writeBridgeError(w, http.StatusForbidden, "intranet_not_allowed", err.Error())
+	case errors.Is(err, ErrSiteNotAuthorized):
+		writeBridgeError(w, http.StatusForbidden, "site_not_authorized", err.Error())
+	case errors.Is(err, ErrSiteBudgetExceeded):
+		writeBridgeError(w, http.StatusTooManyRequests, "site_budget_exceeded", err.Error())
 	case errors.Is(err, ErrBrowserUnavailable):
 		writeBridgeError(w, http.StatusServiceUnavailable, "browser_unavailable", err.Error())
 	case errors.Is(err, ErrDesktopUnavailable):

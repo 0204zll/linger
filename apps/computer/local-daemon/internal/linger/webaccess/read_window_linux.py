@@ -16,8 +16,18 @@ Atspi.set_timeout(1200, 3000)
 
 TARGET_PID = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
 PROFILE_DIR = sys.argv[2] if len(sys.argv) > 2 else ""
-BUDGET_SECS = float(sys.argv[3]) if len(sys.argv) > 3 else 20.0
+LIST_ONLY = len(sys.argv) > 3 and sys.argv[3] == "list"
+BUDGET_SECS = 4.0 if LIST_ONLY else (float(sys.argv[3]) if len(sys.argv) > 3 else 20.0)
 IS_SERP = (sys.argv[4] == "1") if len(sys.argv) > 4 else False
+EXCLUDE_FRAMES = set()
+if len(sys.argv) > 5 and sys.argv[5]:
+    try:
+        parsed_excl = json.loads(sys.argv[5])
+        if isinstance(parsed_excl, list):
+            EXCLUDE_FRAMES = {str(x) for x in parsed_excl if x}
+    except Exception:
+        pass
+CLOSE_AFTER_READ = (sys.argv[6] == "1") if len(sys.argv) > 6 else False
 
 DEADLINE = time.monotonic() + max(2.0, BUDGET_SECS)
 NODE_CAP = 3500
@@ -26,6 +36,22 @@ DEPTH_CAP = 35
 LEAF_TEXT_ROLES = ("static", "text", "label", "heading")
 CONTAINER_TEXT_ROLES = ("paragraph", "list item", "table cell", "section", "article")
 NON_WEB_SCHEMES = ("about:", "chrome:", "chrome-extension:", "chrome-error:", "edge:", "data:", "javascript:", "file:", "view-source:")
+
+
+def cmdline_matches_profile(raw):
+    if not PROFILE_DIR or b"--type=" in raw:
+        return False
+    if PROFILE_DIR.startswith("everyday:"):
+        if b"--user-data-dir=" in raw:
+            return False
+        argv0 = raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
+        base = os.path.basename(argv0).lower()
+        target = PROFILE_DIR[len("everyday:"):].lower()
+        if "edge" in target:
+            return base in ("msedge", "microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta", "microsoft-edge-dev")
+        return base in ("chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", target)
+    flag = f"--user-data-dir={PROFILE_DIR}".encode("utf-8", errors="ignore")
+    return flag in raw
 
 
 def pid_matches_profile(pid):
@@ -38,8 +64,7 @@ def pid_matches_profile(pid):
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             raw = f.read()
-        flag = f"--user-data-dir={PROFILE_DIR}".encode("utf-8", errors="ignore")
-        return flag in raw
+        return cmdline_matches_profile(raw)
     except Exception:
         return False
 
@@ -289,8 +314,122 @@ def is_busy(node):
         return False
 
 
+def frame_key(frame):
+    try:
+        p = getattr(frame, "path", None)
+        if p:
+            return str(p)
+    except Exception:
+        pass
+    try:
+        fid = frame.get_id()
+        if fid is not None:
+            return f"id:{fid}"
+    except Exception:
+        pass
+    return ""
+
+
+def close_frame(frame):
+    if frame is None:
+        return
+    try:
+        act = frame.queryAction()
+        if act is not None:
+            for idx in range(int(act.nActions)):
+                if (act.getName(idx) or "").strip().lower() == "close":
+                    act.doAction(idx)
+                    return
+    except Exception:
+        pass
+
+
+def any_browser_process_running_strict():
+    if not PROFILE_DIR:
+        return False
+    entries = os.listdir("/proc")
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            continue
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            continue
+        if cmdline_matches_profile(raw):
+            return True
+    return False
+
+
+def find_browser_app_strict():
+    desktop = pyatspi.Registry.getDesktop(0)
+    count = int(desktop.childCount)
+    for i in range(max(0, count)):
+        if time.monotonic() >= DEADLINE:
+            raise TimeoutError("AT-SPI desktop enumeration timed out")
+        app = desktop.getChildAtIndex(i)
+        if app is None:
+            continue
+        try:
+            pid = int(app.get_process_id())
+        except Exception:
+            continue
+        if pid_matches_profile(pid):
+            return app
+    return None
+
+
 def main():
+    if LIST_ONLY:
+        try:
+            running = any_browser_process_running_strict()
+            frames = []
+            app = find_browser_app_strict()
+            if running and app is None:
+                print(json.dumps({
+                    "ok": False,
+                    "running": True,
+                    "error": "existing Linux browser process is running but unavailable in AT-SPI",
+                }))
+                return
+            if app is not None:
+                running = True
+                child_count = int(app.childCount)
+                frame_count = 0
+                for idx in range(max(0, child_count)):
+                    if time.monotonic() >= DEADLINE:
+                        raise TimeoutError("AT-SPI frame enumeration timed out")
+                    frame = app.getChildAtIndex(idx)
+                    if frame is None:
+                        raise RuntimeError(f"AT-SPI child {idx} returned None")
+                    role = (frame.getRoleName() or "").lower()
+                    if role in ("frame", "window"):
+                        frame_count += 1
+                        key = frame_key(frame)
+                        if key:
+                            frames.append(key)
+                if len(frames) < frame_count:
+                    print(json.dumps({
+                        "ok": False,
+                        "running": True,
+                        "error": "could not enumerate all existing Linux browser frame IDs",
+                    }))
+                    return
+            print(json.dumps({"ok": True, "running": running, "frames": frames}))
+        except Exception as exc:
+            print(json.dumps({
+                "ok": False,
+                "running": True,
+                "error": f"Linux browser frame snapshot failed: {exc}",
+            }))
+        return
+
     best = None
+    matched_frame = None
     settled_since = None
     settled_mode = ""
     while time.monotonic() < DEADLINE:
@@ -300,12 +439,17 @@ def main():
                 role = safe_role(frame)
                 if role not in ("frame", "window"):
                     continue
+                if EXCLUDE_FRAMES:
+                    key = frame_key(frame)
+                    if not key or key in EXCLUDE_FRAMES:
+                        continue
                 doc_node, addr = find_document_and_address(frame)
                 if doc_node is None:
                     continue
                 busy = is_busy(doc_node)
                 snap = extract_document(doc_node, safe_name(frame), addr)
                 best = snap
+                matched_frame = frame
                 valid_url = is_valid_snapshot_url(snap["url"])
                 has_content = (len(snap["links"]) > 0 if IS_SERP else len(snap["text"]) >= 200)
                 if not busy and valid_url and (has_content or snap["has_password_input"] or has_captcha_iframe(snap["iframe_urls"])):
@@ -313,6 +457,8 @@ def main():
                         settled_mode = "fast"
                         settled_since = time.monotonic()
                     elif time.monotonic() - settled_since >= 0.8:
+                        if CLOSE_AFTER_READ:
+                            close_frame(matched_frame)
                         print(json.dumps({"ok": True, "data": snap}))
                         return
                 elif not busy and valid_url and (snap["text"] or snap["links"]):
@@ -320,6 +466,8 @@ def main():
                         settled_mode = "slow"
                         settled_since = time.monotonic()
                     elif time.monotonic() - settled_since >= 2.5:
+                        if CLOSE_AFTER_READ:
+                            close_frame(matched_frame)
                         print(json.dumps({"ok": True, "data": snap}))
                         return
                 else:
@@ -329,6 +477,8 @@ def main():
         time.sleep(0.25)
 
     if best is not None:
+        if CLOSE_AFTER_READ:
+            close_frame(matched_frame)
         print(json.dumps({"ok": True, "data": best}))
         return
     print(json.dumps({"ok": False, "error": "browser window document did not appear in AT-SPI before timeout"}))

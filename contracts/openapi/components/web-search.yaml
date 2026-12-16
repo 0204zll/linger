@@ -469,3 +469,121 @@ components:
         room_id: { type: string }
         message_id: { type: string }
         interaction_id: { type: string }
+    WebSiteAuthScope:
+      type: string
+      enum: [once, always]
+      x-enum-varnames: [WebSiteAuthScopeOnce, WebSiteAuthScopeAlways]
+      description: >-
+        once grants signed-in local browser reads for 1 hour; always grants
+        persistent access until revoked by the Human.
+    WebSiteAuthorization:
+      type: object
+      additionalProperties: false
+      required:
+        [id, agent_actor_id, agent_display_name, site_domain, scope, created_at]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        agent_actor_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        agent_display_name:
+          type: string
+          maxLength: 200
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        scope:
+          $ref: "#/components/schemas/WebSiteAuthScope"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        created_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    WebSiteAuthorizationList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebSiteAuthorization"
+    WebSiteAuthCheckRequest:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 2048
+        request_if_missing:
+          type: boolean
+          default: true
+          description: >-
+            When true (default), posts or reuses a blocking web_site_auth
+            decision card and returns 409 login_site_requested when no active
+            grant exists. When false (used by the Local Computer Daemon to
+            re-verify a grant before opening a signed-in window), returns 200
+            with authorized=false without posting a card.
+    WebSiteAuthCheckResponse:
+      type: object
+      additionalProperties: false
+      required: [authorized, site_domain]
+      properties:
+        authorized:
+          type: boolean
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        scope:
+          $ref: "#/components/schemas/WebSiteAuthScope"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        grant_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        tenant_id:
+          type: string
+          maxLength: 128
+        agent_id:
+          type: string
+          maxLength: 128
+    WebSiteReceiptRequest:
+      type: object
+      additionalProperties: false
+      required: [site_domain]
+      properties:
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 2048
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        pages_increment:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 1
+    WebSiteReceiptResponse:
+      type: object
+      additionalProperties: false
+      required: [site_domain, page_count]
+      properties:
+        message_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        page_count:
+          type: integer
+          minimum: 1

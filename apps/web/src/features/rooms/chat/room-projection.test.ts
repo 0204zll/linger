@@ -109,6 +109,87 @@ describe("Room projection", () => {
     expect(projection.getLastAppliedRoomSeq()).toBe(5);
   });
 
+  it("patches a loaded room_notice message in place on message.notice.updated", async () => {
+    const queryClient = new QueryClient();
+    const messagesKey = roomMessagesQueryKey("tenant-1", "room-1");
+    const noticeMessage: TeamHubMessage = {
+      attachments: [],
+      author: {
+        display_name: "Researcher",
+        id: "agent-1",
+        kind: "agent",
+        tenant_id: "tenant-1",
+      },
+      created_at: "2026-12-07T00:00:00Z",
+      id: "msg-receipt-1",
+      message_kind: "room_notice",
+      notice: {
+        page_count: 1,
+        site_domain: "github.com",
+        type: "web_site_access",
+      },
+      raw_message:
+        "Researcher read 1 page on github.com via your signed-in browser.",
+      room_id: "room-1",
+      segments: [
+        {
+          content:
+            "Researcher read 1 page on github.com via your signed-in browser.",
+          type: "text",
+        },
+      ],
+      tenant_id: "tenant-1",
+    };
+    queryClient.setQueryData(messagesKey, {
+      pageParams: [undefined],
+      pages: [{ items: [noticeMessage], page: { has_more: false } }],
+    });
+    const projection = createRoomProjection({
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await projection.applyEvent({
+      event_id: "event-notice-update-1",
+      event_type: "message.notice.updated",
+      occurred_at: "2026-12-07T00:01:00Z",
+      payload: {
+        kind: "message.notice.updated",
+        message_id: "msg-receipt-1",
+        notice: {
+          page_count: 3,
+          site_domain: "github.com",
+          type: "web_site_access",
+        },
+        raw_message:
+          "Researcher read 3 pages on github.com via your signed-in browser.",
+        segments: [
+          {
+            content:
+              "Researcher read 3 pages on github.com via your signed-in browser.",
+            type: "text",
+          },
+        ],
+      },
+      room_id: "room-1",
+      room_seq: 1,
+      tenant_id: "tenant-1",
+    });
+
+    const updated = queryClient.getQueryData<{
+      pages: { items: TeamHubMessage[] }[];
+    }>(messagesKey)?.pages[0]?.items[0];
+    expect(updated?.notice).toEqual({
+      page_count: 3,
+      site_domain: "github.com",
+      type: "web_site_access",
+    });
+    expect(updated?.raw_message).toBe(
+      "Researcher read 3 pages on github.com via your signed-in browser.",
+    );
+  });
+
   it("advances past a hidden Message placeholder without refreshing the Room", async () => {
     const queryClient = new QueryClient();
     const refetchQueries = vi.spyOn(queryClient, "refetchQueries");

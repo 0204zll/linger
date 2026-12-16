@@ -520,6 +520,25 @@ components:
             configured) or quota_tip (API quota exhausted) for a non-blocking
             tip card (at most once per Human every 24 hours, never wakes an
             Agent); free_limit is deprecated and kept for historical cards.
+    WebSiteAuthDecisionView:
+      type: object
+      additionalProperties: false
+      description: >-
+        The view of a web_site_auth decision: the registrable domain (eTLD+1)
+        and URL the Agent wants to read using the Human's signed-in local
+        browser. Approving saves a 1-hour (once) or revocable persistent
+        (always) grant for Human + Agent + site_domain.
+      required: [site_domain, url]
+      properties:
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 2048
     BrowserConnectionDecisionView:
       type: object
       additionalProperties: false
@@ -585,6 +604,7 @@ components:
           room_creation,
           computer_permission,
           search_key,
+          web_site_auth,
         ]
       x-enum-varnames:
         [
@@ -601,6 +621,7 @@ components:
           DecisionKindRoomCreation,
           DecisionKindComputerPermission,
           DecisionKindSearchKey,
+          DecisionKindWebSiteAuth,
         ]
       description: >-
         profile_setup_apps, profile_setup_web_search, and profile_setup_sources
@@ -833,6 +854,8 @@ components:
           $ref: "#/components/schemas/ComputerPermissionDecisionView"
         search_key:
           $ref: "#/components/schemas/SearchKeyDecisionView"
+        web_site_auth:
+          $ref: "#/components/schemas/WebSiteAuthDecisionView"
     DecisionRequest:
       type: object
       additionalProperties: false

@@ -49,6 +49,31 @@ export interface DaemonWebOpenResponse {
   readonly signal: WebPageSignal;
 }
 
+export interface DaemonWebLoginOpenRequest {
+  readonly url: string;
+  readonly tenant_id: string;
+  readonly agent_id: string;
+  readonly agent_token: string;
+  readonly run_id?: string;
+  readonly task_id?: string;
+  readonly room_id?: string;
+}
+
+export interface DaemonWebLoginOpenResponse {
+  readonly channel: string;
+  readonly site_domain: string;
+  readonly url: string;
+  readonly final_url: string;
+  readonly title?: string;
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly signal: WebPageSignal;
+  readonly task_pages_used: number;
+  readonly daily_pages_used: number;
+  readonly max_pages_per_task?: number;
+  readonly max_pages_per_day?: number;
+}
+
 export interface DaemonBridgeError {
   readonly ok: false;
   readonly code: string;
@@ -63,18 +88,23 @@ export interface DaemonBridgeSuccess<T> {
 export type DaemonBridgeResult<T> = DaemonBridgeSuccess<T> | DaemonBridgeError;
 
 export interface DaemonWebBridge {
+  readonly capabilities: readonly string[];
   search(
     req: DaemonWebSearchRequest,
   ): Promise<DaemonBridgeResult<DaemonWebSearchResponse>>;
   open(
     req: DaemonWebOpenRequest,
   ): Promise<DaemonBridgeResult<DaemonWebOpenResponse>>;
+  loginOpen(
+    req: DaemonWebLoginOpenRequest,
+  ): Promise<DaemonBridgeResult<DaemonWebLoginOpenResponse>>;
 }
 
 interface RawBridgeConfig {
   readonly version: number;
   readonly url: string;
   readonly token: string;
+  readonly capabilities: readonly string[];
 }
 
 function isLoopbackHttpURL(rawURL: string): boolean {
@@ -115,10 +145,16 @@ async function readBridgeConfig(
     ) {
       return undefined;
     }
+    const capabilities = Array.isArray(rec.capabilities)
+      ? rec.capabilities.filter(
+          (item): item is string => typeof item === "string",
+        )
+      : [];
     return {
       version: 1,
       url: rec.url.replace(/\/+$/u, ""),
       token: rec.token.trim(),
+      capabilities,
     };
   } catch {
     return undefined;
@@ -202,9 +238,16 @@ export async function loadDaemonWebBridge(
   }
 
   return {
+    capabilities: config.capabilities,
     search: (req) =>
       requestJSON<DaemonWebSearchResponse>("POST", "/v1/web/search", req),
     open: (req) =>
       requestJSON<DaemonWebOpenResponse>("POST", "/v1/web/open", req),
+    loginOpen: (req) =>
+      requestJSON<DaemonWebLoginOpenResponse>(
+        "POST",
+        "/v1/web/login-open",
+        req,
+      ),
   };
 }

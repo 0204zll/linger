@@ -1,4 +1,8 @@
-import { UserAdd01Icon, UserEdit01Icon } from "@hugeicons/core-free-icons";
+import {
+  Globe02Icon,
+  UserAdd01Icon,
+  UserEdit01Icon,
+} from "@hugeicons/core-free-icons";
 import { useId, useState, type ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -269,6 +273,20 @@ function NoticeLine({
         </>
       );
     }
+    case "web_site_access":
+      return (
+        <Pill icon={Globe02Icon}>
+          <RichMessage
+            message={chatMessages.noticeWebSiteAccess}
+            tags={{ author: authorName }}
+            values={{
+              author: author.display_name,
+              count: notice.page_count,
+              site: notice.site_domain,
+            }}
+          />
+        </Pill>
+      );
     default:
       // A notice type this client does not know yet shows its plain line.
       return <span className={pillClass}>{fallback}</span>;

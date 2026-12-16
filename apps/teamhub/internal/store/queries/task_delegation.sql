@@ -52,7 +52,7 @@ FROM decisions decision
 WHERE decision.tenant_id=sqlc.arg(tenant_id)::text
   AND decision.alter_ego_task_id=sqlc.arg(task_id)::text
   AND decision.status='pending'
-  AND decision.kind NOT IN ('connection_auth','provider_key','browser_connection','computer_permission','document_access','search_key')
+  AND decision.kind NOT IN ('connection_auth','provider_key','browser_connection','computer_permission','document_access','search_key','web_site_auth')
   AND (decision.kind<>'runtime_permission' OR decision.request->>'context_key'=sqlc.arg(context_key)::text)
 ORDER BY decision.created_at,decision.id;
 

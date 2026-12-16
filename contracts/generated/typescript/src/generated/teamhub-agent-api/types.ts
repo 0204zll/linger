@@ -929,6 +929,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/web/site-authorizations/check": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Check or request Human authorization to read a site in the signed-in local browser.
+     * @description Normalizes the target URL to its registrable domain (eTLD+1) and checks whether an active unexpired grant exists for Human + Agent + site_domain. When authorized, answers 200 with grant details. When unauthorized and request_if_missing is false, answers 200 with authorized=false. Otherwise posts or reuses a blocking web_site_auth decision card (30-minute TTL) and answers 409 login_site_requested.
+     */
+    post: operations["checkAgentWebSiteAuthorization"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/web/site-receipts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Record a non-waking Room receipt after reading a signed-in site locally.
+     * @description Aggregates per-Run page counts per site domain in the Room and posts or updates a non-waking room_notice so the Human sees which signed-in sites were read and how many pages were opened.
+     */
+    post: operations["recordAgentWebSiteReceipt"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/computer/browser-connection": {
     parameters: {
       query?: never;
@@ -1722,6 +1762,7 @@ export interface components {
       | "provider_key_required"
       | "search_key_requested"
       | "search_quota_exhausted"
+      | "login_site_requested"
       | "tool_not_found"
       | "invalid_tool_arguments"
       | "provider_auth_failed"
@@ -1740,6 +1781,8 @@ export interface components {
     /** @description Machine-readable facts a failure carries for the CLI to act on. A search_key_requested failure names the card it posted and the backend it shows; a quota or rate limit names the backend and the other backends ready now. */
     AgentApiErrorDetails: {
       backend?: string;
+      /** @description Registrable domain (eTLD+1) named by a login_site_requested authorization card. */
+      site_domain?: string;
       /**
        * @description requested when the command named the backend the card shows; suggested when it named none and TeamHub picked one.
        * @enum {string}
@@ -2891,6 +2934,42 @@ export interface components {
       room_id?: string;
       message_id?: string;
       interaction_id?: string;
+    };
+    WebSiteAuthCheckRequest: {
+      /** Format: uri */
+      url: string;
+      /**
+       * @description When true (default), posts or reuses a blocking web_site_auth decision card and returns 409 login_site_requested when no active grant exists. When false (used by the Local Computer Daemon to re-verify a grant before opening a signed-in window), returns 200 with authorized=false without posting a card.
+       * @default true
+       */
+      request_if_missing: boolean;
+    };
+    /**
+     * @description once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+     * @enum {string}
+     */
+    WebSiteAuthScope: "once" | "always";
+    WebSiteAuthCheckResponse: {
+      authorized: boolean;
+      site_domain: string;
+      scope?: components["schemas"]["WebSiteAuthScope"];
+      expires_at?: components["schemas"]["Timestamp"];
+      grant_id?: components["schemas"]["Id"];
+      tenant_id?: string;
+      agent_id?: string;
+    };
+    WebSiteReceiptRequest: {
+      site_domain: string;
+      /** Format: uri */
+      url?: string;
+      run_id?: string;
+      /** @default 1 */
+      pages_increment: number;
+    };
+    WebSiteReceiptResponse: {
+      message_id?: components["schemas"]["Id"];
+      site_domain: string;
+      page_count: number;
     };
     /**
      * @description The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
@@ -4759,6 +4838,72 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  checkAgentWebSiteAuthorization: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebSiteAuthCheckRequest"];
+      };
+    };
+    responses: {
+      /** @description The authorization status for this site. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebSiteAuthCheckResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      /** @description login_site_requested: a web_site_auth card asking the Human to authorize signed-in browsing for this site is in the chat. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentApiErrorEnvelope"];
+        };
+      };
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentWebSiteReceipt: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebSiteReceiptRequest"];
+      };
+    };
+    responses: {
+      /** @description The recorded receipt summary. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebSiteReceiptResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
       default: components["responses"]["InternalError"];
     };
   };

@@ -152,3 +152,32 @@ settings:
         $ref: "../components/common.yaml#/components/responses/BadRequest"
       "401":
         $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+siteAuthorizations:
+  get:
+    tags: [External Sources]
+    operationId: listWebSiteAuthorizations
+    summary: List the signed-in Human's active signed-in website authorizations.
+    description: >-
+      Returns every active, unexpired grant allowing an Agent to read pages on
+      a site using the Human's signed-in local browser.
+    responses:
+      "200":
+        description: Active site authorizations.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSiteAuthorizationList"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+siteAuthorization:
+  delete:
+    tags: [External Sources]
+    operationId: revokeWebSiteAuthorization
+    summary: Revoke one signed-in website authorization owned by the signed-in Human.
+    responses:
+      "204":
+        description: The authorization was revoked.
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"

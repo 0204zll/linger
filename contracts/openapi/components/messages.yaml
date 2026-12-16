@@ -105,12 +105,14 @@ components:
         - $ref: "#/components/schemas/AgentCreatedNotice"
         - $ref: "#/components/schemas/MemberAddedNotice"
         - $ref: "#/components/schemas/AgentProfileChangedNotice"
+        - $ref: "#/components/schemas/WebSiteAccessNotice"
       discriminator:
         propertyName: type
         mapping:
           agent_created: "#/components/schemas/AgentCreatedNotice"
           member_added: "#/components/schemas/MemberAddedNotice"
           agent_profile_changed: "#/components/schemas/AgentProfileChangedNotice"
+          web_site_access: "#/components/schemas/WebSiteAccessNotice"
     AgentCreatedNotice:
       type: object
       additionalProperties: false
@@ -161,6 +163,24 @@ components:
             $ref: "#/components/schemas/AgentNoticeFieldChange"
         instructions_changed:
           type: boolean
+    WebSiteAccessNotice:
+      type: object
+      additionalProperties: false
+      description: >-
+        Receipt summarizing that the Message author (an Agent) read one or more
+        pages on a site using the Human's authorized signed-in local browser.
+      required: [type, site_domain, page_count]
+      properties:
+        type:
+          type: string
+          const: web_site_access
+        site_domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        page_count:
+          type: integer
+          minimum: 1
     AgentNoticeFieldChange:
       type: object
       additionalProperties: false

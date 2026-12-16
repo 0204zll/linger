@@ -9,17 +9,32 @@ $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(2.0, $BudgetSecs))
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
 
-function Find-BrowserPid($profileDir) {
+function Find-BrowserPidsStrict($profileDir) {
+  $pids = New-Object System.Collections.Generic.List[int]
+  $everyday = $profileDir.StartsWith("everyday:")
+  $imageName = if ($everyday) { $profileDir.Substring(9) } else { "" }
+  $flag = "--user-data-dir=" + $profileDir
+  $procs = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    if (-not $_.CommandLine -or $_.CommandLine.Contains("--type=")) { return $false }
+    if ($everyday) {
+      return ($_.Name -ieq $imageName) -and (-not $_.CommandLine.Contains("--user-data-dir="))
+    }
+    return $_.CommandLine.Contains($flag)
+  }
+  foreach ($p in $procs) {
+    if ($p.ProcessId -gt 0 -and -not $pids.Contains([int]$p.ProcessId)) {
+      $pids.Add([int]$p.ProcessId)
+    }
+  }
+  return $pids.ToArray()
+}
+
+function Find-BrowserPids($profileDir) {
   try {
-    $flag = "--user-data-dir=" + $profileDir
-    $procs = Get-CimInstance Win32_Process | Where-Object {
-      $_.CommandLine -and $_.CommandLine.Contains($flag) -and -not $_.CommandLine.Contains("--type=")
-    }
-    foreach ($p in $procs) {
-      if ($p.ProcessId -gt 0) { return [int]$p.ProcessId }
-    }
-  } catch {}
-  return 0
+    return @(Find-BrowserPidsStrict $profileDir)
+  } catch {
+    return @()
+  }
 }
 
 function Get-ElementValue($el) {
@@ -128,28 +143,96 @@ function Test-CaptchaIframe($urls) {
   return $false
 }
 
+function Close-UiaWindow($win) {
+  if ($null -eq $win) { return }
+  try {
+    $wp = $null
+    if ($win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp)) {
+      $wp.Close()
+    }
+  } catch {}
+}
+
+if ($ListOnly -eq 1) {
+  $handles = New-Object System.Collections.Generic.List[int]
+  try {
+    $existingPids = @(Find-BrowserPidsStrict $ProfileDir)
+  } catch {
+    @{ ok = $false; running = $false; error = ("failed to query running Windows browser processes: " + $_.Exception.Message) } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+  }
+  $running = ($existingPids.Count -gt 0)
+  if ($running) {
+    try {
+      foreach ($existingPid in $existingPids) {
+        $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$existingPid)
+        $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+        if ($null -ne $wins) {
+          for ($wi = 0; $wi -lt $wins.Count; $wi++) {
+            $h = [int]$wins[$wi].Current.NativeWindowHandle
+            if ($h -eq 0) {
+              @{ ok = $false; running = $true; error = "could not enumerate all existing Windows browser window handles" } | ConvertTo-Json -Depth 4 -Compress
+              exit 0
+            }
+            if (-not $handles.Contains($h)) { $handles.Add($h) }
+          }
+        }
+      }
+    } catch {
+      @{ ok = $false; running = $true; error = "failed to enumerate existing Windows browser window handles" } | ConvertTo-Json -Depth 4 -Compress
+      exit 0
+    }
+  }
+  @{ ok = $true; running = $running; pids = $existingPids; handles = $handles.ToArray() } | ConvertTo-Json -Depth 4 -Compress
+  exit 0
+}
+
+$excludeSet = New-Object 'System.Collections.Generic.HashSet[int]'
+if ($null -ne $ExcludeHandles) {
+  foreach ($h in $ExcludeHandles) {
+    [void]$excludeSet.Add([int]$h)
+  }
+}
+
 $best = $null
+$matchedWin = $null
 $settledSince = $null
 $settledMode = ""
-$targetPid = 0
+$matchedPid = if ($PreferredPid -gt 0) { [int]$PreferredPid } else { 0 }
 while ([DateTime]::UtcNow -lt $deadline) {
   try {
-    if ($targetPid -le 0) {
-      $targetPid = Find-BrowserPid $ProfileDir
+    $candidatePids = New-Object System.Collections.Generic.List[int]
+    if ($matchedPid -gt 0) {
+      $candidatePids.Add($matchedPid)
     }
-    if ($targetPid -le 0) {
+    $queriedPids = @(Find-BrowserPids $ProfileDir)
+    foreach ($qp in $queriedPids) {
+      if ($qp -gt 0 -and -not $candidatePids.Contains([int]$qp)) {
+        $candidatePids.Add([int]$qp)
+      }
+    }
+    if ($candidatePids.Count -eq 0) {
       Start-Sleep -Milliseconds 200
       continue
     }
-    $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$targetPid)
-    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
-    if ($null -ne $wins -and $wins.Count -gt 0) {
+    $foundWindow = $false
+    foreach ($candPid in $candidatePids) {
+      $pidCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$candPid)
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+      if ($null -eq $wins -or $wins.Count -eq 0) { continue }
       for ($wi = 0; $wi -lt $wins.Count; $wi++) {
         $win = $wins[$wi]
+        if ($excludeSet.Count -gt 0) {
+          $hwnd = [int]$win.Current.NativeWindowHandle
+          if ($hwnd -eq 0 -or $excludeSet.Contains($hwnd)) { continue }
+        }
         $doc = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $docCond)
         if ($null -eq $doc) { continue }
+        $matchedPid = [int]$candPid
+        $foundWindow = $true
         $snap = Extract-Doc $doc ([string]$win.Current.Name)
         $best = $snap
+        $matchedWin = $win
         $validUrl = Test-ValidSnapshotUrl $snap.url
         $ready = if ($IsSerp -eq 1) { $snap.links.Count -gt 0 } else { $snap.text.Length -ge 200 }
         if ($validUrl -and ($ready -or $snap.has_password_input -or (Test-CaptchaIframe $snap.iframe_urls))) {
@@ -157,6 +240,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $settledMode = "fast"
             $settledSince = [DateTime]::UtcNow
           } elseif (([DateTime]::UtcNow - $settledSince).TotalMilliseconds -ge 800) {
+            if ($CloseWindow -eq 1) { Close-UiaWindow $matchedWin }
             @{ ok = $true; data = $snap } | ConvertTo-Json -Depth 6 -Compress
             exit 0
           }
@@ -165,6 +249,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $settledMode = "slow"
             $settledSince = [DateTime]::UtcNow
           } elseif (([DateTime]::UtcNow - $settledSince).TotalMilliseconds -ge 2500) {
+            if ($CloseWindow -eq 1) { Close-UiaWindow $matchedWin }
             @{ ok = $true; data = $snap } | ConvertTo-Json -Depth 6 -Compress
             exit 0
           }
@@ -174,12 +259,17 @@ while ([DateTime]::UtcNow -lt $deadline) {
         }
         break
       }
+      if ($foundWindow) { break }
+    }
+    if (-not $foundWindow -and $PreferredPid -le 0) {
+      $matchedPid = 0
     }
   } catch {}
   Start-Sleep -Milliseconds 250
 }
 
 if ($null -ne $best) {
+  if ($CloseWindow -eq 1) { Close-UiaWindow $matchedWin }
   @{ ok = $true; data = $best } | ConvertTo-Json -Depth 6 -Compress
   exit 0
 }

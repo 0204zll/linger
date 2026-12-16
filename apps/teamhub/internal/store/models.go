@@ -2165,6 +2165,33 @@ type WebSearchSetting struct {
 	AllowProviderOpen bool               `json:"allow_provider_open"`
 }
 
+type WebSiteAccessReceipt struct {
+	ID           string             `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	RoomID       string             `json:"room_id"`
+	AgentActorID string             `json:"agent_actor_id"`
+	RunKey       string             `json:"run_key"`
+	SiteDomain   string             `json:"site_domain"`
+	PageCount    int32              `json:"page_count"`
+	MessageID    string             `json:"message_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WebSiteAuthorization struct {
+	ID           string             `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	HumanActorID string             `json:"human_actor_id"`
+	AgentActorID string             `json:"agent_actor_id"`
+	SiteDomain   string             `json:"site_domain"`
+	Scope        string             `json:"scope"`
+	Status       string             `json:"status"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	RevokedAt    pgtype.Timestamptz `json:"revoked_at"`
+}
+
 type WikiCurrentSource struct {
 	WikiID     pgtype.Text `json:"wiki_id"`
 	TenantID   string      `json:"tenant_id"`

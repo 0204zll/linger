@@ -73,6 +73,8 @@ func (a *App) agentAPIRoutes() []contractRoute {
 		route(http.MethodPost, "/api/agent/v1/web/connect", nil, a.connectAgentWebBackend),
 		route(http.MethodPost, "/api/agent/v1/web/open", nil, a.openAgentWebPage),
 		route(http.MethodPost, "/api/agent/v1/web/search", nil, a.searchAgentWeb),
+		route(http.MethodPost, "/api/agent/v1/web/site-authorizations/check", nil, a.checkAgentWebSiteAuthorization),
+		route(http.MethodPost, "/api/agent/v1/web/site-receipts", nil, a.recordAgentWebSiteReceipt),
 	}
 }
 

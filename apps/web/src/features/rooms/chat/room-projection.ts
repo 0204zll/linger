@@ -285,6 +285,19 @@ async function projectEvent(
       );
       return;
     }
+    case "message.notice.updated":
+      patchRoomMessageNotice(
+        queryClient,
+        tenantId,
+        roomId,
+        payload.message_id,
+        {
+          notice: payload.notice,
+          raw_message: payload.raw_message,
+          segments: payload.segments,
+        },
+      );
+      return;
     case "message.thread_summary.updated":
       patchRoomMessageThread(
         queryClient,
@@ -522,6 +535,34 @@ export function patchRoomMessageThread(
   queryClient.setQueryData<TeamHubMessage>(
     roomMessageQueryKey(tenantId, roomId, messageId),
     (current) => (current ? { ...current, thread } : current),
+  );
+}
+
+export function patchRoomMessageNotice(
+  queryClient: QueryClient,
+  tenantId: string,
+  roomId: string,
+  messageId: string,
+  update: Pick<TeamHubMessage, "notice" | "raw_message" | "segments">,
+) {
+  queryClient.setQueryData<InfiniteData<TeamHubMessagePage>>(
+    roomMessagesQueryKey(tenantId, roomId),
+    (cached) =>
+      cached
+        ? {
+            ...cached,
+            pages: cached.pages.map((page) => ({
+              ...page,
+              items: page.items.map((message) =>
+                message.id === messageId ? { ...message, ...update } : message,
+              ),
+            })),
+          }
+        : cached,
+  );
+  queryClient.setQueryData<TeamHubMessage>(
+    roomMessageQueryKey(tenantId, roomId, messageId),
+    (current) => (current ? { ...current, ...update } : current),
   );
 }
 

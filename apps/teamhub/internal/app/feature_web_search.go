@@ -191,3 +191,44 @@ func (a *App) updateWebSearchSettings(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, settings)
 }
+
+// listWebSiteAuthorizations returns every active, unexpired signed-in site
+// browsing grant owned by the signed-in Human.
+func (a *App) listWebSiteAuthorizations(c *gin.Context) {
+	accountID := currentPrincipal(c).Session.AccountID
+	grants, err := a.typedCards.ListWebSiteAuthorizationsByAccount(c.Request.Context(), accountID)
+	if err != nil {
+		a.internalError(c, "list web site authorizations", err)
+		return
+	}
+	items := make([]httpapi.WebSiteAuthorization, 0, len(grants))
+	for _, grant := range grants {
+		items = append(items, httpapi.WebSiteAuthorization{
+			Id:               grant.ID,
+			AgentActorId:     grant.AgentActorID,
+			AgentDisplayName: grant.AgentDisplayName,
+			SiteDomain:       grant.SiteDomain,
+			Scope:            httpapi.WebSiteAuthScope(grant.Scope),
+			ExpiresAt:        grant.ExpiresAt,
+			CreatedAt:        grant.CreatedAt,
+		})
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, httpapi.WebSiteAuthorizationList{Items: items})
+}
+
+// revokeWebSiteAuthorization revokes one active signed-in site browsing grant
+// owned by the signed-in Human.
+func (a *App) revokeWebSiteAuthorization(c *gin.Context) {
+	accountID := currentPrincipal(c).Session.AccountID
+	err := a.typedCards.RevokeWebSiteAuthorizationByAccount(c.Request.Context(), accountID, c.Param("grantId"))
+	if errors.Is(err, typedcard.ErrNotFound) {
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "Website authorization was not found")
+		return
+	}
+	if err != nil {
+		a.internalError(c, "revoke web site authorization", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}

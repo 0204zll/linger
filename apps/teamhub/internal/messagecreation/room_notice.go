@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,8 @@ type Notice struct {
 	Initialized         *bool           `json:"initialized,omitempty"`
 	Changes             *[]FieldChange  `json:"changes,omitempty"`
 	InstructionsChanged *bool           `json:"instructions_changed,omitempty"`
+	SiteDomain          string          `json:"site_domain,omitempty"`
+	PageCount           int             `json:"page_count,omitempty"`
 }
 
 // AgentCreated announces an Agent the author created. Without approvedBy it
@@ -75,6 +78,19 @@ func AgentProfileChanged(agent store.Actor, initialized bool, changes []FieldCha
 	}
 }
 
+// WebSiteAccess announces that the Agent read one or more pages on siteDomain
+// using the Human's authorized signed-in local browser.
+func WebSiteAccess(siteDomain string, pageCount int) Notice {
+	if pageCount < 1 {
+		pageCount = 1
+	}
+	return Notice{
+		Type:       "web_site_access",
+		SiteDomain: strings.ToLower(strings.TrimSpace(siteDomain)),
+		PageCount:  pageCount,
+	}
+}
+
 // Empty reports an identity change notice with nothing to announce.
 func (n Notice) Empty() bool {
 	return n.Type == "agent_profile_changed" && (n.Changes == nil || len(*n.Changes) == 0) &&
@@ -91,6 +107,11 @@ func (n Notice) Text(author store.Actor) string {
 		return author.DisplayName + " created " + n.Agent.DisplayName + " and added it to this Room."
 	case "member_added":
 		return author.DisplayName + " added " + n.Member.DisplayName + " to this Room."
+	case "web_site_access":
+		if n.PageCount == 1 {
+			return fmt.Sprintf("%s read 1 page on %s using your signed-in browser.", author.DisplayName, n.SiteDomain)
+		}
+		return fmt.Sprintf("%s read %d pages on %s using your signed-in browser.", author.DisplayName, n.PageCount, n.SiteDomain)
 	}
 	before := n.Agent.DisplayName
 	fields := make([]string, 0, 3)

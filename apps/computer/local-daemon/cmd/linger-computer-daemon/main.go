@@ -417,6 +417,7 @@ func run(args []string) (resultErr error) {
 	webAccessBridge, err := webaccess.StartBridge(webaccess.BridgeOptions{
 		StateDirectory: computer.StateDirectory,
 		Environment:    providerEnvironment,
+		CLICredentials: cliCredentials,
 	})
 	if err != nil {
 		return err

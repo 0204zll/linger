@@ -237,6 +237,15 @@ export const cardsMessages = defineMessages("cards", {
   skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",
 
+  // Signed-in website authorization.
+  labelWebSiteAuth: "Signed-in site access",
+  webSiteAuthDetail:
+    "Reads in a background zero-CDP browser window on your computer and leaves a receipt in this Room. Expires after 30 minutes if unanswered.",
+  allowSiteOnce: "Allow once (1h)",
+  alwaysAllowSite: "Always for {site}",
+  webSiteAuthAllowedOnce: "Allowed {site} for 1 hour",
+  webSiteAuthAlwaysAllowed: "Always allowed for {site}",
+
   // A system permission of a Computer.
   labelSystemPermission: "System permission requested",
   permissionAccessibility: "Accessibility",
@@ -274,6 +283,8 @@ export const cardsMessages = defineMessages("cards", {
   noticeAddedSearchKey: "{who} added a {backend} key",
   noticeAddedSearchKeyInstead:
     "{who} added a {backend} key instead of {requested}",
+  noticeAllowedSiteOnce: "{who} allowed signed-in access to {site} for 1 hour",
+  noticeAlwaysAllowedSite: "{who} always allowed signed-in access to {site}",
   noticeConnectedApp: "{who} connected <link>{app}</link>",
   noticeDidNotFinish: "“{title}” did not finish",
   noticeDidNotFinishWithOutcome: "“{title}” did not finish: {outcome}",

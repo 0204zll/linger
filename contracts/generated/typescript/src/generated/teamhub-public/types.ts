@@ -3145,6 +3145,45 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/web-search/site-authorizations": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List the signed-in Human's active signed-in website authorizations.
+     * @description Returns every active, unexpired grant allowing an Agent to read pages on a site using the Human's signed-in local browser.
+     */
+    get: operations["listWebSiteAuthorizations"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/web-search/site-authorizations/{grantId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Revoke one signed-in website authorization owned by the signed-in Human. */
+    delete: operations["revokeWebSiteAuthorization"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/work-items/{workItemId}/documents/uploads": {
     parameters: {
       query?: never;
@@ -7193,7 +7232,8 @@ export interface components {
       | "browser_connection"
       | "room_creation"
       | "computer_permission"
-      | "search_key";
+      | "search_key"
+      | "web_site_auth";
     /**
      * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
@@ -7427,6 +7467,12 @@ export interface components {
        */
       reason: "missing" | "rejected" | "free_limit" | "setup_tip" | "quota_tip";
     };
+    /** @description The view of a web_site_auth decision: the registrable domain (eTLD+1) and URL the Agent wants to read using the Human's signed-in local browser. Approving saves a 1-hour (once) or revocable persistent (always) grant for Human + Agent + site_domain. */
+    WebSiteAuthDecisionView: {
+      site_domain: string;
+      /** Format: uri */
+      url: string;
+    };
     /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup. */
     DecisionRequestedMessageCard: {
       /** @constant */
@@ -7463,6 +7509,7 @@ export interface components {
       room_creation?: components["schemas"]["RoomCreationDecisionView"];
       computer_permission?: components["schemas"]["ComputerPermissionDecisionView"];
       search_key?: components["schemas"]["SearchKeyDecisionView"];
+      web_site_auth?: components["schemas"]["WebSiteAuthDecisionView"];
     };
     /** @description The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room. */
     AgentCreatedNotice: {
@@ -7502,11 +7549,22 @@ export interface components {
       changes: components["schemas"]["AgentNoticeFieldChange"][];
       instructions_changed: boolean;
     };
+    /** @description Receipt summarizing that the Message author (an Agent) read one or more pages on a site using the Human's authorized signed-in local browser. */
+    WebSiteAccessNotice: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: "web_site_access";
+      site_domain: string;
+      page_count: number;
+    };
     /** @description Structured Room notice. Actor display names are snapshots taken when the notice was written; raw_message carries the same line as plain text. */
     MessageNotice:
       | components["schemas"]["AgentCreatedNotice"]
       | components["schemas"]["MemberAddedNotice"]
-      | components["schemas"]["AgentProfileChangedNotice"];
+      | components["schemas"]["AgentProfileChangedNotice"]
+      | components["schemas"]["WebSiteAccessNotice"];
     MessageThreadSummary: {
       room_id: components["schemas"]["Id"];
       /** Format: int64 */
@@ -8044,6 +8102,7 @@ export interface components {
       | "message.hidden"
       | "message.thread_summary.updated"
       | "message.reactions.changed"
+      | "message.notice.updated"
       | "card.changed"
       | "document.created"
       | "room.member.added"
@@ -8125,6 +8184,18 @@ export interface components {
       message_id: components["schemas"]["Id"];
       /** @description Complete current Reaction aggregate for the Message; replaces any local projection. */
       reactions: components["schemas"]["MessageReaction"][];
+    };
+    /** @description Updates an aggregated room_notice Message (for example a web_site_access receipt whose page_count increased during the same Run) in place. */
+    MessageNoticeUpdatedPayload: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "MessageNoticeUpdatedPayload";
+      message_id: components["schemas"]["Id"];
+      raw_message: string;
+      segments: components["schemas"]["MessageSegment"][];
+      notice: components["schemas"]["MessageNotice"];
     };
     CardChangedPayload: {
       /**
@@ -8288,6 +8359,7 @@ export interface components {
       | components["schemas"]["MessageHiddenPayload"]
       | components["schemas"]["MessageThreadSummaryUpdatedPayload"]
       | components["schemas"]["MessageReactionsChangedPayload"]
+      | components["schemas"]["MessageNoticeUpdatedPayload"]
       | components["schemas"]["CardChangedPayload"]
       | components["schemas"]["RoomDocumentChangedPayload"]
       | components["schemas"]["RoomMemberSnapshotPayload"]
@@ -9552,6 +9624,23 @@ export interface components {
     };
     WebSearchSettings: {
       allow_provider_open: boolean;
+    };
+    /**
+     * @description once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+     * @enum {string}
+     */
+    WebSiteAuthScope: "once" | "always";
+    WebSiteAuthorization: {
+      id: components["schemas"]["Id"];
+      agent_actor_id: components["schemas"]["Id"];
+      agent_display_name: string;
+      site_domain: string;
+      scope: components["schemas"]["WebSiteAuthScope"];
+      expires_at?: components["schemas"]["Timestamp"];
+      created_at: components["schemas"]["Timestamp"];
+    };
+    WebSiteAuthorizationList: {
+      items: components["schemas"]["WebSiteAuthorization"][];
     };
     DocumentMetadataUpdateRequest: {
       title: string;
@@ -15921,6 +16010,49 @@ export interface operations {
       };
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
+    };
+  };
+  listWebSiteAuthorizations: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Active site authorizations. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebSiteAuthorizationList"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  revokeWebSiteAuthorization: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        grantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The authorization was revoked. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   uploadWorkItemDocument: {

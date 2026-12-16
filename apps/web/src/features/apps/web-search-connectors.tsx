@@ -2,6 +2,7 @@ import { Globe02Icon } from "@hugeicons/core-free-icons";
 import {
   type UseQueryResult,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useState } from "react";
@@ -15,6 +16,7 @@ import type {
   TeamHubWebSearchBackend,
   TeamHubWebSearchBackendList,
   TeamHubWebSearchKeyBackend,
+  TeamHubWebSiteAuthorization,
 } from "@/features/teamhub/teamhub-types";
 import {
   isWebSearchKeyBackend,
@@ -105,6 +107,7 @@ export function WebSearchSection({
               {t(m.noConnectedApps)}
             </p>
           )}
+          <AuthorizedSitesSection />
         </>
       )}
       {opened && list.data ? (
@@ -346,6 +349,101 @@ function DefaultSection({
         </p>
       ) : null}
     </section>
+  );
+}
+
+const webSiteAuthorizationsQueryKey = [
+  "teamhub",
+  "web-site-authorizations",
+] as const;
+
+function AuthorizedSitesSection() {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryFn: () =>
+      teamHubData(client.api.GET("/v0/web-search/site-authorizations")),
+    queryKey: webSiteAuthorizationsQueryKey,
+  });
+  const revoke = useMutation({
+    mutationFn: (grantId: string) =>
+      teamHubDone(
+        client.api.DELETE("/v0/web-search/site-authorizations/{grantId}", {
+          params: { path: { grantId } },
+        }),
+      ),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: webSiteAuthorizationsQueryKey,
+      }),
+  });
+  const items: readonly TeamHubWebSiteAuthorization[] = query.data?.items ?? [];
+
+  return (
+    <div className="mt-3 flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
+      <div>
+        <p className="text-sm font-medium text-foreground">
+          {t(m.authorizedSitesHeading)}
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {t(m.authorizedSitesDescription)}
+        </p>
+      </div>
+      {query.isPending ? null : query.error ? (
+        <p className="text-xs text-app-danger" role="alert">
+          {query.error.message}
+        </p>
+      ) : items.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t(m.authorizedSitesEmpty)}
+        </p>
+      ) : (
+        <ul className="divide-y divide-border/50">
+          {items.map((grant) => {
+            const agentLabel = grant.agent_display_name || grant.agent_actor_id;
+            return (
+              <li
+                className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0"
+                key={grant.id}
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {grant.site_domain}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {agentLabel} ·{" "}
+                    {t(
+                      grant.scope === "always"
+                        ? m.authorizedSiteScopeAlways
+                        : m.authorizedSiteScopeOnce,
+                    )}
+                  </p>
+                </div>
+                <Button
+                  aria-label={t(m.revokeSiteAuthorizationFor, {
+                    agent: agentLabel,
+                    site: grant.site_domain,
+                  })}
+                  data-voice-risk="confirm"
+                  disabled={revoke.isPending}
+                  onClick={() => revoke.mutate(grant.id)}
+                  size="compact"
+                  tone="subtle"
+                >
+                  {t(m.revokeSiteAuthorization)}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {revoke.error ? (
+        <p className="text-xs text-app-danger" role="alert">
+          {revoke.error.message}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

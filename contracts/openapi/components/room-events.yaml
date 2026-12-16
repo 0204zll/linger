@@ -12,6 +12,7 @@ components:
         - message.hidden
         - message.thread_summary.updated
         - message.reactions.changed
+        - message.notice.updated
         - card.changed
         - document.created
         - room.member.added
@@ -116,6 +117,29 @@ components:
           description: Complete current Reaction aggregate for the Message; replaces any local projection.
           items:
             $ref: "./messages.yaml#/components/schemas/MessageReaction"
+    MessageNoticeUpdatedPayload:
+      type: object
+      additionalProperties: false
+      required: [kind, message_id, raw_message, segments, notice]
+      properties:
+        kind:
+          const: message.notice.updated
+        message_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        raw_message:
+          type: string
+          minLength: 1
+        segments:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: "./common.yaml#/components/schemas/MessageSegment"
+        notice:
+          $ref: "./messages.yaml#/components/schemas/MessageNotice"
+      description: >-
+        Updates an aggregated room_notice Message (for example a web_site_access
+        receipt whose page_count increased during the same Run) in place.
     CardChangedPayload:
       type: object
       additionalProperties: false
@@ -248,6 +272,7 @@ components:
         - $ref: "#/components/schemas/MessageHiddenPayload"
         - $ref: "#/components/schemas/MessageThreadSummaryUpdatedPayload"
         - $ref: "#/components/schemas/MessageReactionsChangedPayload"
+        - $ref: "#/components/schemas/MessageNoticeUpdatedPayload"
         - $ref: "#/components/schemas/CardChangedPayload"
         - $ref: "#/components/schemas/RoomDocumentChangedPayload"
         - $ref: "#/components/schemas/RoomMemberSnapshotPayload"

@@ -1,11 +1,36 @@
 ObjC.import("Foundation");
 ObjC.import("ApplicationServices");
+try {
+  ObjC.bindFunction("_AXUIElementGetWindow", ["int", ["id", "unsigned int*"]]);
+} catch (e) {}
 
 function axAttr(el, name) {
   var ref = Ref();
   var err = $.AXUIElementCopyAttributeValue(el, $(name), ref);
   if (err !== 0) return null;
   return ref[0];
+}
+
+function axWindowID(win) {
+  try {
+    if (typeof $._AXUIElementGetWindow === "function") {
+      var ref = Ref();
+      if ($._AXUIElementGetWindow(win, ref) === 0 && ref[0] > 0) {
+        return String(ref[0]);
+      }
+    }
+  } catch (e) {}
+  return "";
+}
+
+function closeAXWindow(win) {
+  if (!win) return;
+  try {
+    var closeBtn = axAttr(win, "AXCloseButton");
+    if (closeBtn) {
+      $.AXUIElementPerformAction(closeBtn, $("AXPress"));
+    }
+  } catch (e) {}
 }
 
 function nsString(val) {
@@ -164,11 +189,57 @@ function run(argv) {
     });
   }
   var pid = parseInt(argv[0], 10) || 0;
+  var app = $.AXUIElementCreateApplication(pid);
+  if (argv[1] === "list") {
+    var existingIDs = [];
+    var existingCount = 0;
+    var ref = Ref();
+    var axErr = $.AXUIElementCopyAttributeValue(app, $("AXWindows"), ref);
+    if (axErr !== 0) {
+      return JSON.stringify({
+        ok: false,
+        error: "AXWindows query failed with AXError " + String(axErr)
+      });
+    }
+    var existingVal = ref[0];
+    if (existingVal) {
+      var existingWins = ObjC.castRefToObject(existingVal);
+      if (existingWins && existingWins.count > 0) {
+        existingCount = existingWins.count;
+        for (var j = 0; j < existingWins.count; j++) {
+          var wid = axWindowID(existingWins.objectAtIndex(j));
+          if (wid) existingIDs.push(wid);
+        }
+      }
+    }
+    if (existingIDs.length < existingCount) {
+      return JSON.stringify({
+        ok: false,
+        error: "could not enumerate all existing macOS browser window IDs"
+      });
+    }
+    return JSON.stringify({ ok: true, window_ids: existingIDs });
+  }
+
   var budgetSecs = parseFloat(argv[1]) || 20.0;
   var isSERP = argv[2] === "1";
+  var excludeRaw = argv.length > 3 ? String(argv[3] || "") : "";
+  var closeAfterRead = argv.length > 4 && argv[4] === "1";
+  var excludeSet = {};
+  var hasExclude = false;
+  if (excludeRaw) {
+    var parts = excludeRaw.split(",");
+    for (var p = 0; p < parts.length; p++) {
+      var tok = parts[p].trim();
+      if (tok) {
+        excludeSet[tok] = true;
+        hasExclude = true;
+      }
+    }
+  }
   var deadline = Date.now() + Math.max(2000, budgetSecs * 1000);
-  var app = $.AXUIElementCreateApplication(pid);
   var best = null;
+  var matchedWin = null;
   var settledSince = 0;
   var settledMode = "";
 
@@ -179,11 +250,16 @@ function run(argv) {
       if (wins && wins.count > 0) {
         for (var i = 0; i < wins.count; i++) {
           var win = wins.objectAtIndex(i);
+          if (hasExclude) {
+            var curID = axWindowID(win);
+            if (!curID || excludeSet[curID]) continue;
+          }
           var webArea = findWebArea(win, deadline);
           if (!webArea) continue;
           var winTitle = nsString(axAttr(win, "AXTitle"));
           var snap = extractWebArea(webArea, winTitle, deadline);
           best = snap;
+          matchedWin = win;
           var validURL = isValidSnapshotURL(snap.url);
           var ready = isSERP ? snap.links.length > 0 : snap.text.length >= 200;
           if (validURL && (ready || snap.has_password_input || hasCaptchaIframe(snap.iframe_urls))) {
@@ -191,6 +267,7 @@ function run(argv) {
               settledMode = "fast";
               settledSince = Date.now();
             } else if (Date.now() - settledSince >= 800) {
+              if (closeAfterRead) closeAXWindow(matchedWin);
               return JSON.stringify({ ok: true, data: snap });
             }
           } else if (validURL && (snap.text.length > 0 || snap.links.length > 0)) {
@@ -198,6 +275,7 @@ function run(argv) {
               settledMode = "slow";
               settledSince = Date.now();
             } else if (Date.now() - settledSince >= 2500) {
+              if (closeAfterRead) closeAXWindow(matchedWin);
               return JSON.stringify({ ok: true, data: snap });
             }
           } else {
@@ -211,6 +289,7 @@ function run(argv) {
     delay(0.25);
   }
   if (best) {
+    if (closeAfterRead) closeAXWindow(matchedWin);
     return JSON.stringify({ ok: true, data: best });
   }
   return JSON.stringify({ ok: false, error: "macOS browser window document did not appear before timeout" });

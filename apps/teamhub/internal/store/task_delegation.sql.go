@@ -263,7 +263,7 @@ FROM decisions decision
 WHERE decision.tenant_id=$1::text
   AND decision.alter_ego_task_id=$2::text
   AND decision.status='pending'
-  AND decision.kind NOT IN ('connection_auth','provider_key','browser_connection','computer_permission','document_access','search_key')
+  AND decision.kind NOT IN ('connection_auth','provider_key','browser_connection','computer_permission','document_access','search_key','web_site_auth')
   AND (decision.kind<>'runtime_permission' OR decision.request->>'context_key'=$3::text)
 ORDER BY decision.created_at,decision.id
 `
