@@ -176,9 +176,9 @@ func ParseStructuredAPIError(text string) (StructuredAPIError, bool) {
 	var parsed StructuredAPIError
 	matched := false
 	scanAPIErrorEnvelopes(rest, func(body apiErrorEnvelope) bool {
-		outer413 := apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413)
+		has413 := (statusCode != nil && *statusCode == 413) || apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413)
 		if nested, ok := decodeAPIErrorObject(body.Error); ok {
-			if outer413 && (nested.StatusCode == nil || *nested.StatusCode != 413) {
+			if has413 && (nested.StatusCode == nil || *nested.StatusCode != 413) {
 				nested.StatusCode = intPointer(413)
 			} else if nested.StatusCode == nil {
 				nested.StatusCode = statusCode
@@ -188,7 +188,7 @@ func ParseStructuredAPIError(text string) (StructuredAPIError, bool) {
 			return true
 		}
 		if top, ok := structuredAPIErrorFromPayload(body.apiErrorPayload); ok {
-			if outer413 {
+			if has413 {
 				top.StatusCode = intPointer(413)
 			} else {
 				top.StatusCode = statusCode
@@ -197,7 +197,7 @@ func ParseStructuredAPIError(text string) (StructuredAPIError, bool) {
 			matched = true
 			return true
 		}
-		if outer413 {
+		if has413 {
 			parsed = StructuredAPIError{StatusCode: intPointer(413)}
 			matched = true
 			return true

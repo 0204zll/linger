@@ -266,6 +266,7 @@ func TestClassifyStructuredAPIErrorMappings(t *testing.T) {
 			`500: {"status":413}`,
 			`500: {"status":413,"error":{"type":"invalid_request_error","message":"Payload too large"}}`,
 			`500: {"error":{"status":413,"type":"invalid_request_error","message":"Payload too large"}}`,
+			`413: {"error":{"status":500,"message":"Payload too large"}}`,
 		} {
 			apiErr, ok := ParseStructuredAPIError(raw)
 			if !ok {
