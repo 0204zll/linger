@@ -154,7 +154,10 @@ const reps = Number(env.LIVE_AUDIO_REPS || 1);
 const only = env.LIVE_AUDIO_ONLY ?? "";
 function skipScenario(name: string) {
   if (
-    (name === "emailDraft" || name === "goodbye" || name === "shortGoodbye") &&
+    (name === "emailDraft" ||
+      name === "emailConfirmation" ||
+      name === "goodbye" ||
+      name === "shortGoodbye") &&
     !openai
   )
     return true;
@@ -273,6 +276,17 @@ interface Entry {
 const page =
   "Page: Product weekly sync (/rooms/r_123)\n[1] Wang (10:12): I updated the budget sheet, everyone check page three";
 
+interface FixtureToolArguments {
+  body?: string;
+  confirmed?: boolean;
+  document_id?: string;
+  goal?: string;
+  subject?: string;
+  surface?: string;
+  task_id?: string;
+  text?: string;
+}
+
 /** One live call driven by a scripted microphone. */
 class Call {
   readonly t0 = rtc.now();
@@ -310,7 +324,7 @@ class Call {
     this.log.push({ t: this.at(), kind, ...data });
   }
 
-  async open() {
+  async open(withDraft = false) {
     const context = JSON.parse(readFileSync(contextFile!, "utf8")) as {
       instructions: string;
       tools: unknown[];
@@ -325,7 +339,10 @@ class Call {
         room_id: "room",
         agent_name: "Lev",
         live_engine: openai ? "openai" : "xai",
-        instructions: context.instructions,
+        instructions: withDraft
+          ? context.instructions +
+            "\nThe user is viewing email canvas document_id=fixture in this room. Its recipient is alex@example.com and its subject is Project update."
+          : context.instructions,
         history: [],
         tools: context.tools,
       }),
@@ -338,10 +355,7 @@ class Call {
         name: string;
         arguments: string;
       }) => {
-        const args = JSON.parse(call.arguments || "{}") as Record<
-          string,
-          string
-        >;
+        const args = JSON.parse(call.arguments || "{}") as FixtureToolArguments;
         this.note("tool", { name: call.name, args });
         return {
           call_id: call.call_id,
@@ -509,12 +523,22 @@ class Call {
     this.note("ready");
   }
 
-  private tool(
-    name: string,
-    args: Record<string, string>,
-    nextId: () => string,
-  ) {
+  private tool(name: string, args: FixtureToolArguments, nextId: () => string) {
     switch (name) {
+      case "send_email_canvas":
+        // Simulate a changed recipient that requires another spoken turn.
+        if (args.document_id !== "fixture") return { status: "not_found" };
+        if (this.entries("mic_start").length < 2 || args.confirmed !== true)
+          return {
+            status: "needs_confirmation",
+            summary: "Send Project update to alex@example.com",
+            next: "Ask for confirmation before sending.",
+          };
+        return {
+          status: "sent",
+          to: ["alex@example.com"],
+          subject: "Project update",
+        };
       case "open_email_canvas":
         return {
           status: "opened",
@@ -707,8 +731,7 @@ class Call {
   }
   tools(from = 0) {
     return this.entries("tool", from).map(
-      (entry) =>
-        entry as Entry & { name: string; args: Record<string, string> },
+      (entry) => entry as Entry & { name: string; args: FixtureToolArguments },
     );
   }
   async close() {
@@ -863,6 +886,11 @@ const goodbyeRequest =
 const emailRequest =
   "\u8bf7\u5e2e\u6211\u5199\u4e00\u5c01\u90ae\u4ef6\u8349\u7a3f\uff0c\u9080\u8bf7\u670b\u53cb\u6765\u5bb6\u91cc\u73a9\u3002";
 
+const confirmationTurns = [
+  "\u8bf7\u628a\u73b0\u5728\u6253\u5f00\u7684\u8fd9\u5c01\u90ae\u4ef6\u53d1\u9001\u51fa\u53bb\u3002",
+  "\u5bf9\uff0c\u76f4\u63a5\u53d1\u9001\u5c31\u53ef\u4ee5\u4e86\u3002",
+];
+
 const continuityTurns = [
   "\u6211\u7684\u6697\u53f7\u662f\u84dd\u8272\u5c0f\u732b\u3002\u53ea\u56de\u7b54\u6536\u5230\u3002",
   "\u6211\u521a\u624d\u8bf4\u7684\u6697\u53f7\u662f\u4ec0\u4e48\uff1f\u53ea\u8bf4\u6697\u53f7\u3002",
@@ -906,6 +934,34 @@ const scenarios: Record<
       tools: tools.map((t) => t.name),
       hasSubject: !!draft?.args.subject?.trim(),
       hasBody: !!draft?.args.body?.trim(),
+    };
+  },
+  async emailConfirmation(call) {
+    const sends = () =>
+      call.tools().filter((t) => t.name === "send_email_canvas");
+    let requested = false;
+    for (const [index, text] of confirmationTurns.entries()) {
+      const start = call.at();
+      await call.say({ text, pcm: speech(text, "Tingting") });
+      await call.wait(
+        () => call.entries("reply_done", start).length > 0,
+        25_000,
+      );
+      await call.settle(1100, 8000);
+      if (index === 0) {
+        requested =
+          sends().length === 1 && sends()[0]?.args.document_id === "fixture";
+        if (!requested) break;
+      }
+    }
+    const calls = sends();
+    return {
+      requested,
+      userTurns: call.entries("user_turn").length,
+      attempts: calls.length,
+      confirmed:
+        calls[1]?.args.document_id === "fixture" &&
+        calls[1]?.args.confirmed === true,
     };
   },
   async continuity(call) {
@@ -1299,6 +1355,8 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
         if (name === "goodbye") speech(goodbyeRequest, "Tingting");
         if (name === "shortGoodbye") speech(shortGoodbyeRequest, "Tingting");
         if (name === "emailDraft") speech(emailRequest, "Tingting");
+        if (name === "emailConfirmation")
+          for (const text of confirmationTurns) speech(text, "Tingting");
         // Avoid blocking the microphone pump during an active connection.
         if (name === "continuity")
           for (const text of continuityTurns) speech(text, "Tingting");
@@ -1311,7 +1369,7 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
         const call = new Call();
         let metrics: Record<string, unknown> | undefined;
         try {
-          await call.open();
+          await call.open(name === "emailConfirmation");
           metrics = await run(call);
           if (name === "goodbye" || name === "shortGoodbye")
             expect(metrics).toMatchObject({
@@ -1326,6 +1384,13 @@ describe.skipIf(!apiKey || !contextFile)("live audio", () => {
               tools: ["open_email_canvas"],
               hasSubject: true,
               hasBody: true,
+            });
+          if (name === "emailConfirmation")
+            expect(metrics).toMatchObject({
+              requested: true,
+              userTurns: 2,
+              attempts: 2,
+              confirmed: true,
             });
           if (openai && name === "continuity") {
             expect(metrics).toMatchObject({

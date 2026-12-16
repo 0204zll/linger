@@ -312,15 +312,28 @@ export function MessageTimeline({
   const {
     entries: voiceLiveEntries,
     hasLeadingReplies: hasLeadingLiveReplies,
-  } = useMemo(
-    () =>
-      buildVoiceLiveTimelineEntries({
+    repliesBefore,
+  } = useMemo(() => {
+    const repliesBefore = new Map<string, VoiceLiveReply[]>();
+    const tail: VoiceLiveReply[] = [];
+    for (const reply of voiceLiveReplies) {
+      const id = reply.beforeMessageId;
+      if (!id) tail.push(reply);
+      else {
+        const group = repliesBefore.get(id);
+        if (group) group.push(reply);
+        else repliesBefore.set(id, [reply]);
+      }
+    }
+    return {
+      repliesBefore,
+      ...buildVoiceLiveTimelineEntries({
         draft: voiceLiveDraft,
         pendingTurnIds,
-        replies: voiceLiveReplies,
+        replies: tail,
       }),
-    [pendingTurnIds, voiceLiveDraft, voiceLiveReplies],
-  );
+    };
+  }, [pendingTurnIds, voiceLiveDraft, voiceLiveReplies]);
   const draftStartsConversation = Boolean(
     voiceLiveDraft &&
     pendingMessages.length === 0 &&
@@ -356,11 +369,30 @@ export function MessageTimeline({
     }),
     [onOpenProfile, onOpenAgentActivity, runtimeStatusViews, t],
   );
+  const renderReplies = (
+    replies: readonly VoiceLiveReply[] | undefined,
+    previousAuthor?: string,
+  ) =>
+    replies?.map((reply, index) => (
+      <VoiceLiveReplyRow
+        key={reply.id}
+        hasReply={hasReplyAction}
+        reply={reply}
+        startsGroup={
+          (index ? replies[index - 1]!.actor.id : previousAuthor) !==
+          reply.actor.id
+        }
+      />
+    ));
   const renderMessage = (message: TeamHubMessage, index: number) => {
     const previous = candidateMessages[index - 1];
     const startsConversation = messageStartsConversation(message, previous);
+    const before = repliesBefore.get(message.id);
+    const previousAuthor =
+      previous && !isRoomNotice(previous) ? previous.author.id : undefined;
     return (
       <Fragment key={message.id}>
+        {renderReplies(before, previousAuthor)}
         {startsConversation ? (
           <div className="room-conversation-time text-center text-xs text-app-subtle">
             <time dateTime={message.created_at}>
@@ -375,8 +407,7 @@ export function MessageTimeline({
           }
           showAuthor={
             startsConversation ||
-            previous?.author.id !== message.author.id ||
-            isRoomNotice(previous)
+            (before?.at(-1)?.actor.id ?? previousAuthor) !== message.author.id
           }
           actorDisplayNames={actorDisplayNames}
           currentActorId={currentActorId}
@@ -473,8 +504,18 @@ export function MessageTimeline({
                   ? pendingMessages[index - 1]!.createdAt
                   : candidateMessages.at(-1)?.created_at,
               );
+              const before = repliesBefore.get(message.clientId);
+              const last = candidateMessages.at(-1);
               return (
                 <Fragment key={message.clientId}>
+                  {renderReplies(
+                    before,
+                    index > 0
+                      ? currentActorId
+                      : last && !isRoomNotice(last)
+                        ? last.author.id
+                        : undefined,
+                  )}
                   {startsConversation ? (
                     <div className="room-conversation-time text-center text-xs text-app-subtle">
                       <time
@@ -495,7 +536,9 @@ export function MessageTimeline({
                     }
                     hasReply={hasReplyAction}
                     startsGroup={
-                      startsConversation || (index === 0 && startsOwnGroup)
+                      startsConversation ||
+                      !!before ||
+                      (index === 0 && startsOwnGroup)
                     }
                     message={message}
                     onCancel={onCancel}

@@ -11,6 +11,9 @@ import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-
 import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { useT } from "@/i18n/use-translation";
+import { isTimelineMessage } from "../message-grouping";
+import type { PendingRoomMessage } from "../message-row";
+import { voiceTurnEventIdFromKey } from "./voice-turn-key";
 import { MessageBubble } from "../message-bubble";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
 import { voiceChatMessages as m } from "./voice-chat.messages";
@@ -45,6 +48,8 @@ export interface VoiceLiveDraft {
 }
 
 export interface VoiceLiveReply {
+  /** Next transcript row already visible in the Room, including its outbox. */
+  beforeMessageId?: string;
   actor: TeamHubActorRef;
   id: string;
   /** True while the live model is still generating this reply. */
@@ -324,12 +329,17 @@ export function resolveRoomLiveReplies({
   actor,
   excludedMessageIdsByLineId,
   messages,
+  pendingMessages = [],
   startedAt,
   transcript,
 }: {
   actor: TeamHubActorRef | undefined;
   excludedMessageIdsByLineId?: ReadonlyMap<string, ReadonlySet<string>>;
   messages: readonly TeamHubMessage[];
+  pendingMessages?: readonly Pick<
+    PendingRoomMessage,
+    "clientId" | "voiceLiveTurn"
+  >[];
   startedAt: string;
   transcript: readonly VoiceLiveLine[];
 }): {
@@ -338,9 +348,20 @@ export function resolveRoomLiveReplies({
   settledMessageIds: ReadonlySet<string>;
 } {
   const since = Date.parse(startedAt) - LIVE_REPLY_MATCH_SKEW_MS;
+  const visible = new Set(
+    messages.filter(isTimelineMessage).map((message) => message.id),
+  );
+  const queued = new Map(
+    pendingMessages.map((message) => [
+      message.voiceLiveTurn?.turn_id ??
+        voiceTurnEventIdFromKey(message.clientId),
+      message.clientId,
+    ]),
+  );
   const persistedReplies = actor
     ? messages.filter(
         (message) =>
+          visible.has(message.id) &&
           message.message_kind === "conversation" &&
           message.author.kind === "agent" &&
           message.author.id === actor.id &&
@@ -351,9 +372,21 @@ export function resolveRoomLiveReplies({
   const finalizedUserTurnIds = new Set<string>();
   const settledMessageIds = new Set<string>();
   const replies: VoiceLiveReply[] = [];
+  // An interrupted reply may never get a matching saved message. Keep it
+  // before the first later line that reached the Room, just as in the call.
+  let unplaced = 0;
+  function placeBefore(messageId: string) {
+    while (unplaced < replies.length)
+      replies[unplaced++]!.beforeMessageId = messageId;
+  }
   let nextPersistedIndex = 0;
   for (const line of transcript) {
     if (line.speaker === "you" && !line.pending && line.id) {
+      const messageId =
+        line.messageId && visible.has(line.messageId)
+          ? line.messageId
+          : queued.get(line.id);
+      if (messageId) placeBefore(messageId);
       finalizedUserTurnIds.add(line.id);
       continue;
     }
@@ -382,6 +415,7 @@ export function resolveRoomLiveReplies({
       }
     }
     if (matched) {
+      placeBefore(matched.id);
       settledMessageIds.add(matched.id);
       nextPersistedIndex = matchIndex + 1;
       continue;

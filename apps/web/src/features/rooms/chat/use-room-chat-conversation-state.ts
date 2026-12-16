@@ -258,11 +258,13 @@ export function useRoomChatConversationState({
       actor: liveReplyActor,
       excludedMessageIdsByLineId,
       messages: presentedMessages,
+      pendingMessages: delivery.outgoing,
       startedAt: activeRoomLiveSession.startedAt,
       transcript: activeRoomLiveSession.live.transcript,
     });
   }, [
     activeRoomLiveSession,
+    delivery.outgoing,
     excludedMessageIdsByLineId,
     liveReplyActor,
     presentedMessages,

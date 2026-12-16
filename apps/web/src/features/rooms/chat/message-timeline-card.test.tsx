@@ -354,6 +354,47 @@ describe("Room Message timeline cards", () => {
     }
   });
 
+  it("leaves an earlier Live caption in order as subsequent messages are queued and saved", () => {
+    const question = ordinaryHumanMessage();
+    const answer = ordinaryAgentMessage();
+    const caption = {
+      actor: answer.author,
+      id: "early:reply",
+      text: "Early interrupted words",
+      pending: false,
+    };
+    const view = renderTimeline([], {
+      pendingMessages: [
+        {
+          attachments: [],
+          body: question.raw_message,
+          clientId: "queued",
+          contextMessages: [],
+          createdAt: Date.now(),
+          mentions: [],
+          status: "sending",
+        },
+      ],
+      voiceLiveReplies: [{ ...caption, beforeMessageId: "queued" }],
+    });
+    const rows = () => screen.getAllByRole("article");
+    expect(rows()[0]).toHaveTextContent(caption.text);
+    expect(rows()[1]).toHaveTextContent(question.raw_message);
+    const saved = {
+      voiceLiveReplies: [{ ...caption, beforeMessageId: question.id }],
+    };
+    view.rerender(timelineElement([question, answer], saved));
+    expect(rows()).toHaveLength(3);
+    expect(rows()[0]).toHaveTextContent(caption.text);
+    expect(rows()[1]).toHaveTextContent(question.raw_message);
+    expect(rows()[2]).toHaveTextContent(answer.raw_message);
+    view.rerender(
+      timelineElement([question, answer, { ...question, id: "newest" }], saved),
+    );
+    expect(rows()[0]).toHaveTextContent(caption.text);
+    expect(rows().at(-1)).toHaveTextContent(question.raw_message);
+  });
+
   it("reuses unchanged history during outgoing updates but renders edits and current actions", () => {
     const renderMarkdown = vi.spyOn(markdown, "MessageMarkdown");
     const first = ordinaryHumanMessage();
@@ -4734,6 +4775,10 @@ describe("Agent reply arrival", () => {
 function renderTimeline(
   message: TeamHubMessage | TeamHubMessage[],
   interactions: {
+    pendingMessages?: ComponentProps<typeof MessageTimeline>["pendingMessages"];
+    voiceLiveReplies?: ComponentProps<
+      typeof MessageTimeline
+    >["voiceLiveReplies"];
     bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
     directPeerId?: string;
     documentMetadata?: ComponentProps<
@@ -4801,7 +4846,7 @@ function timelineElement(
           onOpenThread={vi.fn()}
           {...interactions}
           onRetry={vi.fn()}
-          pendingMessages={[]}
+          pendingMessages={interactions.pendingMessages ?? []}
           presentations={interactions.presentations ?? {}}
           tenantId="tenant-1"
         />

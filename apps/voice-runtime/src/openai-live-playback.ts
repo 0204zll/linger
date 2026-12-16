@@ -9,6 +9,8 @@ export class OpenAILivePlayback {
   #nextFrameAt = 0;
   #peakDelayMs = 0;
   #preRoll?: Int16Array;
+  // How many more quiet samples would evict the last voiced frame.
+  #voiceRemaining = 0;
   #captions: { text: string; endMs?: number; age: number }[] = [];
 
   observePing(ms: number) {
@@ -68,7 +70,14 @@ export class OpenAILivePlayback {
     };
   }
 
-  hold(pcm: Int16Array) {
+  hasVoice() {
+    return this.#voiceRemaining > 0;
+  }
+
+  hold(pcm: Int16Array, voiced: boolean) {
+    this.#voiceRemaining = voiced
+      ? leadSamples
+      : Math.max(0, this.#voiceRemaining - pcm.length);
     for (const caption of this.#captions) caption.age += pcm.length;
     while (this.#captions.length && this.#captions[0]!.age > leadSamples)
       this.#captions.shift();
@@ -99,6 +108,7 @@ export class OpenAILivePlayback {
 
   reset(pcm?: Int16Array) {
     this.#preRoll = pcm;
+    this.#voiceRemaining = 0;
     this.#captions.length = 0;
   }
 }

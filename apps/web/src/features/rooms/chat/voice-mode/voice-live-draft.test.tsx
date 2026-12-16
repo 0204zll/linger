@@ -716,6 +716,57 @@ describe("buildVoiceLiveTimelineEntries", () => {
 });
 
 describe("resolveRoomLiveReplies", () => {
+  it("keeps interrupted captions before the next turn through outbox and history handoff", () => {
+    const startedAt = "2026-11-30T15:00:00.000Z";
+    const question = {
+      ...agentMessage("question", "Next", startedAt),
+      author: actor,
+    };
+    const answer = agentMessage("answer", "Later answer", startedAt);
+    const options = {
+      actor: agentActor,
+      startedAt,
+      transcript: [
+        { id: "first:reply", speaker: "live", text: "Early fragment" },
+        { id: "next", speaker: "you", text: "Next", messageId: question.id },
+        { id: "next:reply", speaker: "live", text: "Later answer" },
+      ] as const,
+    };
+    const outgoing = resolveRoomLiveReplies({
+      ...options,
+      messages: [],
+      pendingMessages: [{ clientId: "voice-mode:next" }],
+    });
+    expect(outgoing.replies[0]).toMatchObject({
+      beforeMessageId: "voice-mode:next",
+    });
+    const saved = resolveRoomLiveReplies({
+      ...options,
+      messages: [question, answer],
+    });
+    expect(saved.replies).toEqual([
+      expect.objectContaining({
+        id: "first:reply",
+        beforeMessageId: question.id,
+      }),
+    ]);
+    const onlyAnswer = resolveRoomLiveReplies({
+      ...options,
+      messages: [answer],
+    });
+    expect(onlyAnswer.replies[0]).toMatchObject({ beforeMessageId: answer.id });
+    const settled = resolveRoomLiveReplies({
+      ...options,
+      messages: [
+        agentMessage("first", "Early fragment", startedAt),
+        question,
+        answer,
+      ],
+    });
+    expect(settled.replies).toEqual([]);
+    expect([...settled.settledMessageIds]).toEqual(["first", "answer"]);
+  });
+
   it("matches settled replies to persisted messages and keeps generating replies visible", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
     const messages = [

@@ -32,6 +32,7 @@ import {
 import {
   livePlaybackMaxWaitMs,
   livePlaybackPrebufferMs,
+  outputStatus,
   LiveSessionError,
   type LiveAudioFrameMeta,
   type LiveFunctionCall,
@@ -614,15 +615,6 @@ export async function runToolRound(
     outputs.push(step.then((result) => result.output));
   }
   return Promise.all(outputs);
-}
-
-function outputStatus(output: string) {
-  try {
-    const status = (JSON.parse(output) as { status?: unknown }).status;
-    return typeof status === "string" ? status : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function parseArguments(call: LiveFunctionCall) {

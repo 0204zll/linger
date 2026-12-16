@@ -18,6 +18,15 @@ export interface LiveAudioFrameMeta {
   readonly gatedSilence?: boolean;
 }
 
+export function outputStatus(output: string) {
+  try {
+    const status = (JSON.parse(output) as { status?: unknown }).status;
+    return typeof status === "string" ? status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface LiveTool {
   name: string;
   description: string;

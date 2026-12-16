@@ -24,6 +24,8 @@ export interface VoiceLiveLine {
   id: string;
   speaker: "you" | "live";
   text: string;
+  /** The saved Room message for this caller turn, once the outbox commits it. */
+  messageId?: string;
   /** Still being said. */
   pending?: boolean;
 }
@@ -349,7 +351,10 @@ export function createVoiceLiveArbiter(options: {
       turn.text = text;
       syncThinking();
       const heardBy = options.active() ? options.voiceSessionId() : undefined;
-      const sendHeardTurn = (onQueued?: () => void) =>
+      const sendHeardTurn = (
+        onQueued?: () => void,
+        onCommitted?: (messageId: string) => void,
+      ) =>
         track(
           (async () => {
             // Saved once the whole reply ended, so TeamHub already knows
@@ -379,6 +384,13 @@ export function createVoiceLiveArbiter(options: {
                 ? { voice_session_id: heardBy, turn_id: turnId }
                 : undefined,
               onQueued,
+              (messageId) => {
+                const line = transcript.find(
+                  (item) => item.id === turnId && item.speaker === "you",
+                );
+                if (line) writeLine({ ...line, messageId });
+                onCommitted?.(messageId);
+              },
             );
           })(),
         );

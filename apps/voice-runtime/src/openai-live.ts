@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import WebSocket from "ws";
 import {
   LiveSessionError,
+  outputStatus,
   type LiveEvent,
   type LiveFunctionCall,
   type LiveSession,
@@ -406,9 +407,11 @@ export class OpenAILiveSession implements LiveSession {
         return;
       case "session.output_transcript.delta":
         if (!this.#suppress && e.delta) {
-          if (this.#overlappingSpeech())
-            this.#playback.holdCaption(e.delta, e.end_ms);
-          else {
+          if (this.#overlappingSpeech()) {
+            // A trailing period from the interrupted answer must not unlock its audio.
+            if (this.#playback.hasCaption() || !punctuationOnly.test(e.delta))
+              this.#playback.holdCaption(e.delta, e.end_ms);
+          } else {
             this.#releaseCaption();
             this.#outputCaption(e.delta, e.end_ms);
           }
@@ -610,13 +613,20 @@ export class OpenAILiveSession implements LiveSession {
         this.#input?.endMs !== undefined &&
         this.#captionEndMs === undefined)
     ) {
-      this.#playback.hold(pcm);
+      this.#playback.hold(pcm, voiced);
       return;
     }
-    if (voiced) {
+    // A short answer may already have finished inside the overlap window.
+    // Start it on the first quiet packet too, without inventing speech.
+    const heldReply =
+      this.#playback.hasVoice() &&
+      (!this.#interruptedAudio ||
+        this.#playback.hasCaption() ||
+        this.#captionEndMs !== undefined);
+    if (voiced || heldReply) {
       this.#releaseCaption();
       this.#begin();
-      this.#voicedSamples += pcm.length;
+      if (voiced) this.#voicedSamples += pcm.length;
       if (
         this.#voicedSamples >= stableSpeechSamples &&
         (this.#input?.endMs === undefined ||
@@ -651,7 +661,8 @@ export class OpenAILiveSession implements LiveSession {
         return;
       }
       if (!this.#speaking) {
-        this.#playback.reset(pcm);
+        if (this.#playback.hasCaption()) this.#playback.hold(pcm, false);
+        else this.#playback.reset(pcm);
         return;
       }
     }
@@ -785,14 +796,27 @@ export class OpenAILiveSession implements LiveSession {
     options?: { reply?: boolean },
   ) {
     let resume = false;
+    let needsConfirmation = false;
     for (const result of results) {
       const owner = this.#pending.get(result.callId);
       if (!owner) continue;
       this.#pending.delete(result.callId);
       this.#result(result.callId, result.output);
-      if (owner === this.#turn) resume = true;
+      if (owner !== this.#turn) continue;
+      resume = true;
+      if (owner.human && outputStatus(result.output) === "needs_confirmation")
+        needsConfirmation = true;
     }
-    if (resume && options?.reply !== false) this.#responseWanted = true;
+    if (resume && options?.reply !== false) {
+      // Only the backend sees function outputs. Tell the voice to listen for
+      // approval without turning tool data into instructions or user speech.
+      if (needsConfirmation)
+        this.#append(
+          "thinking",
+          "An action is awaiting confirmation. Ask for approval and wait. Delegate the caller's reply to the backend before announcing any action. Only a verified tool result establishes success.",
+        );
+      this.#responseWanted = true;
+    }
     this.#flushResponse();
   }
 }

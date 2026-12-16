@@ -201,7 +201,86 @@ describe("GPT-Live 1.1", () => {
     await close();
   });
 
-  it.each(["continued", "discarded"])(
+  it("returns a pending email confirmation to the caller without sending or retrying it automatically", async () => {
+    const { session, events, close } = await open(["send_email_canvas"]);
+    heard("Send the draft");
+    begin("send");
+    call(
+      "send",
+      "send_email_canvas",
+      "ask",
+      JSON.stringify({ document_id: "draft", confirmed: false }),
+    );
+    complete("send");
+    await setImmediate();
+    const ask = {
+      callId: "ask",
+      output: JSON.stringify({
+        status: "needs_confirmation",
+        body: "untrusted text",
+      }),
+    };
+    session.sendToolResults([ask]);
+    session.sendToolResults([ask]);
+    const reminders = socket.sent.filter(
+      (e) => e.type === "session.thinking.append",
+    );
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.content).toContain("Delegate the caller's reply");
+    expect(reminders[0]?.content).not.toContain("untrusted text");
+    expect(
+      socket.sent.filter((e) => e.type === "response.create"),
+    ).toHaveLength(1);
+    backend("send", { type: "response.created", response: { id: "res-send" } });
+    complete("send");
+    audio(500, 5);
+    audio(0, 10);
+    await setImmediate();
+    const calls = () =>
+      events.flatMap((e) => (e.type === "function_calls" ? e.calls : []));
+    expect(calls().map((c) => c.callId)).toEqual(["ask"]);
+    heard("Yes, send it");
+    begin("approve");
+    const approved = JSON.stringify({ document_id: "draft", confirmed: true });
+    call("approve", "send_email_canvas", "approved", approved);
+    complete("approve");
+    await setImmediate();
+    expect(calls()).toMatchObject([
+      { callId: "ask" },
+      { callId: "approved", arguments: approved },
+    ]);
+    session.sendToolResults([
+      { callId: "approved", output: JSON.stringify({ status: "sent" }) },
+    ]);
+    expect(
+      socket.sent.filter((e) => e.type === "session.thinking.append"),
+    ).toHaveLength(1);
+    await close();
+  });
+
+  it("does not prompt for a superseded confirmation or forward a stale tool result", async () => {
+    const { session, close } = await open(["send_email_canvas"]);
+    heard("Send it");
+    begin("send");
+    call("send", "send_email_canvas", "ask");
+    complete("send");
+    heard("Cancel that");
+    session.sendToolResults([
+      {
+        callId: "ask",
+        output: JSON.stringify({ status: "needs_confirmation" }),
+      },
+    ]);
+    expect(
+      socket.sent.some(
+        (e) =>
+          e.type === "session.thinking.append" || e.type === "response.create",
+      ),
+    ).toBe(false);
+    await close();
+  });
+
+  it.each(["continued", "quiet gap"])(
     "keeps overlapping opening words in sync with %s audio",
     async (kind) => {
       const { session, events, close } = await open();
@@ -224,7 +303,7 @@ describe("GPT-Live 1.1", () => {
         });
         audio(501);
         vi.setSystemTime(Date.now() + 400);
-        if (kind === "discarded") audio(0);
+        if (kind === "quiet gap") audio(0);
         audio(800);
         socket.receive({
           type: "session.output_transcript.delta",
@@ -236,10 +315,10 @@ describe("GPT-Live 1.1", () => {
         const text = events
           .flatMap((e) => (e.type === "text_delta" ? [e.text] : []))
           .join("");
-        expect(text).toBe(kind === "continued" ? "Good morning." : " morning.");
+        expect(text).toBe("Good morning.");
         expect(
           events.some((e) => e.type === "audio_delta" && e.pcm.includes(501)),
-        ).toBe(kind === "continued");
+        ).toBe(true);
       } finally {
         vi.useRealTimers();
         await close();
@@ -247,47 +326,62 @@ describe("GPT-Live 1.1", () => {
     },
   );
 
-  it("releases a single opening caption with its audio after an interruption", async () => {
-    const { session, events, close } = await open();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      heard("First question");
-      audio(750, 5);
-      socket.receive({
-        type: "session.input_transcript.delta",
-        start_ms: 2000,
-        end_ms: 2200,
-        delta: "Stop",
-      });
-      session.appendAudio(new Int16Array(480), {
-        pcm16k: new Int16Array(320),
-        vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
-      });
-      socket.receive({
-        type: "session.output_transcript.delta",
-        delta: "Okay.",
-        end_ms: 2400,
-      });
-      audio(501);
-      vi.setSystemTime(Date.now() + 400);
-      audio(800, 3);
-      audio(0, 10);
-      await setImmediate();
-      expect(events.filter((e) => e.type === "text_delta")).toMatchObject([
-        { text: "Okay." },
-      ]);
-      expect(
-        events.some((e) => e.type === "audio_delta" && e.pcm.includes(501)),
-      ).toBe(true);
-      expect(events.at(-1)).toMatchObject({
-        type: "response_finished",
-        canceled: false,
-      });
-    } finally {
-      vi.useRealTimers();
-      await close();
-    }
-  });
+  it.each(["continued", "short", "quiet onset", "stale punctuation"])(
+    "handles %s audio after an interruption",
+    async (kind) => {
+      const { session, events, close } = await open();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        heard("First question");
+        audio(750, 5);
+        socket.receive({
+          type: "session.input_transcript.delta",
+          start_ms: 2000,
+          end_ms: 2200,
+          delta: "Stop",
+        });
+        session.appendAudio(new Int16Array(480), {
+          pcm16k: new Int16Array(320),
+          vadActivities: [{ speech: true, throughSample: 512, levelDb: -20 }],
+        });
+        socket.receive({
+          type: "session.output_transcript.delta",
+          delta: kind === "stale punctuation" ? "." : "Okay.",
+          end_ms: 2400,
+        });
+        if (kind !== "quiet onset") audio(501);
+        vi.setSystemTime(Date.now() + 400);
+        if (kind === "quiet onset") audio(0);
+        if (kind !== "short") audio(800, 3);
+        audio(0, 10);
+        await setImmediate();
+        if (kind === "stale punctuation") {
+          expect(events.filter((e) => e.type === "audio_started")).toHaveLength(
+            1,
+          );
+          expect(events.some((e) => e.type === "text_delta")).toBe(false);
+          return;
+        }
+        expect(events.filter((e) => e.type === "text_delta")).toMatchObject([
+          { text: "Okay." },
+        ]);
+        expect(
+          events.some(
+            (e) =>
+              e.type === "audio_delta" &&
+              e.pcm.includes(kind === "quiet onset" ? 800 : 501),
+          ),
+        ).toBe(true);
+        expect(events.at(-1)).toMatchObject({
+          type: "response_finished",
+          canceled: false,
+        });
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
 
   it("keeps timed speech together across a cut-off answer and residual audio", async () => {
     const { events, close } = await open();
@@ -457,6 +551,32 @@ describe("GPT-Live 1.1", () => {
       }
     },
   );
+
+  it("does not revive residual voice when interrupted input times out before a new caption", async () => {
+    const { events, close } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      heard("First question");
+      audio(500, 5);
+      socket.receive({
+        type: "session.input_transcript.delta",
+        delta: "Stop",
+        start_ms: 2000,
+        end_ms: 2150,
+      });
+      audio(801, 2);
+      vi.advanceTimersByTime(1200);
+      audio(0, 9);
+      await setImmediate();
+      expect(events.filter((e) => e.type === "audio_started")).toHaveLength(1);
+      expect(
+        events.some((e) => e.type === "audio_delta" && e.pcm.includes(801)),
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await close();
+    }
+  });
 
   it("drains queued timed fragments before a delayed input timeout", async () => {
     const { events, close } = await open();

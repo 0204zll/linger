@@ -473,7 +473,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   words to that turn only while it is waiting to be saved. After its send
   starts, show and save just the new words. Null marks an independent turn,
   including deliberate repetition. Older runtimes may omit the field and
-  send cumulative transcripts. Display a localized timeout notice when Live
+  send cumulative transcripts. Keep unsaved Live replies in spoken order
+  before the next queued or saved turn in Chat, as in the voice window.
+  Display a localized timeout notice when Live
   cannot play it, distinguishing an unstarted action from an uncertain result.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
