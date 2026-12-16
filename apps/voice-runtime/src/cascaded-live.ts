@@ -123,7 +123,8 @@ interface ActiveReplyTurn {
   committedToHistory: boolean;
   audioStarted: boolean;
   pendingToolReply: boolean;
-  timeoutCode?: LiveTimeoutCode;
+  failureNotice?: LiveTimeoutCode | "failed";
+  failureHistoryEntry?: ConversationMessage;
 }
 
 function outputGate() {
@@ -450,7 +451,7 @@ export class CascadedLiveSession implements LiveSession {
       continuingTurn &&
       active &&
       !active.audioStarted &&
-      !active.timeoutCode &&
+      !active.failureNotice &&
       this.#lastReplyRounds.length === 0 &&
       !this.#pendingToolFollowup &&
       active.pendingToolSummaries.length === 0 &&
@@ -460,10 +461,7 @@ export class CascadedLiveSession implements LiveSession {
       // User resumed speaking before any reply audio played: carry the unheard
       // user utterance into the active turn so both parts merge cleanly.
       this.#input.carryTurn(active.userTurn);
-      this.#llm.removeUserHistoryEntry(
-        active.userHistoryEntry,
-        active.userTurn.text,
-      );
+      this.#llm.rollbackUserTurn(active.userHistoryEntry, active.userTurn.text);
       forceResetLlmSession = true;
     }
     this.#abortActiveReply(
@@ -939,9 +937,9 @@ export class CascadedLiveSession implements LiveSession {
         onLlmCompleted: () => {
           active.llmCompleted = true;
         },
-        onFlushSpeech: (timedOutWithoutCalls) => {
+        onFlushSpeech: (notice) => {
           if (
-            !timedOutWithoutCalls ||
+            !notice ||
             params.update ||
             (!params.userTurn && !params.afterTool)
           ) {
@@ -952,20 +950,25 @@ export class CascadedLiveSession implements LiveSession {
           }
           // Drop the unfinished tail. Record the outcome before synthesis so an
           // interrupted notice cannot turn the request into a pending action.
-          active.timeoutCode = params.afterTool
-            ? "timeout_after_tool"
-            : "timeout_before_tool";
-          this.#llm.pushHistory({
+          const timedOut = notice === "timed_out";
+          active.failureNotice = !timedOut
+            ? "failed"
+            : params.afterTool
+              ? "timeout_after_tool"
+              : "timeout_before_tool";
+          const reason = timedOut ? "timed out" : "failed";
+          active.failureHistoryEntry = {
             role: "system",
             text: params.afterTool
-              ? "The previous reply timed out after a tool call. Use the recorded tool results to report its status. Do not repeat the action."
-              : "The previous reply timed out. No tool was called and no action was taken. Explain this if asked. Only retry if the user asks.",
-          });
+              ? `The previous reply ${reason} after a tool call. Use the recorded tool results to report its status. Do not repeat the action.`
+              : `The previous reply ${reason}. No tool was called and no action was taken. Explain this if asked. Only retry if the user asks.`,
+          };
+          this.#llm.pushHistory(active.failureHistoryEntry);
           this.#enqueueSpeechClause(state, {
             index: state.chunker.emittedCount,
             text: params.afterTool
-              ? "My reply timed out. Please check the result before trying again."
-              : "My reply timed out. I didn't take any action.",
+              ? `My reply ${reason}. Please check the result before trying again.`
+              : `My reply ${reason}. I didn't take any action.`,
             pauseAfterMs: 0,
           });
         },
@@ -1061,17 +1064,18 @@ export class CascadedLiveSession implements LiveSession {
       llmResult.llmErrored &&
       !state.tts.audioStarted &&
       !llmResult.emittedToolCalls &&
-      !state.active.timeoutCode &&
+      (!state.active.failureNotice ||
+        state.active.failureNotice === "failed") &&
       !state.params.update &&
       !state.params.afterTool &&
       (state.active.userHistoryEntry !== undefined ||
         Boolean(state.active.userTurn?.text))
     ) {
-      // Roll back the unanswered user turn so an errored empty turn never
-      // leaves orphaned USER entries that poison subsequent reseeded turns.
-      this.#llm.removeUserHistoryEntry(
+      // A failure that never reached the user belongs to this request alone.
+      this.#llm.rollbackUserTurn(
         state.active.userHistoryEntry,
         state.active.userTurn?.text ?? "",
+        state.active.failureHistoryEntry,
       );
     }
     if (state.active.spokenLedger.length > 0) {
@@ -1149,8 +1153,10 @@ export class CascadedLiveSession implements LiveSession {
       this.#events.push({
         type: "response_finished",
         canceled: false,
-        ...(state.active.timeoutCode && !state.tts.lastClauseCompleted
-          ? { timeoutCode: state.active.timeoutCode }
+        ...(state.active.failureNotice &&
+        state.active.failureNotice !== "failed" &&
+        !state.tts.lastClauseCompleted
+          ? { timeoutCode: state.active.failureNotice }
           : {}),
         ...(state.params.update && state.params.updateId
           ? { updateId: state.params.updateId }

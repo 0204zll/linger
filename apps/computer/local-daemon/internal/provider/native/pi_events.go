@@ -562,6 +562,13 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	t.textID = ""
 	t.sawAssistant = true
+	// Provider strings can contain request data. Only log known protocol values.
+	switch message.StopReason {
+	case "stop", "length", "toolUse", "error", "aborted":
+		t.assistantStopReason = message.StopReason
+	default:
+		t.assistantStopReason = "unknown"
+	}
 	t.modelPending = t.modelPending && message.StopReason == "aborted"
 	t.output = piMessageText(message.Content)
 	if !t.oneShot {

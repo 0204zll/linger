@@ -208,6 +208,7 @@ export class CascadedTtsPlayer {
   readonly #warmupAbort = new AbortController();
   #speed: number;
   #streamSupported: boolean;
+  #playbackReserveMs = 0;
   #contextId: string | undefined;
   #completedContextId: string | undefined;
 
@@ -366,9 +367,13 @@ export class CascadedTtsPlayer {
       return this.#consume(params);
     }
 
-    return bufferOpening(params, (output, onOpening) =>
-      this.#consume(output, onOpening),
+    const nextReserveMs = await bufferOpening(
+      params,
+      (output, onOpening) => this.#consume(output, onOpening),
+      this.#playbackReserveMs,
     );
+    if (!params.signal.aborted && params.isActive())
+      this.#playbackReserveMs = nextReserveMs;
   }
 
   async #consume(
@@ -402,13 +407,14 @@ export class CascadedTtsPlayer {
   async #playClause(
     params: ConsumeTurnTtsParams,
     clause: EmittedSpeechClause,
-    retry?: { replacementMs?: number },
+    retry?: { replacementMs?: number; reserveMs: number },
   ): Promise<void> {
     const { turnState } = params;
+    let reserveMs = retry?.reserveMs ?? 0;
     if (turnState.pendingPause) {
       const pause = turnState.pendingPause;
       turnState.pendingPause = undefined;
-      emitInterClausePause(
+      reserveMs = emitInterClausePause(
         turnState,
         pause.pauseAfterMs,
         pause.emittedTrailingQuietSamples,
@@ -429,6 +435,9 @@ export class CascadedTtsPlayer {
     const capper = new LongSilenceCapper(REPLY_SAMPLE_RATE);
     const clauseState: ClausePlaybackState = {
       clause,
+      ...(reserveMs
+        ? { onset: new Int16Array((reserveMs * REPLY_SAMPLE_RATE) / 1000) }
+        : {}),
       // MOSS may ignore the speed setting and still emit normal-rate audio.
       caps: maxClauseAudioCaps(
         clause.text,
@@ -502,6 +511,7 @@ export class CascadedTtsPlayer {
       turnState.lastCaption = previousCaption;
       this.#resetContext(turnState);
       await this.#playClause(params, clause, {
+        reserveMs,
         replacementMs: Math.min(remainingLeadMs, MOSS_STREAM_IDLE_MS),
       });
       if (
@@ -539,7 +549,7 @@ export class CascadedTtsPlayer {
         !retry &&
         clauseState.capReason === "no_progress"
       ) {
-        return this.#playClause(params, clause, {});
+        return this.#playClause(params, clause, { reserveMs });
       }
       turnState.incomplete = true;
       if (!turnState.audioStarted && clauseState.capReason === "timeout")
@@ -553,8 +563,8 @@ export class CascadedTtsPlayer {
         if (moss) this.#completedContextId = turnState.ttsContextId;
         turnState.spokenLedger.push({
           text: clause.text,
-          startMs: clauseStartMs,
-          durationMs,
+          startMs: clauseStartMs + reserveMs,
+          durationMs: durationMs - reserveMs,
           ...(moss ? { wholeClauseOnly: true } : {}),
         });
       }

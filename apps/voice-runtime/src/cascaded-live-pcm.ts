@@ -345,7 +345,7 @@ export function emitInterClausePause(
   emittedTrailingQuietSamples: number,
   signal: AbortSignal,
   onAudioDelta: (pcm: Int16Array) => void,
-): void {
+): number {
   // Add natural inter-clause pause right before the next clause plays,
   // deducting trailing quiet audio already emitted by the prior clause.
   // A context ID does not guarantee a pause in the next audio chunk.
@@ -354,10 +354,14 @@ export function emitInterClausePause(
     emittedTrailingQuietSamples,
     REPLY_SAMPLE_RATE,
   );
-  const pauseSamples = Math.round(
-    (remainingPauseMs * REPLY_SAMPLE_RATE) / 1_000,
-  );
-  if (pauseSamples <= 0 || signal.aborted) return;
+  // Keep the final part of the gap in the onset buffer. The next decoder
+  // can fill it with its own quiet lead-in, including soft consonants.
+  const reserveMs = turnState.autoregressiveTts
+    ? Math.min(remainingPauseMs, MIN_LEADING_REPLY_SILENCE_MS)
+    : 0;
+  const immediateMs = remainingPauseMs - reserveMs;
+  const pauseSamples = Math.round((immediateMs * REPLY_SAMPLE_RATE) / 1_000);
+  if (pauseSamples <= 0 || signal.aborted) return reserveMs;
   const pausePcm = new Int16Array(pauseSamples);
   const lastSample =
     turnState.previousTail[turnState.previousTail.length - 1] ?? 0;
@@ -380,6 +384,7 @@ export function emitInterClausePause(
       ),
     );
   }
-  turnState.playedCursorMs += remainingPauseMs;
+  turnState.playedCursorMs += immediateMs;
   turnState.previousTail = new Int16Array(CROSSFADE_TAIL_SAMPLES);
+  return reserveMs;
 }

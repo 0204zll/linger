@@ -16,6 +16,18 @@ class ScoringTest(unittest.TestCase):
         result = text_metrics(text, text.lower())
         self.assertEqual(flags(self.complete, result, [0.75, 0.78]), [])
 
+    def test_short_missing_tail_after_initials_even_with_low_global_error(self):
+        lead = "A longer heading with two abbreviations, API and SDK "
+        result = text_metrics(lead + "\u3042\u3044\u3046\u3048", lead)
+        self.assertLess(result["cer"], 0.15)
+        self.assertEqual(flags(self.complete, result, []), ["omission"])
+        self.assertEqual(flags(self.complete, text_metrics(lead + "tail", lead), []), [])
+
+    def test_gap_costing_a_frame_is_reported_separately(self):
+        text = text_metrics("Ready", "Ready")
+        self.assertEqual(flags(dict(self.complete, maxGapMs=19), text, []), [])
+        self.assertEqual(flags(dict(self.complete, maxGapMs=20), text, []), ["playback_gap"])
+
     def test_missing_middle_with_matching_end(self):
         result = text_metrics("First. Missing verse. Last.", "First. Last.")
         self.assertEqual(result["longest_loss"], 12)

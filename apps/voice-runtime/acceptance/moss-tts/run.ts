@@ -10,13 +10,17 @@ import {
   createLocalTtsStreamer,
   DICTATION_TTS_TARGET_SAMPLE_RATE as rate,
 } from "../../src/local-tts.js";
-import { cases } from "./cases.js";
+import { cases, stressCases } from "./cases.js";
 
 const modelId = "moss-tts-nano-100m";
 const [voice = "Xiaoyu", filter] = process.argv.slice(2);
-const fixtures = Object.entries(cases).filter(
-  ([id]) => !filter || id === filter,
-);
+const fixtures = !filter
+  ? Object.entries(cases)
+  : filter === "stress"
+    ? Object.entries(stressCases)
+    : Object.entries({ ...cases, ...stressCases }).filter(
+        ([id]) => id === filter,
+      );
 if (!fixtures.length) throw new Error("Unknown MOSS scenario");
 const asrDir = process.env.MOSS_ASR_DIR;
 const speaker = process.env.MOSS_SPEAKER_MODEL;
@@ -116,6 +120,7 @@ async function run(id: string, reference: string, out: string) {
     ...Array.from(reference).flatMap((c) => chunker.push(c)),
     ...chunker.flush(),
   ];
+  const expectedClauses = pendingClauses.length;
   const state = player.createTurnState({
     turnId: randomUUID(),
     update: false,
@@ -160,7 +165,12 @@ async function run(id: string, reference: string, out: string) {
     calls,
     contexts: contexts.size,
     completed: state.spokenLedger.length,
-    incomplete: state.incomplete || signal.aborted || !samples || errors > 0,
+    incomplete:
+      state.incomplete ||
+      signal.aborted ||
+      !samples ||
+      errors > 0 ||
+      state.spokenLedger.length !== expectedClauses,
     errors,
     firstMs,
     elapsedMs,

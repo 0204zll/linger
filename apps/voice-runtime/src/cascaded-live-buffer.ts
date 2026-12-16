@@ -1,5 +1,8 @@
 import type { ConsumeTurnTtsParams } from "./cascaded-live-tts.js";
-import { MAX_STREAM_START_MS } from "./cascaded-live-pcm.js";
+import {
+  MAX_STREAM_START_MS,
+  REPLY_FRAME_SAMPLES,
+} from "./cascaded-live-pcm.js";
 import type { EmittedSpeechClause } from "./incremental-tts-chunker.js";
 import {
   livePlaybackMaxWaitMs,
@@ -17,6 +20,7 @@ import {
 const MOSS_START_BUFFER_MS =
   livePlaybackPrebufferMs + MIN_LEADING_REPLY_SILENCE_MS;
 const MAX_EXTRA_PREBUFFER_MS = 1_000;
+const FRAME_MS = (REPLY_FRAME_SAMPLES * 1_000) / REPLY_SAMPLE_RATE;
 
 export function mergeAdjacentClauses(
   first: EmittedSpeechClause,
@@ -152,7 +156,8 @@ export async function bufferOpening(
     output: ConsumeTurnTtsParams,
     onOpening: () => void,
   ) => Promise<void>,
-): Promise<void> {
+  reserveMs: number,
+): Promise<number> {
   const { turnState, signal } = params;
   const streaming = turnState.autoregressiveTts;
   // Until the first batch is released, the session must still be listening.
@@ -160,7 +165,9 @@ export async function bufferOpening(
   // continuation. Hold the caption with the audio, never the next synthesis.
   let held: Array<string | Int16Array> | undefined = [];
   let releaseOnNextClause = false;
-  let bufferedSamples = 0;
+  let deliveredSamples = 0;
+  let deficitMs = -Infinity;
+  let extraTargetMs: number | undefined;
   let catchUpLimitMs: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
@@ -194,12 +201,23 @@ export async function bufferOpening(
           if (releaseOnNextClause) release();
         },
         onAudioDelta: (pcm) => {
-          if (!held) return params.onAudioDelta(pcm);
+          const previousMs = (deliveredSamples * 1_000) / REPLY_SAMPLE_RATE;
+          deliveredSamples += pcm.length;
+          if (!held) {
+            // Measure the deficit at the sink, after tentative input and
+            // staging holds. Only released audio can keep the track fed.
+            if (streaming && turnState.firstAudioAtMs !== undefined) {
+              deficitMs = Math.max(
+                deficitMs,
+                performance.now() - turnState.firstAudioAtMs - previousMs,
+              );
+            }
+            return params.onAudioDelta(pcm);
+          }
           held.push(pcm);
           if (!streaming || turnState.firstPcmAtMs === undefined) return;
 
-          bufferedSamples += pcm.length;
-          const bufferedMs = (bufferedSamples * 1_000) / REPLY_SAMPLE_RATE;
+          const bufferedMs = (deliveredSamples * 1_000) / REPLY_SAMPLE_RATE;
           if (bufferedMs < MOSS_START_BUFFER_MS) return;
 
           // After a slow start, allow for two more such stalls.
@@ -208,11 +226,40 @@ export async function bufferOpening(
           catchUpLimitMs ??=
             MOSS_START_BUFFER_MS +
             2 * Math.max(0, elapsed - MOSS_START_BUFFER_MS);
-          if (bufferedMs >= Math.min(elapsed, catchUpLimitMs)) release();
+          if (bufferedMs < Math.min(elapsed, catchUpLimitMs)) return;
+          if (extraTargetMs === undefined) {
+            // Exclude the synthetic lead-in when judging whether filling
+            // the track took twice its playback time.
+            const started = turnState.firstClauseSynthStartedAtMs;
+            const startup =
+              started === undefined ? 0 : performance.now() - started;
+            const slowQueue =
+              params.pendingClauses.length > 0 &&
+              startup > 2 * livePlaybackPrebufferMs;
+            extraTargetMs = slowQueue ? MAX_EXTRA_PREBUFFER_MS : reserveMs;
+            if (!extraTargetMs) return release();
+            // A continuation can take longer to start than the opening.
+            // Allow half an interval for jitter without scaling past stalls.
+            const delay = slowQueue
+              ? Math.max(1.5 * startup, reserveMs)
+              : reserveMs;
+            const remaining =
+              MAX_STREAM_START_MS - livePlaybackMaxWaitMs - elapsed;
+            if (remaining <= 0) return release();
+            clearTimeout(timer);
+            timer = setTimeout(
+              release,
+              Math.min(remaining, MAX_EXTRA_PREBUFFER_MS, delay),
+            );
+          }
+          if (bufferedMs >= MOSS_START_BUFFER_MS + extraTargetMs) release();
         },
       },
       () => {
-        if (streaming) return release();
+        if (streaming) {
+          if (!extraTargetMs || !params.pendingClauses.length) release();
+          return;
+        }
         const plan = openingBuffer(params);
         if (!plan?.delayMs) return release();
         releaseOnNextClause = plan.untilNextClause;
@@ -223,4 +270,22 @@ export async function bufferOpening(
     signal.removeEventListener("abort", release);
     release();
   }
+  if (
+    !streaming ||
+    signal.aborted ||
+    turnState.incomplete ||
+    !params.isActive() ||
+    !deliveredSamples
+  )
+    return reserveMs;
+  // A turn that barely avoided a gap still needs the reserve. Keep one
+  // frame of headroom when reducing it so repeated stalls do not oscillate.
+  if (deficitMs >= FRAME_MS)
+    return Math.min(
+      MAX_EXTRA_PREBUFFER_MS,
+      reserveMs + Math.ceil(deficitMs) + FRAME_MS,
+    );
+  return deficitMs <= -2 * FRAME_MS
+    ? Math.max(0, reserveMs - FRAME_MS)
+    : reserveMs;
 }

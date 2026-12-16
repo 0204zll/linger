@@ -20,6 +20,10 @@ creation, or an Artifact write authority beside the unified Document module.
 When older Agent documentation conflicts with the records above, the records
 take precedence.
 
+Cascaded Live may recover a resident session by resending full history.
+The worker passes the remaining timeout and `allow_retry: false` on that
+request. The Live route must not retry it again, with or without tools.
+
 ## Common Commands
 
 - `pnpm --filter @linger/node-services exec vitest run <test-file>`: run

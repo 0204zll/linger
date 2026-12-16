@@ -292,6 +292,7 @@ describe("createNodeServicesLiveLlmStreamer", () => {
       tenantId: "tenant_1",
       sessionKey: "voice-live:vs_1:0",
       turnKey: "turn_normal",
+      allowRetry: false,
       instructions: "Speak briefly.",
       input: "USER: Hello",
       tools: [],
@@ -303,5 +304,7 @@ describe("createNodeServicesLiveLlmStreamer", () => {
     expect(seenBodies).toHaveLength(2);
     expect(seenBodies[0]?.warmup).toBe(true);
     expect(seenBodies[1]).not.toHaveProperty("warmup");
+    expect(seenBodies[0]).not.toHaveProperty("allow_retry");
+    expect(seenBodies[1]?.allow_retry).toBe(false);
   });
 });

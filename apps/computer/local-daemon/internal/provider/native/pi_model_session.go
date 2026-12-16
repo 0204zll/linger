@@ -508,6 +508,7 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 	diagnostics := turn.diagnostics.clone()
 	aborted := turn.aborted
 	sawAssistant := turn.sawAssistant
+	stopReason := turn.assistantStopReason
 	usageMap := maps.Clone(turn.usage)
 	turn.mu.Unlock()
 
@@ -562,6 +563,11 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 			"settled", outcome.settled,
 			"aborted", aborted,
 			"saw_assistant", sawAssistant,
+			"stop_reason", stopReason,
+			"input_tokens", input,
+			"output_tokens", outputTokens,
+			"reasoning_tokens", reasoning,
+			"session_reused", s.turns > 0,
 			"failure_code", failureCode,
 			"has_prompt_err", outcome.promptErr != nil,
 		}

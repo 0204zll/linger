@@ -291,13 +291,21 @@ export class IncrementalTtsChunker {
       const nextIdx = i + step;
       const ch = step === 1 ? buffer[i]! : buffer.slice(i, nextIdx);
       weight += codePointSpeechWeight(code);
-      if (this.#prosePausesOnly && !isFirst && /\p{L}/u.test(ch)) {
+      if (this.#prosePausesOnly && /\p{L}/u.test(ch)) {
         const next = isUnspacedScriptCodePoint(code);
         if (unspaced !== undefined && next !== unspaced) scriptChanges++;
         unspaced = next;
       }
 
       if (TERMINAL_PUNCT.has(ch)) {
+        // An ellipsis can arrive as two deltas. Do not send its second
+        // mark as the opening prompt of the next utterance.
+        if (
+          this.#prosePausesOnly &&
+          ch === "\u2026" &&
+          nextIdx === buffer.length
+        )
+          return -1;
         // Wait for lookahead on continuations: a trailing dot may still
         // belong to a decimal, a file name or an initial in the next delta.
         if (ch === "." && i > 0) {
@@ -375,14 +383,28 @@ export class IncrementalTtsChunker {
         // A comma after a digit may be a thousands separator whose next
         // digit arrives in a later delta. Leave that boundary to the sentence.
         lastClauseIdx = nextIdx;
-        if (
-          (weight >= commaMinWeight ||
-            (scriptChanges >= 3 && weight >= MIXED_PROSE_MIN_WEIGHT)) &&
-          (!this.#prosePausesOnly ||
-            (/[,;\uff0c\uff1b]/u.test(ch) &&
-              !/\p{N}/u.test(buffer[i - 1] ?? "")))
-        ) {
+        const proseBreak =
+          /[,;\uff0c\uff1b]/u.test(ch) && !/\p{N}/u.test(buffer[i - 1] ?? "");
+        if (weight >= commaMinWeight && (!this.#prosePausesOnly || proseBreak))
           return nextIdx;
+        if (proseBreak && scriptChanges >= 2) {
+          if (
+            !isFirst &&
+            scriptChanges >= 3 &&
+            weight >= MIXED_PROSE_MIN_WEIGHT
+          )
+            return nextIdx;
+          // A further switch immediately after a comma can cause an early EOS.
+          // Look ahead to the next letter before committing the phrase.
+          if (weight >= this.#unspacedSentenceMinWeight) {
+            const lead = buffer.slice(nextIdx).trimStart().codePointAt(0);
+            if (
+              lead !== undefined &&
+              /\p{L}/u.test(String.fromCodePoint(lead)) &&
+              isUnspacedScriptCodePoint(lead) !== unspaced
+            )
+              return nextIdx;
+          }
         }
       } else if (ch === " ") {
         lastSpaceIdx = nextIdx;

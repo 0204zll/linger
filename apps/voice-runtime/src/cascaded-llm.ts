@@ -25,6 +25,7 @@ export interface CascadedLlmTurnInput {
   readonly tools: readonly LiveTool[];
   readonly timeoutMs?: number;
   readonly warmup?: boolean;
+  readonly allowRetry?: boolean;
   readonly signal: AbortSignal;
 }
 
@@ -99,6 +100,9 @@ export function createNodeServicesLiveLlmStreamer(
             ? { timeout_ms: input.timeoutMs }
             : {}),
           ...(input.warmup !== undefined ? { warmup: input.warmup } : {}),
+          ...(input.allowRetry !== undefined
+            ? { allow_retry: input.allowRetry }
+            : {}),
         } satisfies VoiceLiveLlmStreamRequestBody),
       },
     );

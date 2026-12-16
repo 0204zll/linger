@@ -15,6 +15,10 @@ def normalize(text):
     return "".join(c for c in text if c.isalnum())
 
 
+def review_length(span):
+    return 4 if all(unicodedata.east_asian_width(c) in ("W", "F") for c in span) else 6
+
+
 def text_metrics(expected, actual):
     ref, hyp = normalize(expected), normalize(actual)
     if not ref:
@@ -41,9 +45,7 @@ def text_metrics(expected, actual):
             inserted.append({"start": u, "excess": v - u - (j - i), "heard": extra})
             # An intended refrain already aligned to the reference is not an insertion.
             # Short wide-character phrases can already be an entire line of verse.
-            wide = all(unicodedata.east_asian_width(c) in ("W", "F") for c in extra)
-            minimum = 4 if wide else 6
-            if len(extra) >= minimum and (extra in hyp[:u] or extra in hyp[v:]):
+            if len(extra) >= review_length(extra) and (extra in hyp[:u] or extra in hyp[v:]):
                 repeats.append(extra)
     return {
         "cer": round(row[-1] / len(ref), 4),
@@ -59,7 +61,9 @@ def flags(run, text, adjacent):
     issues = []
     if run["incomplete"] or run["errors"] or not run["audioMs"]:
         issues.append("incomplete")
-    if text["longest_loss"] >= 6:
+    if run.get("maxGapMs", 0) >= 20:
+        issues.append("playback_gap")
+    if any(s["excess"] >= review_length(s["reference"]) for s in text["skips"]):
         issues.append("omission")
     if text["repeats"]:
         issues.append("repetition")

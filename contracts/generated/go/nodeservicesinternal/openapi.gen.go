@@ -3997,6 +3997,9 @@ type UpdateDocumentBlockSemanticOperation struct {
 type VoiceLiveLlmStreamRequest struct {
 	AgentActorId *string `json:"agent_actor_id,omitempty"`
 
+	// AllowRetry Defaults to true. Set false when recovery has already consumed the one pre-output retry for this turn.
+	AllowRetry *bool `json:"allow_retry,omitempty"`
+
 	// ExpectedSessionInstanceId Optional resident session instance ID required to continue a previously seeded session without amnesia.
 	ExpectedSessionInstanceId *string `json:"expected_session_instance_id,omitempty"`
 	Input                     string  `json:"input"`

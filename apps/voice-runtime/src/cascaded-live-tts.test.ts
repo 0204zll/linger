@@ -86,6 +86,49 @@ describe("MOSS playout", () => {
     expect(next!.startMs - prev!.startMs - prev!.durationMs).toBeCloseTo(360);
   });
 
+  it.each([
+    { tail: 80, lead: 100, pause: 360, expected: 360 },
+    { tail: 0, lead: 40, pause: 160, expected: 160 },
+    { tail: 260, lead: 0, pause: 360, expected: 360 },
+    { tail: 380, lead: 80, pause: 360, expected: 460 },
+    { tail: 100, lead: 100, pause: 160, expected: 200 },
+  ])(
+    "shares the punctuation pause with both sides of a boundary (%o)",
+    async ({ tail, lead, pause, expected }) => {
+      let calls = 0;
+      const t = setup(async function* () {
+        if (++calls === 1) {
+          yield chunk(600, 1900);
+          if (tail) yield chunk(tail);
+        } else {
+          if (lead) yield chunk(lead, 380);
+          yield chunk(400, 2800);
+        }
+      });
+      t.params.pendingClauses = [
+        { index: 0, text: "First.", pauseAfterMs: pause },
+        { index: 1, text: "Second.", pauseAfterMs: 0 },
+      ];
+      await t.run();
+      const samples = t.params.onAudioDelta.mock.calls.flatMap(([pcm]) => [
+        ...pcm,
+      ]);
+      const last = samples.lastIndexOf(1900);
+      const next = samples.findIndex((v) => v > 2000);
+      expect((next - last - 1) / 24).toBeCloseTo(expected, -1);
+      // Retain even a quiet initial consonant at the end of the pause.
+      if (lead) expect(samples[next - 12]).toBe(380);
+      const [first, second] = t.turnState.spokenLedger;
+      expect(second!.startMs).toBeCloseTo(
+        first!.startMs + first!.durationMs + Math.max(0, pause - tail),
+      );
+      expect(second!.startMs + second!.durationMs).toBeCloseTo(
+        samples.length / 24,
+      );
+      expect(t.turnState.playedCursorMs).toBeCloseTo(samples.length / 24);
+    },
+  );
+
   it.each(["\u3002", ":"])(
     "recognizes a supplementary ideograph before %s",
     (end) => {
@@ -233,6 +276,110 @@ describe("MOSS playout", () => {
       );
     },
   );
+
+  it.each([
+    { opening: 200, queued: true, first: 200 },
+    { opening: 400, queued: true, first: 400 },
+    { opening: 490, queued: true, first: 1225 },
+    { opening: 490, queued: false, first: 490 },
+    { opening: 2500, queued: true, first: 3500 },
+  ])(
+    "bounds startup protection for a slow queued continuation (%o)",
+    async ({ opening, queued, first }) => {
+      vi.useFakeTimers();
+      let calls = 0;
+      const t = setup(async function* () {
+        // With 700 ms of buffered PCM, waiting just one 490 ms startup
+        // would still leave a 110 ms hole before the next clause arrives.
+        const delay = ++calls === 1 ? opening : 1300;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        yield chunk(600, 2000);
+      });
+      if (queued)
+        t.params.pendingClauses.push({
+          index: 1,
+          text: "Next.",
+          pauseAfterMs: 0,
+        });
+      const start = performance.now();
+      let end = 0;
+      let gap = 0;
+      t.params.onAudioDelta.mockImplementation((pcm: Int16Array) => {
+        const at = performance.now() - start;
+        if (end) gap = Math.max(gap, at - end);
+        end = Math.max(at, end) + pcm.length / 24;
+      });
+      const done = t.run();
+      await vi.advanceTimersByTimeAsync(first - 1);
+      expect(t.params.onAudioStarted).not.toHaveBeenCalled();
+      expect(t.params.onTextDelta).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.params.onAudioStarted).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1400);
+      await done;
+      if (opening >= 490) expect(gap).toBe(0);
+    },
+  );
+
+  it("uses observed starvation to protect the next reply without delaying a cold session", async () => {
+    vi.useFakeTimers();
+    let stall = 600;
+    const engine = async function* () {
+      yield chunk(320, 2000);
+      if (stall) await new Promise((resolve) => setTimeout(resolve, stall));
+      yield chunk(640, 2200);
+    };
+    const t = setup(engine);
+    async function run(player: CascadedTtsPlayer) {
+      const turnState = player.createTurnState({
+        turnId: "next",
+        update: false,
+        basePlaybackOffsetMs: 0,
+        spokenLedger: [],
+      });
+      let started: number | undefined;
+      let delivered = 0;
+      let gap = 0;
+      const begin = performance.now();
+      const completion = player.consumeClauses({
+        ...t.params,
+        turnState,
+        pendingClauses: [{ index: 0, text, pauseAfterMs: 0 }],
+        onAudioDelta(pcm) {
+          started ??= performance.now();
+          gap = Math.max(gap, performance.now() - started - delivered);
+          delivered += pcm.length / 24;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(650);
+      await completion;
+      return { first: started! - begin, gap, delivered };
+    }
+    expect(await run(t.player)).toEqual({
+      first: 0,
+      gap: 180,
+      delivered: 1060,
+    });
+    for (let turn = 0; turn < 6; turn++) {
+      expect(await run(t.player)).toEqual({
+        first: 200,
+        gap: 0,
+        delivered: 1060,
+      });
+    }
+    // A sustained recovery should eventually remove all extra startup delay.
+    stall = 0;
+    for (let turn = 0; turn < 10; turn++) {
+      expect((await run(t.player)).first).toBe(0);
+    }
+    stall = 600;
+    expect((await run(t.player)).first).toBe(0);
+    expect(await run(setup(engine).player)).toEqual({
+      first: 0,
+      gap: 180,
+      delivered: 1060,
+    });
+  });
 
   it("never holds a live opening or re-times a partially released continuation", async () => {
     vi.useFakeTimers();

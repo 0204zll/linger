@@ -439,6 +439,9 @@
   `SessionKey`-scoped structured or text calls), normalizing reasoning effort against that model,
   sharing a stable empty working directory across non-workspace calls, and
   calling `ensureLocalModel` for Pi library models on demand.
+- A failed resident Pi model call logs only allowlisted assistant stop reasons,
+  token counts and reuse state alongside sanitized failure diagnostics. Never
+  log the prompt, reply, raw provider errors or arbitrary stop reason strings.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

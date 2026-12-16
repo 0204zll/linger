@@ -1808,13 +1808,15 @@ describe("CascadedLiveSession", () => {
 
   it.each([
     { mode: "silent", usesTool: false, noAudio: false },
+    { mode: "failure", usesTool: false, noAudio: false },
+    { mode: "failure after tool", usesTool: true, noAudio: false },
     { mode: "partial", usesTool: false, noAudio: false },
     { mode: "after tool", usesTool: true, noAudio: false },
     { mode: "tool dispatched", usesTool: true, noAudio: false },
     { mode: "no audio", usesTool: false, noAudio: true },
     { mode: "no audio after tool", usesTool: true, noAudio: true },
   ])(
-    "reports a timeout ($mode) and retains its status for the next user question",
+    "reports a model error ($mode) and retains its status for the next user question",
     async ({ mode, usesTool, noAudio }) => {
       const asr = createFakeAsr();
       const utterance = [
@@ -1864,7 +1866,7 @@ describe("CascadedLiveSession", () => {
               };
             yield {
               type: "error",
-              code: "timed_out",
+              code: mode.startsWith("failure") ? "failed" : "timed_out",
               message: "internal detail",
             };
           }
@@ -1913,7 +1915,9 @@ describe("CascadedLiveSession", () => {
         .map((e) => e.text)
         .join("");
       if (!noAudio) {
-        expect(caption).toContain("timed out");
+        expect(caption).toContain(
+          mode.startsWith("failure") ? "failed" : "timed out",
+        );
         expect(caption).toContain(
           usesTool ? "check the result" : "didn't take any action",
         );
@@ -1933,7 +1937,11 @@ describe("CascadedLiveSession", () => {
       const next = calls.at(-1)!.input;
       expect(next.match(/USER: Remind me to leave\./gu)).toHaveLength(1);
       expect(next).toContain("USER: What happened?");
-      expect(next).toContain("SYSTEM: The previous reply timed out");
+      expect(next).toContain(
+        mode.startsWith("failure")
+          ? "SYSTEM: The previous reply failed"
+          : "SYSTEM: The previous reply timed out",
+      );
       if (usesTool) {
         expect(next).toContain("[tool_result call_id=c1]");
         expect(next).not.toContain("No tool was called");
@@ -3872,6 +3880,115 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it.each([
+    { delay: 5_000, cleanupMs: 0, retry: true },
+    { delay: 24_000, cleanupMs: 0, retry: false },
+    { delay: 22_000, cleanupMs: 2_500, retry: false },
+  ])(
+    "shares the model deadline across a $delay ms stale response and $cleanupMs ms of cleanup",
+    async ({ delay, cleanupMs, retry }) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const asr = createFakeAsr();
+      const calls: CascadedLlmTurnInput[] = [];
+      const seen: LiveEvent[] = [];
+      const started = createDeferred();
+      const session = await CascadedLiveSession.open({
+        asr: asr.provider,
+        vad: createScriptedVad([
+          ...Array<boolean>(6).fill(true),
+          ...Array<boolean>(12).fill(false),
+        ]),
+        eotDetector: { predict: async () => 0.9 },
+        turnControllerOptions: {
+          requireFinalForCommit: true,
+          preemptSilenceMs: 160,
+          fastCommitSilenceMs: 200,
+          shortUtteranceSilenceMs: 200,
+        },
+        setup: { instructions: "Speak.", tools: [], history: [] },
+        llmStream: async function* (input) {
+          calls.push(input);
+          if (calls.length === 1) {
+            yield {
+              type: "done",
+              statefulSession: true,
+              sessionInstanceId: "instance",
+            };
+            return;
+          }
+          if (calls.length === 2) {
+            started.resolve();
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            try {
+              yield { type: "error", code: "session_stale", message: "reseed" };
+            } finally {
+              if (cleanupMs)
+                await new Promise((resolve) => setTimeout(resolve, cleanupMs));
+            }
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          yield { type: "error", code: "failed", message: "no output" };
+        },
+        tts: {
+          synthesize: async () => ({
+            pcm: syntheticSpeechPcm(0.1),
+            sampleRate: 24_000,
+          }),
+        },
+      });
+      onTestFinished(async () => {
+        vi.useRealTimers();
+        await session.close();
+      });
+      const iter = session.events()[Symbol.asyncIterator]();
+      session.respond();
+      await collectUntil(iter, (ev) => ev.type === "response_finished");
+      const events = (async () => {
+        for (;;) {
+          const next = await iter.next();
+          if (next.done) return;
+          seen.push(next.value);
+          if (next.value.type === "response_finished") return;
+        }
+      })();
+      for (let i = 0; i < 6; i++)
+        await session.appendAudio(new Int16Array(768));
+      await asr.push({
+        kind: "final",
+        text: "Check the weather.",
+        startOffsetMs: 0,
+        endOffsetMs: 192,
+      });
+      for (let i = 0; i < 12; i++)
+        await session.appendAudio(new Int16Array(768));
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(seen.some((e) => e.type === "audio_delta")).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await events;
+      expect(seen.filter((e) => e.type === "text_delta")).toHaveLength(1);
+      expect(calls[1]?.timeoutMs).toBe(25_000);
+      if (retry) {
+        expect(calls).toHaveLength(3);
+        expect(calls[2]).toMatchObject({
+          allowRetry: false,
+          timeoutMs: 20_000,
+        });
+      } else {
+        expect(calls).toHaveLength(2);
+        expect(seen).toContainEqual(
+          expect.objectContaining({
+            type: "provider_error",
+            code: "timed_out",
+          }),
+        );
+      }
+    },
+  );
+
   it("transparently re-seeds full history on session_stale and clears seeded state when statefulSession becomes false", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([]);
@@ -3962,6 +4079,9 @@ describe("CascadedLiveSession", () => {
       llmCalls[0]!.sessionKey!.replace(/:0$/, ":1"),
     );
     expect(llmCalls[2]!.expectedSessionInstanceId).toBeUndefined();
+    expect(llmCalls[2]!.allowRetry).toBe(false);
+    expect(llmCalls[3]!.timeoutMs).toBe(llmCalls[1]!.timeoutMs);
+    expect(llmCalls[3]!.allowRetry).toBeUndefined();
     expect(llmCalls[2]!.input).toContain("My project is Apollo.");
     expect(llmCalls[2]!.input).toContain("ASSISTANT: Noted Apollo.");
     expect(llmCalls[3]!.expectedSessionInstanceId).toBeUndefined();
@@ -6937,10 +7057,12 @@ describe("CascadedLiveSession", () => {
         yield { type: "done", effort: "none", statefulSession: false };
       },
       tts: {
-        synthesize: async () => ({
-          pcm: syntheticSpeechPcm(0.1),
-          sampleRate: 24_000,
-        }),
+        synthesize: async () => {
+          // Keep both failed turns silent, including the local failure notice.
+          if (llmCalls.length === 2 || llmCalls.length === 4)
+            throw new Error("Synthesis unavailable");
+          return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
+        },
       },
     });
 
@@ -6992,6 +7114,7 @@ describe("CascadedLiveSession", () => {
       );
       expect(llmCalls[2]?.input).toContain("USER: What time is standup again?");
       expect(llmCalls[2]?.input).not.toContain("Check my pending follow-ups.");
+      expect(llmCalls[2]?.input).not.toContain("The previous reply failed");
 
       // Turn 4 throws an exception (0 speech, 0 tool calls).
       const turn4Events = await speakTurn("Check something broken.");
@@ -7009,6 +7132,7 @@ describe("CascadedLiveSession", () => {
       expect(llmCalls[4]?.sessionKey).toMatch(/:2$/);
       expect(llmCalls[4]?.input).toContain("USER: How is my afternoon?");
       expect(llmCalls[4]?.input).not.toContain("Check something broken.");
+      expect(llmCalls[4]?.input).not.toContain("The previous reply failed");
     } finally {
       await session.close();
     }

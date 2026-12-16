@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,6 +256,18 @@ func piModelSessionFixture(args []string) int {
 				})
 				emit(map[string]any{"type": "agent_end"})
 				emit(map[string]any{"type": "agent_settled"})
+			case "length", "error":
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role": "assistant", "provider": providerName, "model": modelID,
+						"stopReason": mode, "errorMessage": "private diagnostic text",
+						"content": []any{}, "usage": map[string]any{"input": 40, "output": 5},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
 			case "context-overflow":
 				emit(map[string]any{"type": "agent_start"})
 				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
@@ -329,6 +342,31 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := json.RawMessage(`{"type":"object","properties":{"speech":{"type":"string"},"tool_calls":{"type":"array"}},"required":["speech","tool_calls"]}`)
+
+	for _, reason := range []string{"error", "length"} {
+		t.Run("sanitized_stop_"+reason, func(t *testing.T) {
+			logs := &strings.Builder{}
+			sessions := &PiModelSessions{}
+			defer sessions.Close()
+			rt := PiModelRuntime{
+				Executable: exe, Version: "1.5.2", Model: "localmodels-byok/model-a",
+				Environment: map[string]string{
+					fixtureEnvKey: "pi-model-session", piSessionFixtureModeEnv: reason,
+					piSessionFixtureRecordEnv: filepath.Join(t.TempDir(), "records.jsonl"),
+				},
+				Dir: t.TempDir(), Root: t.TempDir(), ConfigDigest: "digest",
+				Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+			}
+			_, err := sessions.Run(t.Context(), rt, PiModelCall{
+				Session: "live:failed", Instructions: "Stay concise.", Input: "private request",
+				OutputSchema: schema, Effort: "none",
+			})
+			if err == nil || !strings.Contains(logs.String(), `"stop_reason":"`+reason+`"`) ||
+				strings.Contains(logs.String(), "private") {
+				t.Fatalf("unexpected model diagnostics: %s", logs.String())
+			}
+		})
+	}
 
 	t.Run("reuses_process_across_turns_and_rotates_on_signature_change", func(t *testing.T) {
 		recordPath := filepath.Join(t.TempDir(), "records.jsonl")

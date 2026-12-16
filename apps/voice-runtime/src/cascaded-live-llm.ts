@@ -31,6 +31,8 @@ import type { LiveFunctionCall, LiveSetup } from "./live-session.js";
 const MAX_HISTORY_MESSAGES = 40;
 const MAX_PENDING_NOTES = 32;
 const DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS = 15_000;
+// The full-history recovery is the retry. It shares the original model deadline.
+const LIVE_MODEL_BUDGET_MS = 25_000;
 const COMPACTION_FAILURE_COOLDOWN_TURNS = 3;
 const COMPACTION_SUCCESS_COOLDOWN_TURNS = 3;
 
@@ -95,6 +97,7 @@ interface ContextCompactionState {
 }
 
 export interface OpenedLlmTurnStream {
+  readonly deadlineMs: number;
   readonly streamSource: AsyncIterable<CascadedLlmStreamEvent>;
   readonly sentDeltaTurn: boolean;
   readonly sentInputTokens: number;
@@ -126,7 +129,7 @@ export interface ConsumeTurnLlmParams {
   ) => void;
   readonly onProviderError: (code: string, detail: string) => void;
   readonly onLlmCompleted: () => void;
-  readonly onFlushSpeech: (timedOutWithoutCalls: boolean) => void;
+  readonly onFlushSpeech: (notice?: "timed_out" | "failed") => void;
   readonly onFinally: () => void;
 }
 
@@ -303,10 +306,16 @@ export class CascadedLlmController {
     }
   }
 
-  removeUserHistoryEntry(
+  rollbackUserTurn(
     entry: ConversationMessage | undefined,
     fallbackText: string,
+    failureEntry?: ConversationMessage,
   ): void {
+    // Remove only this turn's notice before looking for a trailing user entry.
+    if (failureEntry) {
+      const index = this.#history.indexOf(failureEntry);
+      if (index >= 0) this.#history.splice(index, 1);
+    }
     const entryIdx = entry ? this.#history.indexOf(entry) : -1;
     if (entryIdx >= 0) {
       this.#history.splice(entryIdx, 1);
@@ -791,9 +800,23 @@ export class CascadedLlmController {
   #openTurnStream(params: {
     readonly buildInput: () => FormattedTurnInput;
     readonly turnId: string;
-    readonly turnKeySuffix: string;
+    readonly recoveryDeadlineMs?: number;
     readonly signal: AbortSignal;
-  }): OpenedLlmTurnStream {
+  }): OpenedLlmTurnStream | undefined {
+    const now = performance.now();
+    const deadlineMs = params.recoveryDeadlineMs ?? now + LIVE_MODEL_BUDGET_MS;
+    const recovering = params.recoveryDeadlineMs !== undefined;
+    // Closing the stale stream can consume the remaining budget. Use the
+    // same clock reading for admission and for the timeout sent to the server.
+    const timeoutMs = Math.floor(deadlineMs - now);
+    if (recovering) {
+      if (timeoutMs < 2_000) return undefined;
+      safeLogInfo(
+        { voiceSessionId: this.#sessionId, turnId: params.turnId },
+        "Voice cascaded live LLM session stale; re-seeding with full history",
+      );
+      this.resetSession();
+    }
     const sentDeltaTurn = this.#sessionSeeded;
     const expectedSessionInstanceId = sentDeltaTurn
       ? this.#sessionInstanceId
@@ -809,7 +832,9 @@ export class CascadedLlmController {
       agentActorId: this.#setup.agentActorId,
       sessionKey: this.#currentSessionKey(),
       ...(expectedSessionInstanceId ? { expectedSessionInstanceId } : {}),
-      turnKey: `${this.#sessionId}:${this.#connectionId}:${params.turnId}${params.turnKeySuffix}`,
+      turnKey: `${this.#sessionId}:${this.#connectionId}:${params.turnId}${recovering ? ":reseed" : ""}`,
+      timeoutMs,
+      ...(recovering ? { allowRetry: false } : {}),
       instructions: this.#instructions,
       input: built.input,
       tools: this.#setup.tools,
@@ -817,6 +842,7 @@ export class CascadedLlmController {
     });
     return {
       streamSource,
+      deadlineMs,
       sentDeltaTurn,
       sentInputTokens: estimateTextTokens(built.input),
       consumedNoteUpToId: built.maxConsumedNoteId,
@@ -842,7 +868,6 @@ export class CascadedLlmController {
     return this.#openTurnStream({
       buildInput: params.buildInput,
       turnId: params.turnId,
-      turnKeySuffix: "",
       signal: params.signal,
     });
   }
@@ -865,7 +890,7 @@ export class CascadedLlmController {
     let emittedAnyOutput = false;
     let emittedToolCalls = false;
     let llmErrored = false;
-    let timedOut = false;
+    let notice: "timed_out" | "failed" | undefined;
     let suppressedAfterToolChars = 0;
     let emittedOutputTokens = 0;
     const deferredAfterToolDeltas: string[] = [];
@@ -955,20 +980,21 @@ export class CascadedLlmController {
               !retriedAfterStale &&
               !emittedAnyOutput
             ) {
-              retriedAfterStale = true;
               retryStaleSession = true;
-              safeLogInfo(
-                {
-                  voiceSessionId: this.#sessionId,
-                  turnId: params.turnId,
-                },
-                "Voice cascaded live LLM session stale; re-seeding with full history",
-              );
-              this.resetSession();
               break;
             }
             llmErrored = true;
-            timedOut = ev.code === "timed_out";
+            if (ev.code === "timed_out") notice = "timed_out";
+            else if (
+              !emittedAnyOutput &&
+              [
+                "failed",
+                "model_call_failed",
+                "invalid_output",
+                "session_stale",
+              ].includes(ev.code)
+            )
+              notice = "failed";
             params.onProviderError(ev.code, ev.message.slice(0, 200));
             break;
           }
@@ -984,9 +1010,19 @@ export class CascadedLlmController {
           const reopened = this.#openTurnStream({
             buildInput: params.buildInput,
             turnId: params.turnId,
-            turnKeySuffix: ":reseed",
+            recoveryDeadlineMs: params.prepared.deadlineMs,
             signal: params.signal,
           });
+          if (!reopened) {
+            llmErrored = true;
+            notice = "timed_out";
+            params.onProviderError(
+              "timed_out",
+              "No time left for session recovery",
+            );
+            break;
+          }
+          retriedAfterStale = true;
           sentDeltaTurn = reopened.sentDeltaTurn;
           sentInputTokens = reopened.sentInputTokens;
           consumedNoteUpToId = reopened.consumedNoteUpToId;
@@ -1029,7 +1065,7 @@ export class CascadedLlmController {
           sessionInstanceId,
           llmErrored,
         });
-        params.onFlushSpeech(timedOut && !emittedToolCalls);
+        params.onFlushSpeech(emittedToolCalls ? undefined : notice);
         if (params.afterTool) {
           this.compactToolResultsInHistory();
         }
@@ -1047,6 +1083,8 @@ export class CascadedLlmController {
             ? error.message.slice(0, 200)
             : "LLM stream failed",
         );
+        if (!emittedAnyOutput && !emittedToolCalls)
+          params.onFlushSpeech("failed");
       }
     } finally {
       if (params.afterTool) {

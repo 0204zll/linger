@@ -1736,6 +1736,8 @@ export interface components {
       input: string;
       tools?: components["schemas"]["VoiceLiveLlmToolDefinition"][];
       timeout_ms?: number;
+      /** @description Defaults to true. Set false when recovery has already consumed the one pre-output retry for this turn. */
+      allow_retry?: boolean;
       /** @description True when pre-warming a resident Live session without expecting user-facing speech or tool calls. */
       warmup?: boolean;
     };

@@ -34,7 +34,7 @@ interface PreOutputRetryParams {
   readonly allowInvalidOutput: boolean;
   readonly emittedAnyOutput: boolean;
   readonly aborted: boolean;
-  readonly warmup: boolean;
+  readonly retryAllowed: boolean;
   readonly expectedSessionInstanceId?: string;
   readonly remainingBudgetMs: number;
 }
@@ -54,7 +54,7 @@ function resolvePreOutputRetryDecision(
   if (
     !(params.error instanceof ModelCallError) ||
     params.error.canceled === true ||
-    params.warmup ||
+    !params.retryAllowed ||
     params.emittedAnyOutput ||
     params.aborted ||
     params.remainingBudgetMs < VOICE_LIVE_RETRY_MIN_REMAINING_MS
@@ -104,6 +104,7 @@ export interface VoiceLiveLlmStreamRequest {
   readonly tools: readonly VoiceLiveLlmToolDef[];
   readonly timeoutMs: number;
   readonly warmup?: boolean;
+  readonly allowRetry?: boolean;
 }
 
 export function buildVoiceLiveTurnOutputSchema(
@@ -212,6 +213,9 @@ export function parseVoiceLiveLlmRequest(
     return undefined;
   }
   const warmup = body.warmup;
+  if (body.allow_retry !== undefined && typeof body.allow_retry !== "boolean") {
+    return undefined;
+  }
 
   const tools: VoiceLiveLlmToolDef[] = [];
   if (body.tools !== undefined) {
@@ -245,6 +249,7 @@ export function parseVoiceLiveLlmRequest(
     tools,
     timeoutMs,
     ...(warmup !== undefined ? { warmup } : {}),
+    ...(body.allow_retry !== undefined ? { allowRetry: body.allow_retry } : {}),
   };
 }
 
@@ -634,7 +639,7 @@ async function streamStructuredLiveTurn(
       allowInvalidOutput: true,
       emittedAnyOutput: emittedAnyDelta,
       aborted: signal.aborted,
-      warmup: parsed.warmup === true,
+      retryAllowed: !parsed.warmup && parsed.allowRetry !== false,
       ...(parsed.expectedSessionInstanceId
         ? {
             expectedSessionInstanceId: parsed.expectedSessionInstanceId,
@@ -765,7 +770,7 @@ async function streamTextLiveTurn(
       allowInvalidOutput: false,
       emittedAnyOutput: streamedText.length > 0,
       aborted: signal.aborted,
-      warmup: parsed.warmup === true,
+      retryAllowed: !parsed.warmup && parsed.allowRetry !== false,
       ...(parsed.expectedSessionInstanceId
         ? {
             expectedSessionInstanceId: parsed.expectedSessionInstanceId,
