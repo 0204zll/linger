@@ -157,6 +157,14 @@ absolute path before running `linger-computer runtime check antigravity` or
 `linger-computer-daemon probe-runtimes --runtime antigravity`. An explicit
 `--antigravity-path` takes precedence.
 
+## Resident process limits
+
+Each provider can park up to 8 processes by default. The separate Pi, Claude
+and Antigravity model session pools each default to 4 processes. At 44 GiB
+or more of OS-reported host RAM, these limits rise to 24 and 12 respectively.
+This allows for memory reserved by firmware or the OS on 48 GiB machines.
+If memory detection fails, the lower limits apply.
+
 ## One-shot model calls
 
 The Daemon accepts `execute` (kind `model_invoke`). `internal/daemon/model_invoke.go`
@@ -801,6 +809,11 @@ model it is:
   to sign commits and pull requests as Claude Code.
 - Pi takes them as `--system-prompt`, which drops its built-in
   coding-assistant prompt, tool list and pointers to Pi's own docs.
+  For context windows up to 32K (16K with `micro_prefix` disabled), Pi gets
+  a compact skill index after the static prefix. The index reserves space for
+  every name, then shares the remaining 1,500-byte budget among first-sentence
+  hints of up to 160 characters each. If names alone exceed the budget, the
+  index keeps every name and omits all hints.
 - Antigravity appends them; see [Antigravity](#antigravity).
 
 ## Personal instructions

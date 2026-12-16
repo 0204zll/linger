@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -25,6 +26,7 @@ const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
 const (
 	piSkillFrontmatterReadLimit = 16 * 1024
 	piSkillHintMaxRunes         = 160
+	piSkillIndexMaxBytes        = 1500
 )
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
@@ -61,7 +63,11 @@ func piMinimalSkillIndex(dir string) string {
 	if err != nil {
 		return ""
 	}
-	var lines []string
+	const header = "<skills>\nRead .agents/skills/<name>/SKILL.md when a task matches:\n"
+	const footer = "</skills>"
+	type skill struct{ name, hint string }
+	var skills []skill
+	remaining := piSkillIndexMaxBytes - len(header) - len(footer)
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -72,18 +78,26 @@ func piMinimalSkillIndex(dir string) string {
 		if statErr != nil || info.IsDir() {
 			continue
 		}
-		hint := piSkillHintFromMarkdown(skillFile)
-		if hint != "" {
-			lines = append(lines, name+": "+hint)
-		} else {
-			lines = append(lines, name)
-		}
+		skills = append(skills, skill{name, piSkillHintFromMarkdown(skillFile)})
+		remaining -= len(name) + 1 // Always keep the name and newline.
 	}
-	if len(lines) == 0 {
+	if len(skills) == 0 {
 		return ""
 	}
+
+	// Short hints leave their unused share for longer ones, independent of name order.
+	slices.SortStableFunc(skills, func(a, b skill) int { return len(a.hint) - len(b.hint) })
+	lines := make([]string, len(skills))
+	for i, s := range skills {
+		lines[i] = s.name
+		budget := max(0, remaining/(len(skills)-i)-len(": "))
+		if hint := piTrimSkillHint(s.hint, truncateBytes(s.hint, budget)); hint != "" {
+			lines[i] += ": " + hint
+			remaining -= len(": ") + len(hint)
+		}
+	}
 	slices.Sort(lines)
-	return "<skills>\nRead .agents/skills/<name>/SKILL.md when a task matches:\n" + strings.Join(lines, "\n") + "\n</skills>"
+	return header + strings.Join(lines, "\n") + "\n" + footer
 }
 
 func piSkillHintFromMarkdown(skillFile string) string {
@@ -119,22 +133,27 @@ func piSkillHintFromMarkdown(skillFile string) string {
 	}
 	description := strings.Join(strings.Fields(fm.Description), " ")
 	hint := piFirstSentence(description)
-	runes := []rune(hint)
-	if len(runes) > piSkillHintMaxRunes {
-		hint = string(runes[:piSkillHintMaxRunes])
-		// Keep complete words and avoid discarding long stretches of unspaced text.
-		if runes[piSkillHintMaxRunes] != ' ' {
-			if i := strings.LastIndexByte(hint, ' '); i >= 0 && utf8.RuneCountInString(hint[i+1:]) <= 32 {
-				hint = hint[:i]
-			}
-		}
+	prefix := hint
+	if runes := []rune(hint); len(runes) > piSkillHintMaxRunes {
+		prefix = string(runes[:piSkillHintMaxRunes])
 	}
-	return strings.TrimRight(hint, " \t\r\n.,;:-–—。！？，；：、")
+	return piTrimSkillHint(hint, prefix)
 }
 
+func piTrimSkillHint(hint, prefix string) string {
+	if len(prefix) < len(hint) && hint[len(prefix)] != ' ' {
+		// Avoid discarding most of a short hint or a long stretch of unspaced text.
+		if i := strings.LastIndexByte(prefix, ' '); i >= len(prefix)/2 && utf8.RuneCountInString(prefix[i+1:]) <= 32 {
+			prefix = prefix[:i]
+		}
+	}
+	return strings.TrimRight(prefix, " \t\r\n.,;:-–—。！？，；：、")
+}
+
+var piDottedInitials = regexp.MustCompile(`(?:^|[^\pL\pN])(?:\pL\.){2,}$`)
+
 // piFirstSentence includes the terminator. CJK marks need no following space.
-// For ASCII marks, require a gap and an uppercase letter or digit to keep
-// abbreviations such as "e.g. docs" intact.
+// Dotted initials can precede an uppercase routing term such as a file format.
 func piFirstSentence(text string) string {
 	for i, r := range text {
 		switch r {
@@ -146,9 +165,15 @@ func piFirstSentence(text string) string {
 			if len(trimmed) == len(rest) || trimmed == "" {
 				continue
 			}
-			if next, _ := utf8.DecodeRuneInString(trimmed); unicode.IsUpper(next) || unicode.IsDigit(next) {
-				return text[:i+1]
+			next, _ := utf8.DecodeRuneInString(trimmed)
+			if !unicode.IsUpper(next) && !unicode.IsDigit(next) {
+				continue
 			}
+			word := text[strings.LastIndexByte(text[:i], ' ')+1 : i+1]
+			if r == '.' && piDottedInitials.MatchString(word) {
+				continue
+			}
+			return text[:i+1]
 		}
 	}
 	return text

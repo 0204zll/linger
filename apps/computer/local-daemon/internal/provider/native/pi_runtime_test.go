@@ -1621,8 +1621,7 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 			t.Fatalf("all-builtin minimal index missing description for %q:\n%s", name, fullIndex)
 		}
 	}
-	// First-sentence hints for all 20 built-ins take about 2.5 KB.
-	if len(fullIndex) > 2600 {
+	if len(fullIndex) > 1500 {
 		t.Fatalf("all-20 minimal skill index exceeded budget: %d bytes\n%s", len(fullIndex), fullIndex)
 	}
 

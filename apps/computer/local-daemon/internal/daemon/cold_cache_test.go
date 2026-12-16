@@ -261,6 +261,26 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 	}
 }
 
+func TestColdCacheResumeWithManySkills(t *testing.T) {
+	d, _, spec, _ := coldCacheResumeFixture(t)
+	spec.ContextWindow = 16 * 1024
+	spec.SystemPrompt = strings.Repeat("abc ", 5700)
+	_, withoutSkills := d.inspectPiSessionCache(t.Context(), spec)
+	for i := range 60 {
+		skill := filepath.Join(spec.WorkingDirectory, ".agents", "skills", fmt.Sprintf("doc-%03d", i))
+		if err := os.MkdirAll(skill, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\ndescription: " + strings.Repeat("\u6587", 160) + "\n---\n"
+		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= withoutSkills || tokens > coldCacheRotatePromptTokens {
+		t.Fatalf("cold resume with skill index estimated %d tokens, want the index included without rotating", tokens)
+	}
+}
+
 func TestColdCacheResumeAfterYield(t *testing.T) {
 	d, lib, spec, _ := coldCacheResumeFixture(t)
 	spec.SystemPrompt = strings.Repeat("s", 4*coldCacheRotatePromptTokens)

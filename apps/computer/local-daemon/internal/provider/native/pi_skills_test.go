@@ -1,6 +1,7 @@
 package native
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,45 @@ func piSkillHintForDescription(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return piSkillHintFromMarkdown(path)
+}
+
+func TestPiMinimalSkillIndexSharesHintBudget(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill := func(name, description string) {
+		t.Helper()
+		skill := filepath.Join(dir, ".agents", "skills", name)
+		if err := os.MkdirAll(skill, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\ndescription: "+description+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 59 {
+		writeSkill(fmt.Sprintf("doc-%03d", i), strings.Repeat("\u6587", 160))
+	}
+	writeSkill("doc-059", "Export PDF.")
+	index := piMinimalSkillIndex(dir)
+	if len(index) > 1500 || !utf8.ValidString(index) {
+		t.Fatalf("invalid minimal index of %d bytes", len(index))
+	}
+	for i := range 59 {
+		if !strings.Contains(index, fmt.Sprintf("\ndoc-%03d: \u6587", i)) {
+			t.Fatalf("skill %d lost its hint", i)
+		}
+	}
+	if !strings.Contains(index, "\ndoc-059: Export PDF\n") {
+		t.Fatal("short hint at the end of the index was truncated")
+	}
+
+	// Names alone can exceed the budget. Every skill must still be discoverable.
+	for i := 60; i < 100; i++ {
+		writeSkill(fmt.Sprintf("doc-%03d-with-a-long-package-name", i), "Long name.")
+	}
+	index = piMinimalSkillIndex(dir)
+	if strings.Count(index, "\ndoc-") != 100 || strings.Contains(index, ": ") {
+		t.Fatal("expected all 100 names without hints")
+	}
 }
 
 func TestPiSkillHintKeepsFirstSentenceRouting(t *testing.T) {
@@ -114,6 +154,10 @@ func TestPiFirstSentenceEndRules(t *testing.T) {
 		"\u6587\u6863。\u5bfc\u51fa":    "\u6587\u6863。",
 		"Ready！next":                   "Ready！",
 		"PDF？\u5bfc\u51fa":             "PDF？",
+
+		"Export files, e.g. PDF and DOCX. Next.": "Export files, e.g. PDF and DOCX.",
+		"Use with U.S. Tax forms. Next.":         "Use with U.S. Tax forms.",
+		"Read examples.md. Next.":                "Read examples.md.",
 	}
 	for input, want := range cases {
 		if got := piFirstSentence(input); got != want {
