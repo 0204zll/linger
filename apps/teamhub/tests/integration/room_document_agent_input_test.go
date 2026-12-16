@@ -227,6 +227,21 @@ func TestHumanDocumentCommentAgentMentionCreatesOneDocumentContextAcrossRooms(t 
 	}
 
 	queries := store.New(env.pool)
+	// The fallback scan must respect the same anchor gate as a Run claim.
+	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_local_runs SET created_at=clock_timestamp()-interval '31 seconds' WHERE run_id=$1`, localRunID); err != nil {
+		t.Fatal(err)
+	}
+	assertWaiting := func(want bool) {
+		t.Helper()
+		keys, err := queries.ListAgentContextsWithWaitingRuns(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(keys, contextKey) != want {
+			t.Fatalf("waiting Contexts=%v, want %s present=%t", keys, contextKey, want)
+		}
+	}
+	assertWaiting(false)
 	assertDocumentRunClaimable(t, queries, contextKey, false)
 	if _, err := queries.ClaimAgentLocalRun(t.Context(), store.ClaimAgentLocalRunParams{
 		Epoch: "document-epoch", ClaimID: "blocked-document-claim-" + suffix, ClaimConfigurationRevision: 1,
@@ -247,6 +262,7 @@ func TestHumanDocumentCommentAgentMentionCreatesOneDocumentContextAcrossRooms(t 
 	currentSeq, currentHash := attachDocumentAgentThread(t, env, alice, document.ID, thread.ID, suffix)
 	waitForDocumentCommentRunQueued(t, env, localRunID, "active")
 	assertDocumentRunClaimable(t, queries, contextKey, true)
+	assertWaiting(true)
 
 	status, _, body = agentWorkItemRequest(t, env, http.MethodPost,
 		"/internal/agents/"+acmeOfficialAgentManagementID+"/mcp-context/actions/resolve",

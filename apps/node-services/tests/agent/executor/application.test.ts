@@ -9,6 +9,7 @@ import {
   supportsRoomContextPreparation,
 } from "../../../src/agent/executor/application.js";
 import { createContextViewSessions } from "../../../src/agent/executor/activation.js";
+import { toWireRef } from "../../../src/agent/executor/context-store.js";
 import { ContextExecutor } from "../../../src/agent/executor/context-executor.js";
 import { encodeExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
 import { createAgentContextHost } from "../../../src/agent/executor/workspace.js";
@@ -245,7 +246,12 @@ describe("Room preparation Runtime eligibility", () => {
     }
   });
 
-  it("materializes an already-held alter_ego Context on work wake recovery without extra network reads", async () => {
+  const held = [
+    { kind: "alter_ego", agentId: "agent-1", taskId: "task-1" },
+    { kind: "document", agentId: "agent-1", documentId: "doc-1" },
+  ] as const;
+
+  it.each(held)("recovers a held $kind after a bind failure", async (ref) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "linger-app-wake-"));
     const inMemory = createInMemoryTeamHubRuntimeState();
     inMemory.putConfig({
@@ -277,14 +283,9 @@ describe("Room preparation Runtime eligibility", () => {
         mcp_servers: [],
       },
     });
-    const alterEgoRef = {
-      kind: "alter_ego",
-      agentId: "agent-1",
-      taskId: "task-1",
-    } as const;
-    const alterEgoKey = encodeExecutionContextRef(alterEgoRef);
+    const key = encodeExecutionContextRef(ref);
     await inMemory.client.ensureContext({
-      ref: { kind: "alter_ego", agent_id: "agent-1", task_id: "task-1" },
+      ref: toWireRef(ref),
       target_residency: "active",
     });
 
@@ -320,7 +321,7 @@ describe("Room preparation Runtime eligibility", () => {
           };
         }
         if (property === "listWaitingContexts") {
-          return async () => [alterEgoKey];
+          return async () => [key];
         }
         return Reflect.get(target, property, receiver);
       },
@@ -354,41 +355,43 @@ describe("Room preparation Runtime eligibility", () => {
       // Initial binding caches the Context as held in contextStore, then fails
       // materialization before any ContextExecutor or wake target exists.
       failConfigRefresh = true;
-      await expect(
-        application.agentManager.ensureBinding(alterEgoRef),
-      ).rejects.toThrow("transient config refresh failure");
+      await expect(application.agentManager.ensureBinding(ref)).rejects.toThrow(
+        "transient config refresh failure",
+      );
       // Drain the background store-sync turn queued by ensure() through the
       // per-Context lifecycle queue while config refreshes still fail, so no
       // stale materialization attempt can run after config reads recover.
-      await expect(
-        application.agentManager.resumeContext(alterEgoRef),
-      ).rejects.toThrow("transient config refresh failure");
+      await expect(application.agentManager.resumeContext(ref)).rejects.toThrow(
+        "transient config refresh failure",
+      );
       expect(failedConfigRefreshes).toBeGreaterThanOrEqual(2);
-      expect(
-        await application.agentManager.getContextStatus(alterEgoRef),
-      ).toBeNull();
+      expect(await application.agentManager.getContextStatus(ref)).toBeNull();
 
       failConfigRefresh = false;
       getContextCalls = 0;
       ensureContextCalls = 0;
 
-      // Fallback scan wakes the already-held alter_ego Context: claimByKey
-      // re-emits the cached record without another getContext/ensureContext
-      // call so #reconcileStoredContext materializes the executor, registers
-      // its inbox-source wake target, drains the early wake, and takes up work.
+      // No revision change accompanies recovery of the configuration service.
       await application.runWakes!.scanNow();
 
       await vi.waitFor(async () =>
         expect(
-          await application.agentManager.getContextStatus(alterEgoRef),
+          await application.agentManager.getContextStatus(ref),
         ).not.toBeNull(),
       );
-      await vi.waitFor(() =>
-        expect(notifyQueuedInputSpy).toHaveBeenCalledWith("steered"),
-      );
+      if (ref.kind === "document") {
+        await vi.waitFor(() =>
+          expect(activationReasons).toContain("store_sync"),
+        );
+        expect(notifyQueuedInputSpy).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() =>
+          expect(notifyQueuedInputSpy).toHaveBeenCalledWith("steered"),
+        );
+        expect(activationReasons).toContain("queued_input");
+      }
       expect(getContextCalls).toBe(0);
       expect(ensureContextCalls).toBe(0);
-      expect(activationReasons).toContain("queued_input");
       expect(activationReasons).not.toContain("ensure_binding");
     } finally {
       requestActiveSpy.mockRestore();

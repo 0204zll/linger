@@ -656,7 +656,7 @@ describe("TeamHub Execution Context store", () => {
   });
 
   it.each(["changed", "ensure"] as const)(
-    "notifies listeners once when a work wake coalesces onto an in-flight %s refresh with unchanged state_revision",
+    "notifies listeners once when work wakes join a %s refresh with or without a revision change",
     async (refreshMode) => {
       const context = runtimeContext("suspended");
       let releaseRefresh: (() => void) | undefined;
@@ -710,6 +710,14 @@ describe("TeamHub Execution Context store", () => {
         await store.claimByKey(context.context_key, true, refreshMode);
         expect(getContext).toHaveBeenCalledTimes(3);
         expect(published).toHaveLength(2);
+
+        // The revision change itself publishes the record to the listener.
+        getContext.mockResolvedValueOnce({ ...context, state_revision: "2" });
+        await Promise.all([
+          store.claimByKey(context.context_key, true, refreshMode),
+          store.claimByKey(context.context_key, false, "work"),
+        ]);
+        expect(published).toHaveLength(3);
       } finally {
         await store.close();
       }

@@ -326,6 +326,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Runtime status coordination, and Local Computer state. Expose
   command-oriented generated APIs; never expose generic table CRUD to Agent
   Service.
+- The waiting-Run scan uses the same Document comment eligibility check as
+  claim. Keep eligible Runs discoverable even when the Context is already
+  active so a failed executor bind can recover without another revision.
 - Never import another app's source or log Runtime secrets.
 - Before opening or updating a long-lived branch with SQL migrations, fetch
   the current target branch, sync its migrations, and run

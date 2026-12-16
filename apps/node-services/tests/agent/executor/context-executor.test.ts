@@ -194,10 +194,14 @@ describe("ContextExecutor Runtime", () => {
     "refresh failure",
     "concurrent notification",
     "drain",
+    "admission invalidated",
+    "runtime stopped",
   ])(
-    "refreshes remotely queued work in an already active Shell: %s",
+    "handles remotely queued work in an active Shell: %s",
     async (scenario) => {
       let queued = false;
+      const response = deferred<never>();
+      const submitTrustedTurn = vi.fn(() => response.promise);
       const claimRun = vi.fn(async () => {
         queued = false;
         return { claimed: false };
@@ -226,6 +230,7 @@ describe("ContextExecutor Runtime", () => {
           has_queued_runs: queued,
         }),
         getSession: async () => ({ available: false }),
+        submitTrustedTurn,
         checkpointSession: async (body) => ({
           ...body.checkpoint,
           revision: "1",
@@ -258,6 +263,34 @@ describe("ContextExecutor Runtime", () => {
         expect(harness.executor.isRuntimeReady()).toBe(true);
         expect(harness.activations[0]?.executionEpoch).toBe(client.epoch);
         queued = true;
+        if (
+          scenario === "admission invalidated" ||
+          scenario === "runtime stopped"
+        ) {
+          const { executor } = harness;
+          const submission = executor.acceptTrustedTurn([
+            message("turn", "Run"),
+          ]);
+          await vi.waitFor(() =>
+            expect(submitTrustedTurn).toHaveBeenCalledOnce(),
+          );
+          getWorkState.mockClear();
+
+          // The failed submission leaves the input epoch unchanged.
+          const invalidating =
+            scenario === "admission invalidated"
+              ? executor.invalidateAdmission()
+              : undefined;
+          const hint = executor.notifyStoredWork();
+          const stopping =
+            scenario === "runtime stopped" ? executor.stop() : undefined;
+          response.reject(new Error("response lost"));
+          await expect(submission).rejects.toThrow("response lost");
+          await Promise.all([invalidating, hint, stopping]);
+          expect(getWorkState).not.toHaveBeenCalled();
+          expect(claimRun).not.toHaveBeenCalled();
+          return;
+        }
         if (scenario === "refresh failure") {
           getWorkState.mockRejectedValueOnce(
             new Error("temporary unavailable"),

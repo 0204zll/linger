@@ -20,12 +20,13 @@ ORDER BY context.context_key;
 -- name: ListAgentContextsWithWaitingRuns :many
 -- The fallback scan for lost run.queued and run.steered hints: Contexts whose
 -- queued Run has waited 30 seconds with nothing running, or whose Message
--- steer has waited as long.
+-- steer has waited as long. A pending comment anchor cannot be claimed yet.
 SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
     SELECT run.context_key FROM agent_local_runs run
     WHERE run.status='queued' AND run.created_at<clock_timestamp()-interval '30 seconds'
       AND NOT EXISTS (SELECT 1 FROM agent_local_runs active WHERE active.context_key=run.context_key AND active.status='running')
+      AND agent_document_run_claimable(run.run_id,run.context_key)
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering' AND input.created_at<clock_timestamp()-interval '30 seconds'

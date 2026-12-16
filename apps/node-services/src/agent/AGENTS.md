@@ -92,6 +92,9 @@ take precedence.
   TeamHub claims the chat first. Do not add a second
   scheduler, execution store, or Runtime executor beside it, and do not
   restore TeamHub Run admission.
+- A trusted turn commits the queued Run and active residency together. A ready
+  executor can claim that work directly. Cache its acknowledged revision
+  without waking the same executor again for an unchanged residency.
 - The executor assembles the latest response in memory with a limit of one million
   Unicode code points per retained message. Above 4 MiB of UTF-16 IDs and text it evicts the
   least recently active messages. A delta for an evicted ID starts fresh.

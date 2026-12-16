@@ -375,7 +375,14 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       BigInt(state.state_revision) <= BigInt(remembered.state_revision)
     )
       return;
-    this.#remember({ ...remembered, ...state }, true);
+    const updated = { ...remembered, ...state };
+    // The accepting executor wakes its own Run. A revision and input sequence
+    // alone only advance the wire snapshot, not the published Context record.
+    if (remembered.target_residency === updated.target_residency) {
+      this.#contexts.set(key, updated);
+      return;
+    }
+    this.#remember(updated, true);
   }
 
   /**

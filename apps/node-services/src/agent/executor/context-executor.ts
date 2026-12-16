@@ -722,13 +722,17 @@ export class ContextExecutor<TRuntimeSettings> {
     // Management refresh and recovery are not input. Preserve an unused
     // preparation's existing expiry instead of restarting its 30-second clock.
     if (this.#preparation === null) this.clearIdleTimer();
+    // TeamHub activates the Context in the trusted turn transaction. Rewriting
+    // an already active target would publish a second revision for this input.
+    const alreadyActive =
+      reason === "trusted_turn" && this.#isReadyForQueuedInput();
     this.#targetResidency = "active";
     const activationKey = "activate";
     const current = this.#activeTransitions.get(activationKey);
     if (current) return current;
     const operation = this.#appendTransition(async () => {
       const transitionStartedAt = performance.now();
-      if (persistTarget) {
+      if (persistTarget && !(alreadyActive && this.#isReadyForQueuedInput())) {
         await this.#host.persistTargetResidency(this.ref, "active");
       }
       if (this.#status === "active" && this.isRuntimeReady()) {
@@ -1412,6 +1416,16 @@ export class ContextExecutor<TRuntimeSettings> {
     this.#notifyActivityChanged();
   }
 
+  // A revision hint can beat its own submit response. Let admission finish
+  // first, keeping the hint if the response failed and no input woke the loop.
+  notifyStoredWork(): Promise<void> {
+    const epoch = this.#inputEpoch;
+    return this.#admission.run(() => {
+      if (this.#stopped || this.#featureScope.signal.aborted) return;
+      if (this.#inputEpoch === epoch) this.notifyWorkAvailable();
+    });
+  }
+
   /**
    * A Message transaction queued a Run (queued) or a steer for the running
    * Run (steered) of this Context. Claims the Run without another work-state
@@ -1649,14 +1663,18 @@ export class ContextExecutor<TRuntimeSettings> {
     messages: NonEmptyReadonlyArray<Message>,
   ): Promise<{ readonly runId: string }> {
     this.#assertNotStopped();
-    const runId = await this.#requireState().enqueueTrustedTurn(messages);
+    const state = this.#requireState();
+    const runId = await state.enqueueTrustedTurn(messages);
     this.#inputEpoch += 1;
     this.#log("info", "trusted_turn.persisted", {
       runId,
       messageCount: messages.length,
       messageIds: messages.map(({ messageId }) => messageId),
     });
-    this.#execution?.notifyWorkAvailable();
+    // A fresh acceptance records queued work. A replay may still need a read.
+    this.#execution?.notifyWorkAvailable({
+      workStateAlreadyFresh: state.hasQueuedRuns(),
+    });
     this.#notifyActivityChanged();
     return { runId };
   }

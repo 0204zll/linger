@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { asError, isNodeError } from "@linger/service-kit";
+import { asError } from "@linger/service-kit";
 import type { BuiltinAgentFeatures } from "../agent-features/builtin.js";
 import type { ContextBootstrap } from "../agent-features/contracts.js";
 import type { RunWakeKind } from "../agent-features/inbox-source/types.js";
@@ -911,14 +911,6 @@ export class ExecutorRegistry<
           { error },
         );
         throw error;
-      }
-      // If activation was already in flight when the turn persisted, the Run
-      // loop did not exist yet during acceptTrustedTurn; nudge it now unless
-      // the Context stopped concurrently before this microtask resumed.
-      try {
-        context.notifyWorkAvailable();
-      } catch (error) {
-        if (!isNodeError(error, "stopped")) throw error;
       }
       return { agentRunRef: runId };
     }, delivery.target);
@@ -2429,7 +2421,7 @@ export class ExecutorRegistry<
           if (!previousFailure) throw error;
         }
       } else {
-        context.notifyWorkAvailable();
+        await context.notifyStoredWork();
       }
       return;
     }
