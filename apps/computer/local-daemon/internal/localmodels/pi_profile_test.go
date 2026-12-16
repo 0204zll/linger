@@ -1180,15 +1180,15 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 	}
 }
 
-func TestBuildByokProviderEntryOmitsOffWhenSupportedEffortsExcludeNone(t *testing.T) {
+func TestBuildByokProviderEntryDisablesOffWhenSupportedEffortsExcludeNone(t *testing.T) {
 	entry := buildByokProviderEntry(ByokCredentials{
 		ModelID:          "demo",
 		SupportedEfforts: []string{"low", "high"},
 		ThinkingControl:  piThinkingControlReasoningEffortNone,
 	}, "http://localhost:8000/v1", "openai-completions")
 	levels := entry.Models[0].ThinkingLevelMap
-	if _, present := levels["off"]; present {
-		t.Fatalf("expected off to be unmapped for low and high efforts, got %v", levels)
+	if off, present := levels["off"]; !present || off != nil {
+		t.Fatalf("expected explicit null for unsupported off, got %v", levels)
 	}
 }
 
@@ -1230,8 +1230,14 @@ func TestWriteByokPiProfileSupportedEfforts(t *testing.T) {
 		t.Fatal(err)
 	}
 	model = readRawPiModelJSON(t, piDir, byokPiProviderID)
-	if _, present := model["thinkingLevelMap"]; present || model["reasoning"] != false {
-		t.Fatalf("none-only model retained reasoning settings %v", model)
+	levels, _ = model["thinkingLevelMap"].(map[string]any)
+	if model["reasoning"] != true || levels["off"] != "none" {
+		t.Fatalf("Pi cannot send explicit none with %v", model)
+	}
+	for _, level := range piThinkingLevels {
+		if value, present := levels[level]; !present || value != nil {
+			t.Fatalf("unexpected enabled level %q in %v", level, levels)
+		}
 	}
 }
 

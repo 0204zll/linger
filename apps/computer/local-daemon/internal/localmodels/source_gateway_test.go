@@ -150,6 +150,37 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 	}
 }
 
+func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
+	dir := t.TempDir()
+	creds := ByokCredentials{
+		Protocol: "openai-responses", BaseURL: "http://192.168.1.2", Path: "/v1", Endpoint: "/responses", ModelID: "demo",
+		ContextWindow: 32768, ExplicitContextWindow: true, SupportedEfforts: []string{"none", "low"},
+	}
+	if err := SaveByokCredentials(dir, creds); err != nil {
+		t.Fatal(err)
+	}
+	writeActiveByokSource(t, dir, creds.ModelID)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.String() != creds.ModelsURL() {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		body := `{"data":[{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["high","low"]}]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+	defer ms.Close()
+	updates := 0
+	ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates++ })
+	ms.waitByokBackfill()
+	saved, err := LoadByokCredentials(dir)
+	if err != nil || saved == nil || updates != 1 || saved.ContextWindow != 32768 || !slices.Equal(saved.SupportedEfforts, []string{"high", "low"}) {
+		t.Fatalf("pinned LAN profile did not refresh only the efforts, updates %d, error %v", updates, err)
+	}
+	if got := readManagedPiSettings(ManagedPiDir(dir)).DefaultThinkingLevel; got != "low" {
+		t.Fatalf("default level = %q, want low", got)
+	}
+}
+
 func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
 	for _, tc := range []struct{ mode, baseURL string }{
 		{"byok", "https://api.example.com"},

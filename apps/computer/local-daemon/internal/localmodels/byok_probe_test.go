@@ -1269,8 +1269,33 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 		wantNativeSchema  string
 		wantSchemaCalls   int
 		wantThinkingField string
+		onlyEffort        string
 		wantBudget        bool
 	}{
+		{
+			name:              "none-only model skips low budget",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			propsBody:         `{"chat_template":"reasoning_effort"}`,
+			onlyEffort:        "none",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseStreaming,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+		},
+		{
+			name:              "required reasoning uses declared effort for schema",
+			protocol:          "openai-chat",
+			endpoint:          "/chat/completions",
+			propsBody:         `{"chat_template":"reasoning_effort"}`,
+			onlyEffort:        "high",
+			schemaStatus:      http.StatusOK,
+			schemaContentType: "text/event-stream",
+			schemaBody:        sseStreaming,
+			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
+			wantSchemaCalls:   1,
+		},
 		{
 			name:              "streaming schema and bounded reasoning share a single private probe",
 			protocol:          "openai-chat",
@@ -1453,6 +1478,10 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 				case "/v1/messages":
 					_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"OK"}]}`)
 				case "/v1/models":
+					if tc.onlyEffort != "" {
+						_, _ = io.WriteString(w, `{"data":[{"id":"demo-model","supported_reasoning_efforts":["`+tc.onlyEffort+`"]}]}`)
+						return
+					}
 					_, _ = io.WriteString(w, `{"data":[{"id":"demo-model","context_length":65536}]}`)
 				case "/props":
 					if tc.propsBody != "" {
@@ -1484,6 +1513,9 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			}
 			if creds.NativeJSONSchema != tc.wantNativeSchema {
 				t.Fatalf("NativeJSONSchema = %q, want %q", creds.NativeJSONSchema, tc.wantNativeSchema)
+			}
+			if tc.onlyEffort != "" && lastSchemaPayload["reasoning_effort"] != tc.onlyEffort {
+				t.Fatalf("schema effort = %v, want %q", lastSchemaPayload["reasoning_effort"], tc.onlyEffort)
 			}
 			budget, present := lastSchemaPayload["reasoning_budget_tokens"]
 			if present != tc.wantBudget || (present && (budget != float64(StreamingReasoningBudgetTokens) || lastSchemaPayload["reasoning_effort"] != "low")) {

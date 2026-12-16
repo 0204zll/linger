@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -169,13 +168,6 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	endpoint, err := ResolveByokEndpoint(m.stateDir, nil, false, true)
 	if err != nil || !endpoint.Private {
 		return false
-	}
-	// A fully configured LAN endpoint with a pinned window needs no backfill.
-	if endpoint.ExplicitContextWindow && len(endpoint.SupportedEfforts) > 0 {
-		base, err := url.Parse(endpoint.BaseURL)
-		if err != nil || !isLoopbackHostname(base.Hostname()) {
-			return false
-		}
 	}
 	m.mu.Lock()
 	stale := m.closed || m.byokGeneration != expectedGen
@@ -663,14 +655,15 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 	}()
 
 	endpoint := ByokEndpoint{
-		BaseURL:       snapshot.BaseURL,
-		Path:          snapshot.Path,
-		Endpoint:      snapshot.Endpoint,
-		Protocol:      snapshot.Protocol,
-		APIKey:        snapshot.APIKey,
-		ModelID:       snapshot.ModelID,
-		ContextWindow: snapshot.ContextWindow,
-		Private:       private,
+		BaseURL:          snapshot.BaseURL,
+		Path:             snapshot.Path,
+		Endpoint:         snapshot.Endpoint,
+		Protocol:         snapshot.Protocol,
+		APIKey:           snapshot.APIKey,
+		ModelID:          snapshot.ModelID,
+		ContextWindow:    snapshot.ContextWindow,
+		SupportedEfforts: snapshot.SupportedEfforts,
+		Private:          private,
 	}
 	detected, version, budget := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
 	if detected == "" {

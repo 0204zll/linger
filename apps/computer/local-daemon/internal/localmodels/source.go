@@ -1136,14 +1136,12 @@ func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
 	return creds
 }
 
-// SupportsByokReasoningEffortControl reports whether the saved BYOK credentials
-// for piModel (or the active BYOK model when piModel is empty) target an
-// openai-chat endpoint verified to support graduated top-level reasoning_effort
-// levels ("none", "low", "medium", "high") rather than binary chat-template
-// toggles or untyped endpoints.
+// SupportsByokReasoningEffortControl reports whether streaming calls may
+// request low effort on an endpoint with graduated reasoning control.
 func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
 	creds := m.byokChatCredentials(piModel)
-	return creds != nil && creds.ThinkingControl == piThinkingControlReasoningEffortNone
+	return creds != nil && creds.ThinkingControl == piThinkingControlReasoningEffortNone &&
+		byokAllowsEffort(creds.SupportedEfforts, "low")
 }
 
 // SupportsByokThinkingDisable reports whether the saved BYOK credentials for
@@ -1152,7 +1150,7 @@ func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
 // explicitly via reasoning_effort="none" or Qwen chat-template kwargs.
 func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
 	creds := m.byokChatCredentials(piModel)
-	if creds == nil {
+	if creds == nil || !byokAllowsEffort(creds.SupportedEfforts, "none") {
 		return false
 	}
 	switch creds.ThinkingControl {

@@ -385,13 +385,8 @@ func isManagedLocalPiProvider(id string) bool {
 	return strings.HasPrefix(id, localPiProviderPrefix) || id == "localmodels" || id == "localmodels-library"
 }
 
-// piThinkingLevelMapForControl builds Pi's thinkingLevelMap for a model. When
-// allowImplicitOff is true (BYOK), omitting "none" from efforts leaves "off"
-// unmapped so Pi can omit reasoning_effort when thinking is off. When
-// allowImplicitOff is false (managed local models), non-empty efforts that
-// omit "none" map "off": null so Pi, catalog discovery, and live clamping
-// disallow "off"/"none" instead of omitting reasoning_effort and silently
-// falling back to the local engine's default effort.
+// Only BYOK endpoints without explicit efforts allow implicit off. Pi treats
+// a missing off key as supported and a null entry as disabled.
 func piThinkingLevelMapForControl(efforts []string, thinkingControl string, allowImplicitOff bool) map[string]*string {
 	normalized := make([]string, 0, len(efforts))
 	hasNone := false
@@ -906,6 +901,19 @@ func providerHasModel(providers map[string]piProviderEntry, providerID, modelID 
 	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool { return model.ID == modelID })
 }
 
+// byokDefaultThinkingLevel picks the lowest level enabled by the Pi profile.
+func byokDefaultThinkingLevel(model piModelEntry) string {
+	if off, present := model.ThinkingLevelMap["off"]; !present || off != nil {
+		return "off"
+	}
+	for _, level := range piThinkingLevels {
+		if model.ThinkingLevelMap[level] != nil {
+			return level
+		}
+	}
+	return "off"
+}
+
 func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piProviderEntry {
 	key := creds.APIKey
 	if key == "" {
@@ -920,19 +928,9 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 	if piAPI == "openai-completions" {
 		thinkingControl = normalizePiThinkingControl(creds.ThinkingControl)
 	}
-	reasoning := true
-	var thinkingMap map[string]*string
-	switch {
-	case len(supported) == 0:
-		thinkingMap = piThinkingLevelMapForControl([]string{"low", "medium", "high"}, thinkingControl, true)
-	case len(supported) == 1 && supported[0] == "none":
-		reasoning = false
-	default:
-		// Explicit efforts take precedence over the /props fallback for "none".
-		if thinkingControl == piThinkingControlReasoningEffortNone {
-			thinkingControl = ""
-		}
-		thinkingMap = piThinkingLevelMapForControl(supported, thinkingControl, true)
+	implicitOff := len(supported) == 0
+	if implicitOff {
+		supported = []string{"low", "medium", "high"}
 	}
 	return piProviderEntry{
 		BaseURL: piBaseURL,
@@ -940,10 +938,12 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 		APIKey:  escapePiConfigLiteral(key),
 		Models: []piModelEntry{
 			{
-				ID:               creds.ModelID,
-				Name:             creds.ModelID,
-				Reasoning:        reasoning,
-				ThinkingLevelMap: thinkingMap,
+				ID:   creds.ModelID,
+				Name: creds.ModelID,
+				// Pi sends the mapped off value only for reasoning models,
+				// including endpoints whose sole supported effort is none.
+				Reasoning:        true,
+				ThinkingLevelMap: piThinkingLevelMapForControl(supported, thinkingControl, implicitOff),
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
@@ -1021,7 +1021,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 		settingsDoc := piSettingsFile{
 			DefaultProvider:      byokPiProviderID,
 			DefaultModel:         creds.ModelID,
-			DefaultThinkingLevel: "off",
+			DefaultThinkingLevel: byokDefaultThinkingLevel(byokEntry.Models[0]),
 		}
 		if err := writeManagedPiSettings(piDir, settingsDoc); err != nil {
 			return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi settings."}
@@ -1253,7 +1253,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 				settingsDoc.DefaultThinkingLevel = existingLevel
 			}
 		} else if existingSettings.DefaultProvider == byokPiProviderID && strings.TrimSpace(settingsDoc.DefaultThinkingLevel) == "" {
-			settingsDoc.DefaultThinkingLevel = "off"
+			settingsDoc.DefaultThinkingLevel = byokDefaultThinkingLevel(providers[byokPiProviderID].Models[0])
 		}
 	case selected != nil:
 		defaultPiModel = selected.PiModel
@@ -1264,11 +1264,11 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 			ModelThinkingLevels:  localLevels,
 		}
 	case allowByokDefault && len(providers[byokPiProviderID].Models) > 0:
-		byokModel := providers[byokPiProviderID].Models[0].ID
+		byokModel := providers[byokPiProviderID].Models[0]
 		settingsDoc = piSettingsFile{
 			DefaultProvider:      byokPiProviderID,
-			DefaultModel:         byokModel,
-			DefaultThinkingLevel: "off",
+			DefaultModel:         byokModel.ID,
+			DefaultThinkingLevel: byokDefaultThinkingLevel(byokModel),
 			ModelThinkingLevels:  localLevels,
 		}
 	default:

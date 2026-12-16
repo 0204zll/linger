@@ -18,6 +18,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -46,8 +47,9 @@ const anthropicAPIVersion = "2023-06-01"
 
 // gatewayModel names one Runtime model at its gateway.
 type gatewayModel struct {
-	endpoint gatewayEndpoint
-	id       string
+	useDeclaredWindow bool
+	endpoint          gatewayEndpoint
+	id                string
 }
 
 // The links a Runtime reaches a model through, as RuntimeModel.Link reports
@@ -69,10 +71,9 @@ type modelLink struct {
 // A Runtime reaches each model through exactly one link: the API link, a
 // gateway and key the user set up in the Runtime's own configuration, or the
 // vendor subscription it signed in to. Codex and Claude reach every model
-// through the same link; Pi decides per provider. On the API link the
-// gateway's model list is authoritative, so getModelLink asks it, once per
-// gateway, with that link's key. Otherwise, or when the gateway does not say,
-// it returns the context length the Runtime itself declares for the model.
+// through the same link. Pi decides per provider. Managed BYOK already
+// resolves the context window in the Pi profile. Other API links query
+// each gateway once, falling back to the Runtime's declared window.
 // Subscription credentials are never read.
 func newGetModelLink(ctx context.Context, kind string, environment map[string]string) func(RuntimeModel) modelLink {
 	apiLink := func(RuntimeModel) (gatewayModel, bool) { return gatewayModel{}, false }
@@ -107,7 +108,7 @@ func newGetModelLink(ctx context.Context, kind string, environment map[string]st
 		apiLink = func(model RuntimeModel) (gatewayModel, bool) {
 			provider, id, ok := strings.Cut(model.ID, "/")
 			endpoint, configured := providers[provider]
-			return gatewayModel{endpoint: endpoint, id: id}, ok && configured
+			return gatewayModel{endpoint: endpoint, id: id, useDeclaredWindow: native.IsByokPiProvider(provider)}, ok && configured
 		}
 	case "antigravity":
 		// Antigravity has no custom gateway API link; each model's
@@ -118,6 +119,11 @@ func newGetModelLink(ctx context.Context, kind string, environment map[string]st
 		target, ok := apiLink(model)
 		if !ok {
 			return modelLink{link: linkSubscription, window: declared(model)}
+		}
+		// Managed BYOK already resolved the exact model and any pinned window
+		// into Pi's profile. A second lookup could override both decisions.
+		if target.useDeclaredWindow {
+			return modelLink{link: linkAPI, window: declared(model)}
 		}
 		windows, fetched := listed[target.endpoint]
 		if !fetched {

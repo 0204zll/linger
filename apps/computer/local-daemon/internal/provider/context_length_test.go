@@ -189,6 +189,22 @@ base_url = "`+server.URL+`/v1"
 	assertContextWindows(t, models, map[string]int{"qwen": 131072, "silent": 131072})
 }
 
+func TestPiByokKeepsManagedContextWindow(t *testing.T) {
+	server, hits := gatewayServer(t, "/v1/models", "Bearer sample")
+	dir := t.TempDir()
+	writeGatewayFile(t, filepath.Join(dir, "models.json"), `{"providers":{
+		"localmodels-byok":{"baseUrl":"`+server.URL+`/v1","apiKey":"sample"}
+	}}`)
+	models := runtimeModels("localmodels-byok/vllm")
+	models[0].ContextWindow = 32768
+	resolved := resolveContextLengths(t, "pi", map[string]string{"HOME": t.TempDir(), "PI_CODING_AGENT_DIR": dir}, models)
+	assertContextWindows(t, resolved, map[string]int{"localmodels-byok/vllm": 32768})
+	assertLinks(t, resolved, map[string]string{"localmodels-byok/vllm": linkAPI})
+	if hits.Load() != 0 {
+		t.Fatal("discovery fetched the BYOK model list again")
+	}
+}
+
 func TestPiContextWindowsComeFromEachModelsProviderGateway(t *testing.T) {
 	signed, signedHits := gatewayServer(t, "/v1/models", "Bearer pi-secret")
 	unsigned, unsignedHits := gatewayServer(t, "/models", "")

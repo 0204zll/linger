@@ -526,6 +526,20 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 		t.Fatalf("a model without efforts gained one: %+v", got)
 	}
 }
+
+func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
+	creds := &localmodels.ByokCredentials{ModelID: "demo", SupportedEfforts: []string{"high", "low"}}
+	model := provider.RuntimeModel{ID: "localmodels-byok/demo", AllowedReasoningEffort: []string{"low", "high"}}
+	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{model}}}
+	for _, mode := range []string{"byok", "local", "subscription"} {
+		source := &localmodels.OverlayState{Mode: mode, RuntimeModel: model.ID, ModelLabel: "demo"}
+		got := byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0]
+		if got.DefaultReasoningEffort != "low" || !slices.Equal(got.AllowedReasoningEffort, model.AllowedReasoningEffort) {
+			t.Errorf("%s efforts %v default %q", mode, got.AllowedReasoningEffort, got.DefaultReasoningEffort)
+		}
+	}
+}
+
 func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *testing.T) {
 	input := []provider.RuntimeDiagnostic{
 		{

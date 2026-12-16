@@ -247,7 +247,7 @@ func piCatalogReplyFrame(frame []byte) (piReplyFrame, bool) {
 // activated by ambient host environment variables.
 func IsManagedPiProvider(provider string) bool {
 	trimmed := strings.TrimSpace(provider)
-	return piIsLocalModelsProvider(trimmed) || piIsByokProvider(trimmed)
+	return piIsLocalModelsProvider(trimmed) || IsByokPiProvider(trimmed)
 }
 
 // IsManagedPiModel reports whether model names a qualified Linger-managed Pi
@@ -289,7 +289,8 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 			if option.Default {
 				defaultLevel = state.ThinkingLevel
 			}
-			if defaultLevel == "" && piIsByokProvider(provider) && piThinkingMapAllowsOff(entry.ThinkingLevelMap) {
+			if defaultLevel == "" && IsByokPiProvider(provider) {
+				// piEffortSupport clamps off to the lowest available level.
 				defaultLevel = "off"
 			}
 			option.Effort = piEffortSupport(entry.ThinkingLevelMap, defaultLevel)
@@ -317,11 +318,6 @@ func piModelPositiveInt(raw json.RawMessage) int {
 		return value
 	}
 	return 0
-}
-
-func piThinkingMapAllowsOff(levels map[string]json.RawMessage) bool {
-	mapped, present := levels["off"]
-	return !present || !bytes.Equal(bytes.TrimSpace(mapped), []byte("null"))
 }
 
 func piEffortSupport(levels map[string]json.RawMessage, defaultLevel string) *EffortSupport {

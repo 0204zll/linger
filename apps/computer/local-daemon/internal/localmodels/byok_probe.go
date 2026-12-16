@@ -23,6 +23,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -406,6 +407,11 @@ func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL
 	return piThinkingControlNone
 }
 
+// An omitted effort list leaves legacy /props controls in charge.
+func byokAllowsEffort(efforts []string, effort string) bool {
+	return len(efforts) == 0 || slices.Contains(efforts, effort)
+}
+
 // probeByokNativeJSONSchema sends a minimal streaming OpenAI Chat
 // Completions request asking for plain prose ("Reply with ok.") while
 // attaching a strict response_format json_schema (`{"ok": <boolean>}`) to
@@ -446,9 +452,10 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 		},
 	}
 	var budgetTimedOut bool
+	effort := native.NormalizeReasoningEffort("none", endpoint.SupportedEfforts, "")
 	switch thinkingControl {
 	case piThinkingControlReasoningEffortNone:
-		if endpoint.Private {
+		if endpoint.Private && byokAllowsEffort(endpoint.SupportedEfforts, "low") {
 			// Probe the same combination used by streaming speech. A strict
 			// endpoint may reject this optional field but still support schemas.
 			payload["reasoning_effort"] = "low"
@@ -462,9 +469,13 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 			}
 			delete(payload, "reasoning_budget_tokens")
 		}
-		payload["reasoning_effort"] = "none"
+		payload["reasoning_effort"] = effort
 	case piThinkingControlQwenChatTemplate:
-		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": effort != "none"}
+	default:
+		if len(endpoint.SupportedEfforts) > 0 {
+			payload["reasoning_effort"] = effort
+		}
 	}
 	schema, _ = requestByokSchema(ctx, client, endpoint, payload)
 	if schema == "" {
@@ -1175,7 +1186,6 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	if deadline, ok := ctx.Deadline(); ok {
 		listBudget = min(listBudget, time.Until(deadline)/2)
 	}
-	efforts := endpoint.SupportedEfforts
 	sendNone := false
 	if listBudget > 250*time.Millisecond {
 		listCtx, cancel := context.WithTimeout(ctx, listBudget)
@@ -1186,8 +1196,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
 				window = foundWindow
 			}
-			efforts = foundEfforts
-			sendNone = slices.Contains(efforts, "none")
+			endpoint.SupportedEfforts = foundEfforts
+			sendNone = slices.Contains(foundEfforts, "none")
 		}
 	}
 
@@ -1287,7 +1297,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ModelID:                      endpoint.ModelID,
 		ContextWindow:                window,
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
-		SupportedEfforts:             efforts,
+		SupportedEfforts:             endpoint.SupportedEfforts,
 		Concurrency:                  endpoint.Concurrency,
 		ProbedSlots:                  probedSlots,
 		ThinkingControl:              thinkingControl,

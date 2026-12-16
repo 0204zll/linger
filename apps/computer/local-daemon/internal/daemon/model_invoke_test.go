@@ -1377,7 +1377,7 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 	close(invoker.release)
 	stream := &fakeStream{}
 	stateDir := t.TempDir()
-	saveState := func(protocol, thinkingControl, nativeSchema string, budgetSupported bool) {
+	saveState := func(protocol, thinkingControl, nativeSchema string, budgetSupported bool, efforts []string) {
 		t.Helper()
 		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
 			Protocol:                 protocol,
@@ -1390,6 +1390,7 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 			ThinkingControl:          thinkingControl,
 			NativeJSONSchema:         nativeSchema,
 			ReasoningBudgetSupported: budgetSupported,
+			SupportedEfforts:         efforts,
 			KeySaved:                 true,
 		}); err != nil {
 			t.Fatal(err)
@@ -1422,8 +1423,29 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		streamDeltas    bool
 		wantEffort      string
 		budgetSupported bool
+		efforts         []string
 		wantBudget      int
 	}{
+		{
+			id:              "byok-streaming-respects-none-only-even-with-cached-budget",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			efforts:         []string{"none"},
+			budgetSupported: true,
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+		{
+			id:              "byok-structured-cannot-disable-required-reasoning",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			efforts:         []string{"low", "high"},
+			requestedEffort: "high",
+			wantEffort:      "high",
+		},
 		{
 			id:              "llama-byok-structured-native-schema-disables-low",
 			mode:            "structured",
@@ -1527,7 +1549,7 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 			wantEffort:      "low",
 		},
 	} {
-		saveState("openai-chat", tc.thinkingControl, tc.nativeSchema, tc.budgetSupported)
+		saveState("openai-chat", tc.thinkingControl, tc.nativeSchema, tc.budgetSupported, tc.efforts)
 		payload := map[string]any{
 			"model":            "localmodels-byok/qwen4-35b",
 			"mode":             tc.mode,

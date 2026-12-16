@@ -96,7 +96,10 @@
     `byok.json`. At startup the Daemon refreshes the active private BYOK
     model from `GET /models` in the background and updates Pi on changes.
     Automatic windows follow the server, including `max_model_len`. A positive
-    window saved without the flag stays pinned. Pi defaults to off when allowed.
+    window saved without the flag stays pinned. A pinned window still allows
+    effort refresh. Runtime discovery uses the managed Pi window without a
+    second model lookup. Pi defaults to off when allowed (including explicit
+    `none`-only endpoints), otherwise to the lowest advertised effort.
   - Loaded PolyStrata models get their serving concurrency on the same status
     refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
     within the same 300 ms HTTP budget. The Daemon uses the deployment's
@@ -409,14 +412,15 @@
   — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
   as `supported_streaming` so buffered servers keep low-TTFT token streaming,
   promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
-  `openai-chat` BYOK endpoints verified as `reasoning_effort_none` so compact
-  reasoning stays out of visible content and preserves silent tool-chaining rules,
+  `openai-chat` BYOK endpoints verified as `reasoning_effort_none` when the
+  model allows `low`, so compact reasoning stays out of visible content and
+  preserves silent tool-chaining rules,
   adding `reasoning_budget_tokens: 16` only for this promotion when a private
   endpoint accepted that combination with a streaming native schema,
   and disabling thinking (`"none"`) on non-streaming `structured` calls where
   native `json_schema` is active against probed llama.cpp thinking endpoints
   (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being
-  permitted in `Efforts` for managed local models) while leaving cloud BYOK
+  allowed by the model's declared efforts) while leaving cloud BYOK
   endpoints untouched, and falling back once to prompt-level schema instructions
   (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
   fails —
