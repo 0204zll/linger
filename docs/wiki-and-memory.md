@@ -90,18 +90,20 @@ use in the next, and no other agent sees it. It keeps your preferences, proven
 procedures, decisions, facts about the environment and lessons from failures,
 and leaves out progress notes, generic advice, secrets and guesses.
 
-![An animation of one agent's memory: Research Analyst's runs across Rooms count toward the next extraction; the fifth run starts an extraction that publishes a session summary at once and leaves candidate memories waiting; six hours with no run start a consolidation that merges duplicates, drops a disproven fact and writes the rest into MEMORY.md and summary.md; a new session in another Room gets the summary with its first message](../assets/feature-agent-memory.gif)
+![The Research Analyst gathers candidate memories across Rooms, consolidates them after an idle period and recalls the summary in a new session.](../assets/feature-agent-memory.gif)
+
+<sub>The animation shows a shortened cycle. The table gives the actual schedule.</sub>
 
 | Stage       | When                                                           | What happens                                                                 |
 | ----------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Extract     | Every 5 successful runs of the agent                           | New messages and tool calls become a session summary and candidate memories  |
+| Extract     | Every 10 successful runs of the agent                          | New messages and tool calls become a session summary and candidate memories  |
 | Consolidate | After 6 hours with no run, or when the context is compacted    | Candidates merge into the memory; duplicates and disproven facts are removed |
 | Recall      | First message of a new session, first message after compaction | The summary index is attached to that message; the rest is read on demand    |
 
-Extraction and consolidation are model calls without tools on the agent's own
-computer, with its Codex or Claude Code and the user's subscription. Extraction
-waits for five runs because it shares the model with the conversation it reads.
-Consolidation rewrites the whole memory, so it waits until the agent is idle.
+Extraction and consolidation run without tools on the agent's computer.
+Extraction batches runs because it shares the model with the conversation.
+An idle or pre-compaction pass also picks up runs left in a partial batch.
+
 The result is a read-only `agent-memory/` folder in every workspace of that
 agent: `summary.md` as a short index, `MEMORY.md` organized by topic, and one
 file per conversation under `session_summaries/`. The summary

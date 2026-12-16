@@ -3071,6 +3071,14 @@ describe("endpointLocality.foregroundHoldMs", () => {
     },
   );
 
+  it("keeps the same reservation when both catalogs drop the legacy prefix", () => {
+    const library = snapshot(16);
+    const legacy = [{ id: library.models[0]!.pi_model, link: "api" }] as const;
+    const previous = endpointLocality(legacy, library, modelId);
+    library.models[0]!.pi_model = modelId;
+    expect(endpointLocality(models, library, modelId)).toEqual(previous);
+  });
+
   it("uses the loaded model's own pool over smaller GPUs elsewhere on the host", () => {
     const library = snapshot(24);
     library.pools.unshift(gpuPool(8, 1));
@@ -3083,6 +3091,9 @@ describe("endpointLocality.foregroundHoldMs", () => {
 
   it.each([
     [16, CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS],
+    [18, CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS],
+    [20, CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS],
+    [21, 0],
     [32, 0],
   ])("falls back to host RAM on %d GiB Apple Silicon", (totalGiB, expected) => {
     const library = localModelsSnapshot([

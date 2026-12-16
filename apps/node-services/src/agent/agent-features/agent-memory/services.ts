@@ -88,12 +88,7 @@ export const createAgentMemoryServices = (
       if (closed) throw new Error("agent memory services are closed");
       if (started) throw new Error("agent memory services already started");
       started = true;
-      if (!options.maintenance) {
-        options.logger.log("info", "agent_memory.maintenance_unavailable", {
-          reason: "LLM gateway is not configured",
-        });
-        return;
-      }
+      if (!options.maintenance) return;
       coordinator = new AgentMemoryCoordinator({
         host,
         runtimeState: options.runtimeState,

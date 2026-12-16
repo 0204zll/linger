@@ -310,8 +310,6 @@ export class ModelCallError extends Error {
   /** The Daemon stopped the call because its connection closed, it began
    * shutting down, or the caller cancelled it; the Runtime did not fail. */
   readonly canceled?: boolean;
-  /** Rate limits always use the full retry delay, even on local endpoints. */
-  readonly rateLimited?: boolean;
 
   constructor(
     readonly kind: ModelCallErrorKind,
@@ -323,7 +321,6 @@ export class ModelCallError extends Error {
       readonly sessionInstanceId?: string;
       readonly runtimeOutcome?: ModelCallRuntimeOutcome;
       readonly canceled?: boolean;
-      readonly rateLimited?: boolean;
     },
   ) {
     super(message, options);
@@ -333,7 +330,6 @@ export class ModelCallError extends Error {
     this.sessionInstanceId = options?.sessionInstanceId;
     this.runtimeOutcome = options?.runtimeOutcome;
     if (options?.canceled) this.canceled = true;
-    if (options?.rateLimited) this.rateLimited = true;
   }
 }
 
@@ -510,13 +506,6 @@ const LOCAL_RETRY_DELAY_MS = 300;
 const BACKGROUND_BREAKER_THRESHOLD = 2;
 const BACKGROUND_BREAKER_BASE_MS = 30_000;
 const BACKGROUND_BREAKER_MAX_MS = 30 * 60_000;
-
-function isLocalRetryTarget(
-  runtimeType: LocalRuntimeType,
-  modelId: string | undefined,
-): boolean {
-  return runtimeType === "pi" && managedPiModelSource(modelId) === "local";
-}
 
 function defaultRuntimeModel(
   models: readonly RuntimeModelInfo[] | undefined,
@@ -695,8 +684,8 @@ interface Entry {
   /** Where the latest attempt ran; absent when it never reached the
    * Runtime, such as while the background backoff holds it back. */
   placement?: ModelPlacement;
-  /** Whether the latest attempt targeted a managed local Pi model. */
-  localTarget?: boolean;
+  /** Only a transient failure from a managed local Pi model retries early. */
+  fastRetry?: boolean;
 }
 
 function targetOf(request: ModelTarget): ModelTarget {
@@ -1090,7 +1079,7 @@ async function invokeAttempt(
   const { call } = entry;
   const signal = entry.controller.signal;
   entry.placement = undefined;
-  entry.localTarget = false;
+  entry.fastRetry = false;
   const { placement, key } = await resolvePlacement(state, call.target, signal);
   const resolved = resolveTarget(state.options.gateway, placement);
   const runtimeType = entry.chain?.runtimeType ?? resolved.runtimeType;
@@ -1122,10 +1111,6 @@ async function invokeAttempt(
     claimedProbe = admission.claimedProbe;
   }
   entry.placement = placement;
-  entry.localTarget = isLocalRetryTarget(
-    runtimeType,
-    targetModel?.id ?? wireModel,
-  );
   const startedAt = state.now();
   const callLog = state.options.callLog;
   callLog?.started({
@@ -1233,6 +1218,11 @@ async function invokeAttempt(
       ...(outcome?.usage === undefined ? {} : { usage: outcome.usage }),
     });
   }
+  // Classify the wire outcome before rate limits and cancellations map to "failed".
+  entry.fastRetry =
+    (outcome.outcome === "timed_out" || outcome.outcome === "failed") &&
+    runtimeType === "pi" &&
+    managedPiModelSource(targetModel?.id ?? wireModel) === "local";
   const failure = outcomeFailure(outcome);
   if (outcome.outcome === "completed") {
     state.backgroundBreakers.delete(breakerKey);
@@ -1394,11 +1384,10 @@ async function executeCall(
       if (error.kind === "yielded") continue;
       if (!retryableKinds.has(error.kind) || attempt >= attempts) throw error;
       attempt += 1;
-      const retryDelayMs =
-        entry.localTarget && !error.rateLimited
-          ? LOCAL_RETRY_DELAY_MS
-          : RETRY_DELAY_MS;
-      await sleep(retryDelayMs, signal);
+      await sleep(
+        entry.fastRetry ? LOCAL_RETRY_DELAY_MS : RETRY_DELAY_MS,
+        signal,
+      );
     }
   }
 }
@@ -1843,7 +1832,6 @@ function outcomeFailure(
       return new ModelCallError(
         "failed",
         `Model invocation rate limited${reason}`,
-        { rateLimited: true },
       );
     case "failed":
       if (outcome.session_mismatch === true) {

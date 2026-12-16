@@ -12,7 +12,12 @@ import {
 import { createTeamHubRuntimeStateClientFake } from "../test-support/teamhub-runtime-state-client.js";
 
 const harness = vi.hoisted(() => ({
+  log: vi.fn(),
   options: undefined as AgentManagerApplicationOptions | undefined,
+}));
+vi.mock("../../../src/agent/observability/agent-log.js", async (original) => ({
+  ...(await original<object>()),
+  createAgentLogger: () => ({ log: harness.log }),
 }));
 vi.mock("../../../src/agent/executor/application.js", async (original) => ({
   ...(await original<object>()),
@@ -55,6 +60,7 @@ const bootstrap = (
     runtimeStateClient: createTeamHubRuntimeStateClientFake(),
   });
 beforeEach(async () => {
+  harness.log.mockClear();
   harness.options = undefined;
   root = await mkdtemp(path.join(os.tmpdir(), "another-me-features-"));
 });
@@ -69,6 +75,15 @@ describe("Another Me bootstrap features", () => {
     application = await bootstrap();
     expect(harness.options?.proactive).toBeDefined();
     expect(harness.options?.replyRhythm).toEqual({});
+  });
+
+  it("reports a missing model gateway", async () => {
+    application = await bootstrap();
+    expect(harness.log).toHaveBeenCalledWith(
+      "info",
+      "agent_memory.maintenance_unavailable",
+      { reason: "gateway_not_configured" },
+    );
   });
 
   it.each([
@@ -89,6 +104,13 @@ describe("Another Me bootstrap features", () => {
       expect(harness.options?.agentMemoryMaintenance).toEqual(
         enabled ? { modelCall } : undefined,
       );
+      if (!enabled) {
+        expect(harness.log).toHaveBeenCalledWith(
+          "info",
+          "agent_memory.maintenance_unavailable",
+          { reason: "disabled_by_config" },
+        );
+      }
     },
   );
 });

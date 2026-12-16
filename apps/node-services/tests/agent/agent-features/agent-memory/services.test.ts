@@ -52,11 +52,7 @@ describe("Agent Memory services lifecycle", () => {
     const memoryHost = host();
     try {
       services.start(memoryHost);
-      expect(options.logger.log).toHaveBeenCalledWith(
-        "info",
-        "agent_memory.maintenance_unavailable",
-        expect.any(Object),
-      );
+      expect(options.logger.log).not.toHaveBeenCalled();
       await services.featureDeps.agentMemory.wake("A");
       expect(memoryHost.getGhost).not.toHaveBeenCalled();
       expect(services.featureDeps.agentMemoryProjection).toBeDefined();

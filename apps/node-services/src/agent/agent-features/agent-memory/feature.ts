@@ -38,9 +38,9 @@ interface MemoryNoteState {
 }
 
 /**
- * Succeeded Meta Runs are counted by the shared Coordinator, which maintains Memory once five add up; it is
- * called by the feature from the Context lifecycle port, and budget and reconciliation state live for the service, not
- * inside the Context. Runtime activation prepares the read-only Agent Memory projection. The summary does not enter
+ * The shared Coordinator counts successful Meta Runs across Contexts and
+ * schedules extraction. Its budget and reconciliation state live for the service.
+ * Runtime activation prepares the read-only Agent Memory projection. The summary does not enter
  * the developer instructions. Publishing does not change the Session prefix or the resident process: the first input of a new native Session
  * and the first input after compaction each append one hidden message carrying the summary of the activation mapping at that time; before any
  * publish exists nothing is appended; other publishes only update the read-only files. Context compaction start also wakes

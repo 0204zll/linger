@@ -306,22 +306,21 @@ export function endpointLocality(
     const pool = localModels.pools.find(({ id, kind }) =>
       row.pool ? id === row.pool : kind === "gpu" || kind === "unified",
     );
-    // Apple Silicon can report unified memory without a separate GPU entry.
+    // Match the unified pool's 80% RAM budget when its capacity is missing.
     const totalBytes =
       pool?.total_bytes ||
-      localModels.host?.gpus.find(
-        ({ index }) => !row.pool || row.pool === `gpu:${index}`,
-      )?.total_bytes ||
       (row.pool === "unified" || pool?.kind === "unified"
-        ? (localModels.host?.ram_total_bytes ?? 0)
-        : 0);
+        ? Math.floor((localModels.host?.ram_total_bytes ?? 0) * 0.8)
+        : (localModels.host?.gpus.find(
+            ({ index }) => !row.pool || row.pool === `gpu:${index}`,
+          )?.total_bytes ?? 0));
     return totalBytes > 0 && totalBytes <= CONSTRAINED_LOCAL_VRAM_MAX_BYTES;
   });
   return {
     foregroundHoldMs: constrained ? CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS : 0,
     hasLoadedModel: rows.length > 0,
     modelIdentity: JSON.stringify([
-      modelId,
+      normalizeLocalPiModel(modelId),
       ...rows.map((row) => [
         row.id,
         normalizeLocalPiModel(row.pi_model),

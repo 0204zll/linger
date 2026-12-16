@@ -642,6 +642,10 @@ describe("Model call executions", () => {
     ["localmodels-lib-qwen4/Qwen4-35B-A3B", "timed_out", 300],
     ["localmodels-lib-qwen4/Qwen4-35B-A3B", "failed", 300],
     ["localmodels-lib-qwen4/Qwen4-35B-A3B", "rate_limited", 5_000],
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "output_limited", 5_000],
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "canceled", 5_000],
+    // A completed call without text is retried as invalid output.
+    ["localmodels-lib-qwen4/Qwen4-35B-A3B", "completed", 5_000],
     ["localmodels-byok/openai/gpt-5", "timed_out", 5_000],
     ["localmodels-byok/Qwen4-35B-A3B", "failed", 5_000],
     ["localmodels-byok/Qwen4-35B-A3B", "rate_limited", 5_000],

@@ -141,8 +141,20 @@ export const bootstrapAgentManager = async (
           authorizer: options.runnerGateway,
         })
       : undefined;
-  const disableAgentMemoryMaintenance =
-    options.disableMemoryMaintenance === true;
+  const memoryModelCall = options.disableMemoryMaintenance
+    ? undefined
+    : options.modelCall;
+  if (!memoryModelCall) {
+    createAgentLogger({ component: "agent-memory" }).log(
+      "info",
+      "agent_memory.maintenance_unavailable",
+      {
+        reason: options.disableMemoryMaintenance
+          ? "disabled_by_config"
+          : "gateway_not_configured",
+      },
+    );
+  }
   const application = createAgentManagerApplication({
     // Reply rhythm sends through TeamHub's message sequences.
     replyRhythm: {},
@@ -160,8 +172,8 @@ export const bootstrapAgentManager = async (
     },
     // Per-Context recall state lives inside the feature session.
     ...(options.flashback ? { flashback: { client: options.flashback } } : {}),
-    ...(options.modelCall && !disableAgentMemoryMaintenance
-      ? { agentMemoryMaintenance: { modelCall: options.modelCall } }
+    ...(memoryModelCall
+      ? { agentMemoryMaintenance: { modelCall: memoryModelCall } }
       : {}),
     identityResolver:
       options.identityResolver ??
