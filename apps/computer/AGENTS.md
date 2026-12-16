@@ -104,8 +104,11 @@
     Connection checks and Pi use off when allowed, otherwise the lowest
     declared effort. Missing metadata can reuse the last known values only for
     the same endpoint, model and key. When the reasoning parameters of a
-    schema probe change, discard cached and in-flight results and let the
-    existing background probe verify support again.
+    schema probe change at startup and status cannot determine schema support,
+    discard stale results and schedule a fresh background probe. Defer low
+    effort while control discovery is pending. A listed choice of low and
+    none requires verification of low with a streaming native schema before
+    promoting a structured Live request.
   - Loaded PolyStrata models get their serving concurrency on the same status
     refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
     within the same 300 ms HTTP budget. The Daemon uses the deployment's
@@ -426,8 +429,9 @@
   as `supported_streaming` so buffered servers keep low-TTFT token streaming,
   promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
   `openai-chat` BYOK endpoints verified as `reasoning_effort_none` when the
-  model allows `low`, so compact reasoning stays out of visible content and
-  preserves silent tool-chaining rules,
+  model allows `low`, or on private gateways explicitly listing `low` for the
+  model without a binary chat template, so compact reasoning stays out of
+  visible content and preserves silent tool-chaining rules,
   adding `reasoning_budget_tokens: 16` only for this promotion when a private
   endpoint accepted that combination with a streaming native schema,
   and disabling thinking (`"none"`) on non-streaming `structured` calls where

@@ -66,7 +66,8 @@ const (
 	// Only private endpoints with a streaming schema and graduated reasoning
 	// need the budget check. Keep existing buffered and public results.
 	byokStreamingSchemaProbeVersion  = 2
-	byokNativeJSONSchemaProbeVersion = 3
+	byokPropsBudgetProbeVersion      = 3
+	byokNativeJSONSchemaProbeVersion = 4
 
 	// StreamingReasoningBudgetTokens is the limit probed for live speech.
 	StreamingReasoningBudgetTokens = 16
@@ -114,6 +115,7 @@ type ByokCredentials struct {
 	NativeJSONSchema             string   `json:"native_json_schema,omitempty"`
 	NativeJSONSchemaProbeVersion int      `json:"native_json_schema_probe_version,omitempty"`
 	ReasoningBudgetSupported     bool     `json:"reasoning_budget_supported,omitempty"`
+	StreamingLowSupported        bool     `json:"streaming_low_supported,omitempty"`
 	KeySaved                     bool     `json:"key_saved"`
 }
 
@@ -285,9 +287,15 @@ func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
 	if creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered {
 		return creds.NativeJSONSchemaProbeVersion < byokStreamingSchemaProbeVersion
 	}
-	return creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming &&
-		creds.schemaThinking().budget &&
-		creds.NativeJSONSchemaProbeVersion < byokNativeJSONSchemaProbeVersion
+	if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || !creds.schemaThinking().budget {
+		return false
+	}
+	// A verified budget already proves low. Older unbudgeted probes could
+	// have succeeded with none without ever checking low.
+	if creds.ReasoningBudgetSupported || (creds.ThinkingControl == piThinkingControlReasoningEffortNone && !creds.schemaThinking().verifyLow) {
+		return creds.NativeJSONSchemaProbeVersion < byokPropsBudgetProbeVersion
+	}
+	return creds.NativeJSONSchemaProbeVersion < byokNativeJSONSchemaProbeVersion
 }
 
 func polyStrataStatusURL(rawBaseURL string) string {
@@ -507,6 +515,7 @@ func byokAllowsEffort(efforts []string, effort string) bool {
 type byokSchemaThinking struct {
 	effort          string
 	budget          bool
+	verifyLow       bool
 	useChatTemplate bool
 	enableThinking  bool
 }
@@ -520,17 +529,21 @@ func byokRequestEffort(efforts []string) string {
 }
 
 func byokSchemaParameters(control string, efforts []string) byokSchemaThinking {
+	// A transient metadata failure leaves the wire control unknown. A
+	// definitive non-llama response instead yields piThinkingControlNone.
+	if control == "" {
+		return byokSchemaThinking{}
+	}
 	if control == piThinkingControlQwenChatTemplate {
 		return byokSchemaThinking{useChatTemplate: true, enableThinking: !byokAllowsEffort(efforts, "none")}
 	}
-	params := byokSchemaThinking{effort: byokRequestEffort(efforts)}
-	if control == piThinkingControlReasoningEffortNone {
-		if params.effort == "" {
-			params.effort = "none"
-		}
-		params.budget = byokAllowsEffort(efforts, "low")
+	// A gateway can advertise graduated effort levels without exposing
+	// /props. Only a known control may imply low when the list is absent.
+	if control == piThinkingControlReasoningEffortNone && len(efforts) == 0 {
+		return byokSchemaThinking{effort: "none", budget: true}
 	}
-	return params
+	low := slices.Contains(efforts, "low")
+	return byokSchemaThinking{effort: byokRequestEffort(efforts), budget: low, verifyLow: low && slices.Contains(efforts, "none")}
 }
 
 func (c ByokCredentials) schemaThinking() byokSchemaThinking {
@@ -577,42 +590,77 @@ func probeByokReasoningBudget(ctx context.Context, client *http.Client, endpoint
 	return byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
 }
 
-func probeByokSchemaWithStatus(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl, statusSchema string) (string, int, bool) {
+// A model listing describes effort levels independently of structured output.
+// Only a successful streaming request verifies the combination.
+type byokStreamingSupport struct {
+	low    bool
+	budget bool
+}
+
+func probeByokSchemaWithStatus(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl, statusSchema string) (string, int, byokStreamingSupport) {
 	if statusSchema == "" {
 		return probeByokNativeJSONSchema(ctx, client, endpoint, thinkingControl)
 	}
 	if statusSchema == piNativeJSONSchemaSupportedStreaming && endpoint.Private {
 		if thinkingControl == "" {
-			// Wait for thinking control to be persisted before verifying the budget.
-			return statusSchema, byokStreamingSchemaProbeVersion, false
+			return statusSchema, byokStreamingSchemaProbeVersion, byokStreamingSupport{}
 		}
-		if byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts).budget {
+		thinking := byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts)
+		if thinking.verifyLow {
+			// Status alone cannot establish which of the advertised efforts works.
+			schema, version, support := probeByokNativeJSONSchema(ctx, client, endpoint, thinkingControl)
+			if schema == "" {
+				return statusSchema, byokStreamingSchemaProbeVersion, byokStreamingSupport{}
+			}
+			return schema, version, support
+		}
+		if thinking.budget {
 			version, budget := probeByokReasoningBudget(ctx, client, endpoint)
-			return statusSchema, version, budget
+			return statusSchema, version, byokStreamingSupport{budget: budget, low: budget}
 		}
 	}
-	return statusSchema, byokNativeJSONSchemaProbeVersion, false
+	return statusSchema, byokNativeJSONSchemaProbeVersion, byokStreamingSupport{}
 }
 
 // probeByokNativeJSONSchema checks enforcement and incremental SSE delivery.
 // Transient failures return an empty schema so callers can retry.
-func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) (schema string, version int, budgetSupported bool) {
+func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) (string, int, byokStreamingSupport) {
+	var support byokStreamingSupport
 	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" || endpoint.RequestURL() == "" {
-		return "", 0, false
+		return "", 0, support
 	}
 	thinking := byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts)
-	payload := byokSchemaProbePayload(endpoint.ModelID, endpoint.Private && thinking.budget)
-	var budgetTimedOut bool
-	if endpoint.Private && thinking.budget {
-		// A strict endpoint may reject the optional budget but still support schemas.
-		schema, budgetTimedOut = requestByokSchema(ctx, client, endpoint, payload)
-		if schema == "" && !budgetTimedOut {
-			return "", 0, false
+	withBudget := endpoint.Private && thinking.budget
+	payload := byokSchemaProbePayload(endpoint.ModelID, withBudget)
+	version := byokNativeJSONSchemaProbeVersion
+	if withBudget {
+		schema, timedOut := requestByokSchema(ctx, client, endpoint, payload)
+		if schema == "" && !timedOut {
+			return "", 0, support
 		}
 		if schema == piNativeJSONSchemaSupportedStreaming || schema == piNativeJSONSchemaSupportedBuffered {
-			return schema, byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
+			support.budget = schema == piNativeJSONSchemaSupportedStreaming
+			support.low = support.budget
+			return schema, version, support
+		}
+		if timedOut {
+			version = byokStreamingSchemaProbeVersion
 		}
 		delete(payload, "reasoning_budget_tokens")
+		if thinking.verifyLow {
+			// Remove one option at a time. A rejection can apply to the
+			// budget alone or to low combined with response_format.
+			plain, timeout := requestByokSchema(ctx, client, endpoint, payload)
+			if plain == piNativeJSONSchemaSupportedStreaming {
+				return plain, version, byokStreamingSupport{low: true}
+			}
+			if plain == "" && !timeout {
+				return "", 0, support
+			}
+			if timeout {
+				version = byokStreamingSchemaProbeVersion
+			}
+		}
 		delete(payload, "reasoning_effort")
 	}
 	if thinking.useChatTemplate {
@@ -620,16 +668,14 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 	} else if thinking.effort != "" {
 		payload["reasoning_effort"] = thinking.effort
 	}
-	schema, _ = requestByokSchema(ctx, client, endpoint, payload)
+	schema, _ := requestByokSchema(ctx, client, endpoint, payload)
 	if schema == "" {
-		return "", 0, false
+		return "", 0, support
 	}
-	// A timeout on /props or the optional budget does not rule out budget
-	// support. Keep a working stream usable while the budget check is pending.
-	if thinkingControl == "" || (budgetTimedOut && schema == piNativeJSONSchemaSupportedStreaming) {
-		return schema, byokStreamingSchemaProbeVersion, false
+	if thinkingControl == "" {
+		version = byokStreamingSchemaProbeVersion
 	}
-	return schema, byokNativeJSONSchemaProbeVersion, false
+	return schema, version, support
 }
 
 func requestByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, payload map[string]any) (schema string, timedOut bool) {
@@ -862,6 +908,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		NativeJSONSchema             string `json:"native_json_schema"`
 		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
 		ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported"`
+		StreamingLowSupported        bool   `json:"streaming_low_supported"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -930,9 +977,10 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
 		KeySaved:                     doc.APIKey != "",
 	}
-	creds.ReasoningBudgetSupported = doc.ReasoningBudgetSupported && private &&
-		creds.Protocol == "openai-chat" && creds.schemaThinking().budget &&
-		creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming
+	if private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming && creds.schemaThinking().budget {
+		creds.ReasoningBudgetSupported = doc.ReasoningBudgetSupported
+		creds.StreamingLowSupported = doc.StreamingLowSupported || doc.ReasoningBudgetSupported
+	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
 		return creds, nil
@@ -1059,7 +1107,9 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	}
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
-		target.SupportedEfforts = saved.SupportedEfforts
+		if saved.ThinkingControl != piThinkingControlQwenChatTemplate {
+			target.SupportedEfforts = saved.SupportedEfforts
+		}
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
@@ -1319,6 +1369,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	if window == 0 {
 		window = defaultByokContextWindow
 	}
+	effort := byokRequestEffort(endpoint.SupportedEfforts)
 	// Reserve at least half of the remaining budget for the connection check.
 	listBudget := byokModelListTimeout
 	if deadline, ok := ctx.Deadline(); ok {
@@ -1329,17 +1380,22 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		listed, err := fetchByokListedModels(listCtx, client, endpoint)
 		cancel()
 		if err == nil {
-			foundWindow, foundEfforts := byokListedModelMetadata(listed, endpoint.ModelID)
+			foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(listed, endpoint.ModelID)
 			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
 				window = foundWindow
 			}
 			if len(foundEfforts) > 0 {
 				endpoint.SupportedEfforts = foundEfforts
+				effort = byokRequestEffort(foundEfforts)
+				// Level names are also advertised by binary chat templates.
+				// Wait for capability discovery before choosing a wire field.
+				if levelsOnly {
+					effort = ""
+				}
 			}
 		}
 	}
 
-	effort := byokRequestEffort(endpoint.SupportedEfforts)
 	body := map[string]any{"model": endpoint.ModelID}
 	switch endpoint.Protocol {
 	case "openai-responses":
@@ -1387,7 +1443,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	thinkingControl := ""
 	nativeJSONSchema := ""
 	var schemaVersion int
-	var budgetSupported bool
+	var streaming byokStreamingSupport
 	if probeCapabilities {
 		wantSlots := endpoint.Private && endpoint.Concurrency < minByokConcurrency
 		wantThinking := endpoint.Protocol == "openai-chat"
@@ -1429,7 +1485,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 			thinkingControl = piThinkingControlNone
 		}
 		if endpoint.Protocol == "openai-chat" {
-			nativeJSONSchema, schemaVersion, budgetSupported = probeByokSchemaWithStatus(ctx, client, endpoint, thinkingControl, statusSchema)
+			nativeJSONSchema, schemaVersion, streaming = probeByokSchemaWithStatus(ctx, client, endpoint, thinkingControl, statusSchema)
 		}
 	}
 
@@ -1450,7 +1506,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ThinkingControl:              thinkingControl,
 		NativeJSONSchema:             nativeJSONSchema,
 		NativeJSONSchemaProbeVersion: schemaVersion,
-		ReasoningBudgetSupported:     budgetSupported,
+		ReasoningBudgetSupported:     streaming.budget,
+		StreamingLowSupported:        streaming.low,
 		KeySaved:                     endpoint.APIKey != "",
 	}, nil
 }
@@ -1458,6 +1515,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 type byokListedModel struct {
 	Item             wire.ByokModelListModelsItem
 	SupportedEfforts []string
+	levelsOnly       bool
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted
@@ -1521,11 +1579,15 @@ func extractByokListedModels(doc map[string]any) []byokListedModel {
 				break
 			}
 		}
-		efforts := sanitizeByokEfforts(row["supported_reasoning_efforts"])
-		if len(efforts) == 0 {
-			efforts = sanitizeByokEfforts(row["reasoning_efforts"])
+		var efforts []string
+		var levelsOnly bool
+		for _, key := range []string{"supported_reasoning_efforts", "reasoning_efforts", "reasoning_levels", "supported_reasoning_levels"} {
+			if efforts = sanitizeByokEfforts(row[key]); len(efforts) > 0 {
+				levelsOnly = key == "reasoning_levels" || key == "supported_reasoning_levels"
+				break
+			}
 		}
-		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts})
+		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts, levelsOnly: levelsOnly})
 	}
 	return models
 }
@@ -1541,6 +1603,9 @@ func sanitizeByokEfforts(raw any) []string {
 	switch values := raw.(type) {
 	case []any:
 		for _, value := range values {
+			if level, ok := value.(map[string]any); ok {
+				value = level["effort"]
+			}
 			if s, ok := value.(string); ok {
 				add(s)
 			}
@@ -1579,7 +1644,7 @@ func parsePositiveUint64(raw any, limit uint64) (uint64, bool) {
 	return 0, false
 }
 
-func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string) {
+func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string, levelsOnly bool) {
 	// Provider prefixes are part of the model ID. Only a unique full ID can
 	// stand in for a case-sensitive match.
 	match := slices.IndexFunc(rows, func(row byokListedModel) bool { return row.Item.ID == target })
@@ -1589,19 +1654,19 @@ func byokListedModelMetadata(rows []byokListedModel, target string) (window uint
 				continue
 			}
 			if match >= 0 {
-				return 0, nil
+				return 0, nil, false
 			}
 			match = i
 		}
 	}
 	if match < 0 {
-		return 0, nil
+		return 0, nil, false
 	}
 	row := rows[match]
 	if row.Item.ContextWindow != nil {
 		window = *row.Item.ContextWindow
 	}
-	return window, row.SupportedEfforts
+	return window, row.SupportedEfforts, row.levelsOnly
 }
 
 // isSupportedModelSourceMode reports whether mode is one of the valid modes.

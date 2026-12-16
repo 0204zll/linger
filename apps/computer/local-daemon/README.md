@@ -708,12 +708,19 @@ records cleanly identify loaded models (or prove none are loaded).
   `stream_deltas: true` voice calls only enable native `json_schema` when the
   endpoint emits incremental SSE chunks while non-streaming background calls
   enable it for both `supported_streaming` and `supported_buffered`; streaming
-  `stream_deltas: true` calls requesting `reasoning_effort: "none"` on probed
-  `reasoning_effort_none` BYOK endpoints promote to `"low"` so compact reasoning
-  stays in `reasoning_content`. For this promotion the daemon also sends
-  `reasoning_budget_tokens: 16` when a private endpoint accepted that budget
-  with a streaming native schema. If the budget probe times out or the endpoint
-  rejects it, the daemon retries with `reasoning_effort: "none"` and no budget.
+  `stream_deltas: true` calls requesting `reasoning_effort: "none"` promote to
+  `"low"` when an eligible `reasoning_effort_none` control allows it or a
+  private OpenAI Chat gateway explicitly lists `low` for the selected model.
+  The model list can declare `supported_reasoning_efforts`, `reasoning_efforts`,
+  `reasoning_levels`, or `supported_reasoning_levels` with string entries or
+  objects carrying an `effort` field. Level hints alone add no optional fields
+  to the connection check. A binary chat template takes precedence. When
+  control discovery is pending, the daemon defers promotion and budget checks.
+  Private gateways listing both `none` and `low` must accept `low` with the
+  streaming native schema before Live uses that combination. The probe tries
+  `low` with `reasoning_budget_tokens: 16`, then `low` without the budget on
+  rejection, then `none` if needed. The daemon saves the successful combination.
+  These probes never replay a Live turn.
   Each probe has up to six seconds within the caller's deadline. After a timeout,
   a successful streaming fallback enables native schemas while the daemon retries
   the budget check in the background with exponential backoff. An explicit rejection

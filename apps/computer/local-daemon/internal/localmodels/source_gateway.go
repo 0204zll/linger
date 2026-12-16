@@ -204,7 +204,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		ctx = listCtx
 	}
 	rows, _ := fetchByokListedModels(listCtx, client, endpoint)
-	foundWindow, foundEfforts := byokListedModelMetadata(rows, endpoint.ModelID)
+	foundWindow, foundEfforts, _ := byokListedModelMetadata(rows, endpoint.ModelID)
 	var foundSlots uint64
 	var foundEngine, foundNativeJSONSchema, foundThinkingControl string
 	var foundThinkingFromStatus bool
@@ -249,6 +249,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		return false
 	}
 	previousSchemaThinking := updated.schemaThinking()
+	previousControl := updated.ThinkingControl
 	windowChanged := !updated.ExplicitContextWindow && foundWindow > 0 && foundWindow != updated.ContextWindow
 	effortsChanged := startup && len(foundEfforts) > 0 && !slices.Equal(updated.SupportedEfforts, foundEfforts)
 	changed := windowChanged || effortsChanged
@@ -280,9 +281,11 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		switch foundNativeJSONSchema {
 		case piNativeJSONSchemaSupportedStreaming:
 			// Status proves streaming, but a newly applicable budget needs a completion.
-			if updated.NativeJSONSchema != foundNativeJSONSchema || (nextSchemaThinking.budget && !previousSchemaThinking.budget) {
+			controlChanged := previousControl != updated.ThinkingControl && !updated.StreamingLowSupported
+			if updated.NativeJSONSchema != foundNativeJSONSchema || (nextSchemaThinking.budget && (!previousSchemaThinking.budget || controlChanged)) {
 				updated.NativeJSONSchema = foundNativeJSONSchema
 				updated.ReasoningBudgetSupported = false
+				updated.StreamingLowSupported = false
 				if nextSchemaThinking.budget {
 					updated.NativeJSONSchemaProbeVersion = byokStreamingSchemaProbeVersion
 				} else {
@@ -296,8 +299,9 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 					resetProbeState = true
 					changed = true
 				}
-			} else if updated.ReasoningBudgetSupported || updated.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion {
+			} else if updated.StreamingLowSupported || updated.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion {
 				updated.ReasoningBudgetSupported = false
+				updated.StreamingLowSupported = false
 				updated.NativeJSONSchemaProbeVersion = byokNativeJSONSchemaProbeVersion
 				changed = true
 			}
@@ -307,6 +311,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 				updated.NativeJSONSchema = foundNativeJSONSchema
 				updated.NativeJSONSchemaProbeVersion = byokNativeJSONSchemaProbeVersion
 				updated.ReasoningBudgetSupported = false
+				updated.StreamingLowSupported = false
 				resetProbeState = true
 				changed = true
 			}
@@ -315,6 +320,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 				updated.NativeJSONSchema = ""
 				updated.NativeJSONSchemaProbeVersion = 0
 				updated.ReasoningBudgetSupported = false
+				updated.StreamingLowSupported = false
 				resetProbeState = true
 				changed = true
 			}
@@ -339,6 +345,11 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	if err != nil {
 		slog.Warn("model_source.byok_metadata_refresh_failed", "error", err)
 		return false
+	}
+	if resetProbeState && updated.NativeJSONSchema == "" {
+		// ReconcileOnStartup may already have run with the old efforts.
+		// Replace the invalidated probe without waiting for a user turn.
+		m.scheduleByokBackfillLocked(*updated)
 	}
 	return true
 }
@@ -481,14 +492,16 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 }
 
 func (m *ModelSource) scheduleByokBackfill(snapshot ByokCredentials, expectedGen uint64) {
-	endpointKey := byokNativeSchemaProbeKey(snapshot)
 	m.mu.Lock()
-	if m.closed || m.byokGeneration != expectedGen {
-		m.mu.Unlock()
-		return
+	defer m.mu.Unlock()
+	if !m.closed && m.byokGeneration == expectedGen {
+		m.scheduleByokBackfillLocked(snapshot)
 	}
+}
+
+func (m *ModelSource) scheduleByokBackfillLocked(snapshot ByokCredentials) {
+	endpointKey := byokNativeSchemaProbeKey(snapshot)
 	if backoff, ok := m.byokBackfillCooldown[endpointKey]; ok && m.currentTime().Before(backoff.nextRetry) {
-		m.mu.Unlock()
 		return
 	}
 	if m.bgCtx == nil {
@@ -497,15 +510,13 @@ func (m *ModelSource) scheduleByokBackfill(snapshot ByokCredentials, expectedGen
 	if m.byokBackfillActive == nil {
 		m.byokBackfillActive = make(map[string]uint64)
 	}
-	gen := expectedGen
+	gen := m.byokGeneration
 	if activeGen, active := m.byokBackfillActive[endpointKey]; active && activeGen == gen {
-		m.mu.Unlock()
 		return
 	}
 	m.byokBackfillActive[endpointKey] = gen
 	bgCtx := m.bgCtx
 	m.bgWG.Add(1)
-	m.mu.Unlock()
 
 	go func() {
 		defer m.bgWG.Done()
@@ -695,6 +706,15 @@ func (m *ModelSource) backfillByokThinkingControlWithGen(ctx context.Context, sn
 		return false, false
 	}
 	current.ThinkingControl = detected
+	// A pending control may have produced a schema result without any
+	// effort or template parameters. Recheck with the resolved wire format.
+	if len(current.SupportedEfforts) > 0 && current.schemaThinking() != snapshot.schemaThinking() {
+		current.NativeJSONSchema = ""
+		current.NativeJSONSchemaProbeVersion = 0
+		current.ReasoningBudgetSupported = false
+		current.StreamingLowSupported = false
+		m.byokNativeSchemaProbedKey = ""
+	}
 	if err := SaveByokCredentials(m.stateDir, *current); err != nil {
 		slog.Warn("local_models.byok_thinking_control_save_failed", "error", err)
 		return false, false
@@ -768,7 +788,7 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 	}()
 
 	info, _ := fetchPolyStrataStatus(ctx, m.httpClient, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
-	detected, version, budget := probeByokSchemaWithStatus(ctx, m.httpClient, endpoint, snapshot.ThinkingControl, info.nativeJSONSchemaSupport())
+	detected, version, streaming := probeByokSchemaWithStatus(ctx, m.httpClient, endpoint, snapshot.ThinkingControl, info.nativeJSONSchemaSupport())
 	if detected == "" {
 		m.mu.Lock()
 		if m.byokGeneration == expectedGen && m.byokNativeSchemaProbedKey == probeKey {
@@ -787,12 +807,16 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 	if err != nil || current == nil || byokNativeSchemaProbeKey(*current) != probeKey {
 		return false, false
 	}
+	if len(current.SupportedEfforts) > 0 && current.schemaThinking() != snapshot.schemaThinking() {
+		return false, false
+	}
 	if !needsByokNativeJSONSchemaReprobe(*current) {
 		return false, false
 	}
 	current.NativeJSONSchema = detected
 	current.NativeJSONSchemaProbeVersion = version
-	current.ReasoningBudgetSupported = budget
+	current.ReasoningBudgetSupported = streaming.budget
+	current.StreamingLowSupported = streaming.low
 	if current.Engine == "" && info.Engine != "" {
 		current.Engine = info.Engine
 	}

@@ -275,6 +275,47 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	}
 }
 
+func TestByokListedReasoningLevels(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(`{"data":[
+		{"id":"levels","reasoning_levels":["none","low","high","HIGH","bad",42]},
+		{"id":"objects","supported_reasoning_levels":[{"effort":" OFF "},{"effort":"low"},{"level":"high"},{"effort":1},null]},
+		{"id":"precedence","reasoning_efforts":["none"],"reasoning_levels":["low"]},
+		{"id":"fallback","reasoning_levels":[false],"supported_reasoning_levels":[{"effort":"low"}]}
+	]}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	rows := extractByokListedModels(doc)
+	for id, want := range map[string][]string{
+		"levels":     {"none", "low", "high"},
+		"objects":    {"none", "low"},
+		"precedence": {"none"},
+		"fallback":   {"low"},
+	} {
+		if _, got, _ := byokListedModelMetadata(rows, id); !slices.Equal(got, want) {
+			t.Errorf("%s efforts = %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	creds := ByokCredentials{
+		Protocol: "openai-chat", BaseURL: "https://example.com", Path: "/v1",
+		Endpoint: "/chat/completions", ModelID: "demo", ThinkingControl: piThinkingControlNone,
+		SupportedEfforts: []string{"none", "low"}, NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
+		ReasoningBudgetSupported: true,
+	}
+	if err := SaveByokCredentials(dir, creds); err != nil {
+		t.Fatal(err)
+	}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
+	defer ms.Close()
+	if ms.SupportsByokReasoningEffortControl("", false) || ms.SupportsByokReasoningBudget("") {
+		t.Fatal("listed levels alone must not promote public calls")
+	}
+}
+
 func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(`{"data":[
@@ -302,7 +343,7 @@ func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
 		{"exact with max input", rows, "Demo", 49152, []string{"medium"}},
 		{"qualified exact", rows, "b/demo", 16384, []string{"high"}},
 	} {
-		window, efforts := byokListedModelMetadata(tc.rows, tc.target)
+		window, efforts, _ := byokListedModelMetadata(tc.rows, tc.target)
 		if window != tc.window || !slices.Equal(efforts, tc.efforts) {
 			t.Errorf("%s got %d and %v, want %d and %v", tc.name, window, efforts, tc.window, tc.efforts)
 		}
@@ -1053,14 +1094,14 @@ func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
 		Protocol: "openai-chat", ModelID: "demo", Private: true,
 	}
-	schema, version, budget := probeByokSchemaWithStatus(t.Context(), client, endpoint, "", piNativeJSONSchemaSupportedStreaming)
-	if schema != piNativeJSONSchemaSupportedStreaming || version != byokStreamingSchemaProbeVersion || budget || calls != 0 {
-		t.Fatalf("unknown control: schema %q, version %d, budget %v, calls %d", schema, version, budget, calls)
+	schema, version, result := probeByokSchemaWithStatus(t.Context(), client, endpoint, "", piNativeJSONSchemaSupportedStreaming)
+	if schema != piNativeJSONSchemaSupportedStreaming || version != byokStreamingSchemaProbeVersion || result.budget || calls != 0 {
+		t.Fatalf("unknown control: schema %q, version %d, budget %v, calls %d", schema, version, result.budget, calls)
 	}
 	endpoint.SupportedEfforts = []string{"none", "high"}
-	schema, version, budget = probeByokSchemaWithStatus(t.Context(), client, endpoint, piThinkingControlReasoningEffortNone, piNativeJSONSchemaSupportedStreaming)
-	if schema != piNativeJSONSchemaSupportedStreaming || version != byokNativeJSONSchemaProbeVersion || budget || calls != 0 {
-		t.Fatalf("low unavailable: schema %q, version %d, budget %v, calls %d", schema, version, budget, calls)
+	schema, version, result = probeByokSchemaWithStatus(t.Context(), client, endpoint, piThinkingControlReasoningEffortNone, piNativeJSONSchemaSupportedStreaming)
+	if schema != piNativeJSONSchemaSupportedStreaming || version != byokNativeJSONSchemaProbeVersion || result.budget || calls != 0 {
+		t.Fatalf("low unavailable: schema %q, version %d, budget %v, calls %d", schema, version, result.budget, calls)
 	}
 }
 
@@ -1073,14 +1114,14 @@ func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
 		wantVersion  int
 		wantBudget   bool
 	}{
-		{"pre-XGrammar", `{"constrained_decoding":false,"stream_buffered":true}`, 0, piNativeJSONSchemaUnsupported, 3, false},
-		{"buffered", `{"constrained_decoding":true,"stream_buffered":true}`, 0, piNativeJSONSchemaSupportedBuffered, 3, false},
-		{"unknown buffering", `{"constrained_decoding":true}`, 0, piNativeJSONSchemaSupportedBuffered, 3, false},
-		{"missing constrained decoding falls back to probe", `{"stream_buffered":true}`, http.StatusOK, piNativeJSONSchemaSupportedStreaming, 3, true},
-		{"budget accepted", streaming, http.StatusOK, piNativeJSONSchemaSupportedStreaming, 3, true},
-		{"budget rejected", streaming, http.StatusBadRequest, piNativeJSONSchemaSupportedStreaming, 3, false},
-		{"budget timed out", streaming, http.StatusGatewayTimeout, piNativeJSONSchemaSupportedStreaming, 2, false},
-		{"budget transient failure", streaming, http.StatusServiceUnavailable, piNativeJSONSchemaSupportedStreaming, 2, false},
+		{"pre-XGrammar", `{"constrained_decoding":false,"stream_buffered":true}`, 0, piNativeJSONSchemaUnsupported, byokNativeJSONSchemaProbeVersion, false},
+		{"buffered", `{"constrained_decoding":true,"stream_buffered":true}`, 0, piNativeJSONSchemaSupportedBuffered, byokNativeJSONSchemaProbeVersion, false},
+		{"unknown buffering", `{"constrained_decoding":true}`, 0, piNativeJSONSchemaSupportedBuffered, byokNativeJSONSchemaProbeVersion, false},
+		{"missing constrained decoding falls back to probe", `{"stream_buffered":true}`, http.StatusOK, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, true},
+		{"budget accepted", streaming, http.StatusOK, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, true},
+		{"budget rejected", streaming, http.StatusBadRequest, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, false},
+		{"budget timed out", streaming, http.StatusGatewayTimeout, piNativeJSONSchemaSupportedStreaming, byokStreamingSchemaProbeVersion, false},
+		{"budget transient failure", streaming, http.StatusServiceUnavailable, piNativeJSONSchemaSupportedStreaming, byokStreamingSchemaProbeVersion, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schemaCalls int
@@ -1748,6 +1789,59 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			}
 			if loaded.NativeJSONSchema != tc.wantNativeSchema {
 				t.Fatalf("loaded NativeJSONSchema = %q, want %q", loaded.NativeJSONSchema, tc.wantNativeSchema)
+			}
+		})
+	}
+}
+
+func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
+	for _, field := range []string{"reasoning_levels", "supported_reasoning_levels"} {
+		t.Run(field, func(t *testing.T) {
+			dir := t.TempDir()
+			var checks, schemas int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.Path {
+				case "/v1/models":
+					body = `{"data":[{"id":"demo","` + field + `":[{"effort":"none"},{"effort":"low"}]}]}`
+				case "/props":
+					body = `{"chat_template":"{%- if enable_thinking is defined and enable_thinking is false -%}"}`
+				case "/v1/chat/completions":
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						return nil, err
+					}
+					if _, ok := payload["reasoning_effort"]; ok {
+						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+					}
+					if payload["response_format"] == nil {
+						checks++
+						body = `{"choices":[]}`
+					} else {
+						schemas++
+						kwargs, _ := payload["chat_template_kwargs"].(map[string]any)
+						if kwargs["enable_thinking"] != false || payload["reasoning_budget_tokens"] != nil {
+							t.Error("schema probe ignored the binary template")
+						}
+						body = `{"choices":[{"message":{"content":"{\"ok\":true}"}}]}`
+					}
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+			defer ms.Close()
+			input := wire.ByokConfigInput{BaseURL: "http://localhost", Path: "/v1", Protocol: "openai-chat", Endpoint: "/chat/completions", ModelID: "demo"}
+			if result, err := ms.TestByok(t.Context(), input); err != nil || !result.Ok {
+				t.Errorf("TestByok failed: %v", err)
+			}
+			if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Byok: &input}); err != nil {
+				t.Fatalf("Apply failed: %v", err)
+			}
+			creds, err := LoadByokCredentials(dir)
+			if err != nil || creds == nil || creds.ThinkingControl != piThinkingControlQwenChatTemplate || checks != 2 || schemas != 1 || creds.ReasoningBudgetSupported {
+				t.Fatalf("binary template was not preserved: checks=%d schemas=%d error=%v", checks, schemas, err)
 			}
 		})
 	}

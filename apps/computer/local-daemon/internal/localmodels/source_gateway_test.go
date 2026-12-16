@@ -278,6 +278,9 @@ func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
 				close(release)
 			}
 			ms.waitByokBackfill()
+			if probes.Load() != tc.wantProbes || ms.SupportsByokNativeJSONSchema("", false) != (tc.wantProbes == 2) {
+				t.Fatalf("metadata refresh did not finish the schema check before the first turn: probes = %d", probes.Load())
+			}
 			ms.Close()
 
 			restarted := NewModelSource(opts)
@@ -1799,14 +1802,17 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 		wantBudget bool
 		wantCalls  int32
 		wantRetry  bool
+		listed     bool
 	}{
-		{"accepted", http.StatusOK, true, 1, false},
-		{"rejected", http.StatusBadRequest, false, 2, false},
-		{"timeout", 0, false, 2, true},
-		{"request timeout", http.StatusRequestTimeout, false, 2, true},
-		{"gateway timeout", http.StatusGatewayTimeout, false, 2, true},
-		{"rate limited", http.StatusTooManyRequests, false, 1, true},
-		{"unavailable", http.StatusServiceUnavailable, false, 1, true},
+		{"accepted", http.StatusOK, true, 1, false, false},
+		{"rejected", http.StatusBadRequest, false, 2, false, false},
+		{"timeout", 0, false, 2, true, false},
+		{"request timeout", http.StatusRequestTimeout, false, 2, true, false},
+		{"gateway timeout", http.StatusGatewayTimeout, false, 2, true, false},
+		{"rate limited", http.StatusTooManyRequests, false, 1, true, false},
+		{"unavailable", http.StatusServiceUnavailable, false, 1, true, false},
+		{"listed low accepted", http.StatusOK, true, 1, false, true},
+		{"listed low rejected", http.StatusBadRequest, false, 2, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -1829,8 +1835,14 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 					if tc.status != http.StatusOK {
 						return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
 					}
-				} else if present || body["reasoning_effort"] != "none" {
-					t.Error("strict endpoint must receive the original schema probe on fallback")
+				} else {
+					want := "none"
+					if tc.listed {
+						want = "low"
+					}
+					if present || body["reasoning_effort"] != want {
+						t.Errorf("unexpected fallback, want %q without a budget", want)
+					}
 				}
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -1845,6 +1857,11 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 				ThinkingControl:              piThinkingControlReasoningEffortNone,
 				NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
 				NativeJSONSchemaProbeVersion: byokStreamingSchemaProbeVersion,
+			}
+			if tc.listed {
+				creds.ThinkingControl = piThinkingControlNone
+				creds.SupportedEfforts = []string{"none", "low"}
+				creds.NativeJSONSchemaProbeVersion = byokPropsBudgetProbeVersion
 			}
 			if err := SaveByokCredentials(dir, creds); err != nil {
 				t.Fatal(err)
@@ -2038,5 +2055,82 @@ func TestApplyByokReasoningBudgetTimeoutPreservesOnlyMatchingStream(t *testing.T
 		if ms.SupportsByokNativeJSONSchema("", true) != tc.wantStream || ms.SupportsByokReasoningBudget("") {
 			t.Fatalf("unexpected capabilities after timeout for %s with %q", tc.model, tc.template)
 		}
+	}
+}
+
+func TestByokListedLowWaitsForThinkingControl(t *testing.T) {
+	for _, binary := range []bool{false, true} {
+		name := "no template"
+		if binary {
+			name = "binary template"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			creds := ByokCredentials{
+				BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
+				SupportedEfforts: []string{"none", "low"},
+			}
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			writeActiveByokSource(t, dir, creds.ModelID)
+			var ready bool
+			var schemas, budgets int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/props":
+					if !ready {
+						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+					}
+					if binary {
+						body := `{"chat_template":"{%- if enable_thinking is defined and enable_thinking is false -%}"}`
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+					}
+				case "/v1/chat/completions":
+					schemas++
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						return nil, err
+					}
+					if !ready && (payload["reasoning_effort"] != nil || payload["reasoning_budget_tokens"] != nil) {
+						t.Error("used effort before discovering control")
+					}
+					if ready && binary {
+						kwargs, _ := payload["chat_template_kwargs"].(map[string]any)
+						if kwargs["enable_thinking"] != false || payload["reasoning_effort"] != nil {
+							t.Error("did not recheck schema with the binary template")
+						}
+					}
+					if payload["reasoning_budget_tokens"] != nil {
+						budgets++
+						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			})}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+			defer ms.Close()
+			for i := range 4 {
+				ready = i >= 2
+				saved, err := LoadByokCredentials(dir)
+				if err != nil || saved == nil {
+					t.Fatal("missing credentials")
+				}
+				if failed := ms.runByokBackfill(t.Context(), *saved, ms.byokGeneration); failed == ready {
+					t.Fatalf("unexpected backfill result on cycle %d", i)
+				}
+				if !ready && (budgets != 0 || schemas != 1 || ms.SupportsByokReasoningEffortControl("", false)) {
+					t.Fatalf("pending control: schemas=%d budgets=%d", schemas, budgets)
+				}
+			}
+			if binary {
+				if budgets != 0 || schemas != 2 || ms.SupportsByokReasoningEffortControl("", true) {
+					t.Fatalf("binary template: schemas=%d budgets=%d", schemas, budgets)
+				}
+			} else if budgets != 1 || schemas != 3 || !ms.SupportsByokReasoningEffortControl("", true) || ms.SupportsByokReasoningBudget("") {
+				t.Fatalf("cached rejection: schemas=%d budgets=%d", schemas, budgets)
+			}
+		})
 	}
 }

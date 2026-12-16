@@ -1155,10 +1155,21 @@ func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
 
 // SupportsByokReasoningEffortControl reports whether streaming calls may
 // request low effort on an endpoint with graduated reasoning control.
-func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
+func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string, nativeStructured bool) bool {
 	creds := m.byokChatCredentials(piModel)
-	return creds != nil && creds.ThinkingControl == piThinkingControlReasoningEffortNone &&
-		byokAllowsEffort(creds.SupportedEfforts, "low")
+	if creds == nil {
+		return false
+	}
+	thinking := creds.schemaThinking()
+	if !thinking.budget || (nativeStructured && thinking.verifyLow && !creds.StreamingLowSupported) {
+		return false
+	}
+	if creds.ThinkingControl == piThinkingControlReasoningEffortNone {
+		return true
+	}
+	// A public model listing alone must not opt callers into extra reasoning.
+	_, private, err := ValidateByokURL(creds.BaseURL)
+	return err == nil && private
 }
 
 // SupportsByokThinkingDisable reports whether the saved BYOK credentials for

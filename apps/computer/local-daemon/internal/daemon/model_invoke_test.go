@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1427,6 +1429,30 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		wantBudget      int
 	}{
 		{
+			id:   "byok-listed-streaming-keeps-none-until-verified",
+			mode: "structured", thinkingControl: "none", nativeSchema: "supported_streaming",
+			efforts: []string{"none", "low"}, requestedEffort: "none", streamDeltas: true,
+			wantEffort: "none",
+		},
+		{
+			id:   "byok-listed-streaming-low-with-verified-budget",
+			mode: "structured", thinkingControl: "none", nativeSchema: "supported_streaming",
+			efforts: []string{"none", "low"}, requestedEffort: "none", streamDeltas: true,
+			budgetSupported: true, wantEffort: "low", wantBudget: 16,
+		},
+		{
+			id:   "byok-listed-non-streaming-keeps-none",
+			mode: "structured", thinkingControl: "none", nativeSchema: "supported_streaming",
+			efforts: []string{"none", "low"}, requestedEffort: "none",
+			budgetSupported: true, wantEffort: "none",
+		},
+		{
+			id:   "byok-listed-low-cannot-override-binary-template",
+			mode: "structured", thinkingControl: "qwen_chat_template", nativeSchema: "supported_streaming",
+			efforts: []string{"none", "low"}, requestedEffort: "none", streamDeltas: true,
+			budgetSupported: true, wantEffort: "none",
+		},
+		{
 			id:              "byok-streaming-respects-none-only-even-with-cached-budget",
 			mode:            "structured",
 			thinkingControl: "reasoning_effort_none",
@@ -2049,4 +2075,83 @@ func TestModelInvokeDeltaRespectsTimeoutAndNeverRacesAfterTerminal(t *testing.T)
 			t.Fatalf("terminalIdx=%d deltaCount=%d, want terminal present and deltaCount=1", terminalIdx, deltaCount)
 		}
 	})
+}
+
+func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lowOK bool
+		want  string
+	}{
+		{"only budget rejected", true, "low"},
+		{"low with schema rejected", false, "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts []string
+			var mu sync.Mutex
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/models":
+					_, _ = fmt.Fprint(w, `{"data":[{"id":"demo","reasoning_levels":["none","low"]}]}`)
+				case "/v1/chat/completions":
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if body["response_format"] == nil {
+						_, _ = fmt.Fprint(w, `{"choices":[]}`)
+						return
+					}
+					effort, _ := body["reasoning_effort"].(string)
+					mu.Lock()
+					defer mu.Unlock()
+					if body["reasoning_budget_tokens"] != nil {
+						attempts = append(attempts, effort+"+budget")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					attempts = append(attempts, effort)
+					if effort == "low" && !tc.lowOK {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			creds, err := localmodels.ProbeByokUpstream(t.Context(), srv.Client(), localmodels.ByokEndpoint{
+				Protocol: "openai-chat", BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo", Private: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := localmodels.SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			source := localmodels.NewModelSource(localmodels.ModelSourceOptions{StateDirectory: dir, OneShot: true})
+			defer source.Close()
+			d := &Daemon{modelSource: source}
+			const model = "localmodels-byok/demo"
+			schema := d.piSupportsNativeJSONSchema("pi", model, true)
+			got, budget := d.resolveModelInvokeThinkingLevel("pi", model, provider.ModelInvokeStructured, "none", true, schema)
+			wantAttempts := []string{"low+budget", "low"}
+			if !tc.lowOK {
+				wantAttempts = append(wantAttempts, "none")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !schema || got != tc.want || budget != 0 || !slices.Equal(attempts, wantAttempts) {
+				t.Fatalf("attempts %v, Live schema=%v effort=%q budget=%d, want %v then %q without budget", attempts, schema, got, budget, wantAttempts, tc.want)
+			}
+			if text, _ := d.byokStreamingEffort(model, false); text != "low" {
+				t.Fatalf("schema restriction leaked into plain text: %q", text)
+			}
+		})
+	}
 }

@@ -306,7 +306,7 @@ type byokNativeSchemaProvider interface {
 }
 
 type byokReasoningEffortProvider interface {
-	SupportsByokReasoningEffortControl(piModel string) bool
+	SupportsByokReasoningEffortControl(piModel string, nativeStructured bool) bool
 	SupportsByokReasoningBudget(piModel string) bool
 }
 
@@ -360,7 +360,7 @@ func (d *Daemon) byokStreamingEffort(model string, nativeStructured bool) (strin
 			return "none", 0
 		}
 	}
-	if !source.SupportsByokReasoningEffortControl(model) {
+	if !source.SupportsByokReasoningEffortControl(model, nativeStructured) {
 		return "none", 0
 	}
 	// Keep reasoning separate from speech without blocking the first
@@ -397,7 +397,7 @@ func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
 
 // resolveModelInvokeThinkingLevel returns the effort and token budget for a
 // model_invoke call. For streaming voice calls (streamDeltas) targeting a Pi
-// openai-chat BYOK model whose template supports graduated reasoning_effort,
+// openai-chat BYOK model with verified or privately listed low effort,
 // "none" is promoted to "low" so compact reasoning stays in reasoning_content
 // instead of leaking into content or violating silent tool-chaining rules.
 // For non-streaming structured calls where Pi injects native response_format
