@@ -946,8 +946,10 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   response is omitted from future model context and post-run overflow
   compaction/retry. For non-overflow `max_output_tokens` truncations, the guard
   schedules bounded internal self-healing retries on `agent_before_settle`
-  (default 2 consecutive retries, 6 per Run), emitting
-  `ctx.ui.setStatus("linger.incomplete_response_retry", ...)` and appending a
+  (default 2 consecutive retries, 6 per Run), coordinating the operation-wide
+  budget across stop-hook continuations through the synchronous
+  `ctx.ui.input("linger.incomplete_response_retry_budget", ...)` dialog (with
+  local-counter fallback on standalone hosts) and appending a
   hidden `linger.incomplete_response_retry` `custom_message` guiding the model
   to keep reasoning brief or split large writes/edits into smaller calls before
   continuing in-place; unrecovered retry reminders are omitted via

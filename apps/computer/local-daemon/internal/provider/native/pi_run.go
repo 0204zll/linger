@@ -490,7 +490,7 @@ func (t *piTurn) admitIncompleteResponseRetry(payload string) piIncompleteRespon
 		return piIncompleteResponseRetryVerdict{Allow: false}
 	}
 	t.mu.Lock()
-	active := t.active && !t.stopping
+	active := t.active && !t.stopping && (t.runCtx == nil || t.runCtx.Err() == nil)
 	if !active || t.incompleteResponseRetries >= maxRun {
 		count := t.incompleteResponseRetries
 		t.mu.Unlock()
@@ -509,28 +509,6 @@ func (t *piTurn) admitIncompleteResponseRetry(payload string) piIncompleteRespon
 		"had_tool_calls", meta.HadToolCalls,
 	)
 	return piIncompleteResponseRetryVerdict{Allow: true, RunAttempt: runAttempt}
-}
-
-func (t *piTurn) observeIncompleteResponseRetry(payload string) {
-	var meta piIncompleteResponseRetryMeta
-	if json.Unmarshal([]byte(payload), &meta) != nil {
-		return
-	}
-	t.mu.Lock()
-	active := t.active && !t.stopping
-	t.mu.Unlock()
-	if !active {
-		return
-	}
-	t.requests.ready("", time.Now())
-	t.timing(
-		"pi.incomplete_response_retry",
-		"attempt", meta.Attempt,
-		"max_retries", meta.MaxRetries,
-		"run_attempt", meta.RunAttempt,
-		"max_run_retries", meta.MaxRunRetries,
-		"had_tool_calls", meta.HadToolCalls,
-	)
 }
 
 // steerRefusal names the turn now bound to the process, if any.

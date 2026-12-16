@@ -263,6 +263,9 @@ func TestClassifyStructuredAPIErrorMappings(t *testing.T) {
 			`{"error":{"status":500,"statusCode":413,"type":"invalid_request_error","message":"Payload too large"}}`,
 			`{"status":500,"statusCode":413}`,
 			`{"status":500,"statusCode":413,"type":"invalid_request_error"}`,
+			`500: {"status":413}`,
+			`500: {"status":413,"error":{"type":"invalid_request_error","message":"Payload too large"}}`,
+			`500: {"error":{"status":413,"type":"invalid_request_error","message":"Payload too large"}}`,
 		} {
 			apiErr, ok := ParseStructuredAPIError(raw)
 			if !ok {
@@ -272,6 +275,10 @@ func TestClassifyStructuredAPIErrorMappings(t *testing.T) {
 			if code != "context_too_long" || diag.StatusCode == nil || *diag.StatusCode != 413 {
 				t.Fatalf("ClassifyStructuredAPIError(%q -> %+v) = (%q, %+v), want context_too_long with status 413", raw, apiErr, code, diag)
 			}
+		}
+		decoded, ok := decodeAPIErrorData(json.RawMessage(`{"status":413,"error":{"status":500,"type":"invalid_request_error","message":"Payload too large"}}`))
+		if !ok || decoded.StatusCode == nil || *decoded.StatusCode != 413 {
+			t.Fatalf("decodeAPIErrorData mixed 413/500 = (%+v, %v), want status 413", decoded, ok)
 		}
 	})
 }

@@ -1,7 +1,11 @@
 // Incomplete-response guard and bounded max_output_tokens self-healing retry
 // module for the managed Pi extension (staged alongside extensions/pi-mcp.mjs).
 
-import { isPlainRecord, positiveInt } from "./pi-ui-obs-meta.mjs";
+import {
+  isPlainRecord,
+  nonNegativeSafeInt,
+  positiveInt,
+} from "./pi-ui-obs-meta.mjs";
 
 export const INCOMPLETE_RESPONSE_ERROR =
   "Incomplete response returned, reason: max_output_tokens";
@@ -24,12 +28,6 @@ export const INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG =
 
 export const DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES = 2;
 export const DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES = 6;
-
-function nonNegativeInt(value) {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0
-    ? value
-    : undefined;
-}
 
 function extractTruncatedToolNames(content) {
   if (!Array.isArray(content)) {
@@ -268,10 +266,10 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
   }
   const { extractRequestMaxTokens, lengthIndicatesContextOverflow } = deps;
   const maxConsecutiveRetries =
-    nonNegativeInt(opts?.maxConsecutiveRetries) ??
+    nonNegativeSafeInt(opts?.maxConsecutiveRetries) ??
     DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES;
   const maxRetriesPerRun =
-    nonNegativeInt(opts?.maxRetriesPerRun) ??
+    nonNegativeSafeInt(opts?.maxRetriesPerRun) ??
     DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES;
 
   const incompleteMessages = new WeakSet();

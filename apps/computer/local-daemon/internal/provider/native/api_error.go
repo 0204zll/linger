@@ -117,40 +117,54 @@ func apiErrorPayloadHasHTTPStatus(payload apiErrorPayload, target int64) bool {
 	return false
 }
 
-// structuredErrorMessageIndicatesHTTP413 reports whether a provider error
-// string carries a structured HTTP 413 status in its anchored prefix or in any
-// embedded outer or nested JSON error object, even alongside other error codes
-// or competing HTTP statuses (matching JS lengthIndicatesContextOverflow parity).
-func structuredErrorMessageIndicatesHTTP413(text string) bool {
+type apiErrorEnvelope struct {
+	apiErrorPayload
+	Error json.RawMessage `json:"error"`
+}
+
+func scanAPIErrorEnvelopes(text string, visit func(apiErrorEnvelope) bool) {
 	rest := strings.TrimSpace(text)
-	if status := parseStructuredHTTPStatus(rest); status != nil && *status == 413 {
-		return true
-	}
 	for len(rest) > 0 {
 		idx := strings.IndexByte(rest, '{')
 		if idx < 0 {
 			break
 		}
 		rest = rest[idx:]
-		var body struct {
-			apiErrorPayload
-			Error json.RawMessage `json:"error"`
-		}
+		var body apiErrorEnvelope
 		dec := json.NewDecoder(strings.NewReader(rest))
-		if err := dec.Decode(&body); err == nil {
-			if apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
-				return true
-			}
-			if nestedRaw := bytes.TrimSpace(body.Error); len(nestedRaw) > 0 && nestedRaw[0] == '{' {
-				var nestedPayload apiErrorPayload
-				if json.Unmarshal(nestedRaw, &nestedPayload) == nil && apiErrorPayloadHasHTTPStatus(nestedPayload, 413) {
-					return true
-				}
+		if dec.Decode(&body) == nil {
+			if visit(body) {
+				return
 			}
 		}
 		rest = rest[1:]
 	}
-	return false
+}
+
+// structuredErrorMessageIndicatesHTTP413 reports whether a provider error
+// string carries a structured HTTP 413 status in its anchored prefix or in any
+// embedded outer or nested JSON error object, even alongside other error codes
+// or competing HTTP statuses (matching JS lengthIndicatesContextOverflow parity).
+func structuredErrorMessageIndicatesHTTP413(text string) bool {
+	if status := parseStructuredHTTPStatus(strings.TrimSpace(text)); status != nil && *status == 413 {
+		return true
+	}
+	found := false
+	scanAPIErrorEnvelopes(text, func(body apiErrorEnvelope) bool {
+		if apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
+			found = true
+			return true
+		}
+		if nestedRaw := bytes.TrimSpace(body.Error); len(nestedRaw) > 0 && nestedRaw[0] == '{' {
+			var nestedPayload apiErrorPayload
+			if json.Unmarshal(nestedRaw, &nestedPayload) == nil && apiErrorPayloadHasHTTPStatus(nestedPayload, 413) {
+				found = true
+				return true
+			}
+		}
+		return false
+	})
+	return found
 }
 
 // ParseStructuredAPIError extracts a structured provider API error object
@@ -159,49 +173,48 @@ func structuredErrorMessageIndicatesHTTP413(text string) bool {
 func ParseStructuredAPIError(text string) (StructuredAPIError, bool) {
 	rest := strings.TrimSpace(text)
 	statusCode := parseStructuredHTTPStatus(rest)
-	for len(rest) > 0 {
-		idx := strings.IndexByte(rest, '{')
-		if idx < 0 {
-			break
-		}
-		rest = rest[idx:]
-		var body struct {
-			apiErrorPayload
-			Error json.RawMessage `json:"error"`
-		}
-		dec := json.NewDecoder(strings.NewReader(rest))
-		if err := dec.Decode(&body); err == nil {
-			if nested, ok := decodeAPIErrorObject(body.Error); ok {
-				if nested.StatusCode == nil {
-					if statusCode != nil {
-						nested.StatusCode = statusCode
-					} else if apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
-						nested.StatusCode = intPointer(413)
-					}
-				}
-				return nested, true
+	var parsed StructuredAPIError
+	matched := false
+	scanAPIErrorEnvelopes(rest, func(body apiErrorEnvelope) bool {
+		outer413 := apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413)
+		if nested, ok := decodeAPIErrorObject(body.Error); ok {
+			if outer413 && (nested.StatusCode == nil || *nested.StatusCode != 413) {
+				nested.StatusCode = intPointer(413)
+			} else if nested.StatusCode == nil {
+				nested.StatusCode = statusCode
 			}
-			if top, ok := structuredAPIErrorFromPayload(body.apiErrorPayload); ok {
+			parsed = nested
+			matched = true
+			return true
+		}
+		if top, ok := structuredAPIErrorFromPayload(body.apiErrorPayload); ok {
+			if outer413 {
+				top.StatusCode = intPointer(413)
+			} else {
 				top.StatusCode = statusCode
-				if top.StatusCode == nil && apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
-					top.StatusCode = intPointer(413)
-				}
-				return top, true
 			}
-			if apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
-				if statusCode != nil {
-					return StructuredAPIError{StatusCode: statusCode}, true
-				}
-				return StructuredAPIError{StatusCode: intPointer(413)}, true
-			}
-			if bodyStatus := apiErrorPayloadHTTPStatus(body.apiErrorPayload); bodyStatus != nil {
-				if statusCode != nil {
-					return StructuredAPIError{StatusCode: statusCode}, true
-				}
-				return StructuredAPIError{StatusCode: bodyStatus}, true
-			}
+			parsed = top
+			matched = true
+			return true
 		}
-		rest = rest[1:]
+		if outer413 {
+			parsed = StructuredAPIError{StatusCode: intPointer(413)}
+			matched = true
+			return true
+		}
+		if bodyStatus := apiErrorPayloadHTTPStatus(body.apiErrorPayload); bodyStatus != nil {
+			if statusCode != nil {
+				parsed = StructuredAPIError{StatusCode: statusCode}
+			} else {
+				parsed = StructuredAPIError{StatusCode: bodyStatus}
+			}
+			matched = true
+			return true
+		}
+		return false
+	})
+	if matched {
+		return parsed, true
 	}
 	if statusCode != nil {
 		return StructuredAPIError{StatusCode: statusCode}, true
@@ -214,10 +227,7 @@ func decodeAPIErrorData(raw json.RawMessage) (StructuredAPIError, bool) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return StructuredAPIError{}, false
 	}
-	var body struct {
-		apiErrorPayload
-		Error json.RawMessage `json:"error"`
-	}
+	var body apiErrorEnvelope
 	if json.Unmarshal(trimmed, &body) != nil {
 		return StructuredAPIError{}, false
 	}
@@ -249,7 +259,7 @@ func decodeAPIErrorData(raw json.RawMessage) (StructuredAPIError, bool) {
 	if out.Message == "" {
 		out.Message = top.Message
 	}
-	if out.StatusCode == nil {
+	if out.StatusCode == nil || (top.StatusCode != nil && *top.StatusCode == 413) {
 		out.StatusCode = top.StatusCode
 	}
 	if out.Code == "" && out.Type == "" && out.StatusCode == nil {

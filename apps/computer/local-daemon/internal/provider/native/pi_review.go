@@ -30,11 +30,6 @@ const piCompactionFailureStatusKey = "linger.compaction_failure"
 // carrying per-request queue and context-prefill progress from pi-mcp.mjs.
 const piPrefillProgressStatusKey = "linger.prefill_progress"
 
-// piIncompleteResponseRetryStatusKey names the fire-and-forget extension status
-// update emitted when pi-mcp.mjs schedules a bounded self-healing retry after a
-// non-overflow max_output_tokens truncation.
-const piIncompleteResponseRetryStatusKey = "linger.incomplete_response_retry"
-
 // piIncompleteResponseRetryBudgetDialog coordinates the operation-wide
 // max_output_tokens self-healing retry budget across stop-hook continuations
 // on the same bound piTurn.
@@ -43,7 +38,6 @@ const piIncompleteResponseRetryBudgetDialog = "linger.incomplete_response_retry_
 type piIncompleteResponseRetryMeta struct {
 	Attempt       int  `json:"attempt"`
 	MaxRetries    int  `json:"maxRetries"`
-	RunAttempt    int  `json:"runAttempt"`
 	MaxRunRetries int  `json:"maxRunRetries"`
 	HadToolCalls  bool `json:"hadToolCalls"`
 }
@@ -125,12 +119,6 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piPrefillProgressStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observePrefillProgress(request.StatusText)
-		}
-		return
-	}
-	if request.Method == "setStatus" && request.StatusKey == piIncompleteResponseRetryStatusKey {
-		if turn := p.boundTurn(); turn != nil {
-			turn.observeIncompleteResponseRetry(request.StatusText)
 		}
 		return
 	}

@@ -2055,19 +2055,39 @@ func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
 			t.Fatalf("after attempt 1: failure=%q code=%q", turn.failure, turn.failureCode)
 		}
 
-		// Extension emits linger.incomplete_response_retry status on agent_before_settle
-		// before agent.continue() starts attempt 2.
+		// Extension negotiates retry budget via linger.incomplete_response_retry_budget
+		// input dialog on agent_before_settle before agent.continue() starts attempt 2.
+		rPipe, wPipe, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rPipe.Close()
+		defer wPipe.Close()
+		turn.proc.stdin = wPipe
 		retryFrame, err := json.Marshal(map[string]any{
-			"id":         "retry-status-1",
-			"type":       "extension_ui_request",
-			"method":     "setStatus",
-			"statusKey":  piIncompleteResponseRetryStatusKey,
-			"statusText": `{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`,
+			"id":          "retry-budget-1",
+			"type":        "extension_ui_request",
+			"method":      "input",
+			"title":       piIncompleteResponseRetryBudgetDialog,
+			"placeholder": `{"attempt":1,"maxRetries":2,"maxRunRetries":6,"hadToolCalls":true}`,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		turn.proc.answerDialog(retryFrame)
+		var wireReply struct {
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Value string `json:"value"`
+		}
+		if err := json.NewDecoder(rPipe).Decode(&wireReply); err != nil {
+			t.Fatalf("read budget dialog reply: %v", err)
+		}
+		var verdict piIncompleteResponseRetryVerdict
+		if wireReply.Type != "extension_ui_response" || wireReply.ID != "retry-budget-1" ||
+			json.Unmarshal([]byte(wireReply.Value), &verdict) != nil || !verdict.Allow || verdict.RunAttempt != 1 {
+			t.Fatalf("unexpected budget dialog reply: %+v verdict=%+v", wireReply, verdict)
+		}
 
 		// Attempt 2 starts via agent.continue(), responds cleanly, and settles.
 		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(3*time.Second))
@@ -2102,7 +2122,10 @@ func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
 		turn.apply(piEventFrame{Type: "agent_start"}, now)
 		for attempt := 1; attempt <= 3; attempt++ {
 			if attempt > 1 {
-				turn.observeIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`)
+				verdict := turn.admitIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"maxRunRetries":6,"hadToolCalls":true}`)
+				if !verdict.Allow {
+					t.Fatalf("attempt %d unexpectedly denied: %+v", attempt, verdict)
+				}
 				turn.apply(piEventFrame{Type: "agent_start"}, now.Add(time.Duration(attempt)*time.Second))
 			}
 			turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 3000, 8192, 0, 0), now.Add(time.Duration(attempt)*time.Second))
@@ -2126,7 +2149,10 @@ func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
 		turn.apply(piEventFrame{Type: "agent_start"}, now)
 		turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 3000, 8192, 0, 0), now.Add(time.Second))
 		turn.apply(piEventFrame{Type: "agent_end"}, now.Add(time.Second))
-		turn.observeIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`)
+		verdict := turn.admitIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"maxRunRetries":6,"hadToolCalls":true}`)
+		if !verdict.Allow {
+			t.Fatalf("expected retry budget admission, got %+v", verdict)
+		}
 		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(2*time.Second))
 		turn.apply(piEventFrame{Type: "agent_settled", Aborted: true}, now.Add(3*time.Second))
 
@@ -2205,6 +2231,17 @@ func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
 		outcome := turn.outcomeFor(now, status, failure)
 		if outcome.FailureCode != "context_too_long" {
 			t.Fatalf("outcome.FailureCode = %q, want context_too_long", outcome.FailureCode)
+		}
+	})
+
+	t.Run("admit_incomplete_response_retry_denies_when_run_ctx_canceled", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.proc.turn = turn
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		turn.cancel()
+		verdict := turn.admitIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"maxRunRetries":6,"hadToolCalls":true}`)
+		if verdict.Allow || verdict.RunAttempt != 0 {
+			t.Fatalf("verdict after runCtx cancel = %+v, want Allow=false RunAttempt=0", verdict)
 		}
 	})
 
