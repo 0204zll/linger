@@ -25,6 +25,17 @@ import {
 import { roomMessagesInfiniteQueryOptions } from "../../room-queries";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { MessageMarkdown } from "../../chat/message-markdown";
+import {
+  backgroundTaskStatusBadgeLabel,
+  backgroundTaskStatusLabel,
+  isBackgroundTaskQueuedOrLoadingStatus,
+} from "../../runtime-status/background-task-status";
+import {
+  deriveTaskRunLiveStatus,
+  isBackgroundTaskWaitingStatus,
+  selectPrimaryActiveTaskRun,
+} from "../../runtime-status/background-task-status-derive";
+import { runtimeStoppedEvent } from "../../runtime-status/runtime-presentation-events";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
 import { useTaskActivityEvents } from "../../runtime-status/use-task-activity-events";
 import { PanelLoading } from "../panel-loading";
@@ -63,6 +74,24 @@ export function TaskActivitiesPanelTab({
   const { client } = useTeamHubRuntime();
   const execution = data.execution.data;
   const { active, paused } = taskExecutionLifecycle(execution);
+  const activeRunStatus = selectPrimaryActiveTaskRun(data.runStatuses);
+  const activeRunEvents = useTaskActivityEvents({
+    tenantId,
+    roomId: data.roomId ?? "",
+    runStatusId: activeRunStatus?.id ?? "",
+    revision: activeRunStatus?.revision ?? 0,
+    enabled: !hidden && Boolean(data.roomId && activeRunStatus && active),
+  });
+  const liveStatus =
+    active && !data.activities.isPending && !data.activities.error
+      ? deriveTaskRunLiveStatus({
+          execution,
+          publishedThroughOrdinal:
+            activeRunEvents.data?.published_through_ordinal,
+          records: activeRunStatus ? activeRunEvents.data?.items : undefined,
+          runStatus: activeRunStatus,
+        })
+      : undefined;
   const messages = useInfiniteQuery({
     ...roomMessagesInfiniteQueryOptions(client, tenantId, data.roomId ?? ""),
     enabled: !hidden && Boolean(data.roomId),
@@ -73,8 +102,15 @@ export function TaskActivitiesPanelTab({
     messages.data?.pages.flatMap((page) => page.items) ?? [];
   const item = data.item.data;
   const status = execution
-    ? t(stageLabels[execution.status])
+    ? liveStatus && isBackgroundTaskWaitingStatus(liveStatus.status)
+      ? backgroundTaskStatusBadgeLabel(t, liveStatus)
+      : t(stageLabels[execution.status])
     : (item?.state.replaceAll("_", " ") ?? "");
+  const isHeaderWarning =
+    execution?.status === "waiting_for_approval" ||
+    Boolean(
+      liveStatus && isBackgroundTaskQueuedOrLoadingStatus(liveStatus.status),
+    );
   const refresh = () => {
     void data.item.refetch();
     void data.execution.refetch();
@@ -110,7 +146,9 @@ export function TaskActivitiesPanelTab({
           {item?.title ?? t(m.taskActivity)}
         </h2>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-full bg-muted px-2 py-0.5 capitalize text-muted-foreground">
+          <span
+            className={`rounded-full px-2 py-0.5 ${isHeaderWarning ? "bg-app-warning/10 font-medium text-app-warning" : "bg-muted text-muted-foreground"} ${execution ? "" : "capitalize"}`}
+          >
             {status}
           </span>
           {execution?.current_attempt ? (
@@ -260,7 +298,10 @@ export function TaskActivitiesPanelTab({
                     label={t(m.execution)}
                     value={
                       execution
-                        ? t(stageLabels[execution.status])
+                        ? liveStatus &&
+                          isBackgroundTaskWaitingStatus(liveStatus.status)
+                          ? backgroundTaskStatusLabel(t, liveStatus)
+                          : t(stageLabels[execution.status])
                         : t(m.executionNotEnabled)
                     }
                   />
@@ -317,6 +358,19 @@ function TaskActivityGroup({
     revision: runStatus.revision,
     enabled: visible && expanded,
   });
+  const terminalFromEvents = Boolean(runtimeStoppedEvent(events.data?.items));
+  const effectiveActive = active && !terminalFromEvents;
+  const effectiveLifecycle = terminalFromEvents ? "ended" : lifecycle;
+  const runLiveStatus = effectiveActive
+    ? deriveTaskRunLiveStatus({
+        execution,
+        records: events.data?.items,
+        runStatus,
+      })
+    : undefined;
+  const isWaiting =
+    runLiveStatus !== undefined &&
+    isBackgroundTaskWaitingStatus(runLiveStatus.status);
   return (
     <div>
       <button
@@ -337,28 +391,35 @@ function TaskActivityGroup({
           </span>
           <span
             className={
-              active
+              effectiveActive && !isWaiting
                 ? "activity-shimmer text-2xs text-app-activity-muted"
-                : "text-2xs text-app-muted"
+                : effectiveActive &&
+                    runLiveStatus &&
+                    isBackgroundTaskQueuedOrLoadingStatus(runLiveStatus.status)
+                  ? "text-2xs text-app-warning"
+                  : "text-2xs text-app-muted"
             }
           >
             {t(m.runStarted, {
               time: formatTime(runStatus.created_at, formatLocale(language)),
-              state: t(
-                active
-                  ? m.runWorking
-                  : paused
-                    ? m.runPaused
-                    : stopped
-                      ? m.runInterrupted
-                      : m.runEnded,
-              ),
+              state:
+                effectiveActive && isWaiting && runLiveStatus
+                  ? backgroundTaskStatusLabel(t, runLiveStatus)
+                  : t(
+                      effectiveActive
+                        ? m.runWorking
+                        : paused
+                          ? m.runPaused
+                          : stopped
+                            ? m.runInterrupted
+                            : m.runEnded,
+                    ),
             })}
           </span>
         </span>
-        {active ? (
+        {effectiveActive && !isWaiting ? (
           <span aria-label={t(m.agentWorking)} className="sr-only" role="img" />
-        ) : (
+        ) : effectiveActive ? null : (
           <Icon
             className={expanded ? "rotate-90 text-app-muted" : "text-app-muted"}
             icon={ArrowRight01Icon}
@@ -377,9 +438,20 @@ function TaskActivityGroup({
             messages={messages}
             onSelectMessage={onSelectMessage}
             roomId={roomId}
-            lifecycle={lifecycle}
-            startedAt={runStatus.created_at}
+            lifecycle={effectiveLifecycle}
+            queueAhead={runStatus.queue_ahead}
+            emptyLiveStatus={
+              runLiveStatus
+                ? backgroundTaskStatusLabel(t, runLiveStatus)
+                : undefined
+            }
+            emptyLiveStatusWarning={Boolean(
+              runLiveStatus &&
+              isBackgroundTaskQueuedOrLoadingStatus(runLiveStatus.status),
+            )}
+            startedAt={isWaiting ? undefined : runStatus.created_at}
             updatedAt={runStatus.updated_at}
+            useTaskQueueStatus
             embedded
           />
         )

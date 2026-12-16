@@ -7581,6 +7581,57 @@ export interface components {
       /** @description Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run. */
       failed_room_ids: string[];
     };
+    /**
+     * @description Real-time scheduling or execution state of a background Task. pending means the Task has not been claimed or started yet. queued means the Task is waiting in a model or execution queue. loading_local_model means the Task is waiting for its standby local model to load. yielded means the Task yielded its model slot to higher-priority work and is waiting to resume. waiting_for_approval means the Task is paused waiting for a Human decision card. waiting_background means the Task is waiting for an open background tool. running means the Task is actively executing.
+     * @enum {string}
+     */
+    RoomBackgroundTaskStatus:
+      | "pending"
+      | "queued"
+      | "loading_local_model"
+      | "yielded"
+      | "waiting_for_approval"
+      | "waiting_background"
+      | "running";
+    AgentRuntimeInt64: string;
+    /**
+     * @description Structured live execution phase when a background Task is running.
+     * @enum {string}
+     */
+    RoomBackgroundTaskActivityPhase:
+      | "thinking"
+      | "awaiting_model"
+      | "prefilling_context"
+      | "responding"
+      | "model_retry"
+      | "context_compaction"
+      | "permission_review"
+      | "stop_review"
+      | "compose_command"
+      | "compose_file_change"
+      | "compose_read"
+      | "compose_search"
+      | "compose_tool"
+      | "working";
+    /**
+     * @description Runtime-neutral kind of an activity. Each Runtime adapter classifies its own tools; a single shell command gets the kind its program shows. Clients present an activity by kind, not by tool name.
+     * @enum {string}
+     */
+    AgentRuntimeActivityKind:
+      | "command"
+      | "tool"
+      | "file_change"
+      | "search"
+      | "read"
+      | "browse"
+      | "message"
+      | "message_read"
+      | "image"
+      | "delegation"
+      | "response"
+      | "interaction"
+      | "recovery"
+      | "review";
     RoomBackgroundTask: {
       id: components["schemas"]["Id"];
       title: string;
@@ -7588,6 +7639,19 @@ export interface components {
       requirement: string;
       /** Format: date-time */
       created_at: string;
+      status?: components["schemas"]["RoomBackgroundTaskStatus"];
+      /** @description Optional ID of the primary active Local Run whose state this summary reflects. */
+      active_run_id?: string;
+      /** @description Optional highest presentation event ordinal observed on active_run_id when deriving status. */
+      event_ordinal?: components["schemas"]["AgentRuntimeInt64"];
+      /**
+       * Format: int32
+       * @description Optional 1-indexed position in the model or capacity wait queue when status is queued or yielded (0 when admitted).
+       */
+      queue_ahead?: number;
+      activity_phase?: components["schemas"]["RoomBackgroundTaskActivityPhase"];
+      /** @description Optional runtime-neutral kind of the currently running step when status is running. */
+      activity_kind?: components["schemas"]["AgentRuntimeActivityKind"];
     };
     RoomBackgroundTaskList: {
       /** @description Oldest first. Waiting for an approval counts as running; a Task leaves the list once it is idle, failed or canceled. */
@@ -8323,7 +8387,6 @@ export interface components {
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];
     };
-    AgentRuntimeInt64: string;
     AgentRuntimePositiveInt64: string;
     AgentRuntimeWorkingStatusChangedEvent: {
       /** @constant */
@@ -8331,13 +8394,13 @@ export interface components {
       /** @enum {string} */
       status: "queued" | "working" | "thinking" | "waiting_background";
       /**
-       * @description Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+       * @description Optional structured stage for queued status (loading_local_model while a standby local model loads before the Runtime starts, or yielded after a background Task yielded its model slot to higher- priority work and is waiting to resume). Clients branch on stage, never title prose.
        * @enum {string}
        */
-      stage?: "loading_local_model";
+      stage?: "loading_local_model" | "yielded";
       /**
        * Format: int32
-       * @description Optional count of active or queued runs ahead when status is queued.
+       * @description Optional 1-indexed position in the model or capacity wait queue when status is queued (0 when admitted).
        */
       queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
@@ -8398,25 +8461,6 @@ export interface components {
     };
     /** @description Opaque identity of one logical activity within a local Run. Provider-native item identifiers must not cross the Runtime adapter boundary. */
     AgentRuntimeActivityId: string;
-    /**
-     * @description Runtime-neutral kind of an activity. Each Runtime adapter classifies its own tools; a single shell command gets the kind its program shows. Clients present an activity by kind, not by tool name.
-     * @enum {string}
-     */
-    AgentRuntimeActivityKind:
-      | "command"
-      | "tool"
-      | "file_change"
-      | "search"
-      | "read"
-      | "browse"
-      | "message"
-      | "message_read"
-      | "image"
-      | "delegation"
-      | "response"
-      | "interaction"
-      | "recovery"
-      | "review";
     /** @description One explicitly projected, bounded public detail block. Provider-native payloads must be redacted and normalized before entering this field. */
     AgentRuntimeActivityContentBlock: {
       /** @enum {string} */

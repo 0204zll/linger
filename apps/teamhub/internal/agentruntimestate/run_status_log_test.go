@@ -64,10 +64,28 @@ func TestNormalizeOfferedPresentationEventLoadingLocalModelStage(t *testing.T) {
 
 	for _, invalid := range []string{
 		`{"type":"status.changed","status":"working","stage":"loading_local_model"}`,
+		`{"type":"status.changed","status":"working","stage":"yielded"}`,
 		`{"type":"status.changed","status":"queued","stage":"unknown_stage"}`,
 	} {
 		if _, err := normalizeOfferedPresentationEvent(json.RawMessage(invalid)); err == nil {
 			t.Errorf("invalid event accepted: %s", invalid)
+		}
+	}
+
+	for _, valid := range []string{
+		`{"type":"status.changed","status":"queued","stage":"yielded"}`,
+		`{"type":"status.changed","status":"queued","stage":"yielded","queue_ahead":2}`,
+	} {
+		got, err := normalizeOfferedPresentationEvent(json.RawMessage(valid))
+		if err != nil {
+			t.Fatalf("valid yielded status rejected (%s): %v", valid, err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(got.Payload, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["status"] != "queued" || body["stage"] != "yielded" {
+			t.Fatalf("normalized yielded payload = %v", body)
 		}
 	}
 }

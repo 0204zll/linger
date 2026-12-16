@@ -3307,6 +3307,19 @@ describe("an input still in flight at the terminal", () => {
           expect(await settlesWithin(run3Promise, 10)).toBe(false);
           await complete(start1, 5, "thread-1");
           await expect(run1.result).resolves.toMatchObject({ type: "run" });
+          const seen: unknown[] = [];
+          for await (const item of run1.events) {
+            seen.push(item);
+          }
+          expect(seen).toContainEqual({
+            type: "status.changed",
+            status: "queued",
+            queue_ahead: 1,
+          });
+          expect(seen.at(-1)).toEqual({
+            type: "status.changed",
+            status: "working",
+          });
         }
         const run3 = await run3Promise;
         const start3 = peer.sent

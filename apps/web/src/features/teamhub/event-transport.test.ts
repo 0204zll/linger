@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   createTeamHubEventTransport,
+  TEAMHUB_INVALIDATION_RESOURCES,
   type RoomRealtimeStatus,
   type RoomRealtimeSubscription,
   type TeamHubEventSignal,
@@ -190,6 +193,28 @@ describe("TeamHub event transport", () => {
       expect(
         signals.filter((signal) => signal.type === "stream.resync"),
       ).toHaveLength(2),
+    );
+  });
+
+  it("matches every InvalidationResource registered in human-events.yaml", () => {
+    const spec = readFileSync(
+      resolve(
+        import.meta.dirname,
+        "../../../../../contracts/openapi/components/human-events.yaml",
+      ),
+      "utf8",
+    );
+    const match = /InvalidationResource:[\s\S]*?enum:\s*\[([^\]]+)\]/.exec(
+      spec,
+    );
+    expect(match).not.toBeNull();
+    const contractResources = match![1]!
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .sort();
+    expect([...TEAMHUB_INVALIDATION_RESOURCES].sort()).toEqual(
+      contractResources,
     );
   });
 });

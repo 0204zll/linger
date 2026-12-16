@@ -153,26 +153,72 @@ func (s *Service) RoomRunForControl(ctx context.Context, accountID, roomID, runI
 	return row, nil
 }
 
-// RoomBackgroundTasks lists the Tasks still running for this Room, for the
-// indicator above the composer: what its Meta delegated and what Live started.
+// RoomBackgroundTasks lists the visible Tasks still running for this Room, for
+// the indicator above the composer: what its Meta delegated and what Live started.
 func (s *Service) RoomBackgroundTasks(ctx context.Context, accountID, roomID string) ([]httpapi.RoomBackgroundTask, error) {
 	room, err := s.AuthorizedRoom(ctx, accountID, roomID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.queries.ListRoomRunningTasks(ctx, store.ListRoomRunningTasksParams{RoomID: roomID, TenantID: room.TenantID})
-	if err != nil {
-		return nil, internal("load Room background Tasks", err)
-	}
-	items := make([]httpapi.RoomBackgroundTask, 0, len(rows))
-	for _, row := range rows {
-		// A Task started during a proactive wake or a Routine that serves a
-		// Tracking Item stays out of the indicator; it keeps its origin link
-		// for task check, send and stop.
-		if row.Quiet {
-			continue
+	var (
+		visible     []store.ListRoomVisibleBackgroundTasksRow
+		eventsByRun map[string][]store.ListBackgroundTaskRunLiveEventsRow
+	)
+	// Read the active Tasks and their presentation events in one repeatable-read
+	// snapshot so Run lifecycles and event ordinals stay mutually consistent.
+	if err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		queries := store.New(tx)
+		rows, err := queries.ListRoomVisibleBackgroundTasks(ctx, store.ListRoomVisibleBackgroundTasksParams{
+			RoomID: roomID, TenantID: room.TenantID,
+		})
+		if err != nil {
+			return internal("load Room background Tasks", err)
 		}
-		items = append(items, httpapi.RoomBackgroundTask{Id: row.ID, Title: row.Title, Requirement: row.Description, CreatedAt: row.CreatedAt.Time})
+		visible = rows
+		runIDs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.TaskExecutionStatus != "waiting_for_approval" && row.ActiveRunID != "" {
+				runIDs = append(runIDs, row.ActiveRunID)
+			}
+		}
+		eventsByRun = make(map[string][]store.ListBackgroundTaskRunLiveEventsRow, len(runIDs))
+		if len(runIDs) > 0 {
+			eventRows, err := queries.ListBackgroundTaskRunLiveEvents(ctx, runIDs)
+			if err != nil {
+				return internal("load Room background Task status", err)
+			}
+			for _, event := range eventRows {
+				eventsByRun[event.LocalRunID] = append(eventsByRun[event.LocalRunID], event)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	items := make([]httpapi.RoomBackgroundTask, 0, len(visible))
+	for _, row := range visible {
+		live := deriveBackgroundTaskLiveStatus(row.TaskExecutionStatus, row.ActiveRunStatus, eventsByRun[row.ActiveRunID])
+		status := live.Status
+		var activeRunID *string
+		if row.ActiveRunID != "" {
+			id := row.ActiveRunID
+			activeRunID = &id
+		}
+		items = append(items, httpapi.RoomBackgroundTask{
+			Id:            row.ID,
+			Title:         row.Title,
+			Requirement:   row.Description,
+			CreatedAt:     row.CreatedAt.Time,
+			Status:        &status,
+			ActiveRunId:   activeRunID,
+			EventOrdinal:  live.EventOrdinal,
+			QueueAhead:    live.QueueAhead,
+			ActivityPhase: live.ActivityPhase,
+			ActivityKind:  live.ActivityKind,
+		})
 	}
 	return items, nil
 }

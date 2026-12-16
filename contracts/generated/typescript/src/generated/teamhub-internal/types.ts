@@ -2696,13 +2696,13 @@ export interface components {
       /** @enum {string} */
       status: "queued" | "working" | "thinking" | "waiting_background";
       /**
-       * @description Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+       * @description Optional structured stage for queued status (loading_local_model while a standby local model loads before the Runtime starts, or yielded after a background Task yielded its model slot to higher- priority work and is waiting to resume). Clients branch on stage, never title prose.
        * @enum {string}
        */
-      stage?: "loading_local_model";
+      stage?: "loading_local_model" | "yielded";
       /**
        * Format: int32
-       * @description Optional count of active or queued runs ahead when status is queued.
+       * @description Optional 1-indexed position in the model or capacity wait queue when status is queued (0 when admitted).
        */
       queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */

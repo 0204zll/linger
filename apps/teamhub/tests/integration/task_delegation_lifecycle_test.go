@@ -1,14 +1,17 @@
 package integration_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/taskdelegation"
 )
 
@@ -513,5 +516,193 @@ func TestHumanCancelsBackgroundTask(t *testing.T) {
 	}
 	if got := countRows(t, env, `SELECT count(*) FROM task_meta_callback_messages WHERE task_id=$1`, live.TaskID); got != 0 {
 		t.Fatalf("Room cancel wrote %d callback messages for a Live task", got)
+	}
+}
+
+func TestRoomBackgroundTasksLiveStatusQuietFilterAndInvalidations(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice, issued, roomID := newAgentCLIIdentity(t)
+
+	// Seed 55 older quiet running Tasks linked to this Room to verify that
+	// ListRoomVisibleBackgroundTasks filters quiet=FALSE before LIMIT 50.
+	if _, err := env.pool.Exec(t.Context(), `
+		WITH inserted AS (
+			INSERT INTO work_items(
+				id, tenant_id, number, kind, title, description,
+				created_by_actor_id, updated_by_actor_id, state, quiet,
+				created_at, updated_at
+			)
+			SELECT
+				'quiet_bg_task_' || i, $1, 90000 + i, 'task',
+				'Quiet task ' || i, 'Hidden quiet task',
+				'actor_acme_official', 'actor_acme_official', 'in_progress', TRUE,
+				clock_timestamp() - interval '1 hour' + (i * interval '1 second'),
+				clock_timestamp() - interval '1 hour' + (i * interval '1 second')
+			FROM generate_series(1, 55) AS i
+			RETURNING id
+		),
+		generations AS (
+			INSERT INTO task_execution_generations(task_id, tenant_id, generation, result_agent_actor_id, spec, spec_hash)
+			SELECT id, $1, 1, 'actor_acme_official', '{}', decode(repeat('00', 32), 'hex')
+			FROM inserted
+			RETURNING task_id
+		),
+		participants AS (
+			INSERT INTO task_execution_participants(task_id, tenant_id, generation, actor_id, agent_management_id, execution_context_ref)
+			SELECT task_id, $1, 1, 'actor_acme_official', $3::text,
+				jsonb_build_object('context_kind', 'alter_ego', 'agent_management_id', $3::text, 'task_id', task_id)
+			FROM generations
+			RETURNING task_id
+		)
+		INSERT INTO work_item_room_links(work_item_id, tenant_id, room_id, link_type, linked_by_actor_id)
+		SELECT task_id, $1, $2, 'origin', 'actor_acme_official' FROM participants`, acmeTenant, roomID, acmeOfficialAgentManagementID); err != nil {
+		t.Fatalf("seed quiet background tasks: %v", err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE work_items
+		SET task_execution_generation=1,
+		    task_execution_status='running',
+		    task_execution_revision=1,
+		    task_desired_control='run',
+		    task_control_revision=0,
+		    task_control_settled_revision=0,
+		    task_execution_updated_at=clock_timestamp(),
+		    task_next_reconcile_at=clock_timestamp(),
+		    task_lease_generation=0
+		WHERE tenant_id=$1 AND id LIKE 'quiet_bg_task_%'`, acmeTenant); err != nil {
+		t.Fatalf("activate quiet background tasks: %v", err)
+	}
+
+	type backgroundTaskItem struct {
+		ID            string  `json:"id"`
+		Status        string  `json:"status"`
+		ActiveRunID   *string `json:"active_run_id"`
+		EventOrdinal  *string `json:"event_ordinal"`
+		QueueAhead    *int32  `json:"queue_ahead"`
+		ActivityPhase *string `json:"activity_phase"`
+		ActivityKind  *string `json:"activity_kind"`
+	}
+	readBackgroundTasks := func() []backgroundTaskItem {
+		t.Helper()
+		code, _, body := env.request(alice, http.MethodGet, "/v0/rooms/"+roomID+"/background-tasks", nil, "")
+		var payload struct {
+			Items []backgroundTaskItem `json:"items"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &payload) != nil {
+			t.Fatalf("GET background-tasks=%d %s", code, body)
+		}
+		return payload.Items
+	}
+
+	if items := readBackgroundTasks(); len(items) != 0 {
+		t.Fatalf("quiet tasks must not appear: %+v", items)
+	}
+
+	stream := openSSE(t, alice, env.server.URL+"/v0/events", 15*time.Second)
+	defer stream.Body.Close()
+	reader := bufio.NewReader(stream.Body)
+	requireSSEReady(t, "alice", reader)
+
+	created := createDelegatedTask(t, env, issued, "live-status-pg", "Build quarterly report", "Compile Q4 metrics.", roomID)
+
+	items := readBackgroundTasks()
+	if len(items) != 1 || items[0].ID != created.TaskID || items[0].Status != "pending" || items[0].ActiveRunID != nil {
+		t.Fatalf("initial pending background task=%+v", items)
+	}
+
+	runtimeService := agentruntimestate.New(env.pool)
+	ensured, err := runtimeService.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		Ref:             agentruntimestate.ContextRef{Kind: "alter_ego", AgentID: acmeOfficialAgentManagementID, TaskID: created.TaskID},
+		TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatalf("EnsureContext: %v", err)
+	}
+	const fence = "task-live-status-pg-epoch"
+	startRuntimeEpoch(t, runtimeService, fence)
+
+	source := "meta:actor_acme_official:" + created.TaskID
+	submitted, err := runtimeService.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: ensured.Context.ContextKey,
+		Epoch:      fence,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("live-status-turn-1", "trusted_turn", source, "Compile Q4 metrics.")},
+	})
+	if err != nil {
+		t.Fatalf("SubmitTrustedTurn: %v", err)
+	}
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+
+	offer := func(commandID, eventJSON string) {
+		t.Helper()
+		if _, err := runtimeService.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{
+			LocalRunID: submitted.RunID,
+			Events:     []agentruntimestate.OfferedPresentationEvent{{CommandID: commandID, Event: json.RawMessage(eventJSON)}},
+		}); err != nil {
+			t.Fatalf("OfferRuntimePresentationEvents(%s): %v", commandID, err)
+		}
+	}
+
+	// Pre-start loading_local_model status on the queued Run pushes an invalidation hint.
+	offer("bg-loading", `{"type":"status.changed","status":"queued","stage":"loading_local_model"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "loading_local_model" || items[0].ActiveRunID == nil || *items[0].ActiveRunID != submitted.RunID || items[0].EventOrdinal == nil {
+		t.Fatalf("loading_local_model=%+v", items)
+	}
+
+	// Claim and start a command activity -> running / command.
+	if claimed, err := runtimeService.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "claim-bg-live-1", ContextKey: ensured.Context.ContextKey, Epoch: fence,
+	}); err != nil || claimed.Run == nil {
+		t.Fatalf("ClaimLocalRun: %+v %v", claimed, err)
+	}
+	offer("bg-working", `{"type":"status.changed","status":"working"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	offer("bg-command-1", `{"type":"activity.started","activity_id":"cmd-1","kind":"command","title":"pytest"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "running" || items[0].ActivityKind == nil || *items[0].ActivityKind != "command" {
+		t.Fatalf("running command=%+v", items)
+	}
+
+	// Yield overrides the earlier unclosed command activity and reports queue_ahead.
+	offer("bg-yielded", `{"type":"status.changed","status":"queued","stage":"yielded","queue_ahead":2}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "yielded" || items[0].QueueAhead == nil || *items[0].QueueAhead != 2 {
+		t.Fatalf("yielded=%+v", items)
+	}
+
+	// Thinking followed by a completed activity falls back to working (not stale thinking).
+	offer("bg-thinking", `{"type":"status.changed","status":"thinking"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	offer("bg-read-start", `{"type":"activity.started","activity_id":"read-1","kind":"read","title":"Read report"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	offer("bg-read-finish", `{"type":"activity.finished","activity_id":"read-1","outcome":"succeeded"}`)
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "running" || items[0].ActivityPhase == nil || *items[0].ActivityPhase != "working" {
+		t.Fatalf("after thinking+activity=%+v, want running/working", items)
+	}
+
+	// Requeue clears prior yielded/running state back to pending and notifies origin Rooms.
+	if err := runtimeService.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: ensured.Context.ContextKey, Epoch: fence, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("RequeueLocalRun: %v", err)
+	}
+	awaitInvalidation(t, reader, "room-background-tasks", roomID)
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "pending" || items[0].QueueAhead != nil {
+		t.Fatalf("after requeue=%+v, want pending", items)
+	}
+
+	// waiting_for_approval takes precedence over the active Run's state.
+	if _, err := env.pool.Exec(t.Context(), `UPDATE work_items SET task_execution_status='waiting_for_approval' WHERE id=$1`, created.TaskID); err != nil {
+		t.Fatalf("mark waiting_for_approval: %v", err)
+	}
+	items = readBackgroundTasks()
+	if len(items) != 1 || items[0].Status != "waiting_for_approval" {
+		t.Fatalf("waiting_for_approval=%+v", items)
 	}
 }

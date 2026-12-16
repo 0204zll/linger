@@ -1213,16 +1213,19 @@ components:
           enum: [queued, working, thinking, waiting_background]
         stage:
           type: string
-          enum: [loading_local_model]
+          enum: [loading_local_model, yielded]
           description: >-
-            Optional structured stage for queued status (for example
-            loading_local_model while a standby local model loads before the
-            Runtime starts). Clients branch on stage, never title prose.
+            Optional structured stage for queued status (loading_local_model
+            while a standby local model loads before the Runtime starts, or
+            yielded after a background Task yielded its model slot to higher-
+            priority work and is waiting to resume). Clients branch on stage,
+            never title prose.
         queue_ahead:
           type: integer
           format: int32
           minimum: 0
-          description: Optional count of active or queued runs ahead when status is queued.
+          description: >-
+            Optional 1-indexed position in the model or capacity wait queue when status is queued (0 when admitted).
         title:
           type: string
           minLength: 1

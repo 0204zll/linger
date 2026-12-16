@@ -17,6 +17,67 @@ components:
           description: Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run.
           items:
             type: string
+    RoomBackgroundTaskStatus:
+      type: string
+      description: >-
+        Real-time scheduling or execution state of a background Task.
+        pending means the Task has not been claimed or started yet.
+        queued means the Task is waiting in a model or execution queue.
+        loading_local_model means the Task is waiting for its standby local model to load.
+        yielded means the Task yielded its model slot to higher-priority work and is waiting to resume.
+        waiting_for_approval means the Task is paused waiting for a Human decision card.
+        waiting_background means the Task is waiting for an open background tool.
+        running means the Task is actively executing.
+      enum:
+        - pending
+        - queued
+        - loading_local_model
+        - yielded
+        - waiting_for_approval
+        - waiting_background
+        - running
+      x-enum-varnames:
+        - RoomBackgroundTaskStatusPending
+        - RoomBackgroundTaskStatusQueued
+        - RoomBackgroundTaskStatusLoadingLocalModel
+        - RoomBackgroundTaskStatusYielded
+        - RoomBackgroundTaskStatusWaitingForApproval
+        - RoomBackgroundTaskStatusWaitingBackground
+        - RoomBackgroundTaskStatusRunning
+    RoomBackgroundTaskActivityPhase:
+      type: string
+      description: >-
+        Structured live execution phase when a background Task is running.
+      enum:
+        - thinking
+        - awaiting_model
+        - prefilling_context
+        - responding
+        - model_retry
+        - context_compaction
+        - permission_review
+        - stop_review
+        - compose_command
+        - compose_file_change
+        - compose_read
+        - compose_search
+        - compose_tool
+        - working
+      x-enum-varnames:
+        - RoomBackgroundTaskActivityPhaseThinking
+        - RoomBackgroundTaskActivityPhaseAwaitingModel
+        - RoomBackgroundTaskActivityPhasePrefillingContext
+        - RoomBackgroundTaskActivityPhaseResponding
+        - RoomBackgroundTaskActivityPhaseModelRetry
+        - RoomBackgroundTaskActivityPhaseContextCompaction
+        - RoomBackgroundTaskActivityPhasePermissionReview
+        - RoomBackgroundTaskActivityPhaseStopReview
+        - RoomBackgroundTaskActivityPhaseComposeCommand
+        - RoomBackgroundTaskActivityPhaseComposeFileChange
+        - RoomBackgroundTaskActivityPhaseComposeRead
+        - RoomBackgroundTaskActivityPhaseComposeSearch
+        - RoomBackgroundTaskActivityPhaseComposeTool
+        - RoomBackgroundTaskActivityPhaseWorking
     RoomBackgroundTask:
       type: object
       additionalProperties: false
@@ -32,6 +93,28 @@ components:
         created_at:
           type: string
           format: date-time
+        status:
+          $ref: "#/components/schemas/RoomBackgroundTaskStatus"
+        active_run_id:
+          type: string
+          description: >-
+            Optional ID of the primary active Local Run whose state this summary reflects.
+        event_ordinal:
+          $ref: "./agent-runtime-state.yaml#/components/schemas/AgentRuntimeInt64"
+          description: >-
+            Optional highest presentation event ordinal observed on active_run_id when deriving status.
+        queue_ahead:
+          type: integer
+          format: int32
+          minimum: 0
+          description: >-
+            Optional 1-indexed position in the model or capacity wait queue when status is queued or yielded (0 when admitted).
+        activity_phase:
+          $ref: "#/components/schemas/RoomBackgroundTaskActivityPhase"
+        activity_kind:
+          $ref: "./agent-runtime-state.yaml#/components/schemas/AgentRuntimeActivityKind"
+          description: >-
+            Optional runtime-neutral kind of the currently running step when status is running.
     RoomBackgroundTaskList:
       type: object
       additionalProperties: false

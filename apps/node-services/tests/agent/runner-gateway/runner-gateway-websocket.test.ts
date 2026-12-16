@@ -2,6 +2,7 @@ import {
   computerTargetRelease,
   type ComputerRelease,
 } from "../../../src/agent/runner-gateway/computer-release.js";
+import type { RunnerOperationEvent } from "../../../src/agent/runner-gateway/runner-operation.js";
 
 import {
   MINIMUM_COMPUTER_VERSION,
@@ -34,7 +35,6 @@ import type {
   AgentToDaemonEnvelope,
   DaemonToAgentEnvelope,
   OperationStart,
-  RunEvent,
 } from "@linger/wire-contracts/runner-gateway/types";
 
 import { type RunnerCredentialAuthenticator } from "../../../src/agent/runner-gateway/runner-credential-authority.js";
@@ -669,7 +669,7 @@ describe("Runner Gateway WebSocket", () => {
       })),
     );
     const received = operations.map(async (operation) => {
-      const events: RunEvent[] = [];
+      const events: RunnerOperationEvent[] = [];
       for await (const event of operation.events) events.push(event);
       return events;
     });
@@ -981,7 +981,7 @@ describe("Runner Gateway WebSocket", () => {
       });
     });
     if (!operation) throw new Error("Expected operation admission");
-    const pushed: RunEvent[] = [];
+    const pushed: RunnerOperationEvent[] = [];
     const drained = (async () => {
       for await (const event of operation.events) pushed.push(event);
     })();

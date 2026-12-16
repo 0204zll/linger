@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -293,6 +294,35 @@ func (s *Service) RequeueLocalRun(ctx context.Context, input RequeueLocalRunInpu
 		}
 		if _, err := queries.BumpAgentExecutionContextStateRevision(ctx, input.ContextKey); err != nil {
 			return struct{}{}, err
+		}
+		// Append an attempt-scoped queued transition and publish the updated
+		// status revision so neither the work Room nor origin-Room summaries
+		// retain obsolete yielded/queue_ahead or open activities from the
+		// interrupted attempt. Context and Run locks are already held, keeping
+		// Context/Run -> status Room lock order intact.
+		log, err := openRunStatusLog(ctx, queries, input.RunID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if log != nil && !log.stopped() {
+			run, err := queries.GetAgentLocalRun(ctx, store.GetAgentLocalRunParams{ContextKey: input.ContextKey, RunID: input.RunID})
+			if err != nil {
+				return struct{}{}, err
+			}
+			if _, err := log.append(ctx, queries, store.InsertAgentRuntimePresentationEventParams{
+				CommandID: fmt.Sprintf("requeue-status:%s:%d", input.RunID, run.AttemptCount),
+				EventType: "status.changed",
+				Payload:   json.RawMessage(`{"type":"status.changed","status":"queued"}`),
+			}); err != nil {
+				return struct{}{}, err
+			}
+			if err := log.publish(ctx, queries); err != nil {
+				return struct{}{}, err
+			}
+		} else if contextRow.TaskID.Valid {
+			if err := PublishTaskOriginInvalidations(ctx, queries, contextRow.TenantID, contextRow.TaskID.String); err != nil {
+				return struct{}{}, err
+			}
 		}
 		return struct{}{}, nil
 	})

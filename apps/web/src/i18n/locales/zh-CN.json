@@ -1785,17 +1785,14 @@
     "nothingToResend": "没有需要重新发送的消息",
     "resendFailed": "重新发送失败，请重试。",
     "backgroundTasks": "后台任务",
-    "backgroundTasksRunning": {
-      "other": "{count} 个任务正在后台运行"
+    "backgroundTasksCount": {
+      "other": "{count} 个任务"
     },
     "openTask": "打开任务 {title}",
     "cancelTask": "取消 {title}",
     "cancelTaskNotConfirmed": "取消 {title} 未确认，点击重试",
     "cancelTaskAction": "取消任务",
     "canceling": "正在取消",
-    "runningMinutes": "{minutes} 分钟",
-    "runningHours": "{hours} 小时",
-    "runningDays": "{days} 天",
     "linkedSourceMessage": "链接的原消息",
     "closeLinkedSourceMessage": "关闭链接的原消息",
     "loadingSourceMessage": "正在加载原消息…",
@@ -1861,6 +1858,7 @@
     "taskSentTo": "已发送给",
     "taskStopped": "已停止",
     "tasksChecked": "已查看任务",
+    "taskStatusQueued": "排队中",
     "taskStatusRunning": "运行中",
     "taskStatusNeedsApproval": "待批准",
     "taskStatusFinished": "已完成",

@@ -1,14 +1,22 @@
 import { suppressFollowUpClick } from "@/components/ui/suppress-follow-up-click";
-import { ArrowUp01Icon } from "@hugeicons/core-free-icons";
+import { ArrowUp01Icon, Clock01Icon } from "@hugeicons/core-free-icons";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import { commonMessages } from "@/i18n/common.messages";
-import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubRoomBackgroundTask } from "@/features/teamhub/teamhub-types";
+import {
+  backgroundTaskPillSummary,
+  backgroundTaskPopoverStatusLabel,
+  isBackgroundTaskQueuedOrLoadingStatus,
+  type BackgroundTaskPillIndicator,
+} from "../runtime-status/background-task-status";
+import {
+  backgroundTaskStatusFromSummary,
+  type BackgroundTaskLiveStatus,
+} from "../runtime-status/background-task-status-derive";
 import { runtimeStatusMessages as m } from "../runtime-status/runtime-status.messages";
 import { CancelTaskButton } from "./cancel-task-button";
 import {
@@ -24,8 +32,9 @@ const TaskConversationDialog = lazy(() =>
 
 /**
  * One floating line above the composer while this Room's Meta has background
- * Tasks running. It opens a short list of what each one is doing, where
- * each can be opened or canceled, and disappears once every Task is done.
+ * Tasks active. It opens a compact two-line list showing each running Task's
+ * brief or each waiting Task's live queue/model status, where each can be
+ * opened or canceled, and disappears once every Task is done.
  */
 export function BackgroundTasksIndicator({
   client,
@@ -50,6 +59,9 @@ export function BackgroundTasksIndicator({
   const cancel = useCancelRoomBackgroundTask({ client, roomId, tenantId });
   // The opened Task stays open after it finishes and leaves the list.
   const [opened, setOpened] = useState<TeamHubRoomBackgroundTask>();
+  const activeBackgroundTask = opened
+    ? tasks.find((task) => task.id === opened.id)
+    : undefined;
   return (
     <>
       {tasks.length ? (
@@ -66,11 +78,12 @@ export function BackgroundTasksIndicator({
       {opened ? (
         <Suspense fallback={null}>
           <TaskConversationDialog
+            backgroundTask={activeBackgroundTask}
             onClose={() => setOpened(undefined)}
             originRoomId={roomId}
             taskId={opened.id}
             tenantId={tenantId}
-            title={opened.title}
+            title={activeBackgroundTask?.title ?? opened.title}
           />
         </Suspense>
       ) : null}
@@ -80,13 +93,11 @@ export function BackgroundTasksIndicator({
 
 export function BackgroundTasksPill({
   dockVisible = false,
-  now = Date.now(),
   onCancel,
   onOpen,
   tasks,
 }: {
   dockVisible?: boolean;
-  now?: number;
   /** Stops one Task; it settles once the Task has left the list. */
   onCancel?: (taskId: string) => Promise<void>;
   /** Opens one Task's conversation. */
@@ -97,6 +108,7 @@ export function BackgroundTasksPill({
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const listId = useId();
+  const pillStatusId = `${listId}-pill-status`;
   useEffect(() => {
     if (!open) return;
     const closeOutside = (event: PointerEvent) => {
@@ -115,7 +127,7 @@ export function BackgroundTasksPill({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
-  const count = tasks.length;
+  const summary = backgroundTaskPillSummary(t, tasks);
   return (
     <div
       className={cn(
@@ -127,67 +139,89 @@ export function BackgroundTasksPill({
       {open ? (
         <section
           aria-label={t(m.backgroundTasks)}
-          className="absolute bottom-full left-1/2 mb-1.5 w-[min(360px,calc(100vw-48px))] -translate-x-1/2 rounded-xl bg-popover p-1.5 shadow-md"
+          className="absolute bottom-full left-1/2 mb-1.5 flex max-h-[min(360px,calc(100dvh-140px))] w-[min(380px,calc(100vw-48px))] -translate-x-1/2 flex-col rounded-xl bg-popover p-1.5 shadow-md"
           id={listId}
         >
-          <p className="px-2 pt-1 pb-1.5 text-[12px] leading-[18px] font-[470] text-app-muted">
+          <p className="shrink-0 px-2 pt-1 pb-1.5 text-[12px] leading-[18px] font-[470] text-app-muted">
             {t(m.backgroundTasks)}
           </p>
-          <ul className="flex flex-col">
-            {tasks.map((task) => (
-              <li
-                className="flex items-center gap-1.5 rounded-md hover:bg-muted"
-                key={task.id}
-              >
-                <button
-                  aria-label={t(m.openTask, { title: task.title })}
-                  className="grid min-w-0 flex-1 grid-cols-[6px_minmax(0,1fr)_auto] items-baseline gap-x-2.5 rounded-md py-1.5 pr-1 pl-2 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus disabled:cursor-default"
-                  disabled={!onOpen}
-                  onClick={() => {
-                    setOpen(false);
-                    onOpen?.(task);
-                  }}
-                  type="button"
+          <ul className="workspace-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {tasks.map((task) => {
+              const live = backgroundTaskStatusFromSummary(task);
+              const statusLabel = backgroundTaskPopoverStatusLabel(t, live);
+              const requirement = task.requirement.trim();
+              const statusId = `${listId}-status-${task.id}`;
+              return (
+                <li
+                  className="flex items-center gap-1.5 rounded-md hover:bg-muted"
+                  data-task-status={live.status}
+                  key={task.id}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 self-center rounded-full bg-app-link"
-                  />
-                  <span className="truncate text-sm leading-5 text-app-ink">
-                    {task.title}
-                  </span>
-                  <span className="text-[12px] leading-[18px] text-app-muted tabular-nums">
-                    {runningFor(task.created_at, now, t)}
-                  </span>
-                  <span className="col-span-2 col-start-2 truncate text-[12px] leading-[18px] text-app-muted">
-                    {task.requirement}
-                  </span>
-                </button>
-                {onCancel ? (
-                  <span className="shrink-0 pr-1">
-                    <CancelTaskButton
-                      cancel={() => onCancel(task.id)}
-                      title={task.title}
-                    />
-                  </span>
-                ) : null}
-              </li>
-            ))}
+                  <button
+                    aria-describedby={statusId}
+                    aria-label={t(m.openTask, { title: task.title })}
+                    className="grid min-w-0 flex-1 grid-cols-[12px_minmax(0,1fr)] items-baseline gap-x-2 rounded-md py-1.5 pr-1 pl-2 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus disabled:cursor-default"
+                    disabled={!onOpen}
+                    onClick={() => {
+                      setOpen(false);
+                      onOpen?.(task);
+                    }}
+                    type="button"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex items-center justify-center self-center"
+                    >
+                      <TaskRowStatusIcon live={live} />
+                    </span>
+                    <span className="truncate text-sm leading-5 text-app-ink">
+                      {task.title}
+                    </span>
+                    {statusLabel ? (
+                      <span
+                        className="col-start-2 truncate text-[12px] leading-[18px] font-[470] text-app-warning"
+                        id={statusId}
+                      >
+                        {statusLabel}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="col-start-2 truncate text-[12px] leading-[18px] text-app-muted">
+                          {requirement || t(m.taskStatusRunning)}
+                        </span>
+                        <span className="sr-only" id={statusId}>
+                          {requirement
+                            ? `${t(m.taskStatusRunning)}. ${requirement}`
+                            : t(m.taskStatusRunning)}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                  {onCancel ? (
+                    <span className="shrink-0 pr-1">
+                      <CancelTaskButton
+                        cancel={() => onCancel(task.id)}
+                        title={task.title}
+                      />
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}
       <button
         aria-controls={open ? listId : undefined}
+        aria-describedby={pillStatusId}
         aria-expanded={open}
         className="flex h-7 items-center gap-1.5 rounded-full bg-app-surface pr-2.5 pl-2 text-[12px] leading-[18px] font-[470] whitespace-nowrap text-app-ink shadow-sm transition-shadow hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/40"
+        data-pill-indicator={summary.indicator}
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
-        <span
-          aria-hidden="true"
-          className="size-[11px] animate-spin rounded-full border-[1.5px] border-app-border-strong border-t-app-link motion-reduce:animate-none"
-        />
-        {t(m.backgroundTasksRunning, { count })}
+        <PillStatusIndicator indicator={summary.indicator} />
+        {summary.label}
         <span
           className={cn(
             "inline-flex text-app-muted transition-transform",
@@ -197,20 +231,54 @@ export function BackgroundTasksPill({
           <Icon icon={ArrowUp01Icon} size={12} />
         </span>
       </button>
+      <span className="sr-only" id={pillStatusId}>
+        {summary.statusDescription}
+      </span>
     </div>
   );
 }
 
-/** How long a Task has been running, in the coarsest unit that fits. */
-export function runningFor(createdAt: string, now: number, t: Translate) {
-  const minutes = Math.max(
-    0,
-    Math.floor((now - new Date(createdAt).getTime()) / 60_000),
+function PillStatusIndicator({
+  indicator,
+}: {
+  indicator: BackgroundTaskPillIndicator;
+}) {
+  if (indicator === "spinner") {
+    return (
+      <span
+        aria-hidden="true"
+        className="size-[11px] animate-spin rounded-full border-[1.5px] border-app-border-strong border-t-app-ink motion-reduce:animate-none"
+      />
+    );
+  }
+  if (indicator === "approval") {
+    return (
+      <span
+        aria-hidden="true"
+        className="size-2 rounded-full bg-app-warning motion-safe:animate-pulse"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex items-center justify-center text-app-warning"
+    >
+      <Icon icon={Clock01Icon} size={12} />
+    </span>
   );
-  if (minutes < 1) return t(commonMessages.justNow);
-  if (minutes < 60) return t(m.runningMinutes, { minutes });
-  const hours = Math.floor(minutes / 60);
-  return hours < 24
-    ? t(m.runningHours, { hours })
-    : t(m.runningDays, { days: Math.floor(hours / 24) });
+}
+
+function TaskRowStatusIcon({ live }: { live: BackgroundTaskLiveStatus }) {
+  if (live.status === "waiting_for_approval") {
+    return <span className="size-1.5 rounded-full bg-app-warning" />;
+  }
+  if (isBackgroundTaskQueuedOrLoadingStatus(live.status)) {
+    return (
+      <span className="inline-flex text-app-warning">
+        <Icon icon={Clock01Icon} size={12} />
+      </span>
+    );
+  }
+  return <span className="size-1.5 rounded-full bg-app-muted" />;
 }

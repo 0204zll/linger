@@ -252,6 +252,41 @@ describe("TeamHub event signals", () => {
     otherTenantTasks.stop();
   });
 
+  it("refreshes only the named Room's background tasks on room-background-tasks hints", async () => {
+    const queryClient = new QueryClient();
+    const room1 = observe(
+      queryClient,
+      roomBackgroundTasksQueryKey("tenant-a", "room-1"),
+    );
+    const room2 = observe(
+      queryClient,
+      roomBackgroundTasksQueryKey("tenant-a", "room-2"),
+    );
+    const activity = observe(
+      queryClient,
+      tenantRoomActivityQueryKey("tenant-a"),
+    );
+    await vi.waitFor(() => expect(room1.fetch).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(room2.fetch).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledOnce());
+
+    await applyTeamHubEventSignal(queryClient, {
+      hint: {
+        id: "room-1",
+        resource: "room-background-tasks",
+        tenant_id: "tenant-a",
+      },
+      type: "resource.invalidated",
+    });
+
+    await vi.waitFor(() => expect(room1.fetch).toHaveBeenCalledTimes(2));
+    expect(room2.fetch).toHaveBeenCalledOnce();
+    expect(activity.fetch).toHaveBeenCalledOnce();
+    room1.stop();
+    room2.stop();
+    activity.stop();
+  });
+
   it("refreshes only the named Computer's models for a local-models hint", async () => {
     const queryClient = new QueryClient();
     const lab = observe(queryClient, localModelsQueryKey("tenant-a", "lab"));

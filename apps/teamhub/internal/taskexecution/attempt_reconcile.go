@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -356,8 +357,11 @@ func settleTaskStatus(
 			return err
 		}
 	}
-	return appendExecutionEvent(ctx, queries, lease.TenantID, snapshot.EventRoomID, input.TaskID,
-		snapshot.ResultAgentActorID, snapshot.Version, nextRevision, status)
+	if err := appendExecutionEvent(ctx, queries, lease.TenantID, snapshot.EventRoomID, input.TaskID,
+		snapshot.ResultAgentActorID, snapshot.Version, nextRevision, status); err != nil {
+		return err
+	}
+	return agentruntimestate.PublishTaskOriginInvalidations(ctx, queries, lease.TenantID, input.TaskID)
 }
 
 func cancelStoppedAttemptSubmissions(

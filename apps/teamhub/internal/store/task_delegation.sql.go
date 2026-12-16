@@ -152,6 +152,108 @@ func (q *Queries) GetLatestTaskMetaCallbackMessage(ctx context.Context, arg GetL
 	return i, err
 }
 
+const listBackgroundTaskRunLiveEvents = `-- name: ListBackgroundTaskRunLiveEvents :many
+WITH latest_queued AS (
+  SELECT event.local_run_id, max(event.event_ordinal)::bigint AS queued_ordinal
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY($1::text[])
+    AND event.event_type = 'status.changed'
+    AND event.payload->>'status' = 'queued'
+  GROUP BY event.local_run_id
+),
+latest_status AS (
+  SELECT DISTINCT ON (event.local_run_id)
+         event.local_run_id, event.event_ordinal, event.event_type, event.payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY($1::text[])
+    AND event.event_type = 'status.changed'
+  ORDER BY event.local_run_id, event.event_ordinal DESC
+),
+latest_ordinal AS (
+  SELECT event.local_run_id,
+         max(event.event_ordinal)::bigint AS event_ordinal,
+         'ordinal.watermark'::text AS event_type,
+         '{}'::jsonb AS payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY($1::text[])
+  GROUP BY event.local_run_id
+),
+latest_progress AS (
+  SELECT DISTINCT ON (event.local_run_id)
+         event.local_run_id,
+         event.event_ordinal,
+         'progress.watermark'::text AS event_type,
+         '{}'::jsonb AS payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY($1::text[])
+    AND event.event_type IN ('activity.started', 'plan.updated', 'presentation.output_created')
+  ORDER BY event.local_run_id, event.event_ordinal DESC
+),
+open_activities AS (
+  SELECT started.local_run_id, started.event_ordinal, started.event_type, started.payload
+  FROM agent_runtime_status_events started
+  LEFT JOIN latest_queued queued ON queued.local_run_id = started.local_run_id
+  WHERE started.local_run_id = ANY($1::text[])
+    AND started.event_type = 'activity.started'
+    AND started.event_ordinal > coalesce(queued.queued_ordinal, 0)
+    AND NOT EXISTS (
+      SELECT 1
+      FROM agent_runtime_status_events finished
+      WHERE finished.local_run_id = started.local_run_id
+        AND finished.activity_id = started.activity_id
+        AND finished.event_type = 'activity.finished'
+    )
+)
+SELECT local_run_id, event_ordinal, event_type, payload
+FROM (
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_status
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_ordinal
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_progress
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM open_activities
+) combined
+ORDER BY local_run_id, event_ordinal
+`
+
+type ListBackgroundTaskRunLiveEventsRow struct {
+	LocalRunID   string `json:"local_run_id"`
+	EventOrdinal int64  `json:"event_ordinal"`
+	EventType    string `json:"event_type"`
+	Payload      []byte `json:"payload"`
+}
+
+// Latest status.changed event, highest event ordinal, latest progress
+// watermark (activity start, plan, or output proving resumed progress even
+// after a started activity finishes, without letting pre-wait tool completions
+// break waiting_background), and still-open activity.started events after the
+// latest queued transition for each active background Task Run.
+func (q *Queries) ListBackgroundTaskRunLiveEvents(ctx context.Context, runIds []string) ([]ListBackgroundTaskRunLiveEventsRow, error) {
+	rows, err := q.db.Query(ctx, listBackgroundTaskRunLiveEvents, runIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBackgroundTaskRunLiveEventsRow{}
+	for rows.Next() {
+		var i ListBackgroundTaskRunLiveEventsRow
+		if err := rows.Scan(
+			&i.LocalRunID,
+			&i.EventOrdinal,
+			&i.EventType,
+			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDelegatedTaskPendingApprovals = `-- name: ListDelegatedTaskPendingApprovals :many
 SELECT CASE WHEN decision.kind='runtime_permission' THEN 'permission' ELSE 'connector' END::text AS kind,
        decision.id,
@@ -377,6 +479,138 @@ func (q *Queries) ListRoomRunningTasks(ctx context.Context, arg ListRoomRunningT
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRoomVisibleBackgroundTasks = `-- name: ListRoomVisibleBackgroundTasks :many
+SELECT item.id, item.title, item.description, item.created_at,
+       coalesce(item.task_execution_status,'')::text AS task_execution_status,
+       coalesce(active_run.run_id,'')::text AS active_run_id,
+       coalesce(active_run.status,'')::text AS active_run_status
+FROM work_items item
+LEFT JOIN task_execution_generations generation
+  ON generation.task_id=item.id AND generation.tenant_id=item.tenant_id
+ AND generation.generation=item.task_execution_generation
+LEFT JOIN LATERAL (
+  SELECT latest.run_id, latest.status
+  FROM agent_execution_contexts context
+  JOIN agent_local_runs latest ON latest.context_key=context.context_key
+  WHERE context.context_kind='alter_ego'
+    AND context.tenant_id=item.tenant_id
+    AND context.task_id=item.id
+    AND (generation.result_agent_actor_id IS NULL OR context.agent_actor_id=generation.result_agent_actor_id)
+    AND latest.status IN ('queued','running')
+  ORDER BY (latest.status='running') DESC,
+           agent_local_run_serves_chat(latest.run_id) DESC,
+           latest.created_at ASC,
+           latest.run_id ASC
+  LIMIT 1
+) active_run ON true
+WHERE item.id IN (
+    SELECT origin.work_item_id FROM work_item_room_links origin
+    WHERE origin.room_id=$1::text AND origin.tenant_id=$2::text AND origin.link_type='origin'
+    UNION
+    SELECT live.work_item_id FROM voice_live_tasks live WHERE live.home_room_id=$1::text
+  )
+  AND item.tenant_id=$2::text AND item.kind='task' AND item.archived_at IS NULL
+  AND item.quiet=FALSE
+  AND item.task_execution_status IN ('running','waiting_for_approval')
+ORDER BY item.created_at, item.id
+LIMIT 50
+`
+
+type ListRoomVisibleBackgroundTasksParams struct {
+	RoomID   string `json:"room_id"`
+	TenantID string `json:"tenant_id"`
+}
+
+type ListRoomVisibleBackgroundTasksRow struct {
+	ID                  string             `json:"id"`
+	Title               string             `json:"title"`
+	Description         string             `json:"description"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	TaskExecutionStatus string             `json:"task_execution_status"`
+	ActiveRunID         string             `json:"active_run_id"`
+	ActiveRunStatus     string             `json:"active_run_status"`
+}
+
+// Visible (non-quiet) background Tasks active for this Room, oldest first,
+// paired with their primary active Local Run (executing Run first, otherwise
+// next claimable Run in chat-first arrival order).
+func (q *Queries) ListRoomVisibleBackgroundTasks(ctx context.Context, arg ListRoomVisibleBackgroundTasksParams) ([]ListRoomVisibleBackgroundTasksRow, error) {
+	rows, err := q.db.Query(ctx, listRoomVisibleBackgroundTasks, arg.RoomID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRoomVisibleBackgroundTasksRow{}
+	for rows.Next() {
+		var i ListRoomVisibleBackgroundTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Description,
+			&i.CreatedAt,
+			&i.TaskExecutionStatus,
+			&i.ActiveRunID,
+			&i.ActiveRunStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskOriginRoomIDs = `-- name: ListTaskOriginRoomIDs :many
+SELECT DISTINCT room_id::text AS room_id
+FROM (
+  SELECT origin.room_id
+  FROM work_items item
+  JOIN work_item_room_links origin
+    ON origin.work_item_id=item.id
+   AND origin.tenant_id=item.tenant_id
+   AND origin.link_type='origin'
+  WHERE item.id=$1::text
+    AND item.tenant_id=$2::text
+    AND item.quiet=FALSE
+  UNION
+  SELECT live.home_room_id AS room_id
+  FROM work_items item
+  JOIN voice_live_tasks live ON live.work_item_id=item.id
+  WHERE item.id=$1::text
+    AND item.tenant_id=$2::text
+    AND item.quiet=FALSE
+) origin_rooms
+ORDER BY room_id
+`
+
+type ListTaskOriginRoomIDsParams struct {
+	TaskID   string `json:"task_id"`
+	TenantID string `json:"tenant_id"`
+}
+
+// Rooms whose background Task indicator displays this visible (non-quiet) Task.
+func (q *Queries) ListTaskOriginRoomIDs(ctx context.Context, arg ListTaskOriginRoomIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listTaskOriginRoomIDs, arg.TaskID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var room_id string
+		if err := rows.Scan(&room_id); err != nil {
+			return nil, err
+		}
+		items = append(items, room_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

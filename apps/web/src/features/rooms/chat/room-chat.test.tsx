@@ -427,7 +427,7 @@ describe("Room Chat", () => {
 
     await screen.findByTestId("agent-streaming-status-dock");
     await screen.findByRole("button", {
-      name: "1 task running in the background",
+      name: "1 task",
     });
     expect(document.querySelector(".bottom-10")).not.toBeNull();
     const timelineLane = document.querySelector(

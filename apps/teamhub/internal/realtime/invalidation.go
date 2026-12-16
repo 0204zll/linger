@@ -21,6 +21,8 @@ const (
 	InvalidateRoom = "room"
 	// InvalidateRoomRunStatus: the Run statuses shown in a Room changed. The id is the Room ID.
 	InvalidateRoomRunStatus = "room-run-status"
+	// InvalidateRoomBackgroundTasks: the background Tasks shown in a Room changed. The id is the origin Room ID.
+	InvalidateRoomBackgroundTasks = "room-background-tasks"
 	// InvalidateDirectory: Tenant Actors, Agents, or Room members changed. The id is the Tenant ID.
 	InvalidateDirectory = "directory"
 	// InvalidateAgents: Agent availability, status, or activity changed. The id is the Tenant ID.
@@ -53,7 +55,7 @@ const (
 )
 
 var invalidationResources = map[string]bool{
-	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
+	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateRoomBackgroundTasks: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
 	InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
 	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true, InvalidateLocalTts: true,
 }

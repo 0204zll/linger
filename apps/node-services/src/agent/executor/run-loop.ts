@@ -1281,6 +1281,20 @@ export class RunLoop {
   async #settleRuntimeStatusEvents(
     execution: LocalRunExecution,
   ): Promise<void> {
+    const preStart = execution.preStartStatusPublish;
+    if (preStart) {
+      try {
+        await preStart;
+      } catch (error) {
+        this.#logger.log("warn", "runtime_status.drain_failed", {
+          runId: execution.runId,
+          error,
+        });
+      }
+      if (execution.preStartStatusPublish === preStart) {
+        execution.preStartStatusPublish = null;
+      }
+    }
     const events = execution.runtimeStatusEvents;
     if (!events) return;
     execution.runtimeStatusEvents = null;
@@ -1365,6 +1379,18 @@ export class RunLoop {
         execution.removeAbortListener?.();
         await this.#settleRuntimeStatusEvents(execution);
         controller.signal.throwIfAborted();
+        if (execution.runtimeStatus && !controller.signal.aborted) {
+          const session = execution.runtimeStatus;
+          const prior = execution.preStartStatusPublish ?? Promise.resolve();
+          execution.preStartStatusPublish = prior
+            .then(async () => {
+              if (controller.signal.aborted) return;
+              await session.publish([
+                { type: "status.changed", status: "queued", stage: "yielded" },
+              ]);
+            })
+            .catch(() => undefined);
+        }
         // The claim stays running while the next Operation waits behind chat.
         await this.#commitDurably(() =>
           this.#state.setRuntimeSession(this.#runtimeSession),
@@ -1400,20 +1426,37 @@ export class RunLoop {
           }));
 
     const providerStartAt = performance.now();
+    const yieldedStage =
+      execution.yieldCount > 0 ? ("yielded" as const) : undefined;
     const run = await this.#startProviderRun(execution, input, (queueAhead) => {
-      if (providerReady || queueAhead === latestQueueAhead) return;
+      if (
+        providerReady ||
+        controller.signal.aborted ||
+        queueAhead === latestQueueAhead
+      )
+        return;
       latestQueueAhead = queueAhead;
-      void openStatusPromise.then(async (session) => {
-        if (!session || providerReady || latestQueueAhead !== queueAhead)
-          return;
-        try {
+      const prior = execution.preStartStatusPublish ?? Promise.resolve();
+      execution.preStartStatusPublish = prior
+        .then(async () => {
+          const session = await openStatusPromise;
+          if (
+            !session ||
+            providerReady ||
+            controller.signal.aborted ||
+            latestQueueAhead !== queueAhead
+          )
+            return;
           await session.publish([
-            { type: "status.changed", status: "queued", queueAhead },
+            {
+              type: "status.changed",
+              status: "queued",
+              ...(yieldedStage ? { stage: yieldedStage } : {}),
+              queueAhead,
+            },
           ]);
-        } catch {
-          // Queue position updates while waiting are advisory.
-        }
-      });
+        })
+        .catch(() => undefined);
     });
     providerReady = true;
     execution.run = run;
@@ -1493,9 +1536,12 @@ export class RunLoop {
     const { runId } = execution;
     execution.runtimeStatus ??= await openStatusPromise;
     execution.runtimeStatusOpening = null;
-    if (execution.preStartStatusPublish) {
-      await execution.preStartStatusPublish;
-      execution.preStartStatusPublish = null;
+    const preStart = execution.preStartStatusPublish;
+    if (preStart) {
+      await preStart;
+      if (execution.preStartStatusPublish === preStart) {
+        execution.preStartStatusPublish = null;
+      }
     }
     const hadPreStartStatus =
       execution.preStartStatusActive ||
@@ -1518,7 +1564,7 @@ export class RunLoop {
         });
       }
     } else if (
-      (hadPreStartStatus || queueAheadPublished) &&
+      (hadPreStartStatus || queueAheadPublished || execution.yieldCount > 0) &&
       execution.runtimeStatus
     ) {
       try {

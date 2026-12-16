@@ -368,12 +368,15 @@ func (e AgentRuntimeStoppedStatusChangedEventOutcome) Valid() bool {
 // Defines values for AgentRuntimeWorkingStatusChangedEventStage.
 const (
 	LoadingLocalModel AgentRuntimeWorkingStatusChangedEventStage = "loading_local_model"
+	Yielded           AgentRuntimeWorkingStatusChangedEventStage = "yielded"
 )
 
 // Valid indicates whether the value is a known member of the AgentRuntimeWorkingStatusChangedEventStage enum.
 func (e AgentRuntimeWorkingStatusChangedEventStage) Valid() bool {
 	switch e {
 	case LoadingLocalModel:
+		return true
+	case Yielded:
 		return true
 	default:
 		return false
@@ -4568,6 +4571,60 @@ func (e ReferenceSegmentTargetType) Valid() bool {
 	}
 }
 
+// Defines values for RoomBackgroundTaskActivityPhase.
+const (
+	RoomBackgroundTaskActivityPhaseAwaitingModel     RoomBackgroundTaskActivityPhase = "awaiting_model"
+	RoomBackgroundTaskActivityPhaseComposeCommand    RoomBackgroundTaskActivityPhase = "compose_command"
+	RoomBackgroundTaskActivityPhaseComposeFileChange RoomBackgroundTaskActivityPhase = "compose_file_change"
+	RoomBackgroundTaskActivityPhaseComposeRead       RoomBackgroundTaskActivityPhase = "compose_read"
+	RoomBackgroundTaskActivityPhaseComposeSearch     RoomBackgroundTaskActivityPhase = "compose_search"
+	RoomBackgroundTaskActivityPhaseComposeTool       RoomBackgroundTaskActivityPhase = "compose_tool"
+	RoomBackgroundTaskActivityPhaseContextCompaction RoomBackgroundTaskActivityPhase = "context_compaction"
+	RoomBackgroundTaskActivityPhaseModelRetry        RoomBackgroundTaskActivityPhase = "model_retry"
+	RoomBackgroundTaskActivityPhasePermissionReview  RoomBackgroundTaskActivityPhase = "permission_review"
+	RoomBackgroundTaskActivityPhasePrefillingContext RoomBackgroundTaskActivityPhase = "prefilling_context"
+	RoomBackgroundTaskActivityPhaseResponding        RoomBackgroundTaskActivityPhase = "responding"
+	RoomBackgroundTaskActivityPhaseStopReview        RoomBackgroundTaskActivityPhase = "stop_review"
+	RoomBackgroundTaskActivityPhaseThinking          RoomBackgroundTaskActivityPhase = "thinking"
+	RoomBackgroundTaskActivityPhaseWorking           RoomBackgroundTaskActivityPhase = "working"
+)
+
+// Valid indicates whether the value is a known member of the RoomBackgroundTaskActivityPhase enum.
+func (e RoomBackgroundTaskActivityPhase) Valid() bool {
+	switch e {
+	case RoomBackgroundTaskActivityPhaseAwaitingModel:
+		return true
+	case RoomBackgroundTaskActivityPhaseComposeCommand:
+		return true
+	case RoomBackgroundTaskActivityPhaseComposeFileChange:
+		return true
+	case RoomBackgroundTaskActivityPhaseComposeRead:
+		return true
+	case RoomBackgroundTaskActivityPhaseComposeSearch:
+		return true
+	case RoomBackgroundTaskActivityPhaseComposeTool:
+		return true
+	case RoomBackgroundTaskActivityPhaseContextCompaction:
+		return true
+	case RoomBackgroundTaskActivityPhaseModelRetry:
+		return true
+	case RoomBackgroundTaskActivityPhasePermissionReview:
+		return true
+	case RoomBackgroundTaskActivityPhasePrefillingContext:
+		return true
+	case RoomBackgroundTaskActivityPhaseResponding:
+		return true
+	case RoomBackgroundTaskActivityPhaseStopReview:
+		return true
+	case RoomBackgroundTaskActivityPhaseThinking:
+		return true
+	case RoomBackgroundTaskActivityPhaseWorking:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RoomBackgroundTaskCancelResultStatus.
 const (
 	RoomBackgroundTaskCancelResultStatusCanceled   RoomBackgroundTaskCancelResultStatus = "canceled"
@@ -4580,6 +4637,39 @@ func (e RoomBackgroundTaskCancelResultStatus) Valid() bool {
 	case RoomBackgroundTaskCancelResultStatusCanceled:
 		return true
 	case RoomBackgroundTaskCancelResultStatusNotRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomBackgroundTaskStatus.
+const (
+	RoomBackgroundTaskStatusLoadingLocalModel  RoomBackgroundTaskStatus = "loading_local_model"
+	RoomBackgroundTaskStatusPending            RoomBackgroundTaskStatus = "pending"
+	RoomBackgroundTaskStatusQueued             RoomBackgroundTaskStatus = "queued"
+	RoomBackgroundTaskStatusRunning            RoomBackgroundTaskStatus = "running"
+	RoomBackgroundTaskStatusWaitingBackground  RoomBackgroundTaskStatus = "waiting_background"
+	RoomBackgroundTaskStatusWaitingForApproval RoomBackgroundTaskStatus = "waiting_for_approval"
+	RoomBackgroundTaskStatusYielded            RoomBackgroundTaskStatus = "yielded"
+)
+
+// Valid indicates whether the value is a known member of the RoomBackgroundTaskStatus enum.
+func (e RoomBackgroundTaskStatus) Valid() bool {
+	switch e {
+	case RoomBackgroundTaskStatusLoadingLocalModel:
+		return true
+	case RoomBackgroundTaskStatusPending:
+		return true
+	case RoomBackgroundTaskStatusQueued:
+		return true
+	case RoomBackgroundTaskStatusRunning:
+		return true
+	case RoomBackgroundTaskStatusWaitingBackground:
+		return true
+	case RoomBackgroundTaskStatusWaitingForApproval:
+		return true
+	case RoomBackgroundTaskStatusYielded:
 		return true
 	default:
 		return false
@@ -6686,10 +6776,10 @@ type AgentRuntimeStoppedStatusChangedEventOutcome string
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
 type AgentRuntimeWorkingStatusChangedEvent struct {
-	// QueueAhead Optional count of active or queued runs ahead when status is queued.
+	// QueueAhead Optional 1-indexed position in the model or capacity wait queue when status is queued (0 when admitted).
 	QueueAhead *int32 `json:"queue_ahead,omitempty"`
 
-	// Stage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+	// Stage Optional structured stage for queued status (loading_local_model while a standby local model loads before the Runtime starts, or yielded after a background Task yielded its model slot to higher- priority work and is waiting to resume). Clients branch on stage, never title prose.
 	Stage  *AgentRuntimeWorkingStatusChangedEventStage `json:"stage,omitempty"`
 	Status AgentRuntimeWorkingStatusChangedEventStatus `json:"status"`
 
@@ -6698,7 +6788,7 @@ type AgentRuntimeWorkingStatusChangedEvent struct {
 	Type  string  `json:"type"`
 }
 
-// AgentRuntimeWorkingStatusChangedEventStage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
+// AgentRuntimeWorkingStatusChangedEventStage Optional structured stage for queued status (loading_local_model while a standby local model loads before the Runtime starts, or yielded after a background Task yielded its model slot to higher- priority work and is waiting to resume). Clients branch on stage, never title prose.
 type AgentRuntimeWorkingStatusChangedEventStage string
 
 // AgentRuntimeWorkingStatusChangedEventStatus defines model for AgentRuntimeWorkingStatusChangedEvent.Status.
@@ -11048,15 +11138,33 @@ type Room struct {
 
 // RoomBackgroundTask defines model for RoomBackgroundTask.
 type RoomBackgroundTask struct {
-	CreatedAt time.Time `json:"created_at"`
+	// ActiveRunId Optional ID of the primary active Local Run whose state this summary reflects.
+	ActiveRunId *string `json:"active_run_id,omitempty"`
+
+	// ActivityKind Runtime-neutral kind of an activity. Each Runtime adapter classifies its own tools; a single shell command gets the kind its program shows. Clients present an activity by kind, not by tool name.
+	ActivityKind *AgentRuntimeActivityKind `json:"activity_kind,omitempty"`
+
+	// ActivityPhase Structured live execution phase when a background Task is running.
+	ActivityPhase *RoomBackgroundTaskActivityPhase `json:"activity_phase,omitempty"`
+	CreatedAt     time.Time                        `json:"created_at"`
+	EventOrdinal  *AgentRuntimeInt64               `json:"event_ordinal,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
 
+	// QueueAhead Optional 1-indexed position in the model or capacity wait queue when status is queued or yielded (0 when admitted).
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
 	// Requirement What the Room's Meta asked its AlterEgo to do.
 	Requirement string `json:"requirement"`
-	Title       string `json:"title"`
+
+	// Status Real-time scheduling or execution state of a background Task. pending means the Task has not been claimed or started yet. queued means the Task is waiting in a model or execution queue. loading_local_model means the Task is waiting for its standby local model to load. yielded means the Task yielded its model slot to higher-priority work and is waiting to resume. waiting_for_approval means the Task is paused waiting for a Human decision card. waiting_background means the Task is waiting for an open background tool. running means the Task is actively executing.
+	Status *RoomBackgroundTaskStatus `json:"status,omitempty"`
+	Title  string                    `json:"title"`
 }
+
+// RoomBackgroundTaskActivityPhase Structured live execution phase when a background Task is running.
+type RoomBackgroundTaskActivityPhase string
 
 // RoomBackgroundTaskCancelResult defines model for RoomBackgroundTaskCancelResult.
 type RoomBackgroundTaskCancelResult struct {
@@ -11073,6 +11181,9 @@ type RoomBackgroundTaskList struct {
 	// Items Oldest first. Waiting for an approval counts as running; a Task leaves the list once it is idle, failed or canceled.
 	Items []RoomBackgroundTask `json:"items"`
 }
+
+// RoomBackgroundTaskStatus Real-time scheduling or execution state of a background Task. pending means the Task has not been claimed or started yet. queued means the Task is waiting in a model or execution queue. loading_local_model means the Task is waiting for its standby local model to load. yielded means the Task yielded its model slot to higher-priority work and is waiting to resume. waiting_for_approval means the Task is paused waiting for a Human decision card. waiting_background means the Task is waiting for an open background tool. running means the Task is actively executing.
+type RoomBackgroundTaskStatus string
 
 // RoomChannel External messaging channel bridged to this Room.
 type RoomChannel string

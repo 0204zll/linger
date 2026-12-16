@@ -3510,19 +3510,36 @@ describe("RunLoop", () => {
       await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(2));
       expect(openedSessions).toHaveLength(1);
       const session = openedSessions[0]!;
+      await vi.waitFor(() =>
+        expect(session.updates).toContainEqual({
+          type: "status.changed",
+          status: "queued",
+          stage: "yielded",
+        }),
+      );
       const updatesBeforeYieldQueue = session.updates.length;
 
       harness.provider.starts[1]!.spec.onQueueWait?.(2);
       await vi.waitFor(() =>
         expect(session.updates.slice(updatesBeforeYieldQueue)).toEqual([
-          { type: "status.changed", status: "queued", queueAhead: 2 },
+          {
+            type: "status.changed",
+            status: "queued",
+            stage: "yielded",
+            queueAhead: 2,
+          },
         ]),
       );
 
       resumeGate.resolve(resumed);
       await vi.waitFor(() =>
         expect(session.updates.slice(updatesBeforeYieldQueue)).toEqual([
-          { type: "status.changed", status: "queued", queueAhead: 2 },
+          {
+            type: "status.changed",
+            status: "queued",
+            stage: "yielded",
+            queueAhead: 2,
+          },
           { type: "status.changed", status: "working" },
         ]),
       );
@@ -3553,6 +3570,98 @@ describe("RunLoop", () => {
       harness.state.close();
     },
   );
+
+  it("publishes queued yielded status and queue_ahead across yield waits and transitions back to working on resume", async () => {
+    const statusPublisher = new RecordingRuntimeStatusPublisher();
+    const harness = createHarness(undefined, undefined, statusPublisher);
+    const first = new FakeRun();
+    const resumed = new FakeRun();
+    const resumeGate = deferred<AgentRun>();
+    harness.provider.runs.push(first);
+    const runId = enqueue(
+      harness.state,
+      message("background-work", "room:room-1"),
+    );
+
+    harness.execution.start();
+    await vi.waitFor(() => expect(first.waitCalls).toBe(1));
+    await vi.waitFor(() =>
+      expect(statusPublisher.sessions[0]?.readyCount).toBe(1),
+    );
+
+    harness.provider.startGate = resumeGate;
+    first.fail(new ProviderRunYieldedError({ threadId: "retained" }));
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(statusPublisher.sessions[0]?.updates).toEqual([
+        { type: "status.changed", status: "queued", stage: "yielded" },
+      ]),
+    );
+
+    harness.provider.starts[1]!.spec.onQueueWait?.(2);
+    await vi.waitFor(() =>
+      expect(statusPublisher.sessions[0]?.updates).toEqual([
+        { type: "status.changed", status: "queued", stage: "yielded" },
+        {
+          type: "status.changed",
+          status: "queued",
+          stage: "yielded",
+          queueAhead: 2,
+        },
+      ]),
+    );
+
+    harness.provider.startGate = undefined;
+    resumeGate.resolve(resumed);
+    await vi.waitFor(() =>
+      expect(statusPublisher.sessions[0]?.readyCount).toBe(2),
+    );
+    resumed.complete("done");
+    await vi.waitFor(() =>
+      expect(harness.state.getLocalRun(runId)?.status).toBe("succeeded"),
+    );
+
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
+
+  it("publishes working fallback after yield when the status session omits markReady", async () => {
+    const updates: unknown[] = [];
+    const statusPublisher = {
+      open: vi.fn(async () => ({
+        publish: vi.fn(async (batch: readonly unknown[]) => {
+          updates.push(...batch);
+        }),
+      })),
+      close: vi.fn(async () => undefined),
+    };
+    const harness = createHarness(undefined, undefined, statusPublisher);
+    const first = new FakeRun();
+    const resumed = new FakeRun();
+    harness.provider.runs.push(first, resumed);
+    const runId = enqueue(
+      harness.state,
+      message("background-work", "room:room-1"),
+    );
+
+    harness.execution.start();
+    await vi.waitFor(() => expect(first.waitCalls).toBe(1));
+    first.fail(new ProviderRunYieldedError({ threadId: "retained" }));
+    await vi.waitFor(() => expect(resumed.waitCalls).toBe(1));
+    await vi.waitFor(() =>
+      expect(updates).toEqual([
+        { type: "status.changed", status: "queued", stage: "yielded" },
+        { type: "status.changed", status: "working" },
+      ]),
+    );
+    resumed.complete("done");
+    await vi.waitFor(() =>
+      expect(harness.state.getLocalRun(runId)?.status).toBe("succeeded"),
+    );
+
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
 
   it("cancels queued and running Local Runs without re-enqueueing input", async () => {
     const harness = createHarness();

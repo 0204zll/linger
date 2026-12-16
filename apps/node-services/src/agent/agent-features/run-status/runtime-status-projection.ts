@@ -9,6 +9,9 @@ export const projectRunEventToRuntimeStatus = (
       type: "status.changed",
       status: event.status,
       ...(event.stage === undefined ? {} : { stage: event.stage }),
+      ...(event.status === "queued" && event.queueAhead !== undefined
+        ? { queueAhead: event.queueAhead }
+        : {}),
       ...(event.title === undefined ? {} : { title: event.title }),
     };
   }

@@ -24,6 +24,7 @@ import {
   runtimeBackgroundLabel,
   runtimeFollowUpWarning,
   runtimeQueueLabel,
+  runtimeQueuedStatusLabel,
 } from "../runtime-status/runtime-live-status";
 import { runtimeStatusMessages as m } from "../runtime-status/runtime-status.messages";
 import {
@@ -69,6 +70,7 @@ import {
   type RuntimeOutputPresentation,
   type RuntimePlanPresentation,
   type RuntimeStatusMark,
+  type RuntimeStatusStage,
 } from "@/features/rooms/runtime-status/runtime-presentation-events";
 
 import { AgentRunResendButton, AgentRunStopButton } from "./room-run-controls";
@@ -943,7 +945,7 @@ function resolveAgentRuntimeStatusSegment({
     | "visibility_kind"
     | "visibility_title"
   >;
-  stage?: "loading_local_model";
+  stage?: RuntimeStatusStage;
   status: "queued" | "working" | "thinking" | "waiting_background";
   t: Translate;
   terminalOutcome?: "canceled" | "completed" | "failed";
@@ -1064,37 +1066,45 @@ function resolveAgentRuntimeStatusSegment({
                   phase: true,
                   transient: "fallback",
                 }
-              : status === "queued"
+              : status === "queued" && stage === "yielded"
                 ? {
-                    tone: "wait",
-                    ...(countAhead && countAhead > 0
-                      ? { queueAhead: countAhead }
-                      : {}),
+                    tone: "live",
+                    indicator: "clock",
+                    text: runtimeQueuedStatusLabel(t, countAhead),
+                    phase: true,
+                    transient: "fallback",
                   }
-                : status === "waiting_background"
+                : status === "queued"
                   ? {
-                      tone: "live",
-                      indicator: "clock",
-                      text: t(m.stateWaitingBackground),
-                      phase: true,
-                      transient: "fallback",
+                      tone: "wait",
+                      ...(countAhead && countAhead > 0
+                        ? { queueAhead: countAhead }
+                        : {}),
                     }
-                  : outputs.length > 0 &&
-                      !activeActivities.some(
-                        (activity) => activity.kind !== "message",
-                      )
-                    ? working
-                    : queue.length > 0
-                      ? queue.at(-1)!.content
-                      : status === "thinking" &&
-                          (!marks.length || marks.at(-1)?.type === "thinking")
-                        ? {
-                            tone: "live",
-                            text: title?.trim() || t(m.stateThinking),
-                          }
-                        : first && activities.length === 0
-                          ? { tone: "wait" }
-                          : working;
+                  : status === "waiting_background"
+                    ? {
+                        tone: "live",
+                        indicator: "clock",
+                        text: t(m.stateWaitingBackground),
+                        phase: true,
+                        transient: "fallback",
+                      }
+                    : outputs.length > 0 &&
+                        !activeActivities.some(
+                          (activity) => activity.kind !== "message",
+                        )
+                      ? working
+                      : queue.length > 0
+                        ? queue.at(-1)!.content
+                        : status === "thinking" &&
+                            (!marks.length || marks.at(-1)?.type === "thinking")
+                          ? {
+                              tone: "live",
+                              text: title?.trim() || t(m.stateThinking),
+                            }
+                          : first && activities.length === 0
+                            ? { tone: "wait" }
+                            : working;
   const visibilityLine =
     runStatus && runStatus.status === "active" && !runStatus.replied
       ? visibilityLineContent(runStatus, t)
@@ -1108,6 +1118,7 @@ function resolveAgentRuntimeStatusSegment({
     !phase &&
     status !== "waiting_background" &&
     stage !== "loading_local_model" &&
+    stage !== "yielded" &&
     (runStatus?.visibility_kind !== "starting" ||
       (status !== "thinking" &&
         activities.length === 0 &&

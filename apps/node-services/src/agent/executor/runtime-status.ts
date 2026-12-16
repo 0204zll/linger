@@ -200,7 +200,10 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
       if (
         !isHttpBadRequest(error) ||
         !events.some(
-          ({ event }) => "queue_ahead" in event || "progress" in event,
+          ({ event }) =>
+            "queue_ahead" in event ||
+            "progress" in event ||
+            ("stage" in event && event.stage === "yielded"),
         )
       ) {
         throw error;
@@ -209,8 +212,20 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
         executionId,
         operation: "offerPresentationEvents",
       });
+      // Strip only the newest stage value first so older TeamHub releases that
+      // already accept queue_ahead still keep queue depth after a yield.
+      const hasYieldedStage = events.some(
+        ({ event }) => "stage" in event && event.stage === "yielded",
+      );
       const legacy = events.flatMap((offered) => {
         const { event } = offered;
+        if (hasYieldedStage) {
+          if ("stage" in event && event.stage === "yielded") {
+            const { stage: _, ...rest } = event;
+            return [{ ...offered, event: rest }];
+          }
+          return [offered];
+        }
         if ("queue_ahead" in event) {
           const { queue_ahead: _, ...rest } = event;
           return rest.stage === undefined && rest.title === undefined
@@ -323,7 +338,7 @@ const toContractEvent = (
     if (update.stage !== undefined) {
       if (
         update.status !== "queued" ||
-        update.stage !== "loading_local_model"
+        (update.stage !== "loading_local_model" && update.stage !== "yielded")
       ) {
         throw new TypeError("Runtime status stage is invalid");
       }

@@ -56,6 +56,7 @@ import {
 } from "../test-support/local-computer-registry.js";
 import { createTestRunnerCredentialAuthority } from "../test-support/runner-credential-authority.js";
 import type {
+  RunnerOperationEvent,
   RunnerOperationTarget,
   RunnerOperation,
 } from "../../../src/agent/runner-gateway/runner-operation.js";
@@ -3000,7 +3001,7 @@ interface SentCommand {
   readonly command: Record<string, unknown>;
 }
 
-const deltaText = (event: RunEvent): string | undefined =>
+const deltaText = (event: RunnerOperationEvent): string | undefined =>
   event.type === "message.delta" ? event.delta : undefined;
 
 const codexMessageLine = (id: string, text: string): string =>
@@ -4023,7 +4024,10 @@ async function verifyManagerRevocationThroughGoDaemon(options: {
 // Consumes a handle's event stream in the background, timestamping each event
 // as it is pushed downstream. A single consumer, like the Shell.
 const observeOperationEvents = (operation: RunnerOperation) => {
-  const received: Array<{ readonly event: RunEvent; readonly at: number }> = [];
+  const received: Array<{
+    readonly event: RunnerOperationEvent;
+    readonly at: number;
+  }> = [];
   const done = (async () => {
     for await (const event of operation.events)
       received.push({ event, at: performance.now() });

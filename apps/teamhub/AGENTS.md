@@ -759,3 +759,22 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   `running`). Both `running_room_ids` and `failed_room_ids` enforce active
   Human participation (`room_actor_participating`) and non-deleted Room/Thread
   visibility.
+- Background Task live status (`GET /v0/rooms/{roomId}/background-tasks` in
+  `internal/collaboration/room_control.go` and `background_task_status.go`):
+  each visible (non-quiet) active Task is read with its primary active Local
+  Run (executing Run first, otherwise next claimable Run in chat-first arrival
+  order) and live presentation events inside one `RepeatableRead` `ReadOnly`
+  transaction (`ListRoomVisibleBackgroundTasks` +
+  `ListBackgroundTaskRunLiveEvents`). Each summary includes optional `status`
+  (`pending`, `queued`, `loading_local_model`, `yielded`,
+  `waiting_for_approval`, `waiting_background`, `running`), `active_run_id`,
+  `event_ordinal`, `queue_ahead`, `activity_phase`, and `activity_kind`; a
+  post-wait activity/plan/output watermark prevents completed steps from
+  resurrecting obsolete waiting states. `OfferRuntimePresentationEvents`
+  accepts `stage: "yielded"` on `status: "queued"`; `RequeueLocalRun` appends
+  an attempt-scoped `queued` status event and republishes status; and visible
+  Task Run status/activity/plan changes, `RequeueLocalRun`, and Task execution
+  status transitions publish lightweight `room-background-tasks`
+  (`InvalidateRoomBackgroundTasks`, registered in `human-events.yaml`) hints to
+  every origin/home Room (`ListTaskOriginRoomIDs`, excluding quiet Tasks)
+  without adding origin `room_events` rows or locks.

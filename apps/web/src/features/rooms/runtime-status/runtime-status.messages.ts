@@ -73,18 +73,15 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   resendFailed: "Resend failed. Try again.",
   // Background Tasks of the Room's Meta.
   backgroundTasks: "Background tasks",
-  backgroundTasksRunning: {
-    one: "{count} task running in the background",
-    other: "{count} tasks running in the background",
+  backgroundTasksCount: {
+    one: "{count} task",
+    other: "{count} tasks",
   },
   openTask: "Open task {title}",
   cancelTask: "Cancel {title}",
   cancelTaskNotConfirmed: "Cancel of {title} was not confirmed; retry",
   cancelTaskAction: "Cancel task",
   canceling: "Canceling",
-  runningMinutes: "{minutes} min",
-  runningHours: "{hours} h",
-  runningDays: "{days} d",
   // The Message a link pointed at, shown above the timeline.
   linkedSourceMessage: "Linked source Message",
   closeLinkedSourceMessage: "Close linked source Message",
@@ -153,6 +150,7 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   taskSentTo: "Sent to",
   taskStopped: "Stopped",
   tasksChecked: "Checked on tasks",
+  taskStatusQueued: "Queued",
   taskStatusRunning: "Running",
   taskStatusNeedsApproval: "Needs approval",
   taskStatusFinished: "Finished",

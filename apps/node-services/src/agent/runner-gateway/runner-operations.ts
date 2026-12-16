@@ -664,7 +664,10 @@ export class RunnerOperations {
   async #resumeModelLease(operation: RunnerOperationState): Promise<void> {
     const operationId = operation.start.operation_id;
     try {
-      await this.#leases.get(operationId)?.resume();
+      await this.#leases.get(operationId)?.resume(undefined, (queueAhead) => {
+        operation.pushLeaseQueueStatus(queueAhead);
+      });
+      operation.clearLeaseQueueStatus();
     } catch (error) {
       if (error instanceof LocalComputerOfflineError) return;
       logAgentEvent("warn", "runner.operation.model_lease_resume_failed", {

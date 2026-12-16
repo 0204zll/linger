@@ -5,7 +5,9 @@ components:
       description: >-
         What changed. room: the Room summary, unread or read state, or a card shown in the Room
         (id is the Room ID). room-run-status: the active Run statuses shown in a Room changed
-        (id is the Room ID). document: a Document's metadata, access, comments, or access requests
+        (id is the Room ID). room-background-tasks: the visible background Tasks or their live
+        statuses shown in an origin or Voice Live home Room changed (id is the origin/home Room ID).
+        document: a Document's metadata, access, comments, or access requests
         (id is the Document ID). document-access: the same, and the Document's access may have been
         revoked, so cached Document bytes must be dropped (id is the Document ID). directory, agents (availability, status, and activity),
         another-me, computers, connections, and work-items name a Tenant collection (id is the
@@ -17,6 +19,7 @@ components:
         [
           room,
           room-run-status,
+          room-background-tasks,
           directory,
           agents,
           another-me,

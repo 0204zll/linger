@@ -11,9 +11,10 @@ import {
 const EMPTY_BACKGROUND_TASKS: readonly TeamHubRoomBackgroundTask[] = [];
 
 /**
- * The background Tasks this Room's Meta delegated that are still running. A
- * new Task arrives with the Room's work_item.changed event; while any run,
- * the list is polled so a finished one leaves it.
+ * The background Tasks this Room's Meta delegated that are still active. New
+ * Tasks arrive with work_item.changed, live scheduling and execution changes
+ * arrive with room-background-tasks invalidation hints, and a light poll stays
+ * active while any Task remains so missed hints or older servers still refresh.
  */
 export function useRoomBackgroundTasks({
   client,
@@ -36,7 +37,7 @@ export function useRoomBackgroundTasks({
       ),
     enabled: enabled && Boolean(roomId),
     refetchInterval: (query) =>
-      query.state.data?.items.length ? 10_000 : false,
+      query.state.data?.items.length ? 5_000 : false,
   });
   return tasks.data?.items ?? EMPTY_BACKGROUND_TASKS;
 }

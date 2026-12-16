@@ -211,6 +211,7 @@ func (s *Service) OfferRuntimePresentationEvents(ctx context.Context, input Offe
 	}
 	var last int64
 	appended := false
+	notifyTaskOrigins := false
 	for index, event := range events {
 		commandID := input.Events[index].CommandID
 		if log.taskRun() {
@@ -248,10 +249,13 @@ func (s *Service) OfferRuntimePresentationEvents(ctx context.Context, input Offe
 				return OfferPresentationEventResult{}, err
 			}
 		}
+		if event.EventType == "status.changed" || event.EventType == "activity.started" || event.EventType == "activity.finished" || event.EventType == "plan.updated" {
+			notifyTaskOrigins = true
+		}
 		last, appended = inserted.EventOrdinal, true
 	}
 	if appended {
-		if err := log.publish(ctx, queries); err != nil {
+		if err := log.publishWithTaskOrigins(ctx, queries, notifyTaskOrigins); err != nil {
 			return OfferPresentationEventResult{}, err
 		}
 	}
@@ -561,7 +565,7 @@ func normalizeOfferedPresentationEvent(raw json.RawMessage) (normalizedPresentat
 		var event workingStatusEvent
 		if strictJSON(raw, &event) != nil || event.Type != "status.changed" ||
 			event.Status != "queued" && event.Status != "working" && event.Status != "thinking" && event.Status != "waiting_background" ||
-			event.Stage != nil && (event.Status != "queued" || *event.Stage != "loading_local_model") ||
+			event.Stage != nil && (event.Status != "queued" || (*event.Stage != "loading_local_model" && *event.Stage != "yielded")) ||
 			event.QueueAhead != nil && (event.Status != "queued" || *event.QueueAhead < 0) ||
 			event.Title != nil && ((event.Status != "thinking" && event.Status != "queued") || strings.TrimSpace(*event.Title) == "" || len([]rune(*event.Title)) > 50000) {
 			return normalizedPresentationEvent{}, ErrInvalid

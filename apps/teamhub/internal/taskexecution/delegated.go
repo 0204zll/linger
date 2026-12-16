@@ -345,6 +345,9 @@ func setDelegatedTaskStatus(
 			return 0, err
 		}
 	}
+	if err := agentruntimestate.PublishTaskOriginInvalidations(ctx, queries, snapshot.TenantID, snapshot.TaskID); err != nil {
+		return 0, err
+	}
 	return nextRevision, nil
 }
 

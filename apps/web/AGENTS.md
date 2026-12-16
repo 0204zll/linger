@@ -89,7 +89,25 @@ tool completions and the next call, until a narrative beat or Run stop.
   Task activity and conversation views pause their
   live indicators while the Task waits for approval. Task conversations refresh
   native history on Run revision changes, every three seconds while active,
-  and on an observed stop with one more read two seconds later. Native history
+  and on an observed stop with one more read two seconds later. Background Task
+  summaries (`GET /v0/rooms/{roomId}/background-tasks`, refreshed live via
+  `room-background-tasks` SSE invalidation hints with a 5-second fallback poll)
+  carry structured real-time `status` (`pending`, `queued`,
+  `loading_local_model`, `yielded`, `waiting_for_approval`,
+  `waiting_background`, `running`), optional `queue_ahead`, `activity_phase`,
+  and `activity_kind`. `BackgroundTasksPill` keeps concise count copy
+  (`{count} task(s)`) while switching its leading status icon between neutral
+  active execution, soft warning queued/loading waits, and approval waits
+  (never spinning when all tasks are waiting). Expanded popover rows omit
+  elapsed timestamps and stay two lines: running tasks show a neutral dot with
+  title + brief, while queued (folding internal `pending`, `queued`, and
+  `yielded`), `loading_local_model`, and `waiting_for_approval` tasks highlight
+  with the soft warning icon and replace the second line with the live waiting
+  status. Live updates also flow into `TaskConversationDialog` (which keeps
+  presentation events active alongside native trajectory records so mid-run
+  queue/yield states surface once in the middle run header without duplicating
+  top title pills or bottom activity notices, alongside
+  `TaskActivitiesPanelTab`). Native history
   pairs reused tool IDs by transcript position within their turn and parent.
   It folds copies within an attempt before matching complete replayed pairs.
   Activity details localize fixed progress labels and display free-form notes

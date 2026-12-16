@@ -1,3 +1,4 @@
+import { Clock01Icon } from "@hugeicons/core-free-icons";
 import {
   useInfiniteQuery,
   useQuery,
@@ -14,6 +15,7 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import {
@@ -23,11 +25,13 @@ import {
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubMessage,
+  TeamHubRoomBackgroundTask,
   TeamHubRunStatus,
   TeamHubTaskExecution,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { CancelTaskButton } from "../../chat/cancel-task-button";
 import { useCancelRoomBackgroundTask } from "../../chat/use-room-background-tasks";
@@ -42,6 +46,18 @@ import {
   teamHubIdentityQueryOptions,
 } from "../../room-queries";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
+import {
+  backgroundTaskStatusLabel,
+  isBackgroundTaskQueuedOrLoadingStatus,
+} from "../../runtime-status/background-task-status";
+import {
+  deriveTaskRunLiveStatus,
+  isBackgroundTaskWaitingStatus,
+  isSummaryFresherThanEvents,
+  selectPrimaryActiveTaskRun,
+  type BackgroundTaskLiveStatus,
+} from "../../runtime-status/background-task-status-derive";
+import { runtimeStoppedEvent } from "../../runtime-status/runtime-presentation-events";
 import {
   TaskActivityLinksProvider,
   TaskStatusPill,
@@ -98,6 +114,7 @@ export function TaskConversationProvider({
  * it raised, answerable here.
  */
 export function TaskConversationDialog({
+  backgroundTask,
   onClose,
   onSelectMessage,
   originRoomId,
@@ -105,6 +122,7 @@ export function TaskConversationDialog({
   tenantId,
   title,
 }: {
+  backgroundTask?: TeamHubRoomBackgroundTask;
   onClose: () => void;
   onSelectMessage?: (messageId: string, roomId?: string) => void;
   /** The Room whose Meta delegated the Task; its members can cancel it. */
@@ -125,6 +143,28 @@ export function TaskConversationDialog({
   const execution = data.execution.data;
   const { active, paused } = taskExecutionLifecycle(execution);
   const live = active || paused;
+  const activeRunStatus = useMemo(
+    () => selectPrimaryActiveTaskRun(data.runStatuses),
+    [data.runStatuses],
+  );
+  const pendingLiveStatus = useMemo(() => {
+    if (
+      activeRunStatus ||
+      ((data.activities.isPending || data.activities.error) && !backgroundTask)
+    ) {
+      return undefined;
+    }
+    return deriveTaskRunLiveStatus({
+      execution,
+      fallback: backgroundTask,
+    });
+  }, [
+    execution,
+    backgroundTask,
+    activeRunStatus,
+    data.activities.isPending,
+    data.activities.error,
+  ]);
   const messages = useInfiniteQuery({
     ...roomMessagesInfiniteQueryOptions(client, tenantId, data.roomId ?? ""),
     enabled: Boolean(data.roomId),
@@ -165,6 +205,13 @@ export function TaskConversationDialog({
       ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     [conversation.data, data.runStatuses],
   );
+  const showPendingBanner =
+    !conversation.isPending &&
+    !data.activities.isPending &&
+    !activeRunStatus &&
+    (active || (execution === undefined && backgroundTask !== undefined)) &&
+    pendingLiveStatus !== undefined &&
+    pendingLiveStatus.status !== "waiting_for_approval";
 
   function selectMessage(messageId: string, messageRoomId?: string) {
     if (!messageRoomId) return;
@@ -193,7 +240,12 @@ export function TaskConversationDialog({
       title={
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate">{title}</span>
-          {execution ? <TaskStatusPill status={execution.status} /> : null}
+          {execution && execution.status !== "running" ? (
+            <TaskStatusPill status={execution.status} />
+          ) : !execution &&
+            backgroundTask?.status === "waiting_for_approval" ? (
+            <TaskStatusPill status="waiting_for_approval" />
+          ) : null}
         </span>
       }
     >
@@ -205,42 +257,54 @@ export function TaskConversationDialog({
         {conversation.isPending || data.activities.isPending ? (
           <PanelLoading label={t(sidePanelMessages.loadingTask)} />
         ) : (
-          entries.map((entry) =>
-            entry.kind === "input" ? (
-              entry.input.source === "system" ? (
-                <p
-                  className="px-12 text-center text-xs text-app-muted"
-                  key={entry.key}
-                >
-                  {entry.input.body}
-                </p>
-              ) : (
-                <TaskInputBubble
-                  authorKind={entry.input.author.kind}
-                  body={entry.input.body}
-                  key={entry.key}
-                />
-              )
-            ) : entry.kind === "run" ? (
-              <TaskConversationRun
-                key={`${tenantId}:${entry.key}`}
-                messages={publicMessages}
-                execution={execution}
-                onSelectMessage={selectMessage}
-                roomId={data.roomId ?? ""}
-                runStatus={entry.runStatus}
-                tenantId={tenantId}
-              />
-            ) : (
-              <div className="pr-12 pl-11" key={entry.key}>
-                <TaskApprovalCard
-                  messageId={entry.card.message_id}
-                  roomId={entry.card.room_id}
+          <>
+            {entries.map((entry) =>
+              entry.kind === "input" ? (
+                entry.input.source === "system" ? (
+                  <p
+                    className="px-12 text-center text-xs text-app-muted"
+                    key={entry.key}
+                  >
+                    {entry.input.body}
+                  </p>
+                ) : (
+                  <TaskInputBubble
+                    authorKind={entry.input.author.kind}
+                    body={entry.input.body}
+                    key={entry.key}
+                  />
+                )
+              ) : entry.kind === "run" ? (
+                <TaskConversationRun
+                  backgroundTask={
+                    entry.runStatus.id === activeRunStatus?.id &&
+                    (!backgroundTask?.active_run_id ||
+                      backgroundTask.active_run_id === entry.runStatus.run_id)
+                      ? backgroundTask
+                      : undefined
+                  }
+                  key={`${tenantId}:${entry.key}`}
+                  messages={publicMessages}
+                  execution={execution}
+                  onSelectMessage={selectMessage}
+                  roomId={data.roomId ?? ""}
+                  runStatus={entry.runStatus}
                   tenantId={tenantId}
                 />
-              </div>
-            ),
-          )
+              ) : (
+                <div className="pr-12 pl-11" key={entry.key}>
+                  <TaskApprovalCard
+                    messageId={entry.card.message_id}
+                    roomId={entry.card.room_id}
+                    tenantId={tenantId}
+                  />
+                </div>
+              ),
+            )}
+            {showPendingBanner && pendingLiveStatus ? (
+              <TaskLiveStatusNotice liveStatus={pendingLiveStatus} />
+            ) : null}
+          </>
         )}
       </div>
     </ModalDialog>
@@ -249,6 +313,7 @@ export function TaskConversationDialog({
 
 /** One AlterEgo turn, step by step: its own history, or live progress. */
 export function TaskConversationRun({
+  backgroundTask,
   messages,
   execution,
   onSelectMessage,
@@ -256,6 +321,7 @@ export function TaskConversationRun({
   runStatus,
   tenantId,
 }: {
+  backgroundTask?: TeamHubRoomBackgroundTask;
   messages?: readonly TeamHubMessage[];
   execution?: TeamHubTaskExecution | null;
   onSelectMessage: (messageId: string, roomId?: string) => void;
@@ -328,13 +394,37 @@ export function TaskConversationRun({
     hasVisibleTrajectoryItems(t, history.data.records, active)
       ? history.data.records
       : undefined;
+  // Keep presentation events synced while active so queued/yielded/loading
+  // states still surface even after native transcript records exist.
   const events = useTaskActivityEvents({
     tenantId,
     roomId,
     runStatusId: runStatus.id,
-    revision: runStatus.revision,
-    enabled: Boolean(roomId) && !native && !history.isPending,
+    revision: effectiveTaskRunRevision(runStatus, backgroundTask),
+    enabled: Boolean(roomId) && (active || (!native && !history.isPending)),
   });
+  const terminalFromEvents = Boolean(runtimeStoppedEvent(events.data?.items));
+  const effectiveActive = active && !terminalFromEvents;
+  const effectiveLifecycle = terminalFromEvents ? "ended" : lifecycle;
+  const cachedThroughOrdinal =
+    events.data?.published_through_ordinal ??
+    events.data?.items.at(-1)?.event_ordinal;
+  const summaryFresher =
+    effectiveActive &&
+    isSummaryFresherThanEvents(backgroundTask, runStatus, cachedThroughOrdinal);
+  const runLiveStatus = effectiveActive
+    ? deriveTaskRunLiveStatus({
+        execution,
+        fallback: backgroundTask,
+        publishedThroughOrdinal: events.data?.published_through_ordinal,
+        records: events.data?.items,
+        runStatus,
+      })
+    : undefined;
+  const isWaiting =
+    runLiveStatus !== undefined &&
+    isBackgroundTaskWaitingStatus(runLiveStatus.status);
+  const pauseForFresherWaiting = summaryFresher && isWaiting;
   return (
     <div className="flex gap-2 pr-12">
       <ActorAvatar
@@ -346,7 +436,20 @@ export function TaskConversationRun({
       <div className="min-w-0 flex-1">
         <p className="mb-1 flex items-center gap-2 text-sm text-app-ink">
           {runStatus.agent.display_name}
-          {active ? (
+          {effectiveActive && isWaiting && runLiveStatus ? (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 text-xs",
+                isBackgroundTaskQueuedOrLoadingStatus(runLiveStatus.status)
+                  ? "text-app-warning"
+                  : "text-app-muted",
+              )}
+              data-testid="task-run-header-status"
+            >
+              <Icon icon={Clock01Icon} size={12} />
+              {backgroundTaskStatusLabel(t, runLiveStatus)}
+            </span>
+          ) : effectiveActive ? (
             <span
               aria-label={t(m.agentWorking)}
               className="activity-shimmer text-xs text-app-activity-muted"
@@ -359,18 +462,34 @@ export function TaskConversationRun({
           ) : null}
         </p>
         {native ? (
-          <RuntimeTrajectoryView live={active} records={native} />
+          <RuntimeTrajectoryView
+            live={effectiveActive}
+            paused={isWaiting}
+            records={native}
+          />
         ) : events.data ? (
           <div className="[&_ol]:px-0 [&_ol]:py-1">
             <RuntimeActivityPath
               embedded
-              lifecycle={lifecycle}
+              emptyLiveStatus={
+                runLiveStatus &&
+                !isWaiting &&
+                ((runLiveStatus.activityPhase &&
+                  runLiveStatus.activityPhase !== "working") ||
+                  runLiveStatus.activityKind)
+                  ? backgroundTaskStatusLabel(t, runLiveStatus)
+                  : undefined
+              }
+              hideWaitingStatusNotice
+              lifecycle={pauseForFresherWaiting ? "paused" : effectiveLifecycle}
               messages={messages}
               onSelectMessage={onSelectMessage}
+              queueAhead={runStatus.queue_ahead}
               records={events.data.items}
               roomId={roomId}
-              startedAt={runStatus.created_at}
+              startedAt={isWaiting ? undefined : runStatus.created_at}
               updatedAt={runStatus.updated_at}
+              useTaskQueueStatus
             />
           </div>
         ) : events.error ? (
@@ -393,6 +512,51 @@ export function TaskConversationRun({
           <PanelLoading label={t(sidePanelMessages.loadingActivity)} />
         )}
       </div>
+    </div>
+  );
+}
+
+function effectiveTaskRunRevision(
+  runStatus: Pick<TeamHubRunStatus, "run_id" | "revision">,
+  backgroundTask?: Pick<
+    TeamHubRoomBackgroundTask,
+    "active_run_id" | "event_ordinal"
+  >,
+): number {
+  if (
+    !backgroundTask?.event_ordinal ||
+    (backgroundTask.active_run_id &&
+      backgroundTask.active_run_id !== runStatus.run_id)
+  ) {
+    return runStatus.revision;
+  }
+  const summaryOrdinal = Number(backgroundTask.event_ordinal);
+  return Number.isSafeInteger(summaryOrdinal) &&
+    summaryOrdinal > runStatus.revision
+    ? summaryOrdinal
+    : runStatus.revision;
+}
+
+function TaskLiveStatusNotice({
+  liveStatus,
+}: {
+  liveStatus: BackgroundTaskLiveStatus;
+}) {
+  const t = useT();
+  const isWarning =
+    isBackgroundTaskQueuedOrLoadingStatus(liveStatus.status) ||
+    liveStatus.status === "waiting_for_approval";
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2 rounded-lg bg-app-surface-soft px-3 py-2 text-xs",
+        isWarning ? "text-app-warning" : "text-app-muted",
+      )}
+      data-task-status={liveStatus.status}
+      data-testid="task-live-status-notice"
+    >
+      <Icon icon={Clock01Icon} size={13} />
+      <span>{backgroundTaskStatusLabel(t, liveStatus)}</span>
     </div>
   );
 }

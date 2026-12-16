@@ -6,6 +6,7 @@ import type {
 } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 import type { AgentLogger } from "../../../src/agent/observability/agent-log.js";
 import { createRuntimeStatusPublisher } from "../../../src/agent/executor/runtime-status.js";
+import { projectRunEventToRuntimeStatus } from "../../../src/agent/agent-features/run-status/runtime-status-projection.js";
 import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 
 const contextKey = '["meta","agent_1","room","room-1"]';
@@ -756,6 +757,138 @@ describe("TeamHub Runtime status publisher", () => {
         type: "status.changed",
         status: "thinking",
       },
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "runtime_status.legacy_teamhub_fallback",
+      { executionId: "run_1", operation: "offerPresentationEvents" },
+    );
+  });
+
+  it("publishes queued yielded status with optional queue_ahead and rejects yielded on non-queued status", async () => {
+    const fixture = createClientFixture();
+    const { log, logger } = createTestLogger();
+    const publisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+    const session = await publisher.open(validOpenInput());
+
+    await session.publish([
+      { type: "status.changed", status: "queued", stage: "yielded" },
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queueAhead: 2,
+      },
+      {
+        type: "status.changed",
+        status: "working",
+        stage: "yielded",
+      } as unknown as Parameters<typeof session.publish>[0][number],
+    ]);
+
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      { type: "status.changed", status: "working" },
+      { type: "status.changed", status: "queued", stage: "yielded" },
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queue_ahead: 2,
+      },
+    ]);
+
+    const projected = projectRunEventToRuntimeStatus({
+      type: "status.changed",
+      status: "queued",
+      queueAhead: 3,
+    });
+    expect(projected).toEqual({
+      type: "status.changed",
+      status: "queued",
+      queueAhead: 3,
+    });
+    await session.publish([projected!]);
+    expect(fixture.offers.at(-1)?.event).toEqual({
+      type: "status.changed",
+      status: "queued",
+      queue_ahead: 3,
+    });
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "runtime_status.update_invalid",
+      expect.objectContaining({
+        executionId: "run_1",
+        eventType: "status.changed",
+      }),
+    );
+  });
+
+  it("strips stage=yielded before stripping queue_ahead on HTTP 400 legacy TeamHub fallback", async () => {
+    const fixture = createClientFixture();
+    const { log, logger } = createTestLogger();
+    const defaultOffer =
+      fixture.offerPresentationEvents.getMockImplementation()!;
+    let rejectQueueAhead = false;
+    fixture.offerPresentationEvents.mockImplementation(async (body) => {
+      if (
+        body.events.some(
+          (entry) =>
+            entry.event.type === "status.changed" &&
+            "stage" in entry.event &&
+            entry.event.stage === "yielded",
+        )
+      ) {
+        throw new TeamHubRuntimeStateError(400, "invalid stage yielded");
+      }
+      if (
+        rejectQueueAhead &&
+        body.events.some(
+          (entry) =>
+            entry.event.type === "status.changed" &&
+            "queue_ahead" in entry.event &&
+            entry.event.queue_ahead !== undefined,
+        )
+      ) {
+        throw new TeamHubRuntimeStateError(400, "unknown field queue_ahead");
+      }
+      return defaultOffer(body);
+    });
+    const publisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+
+    const session = await publisher.open(validOpenInput());
+    // Older TeamHub that knows queue_ahead keeps queue_ahead after stripping stage=yielded.
+    await session.publish([
+      { type: "status.changed", status: "queued", stage: "yielded" },
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queueAhead: 2,
+      },
+    ]);
+    // Even older TeamHub that rejects both stage=yielded and queue_ahead falls back twice.
+    rejectQueueAhead = true;
+    await session.publish([
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queueAhead: 3,
+      },
+      { type: "status.changed", status: "working" },
+    ]);
+
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      { type: "status.changed", status: "working" },
+      { type: "status.changed", status: "queued" },
+      { type: "status.changed", status: "queued", queue_ahead: 2 },
+      { type: "status.changed", status: "working" },
     ]);
     expect(log).toHaveBeenCalledWith(
       "warn",

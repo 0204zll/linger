@@ -5221,4 +5221,37 @@ describe("Runtime timeline projection reuse", () => {
       tone: "live",
     });
   });
+
+  it("preserves Queued label for yielded stage on background Meta Runs instead of visibility override", () => {
+    const status = runStatus({
+      id: "run-yielded-bg",
+      visibility_kind: "background_routine",
+      queue_ahead: 0,
+    });
+    const yieldedEvent: TeamHubRuntimePresentationEventRecord = {
+      event: {
+        stage: "yielded",
+        status: "queued",
+        queue_ahead: 1,
+        type: "status.changed",
+      },
+      event_ordinal: "1",
+      segment_id: "segment-1",
+    };
+    const [view] = buildRuntimeTimelineViews({
+      cache: new Map(),
+      runStatuses: [status],
+      runtimePresentationEventsByRunStatusId: {
+        "run-yielded-bg": [yieldedEvent],
+      },
+      t: translate,
+    });
+    expect(view?.line).toEqual({
+      indicator: "clock",
+      phase: true,
+      transient: "fallback",
+      text: "Queued · 1 ahead",
+      tone: "live",
+    });
+  });
 });

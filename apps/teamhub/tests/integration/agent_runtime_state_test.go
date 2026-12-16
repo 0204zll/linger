@@ -2433,3 +2433,108 @@ func TestAgentRuntimeCompactionStateSessionFencingAndClear(t *testing.T) {
 		t.Fatalf("CompactionState after rejected post-clear write = %+v, want nil", afterRejected.CompactionState)
 	}
 }
+
+func TestAgentRuntimeRequeueAppendsAttemptScopedQueuedStatus(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("requeue-status-input", "trusted_turn", "room:"+testRuntimeInboxRoom, "run with requeue")},
+	})
+	if err != nil {
+		t.Fatalf("SubmitTrustedTurn: %v", err)
+	}
+	if _, err := env.service.OpenRuntimeStatus(t.Context(), agentruntimestate.OpenStatusInput{
+		ContextKey:       env.contextKey,
+		Epoch:            env.epoch,
+		LocalRunID:       submitted.RunID,
+		InitialSourceIDs: []string{"room:" + testRuntimeInboxRoom},
+	}); err != nil {
+		t.Fatalf("OpenRuntimeStatus: %v", err)
+	}
+
+	attemptOne, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "claim-requeue-status-1", ContextKey: env.contextKey, Epoch: env.epoch,
+	})
+	if err != nil || attemptOne.Run == nil || attemptOne.Run.AttemptCount != 1 {
+		t.Fatalf("first claim=%+v err=%v", attemptOne, err)
+	}
+	if _, err := env.service.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{
+		LocalRunID: submitted.RunID,
+		Events: []agentruntimestate.OfferedPresentationEvent{
+			{CommandID: "requeue-attempt1-working", Event: json.RawMessage(`{"type":"status.changed","status":"working"}`)},
+			{CommandID: "requeue-attempt1-yielded", Event: json.RawMessage(`{"type":"status.changed","status":"queued","stage":"yielded","queue_ahead":2}`)},
+		},
+	}); err != nil {
+		t.Fatalf("offer attempt 1 events: %v", err)
+	}
+
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("first RequeueLocalRun: %v", err)
+	}
+	// Repeated requeue is idempotent and must not duplicate the status event.
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("repeated RequeueLocalRun: %v", err)
+	}
+
+	readRequeueEvent := func(commandID string) (int64, string, string) {
+		t.Helper()
+		var ordinal int64
+		var eventType string
+		var payload string
+		if err := env.pool.QueryRow(t.Context(), `
+			SELECT event_ordinal, event_type, payload::text
+			FROM agent_runtime_status_events
+			WHERE local_run_id=$1 AND command_id=$2`,
+			submitted.RunID, commandID,
+		).Scan(&ordinal, &eventType, &payload); err != nil {
+			t.Fatalf("read requeue event %s: %v", commandID, err)
+		}
+		return ordinal, eventType, payload
+	}
+
+	ord1, type1, payload1 := readRequeueEvent(fmt.Sprintf("requeue-status:%s:1", submitted.RunID))
+	var parsed1 map[string]any
+	if err := json.Unmarshal([]byte(payload1), &parsed1); err != nil {
+		t.Fatalf("unmarshal attempt 1 requeue payload %s: %v", payload1, err)
+	}
+	if type1 != "status.changed" || parsed1["status"] != "queued" || parsed1["stage"] != nil || parsed1["queue_ahead"] != nil {
+		t.Fatalf("attempt 1 requeue event type=%s payload=%s", type1, payload1)
+	}
+
+	// Claim attempt 2, advance, and requeue again to verify attempt-scoped command IDs.
+	attemptTwo, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "claim-requeue-status-2", ContextKey: env.contextKey, Epoch: env.epoch,
+	})
+	if err != nil || attemptTwo.Run == nil || attemptTwo.Run.AttemptCount != 2 {
+		t.Fatalf("second claim=%+v err=%v", attemptTwo, err)
+	}
+	if _, err := env.service.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{
+		LocalRunID: submitted.RunID,
+		Events: []agentruntimestate.OfferedPresentationEvent{
+			{CommandID: "requeue-attempt2-working", Event: json.RawMessage(`{"type":"status.changed","status":"working"}`)},
+		},
+	}); err != nil {
+		t.Fatalf("offer attempt 2 working: %v", err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("second RequeueLocalRun: %v", err)
+	}
+
+	ord2, type2, payload2 := readRequeueEvent(fmt.Sprintf("requeue-status:%s:2", submitted.RunID))
+	var parsed2 map[string]any
+	if err := json.Unmarshal([]byte(payload2), &parsed2); err != nil {
+		t.Fatalf("unmarshal attempt 2 requeue payload %s: %v", payload2, err)
+	}
+	if type2 != "status.changed" || ord2 <= ord1 || parsed2["status"] != "queued" || parsed2["stage"] != nil || parsed2["queue_ahead"] != nil {
+		t.Fatalf("attempt 2 requeue event ord1=%d ord2=%d type=%s payload=%s", ord1, ord2, type2, payload2)
+	}
+}

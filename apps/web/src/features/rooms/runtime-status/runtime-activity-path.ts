@@ -35,6 +35,7 @@ interface RuntimeActivityNotice {
   stateKind:
     | "thinking"
     | "loading_local_model"
+    | "yielded"
     | "queued"
     | "waiting_background";
   queueAhead?: number;
@@ -191,14 +192,20 @@ export function projectRuntimeActivityPath(
             continue;
           markThinkingInactive();
           sealLastAction(items);
+          if (event.status === "queued") {
+            frontier = undefined;
+            settleQueuedItems(items);
+          }
           notice = {
             active: true,
             key: notice?.key ?? `notice:${record.event_ordinal}`,
             kind: "status_notice",
             stateKind:
-              event.stage === "loading_local_model" && event.status === "queued"
+              event.status === "queued" && event.stage === "loading_local_model"
                 ? "loading_local_model"
-                : event.status,
+                : event.status === "queued" && event.stage === "yielded"
+                  ? "yielded"
+                  : event.status,
             ...(event.status === "queued" && event.queue_ahead !== undefined
               ? { queueAhead: event.queue_ahead }
               : {}),
@@ -279,7 +286,7 @@ export function projectRuntimeActivityPath(
     if (priority) sealLastAction(items);
   }
   if (activeRun) {
-    const waiting = notice && notice.stateKind !== "thinking";
+    const waiting = Boolean(notice && notice.stateKind !== "thinking");
     if (frontier && !(frontier.kind === "response" && waiting)) {
       if (isRuntimePhaseNotice(frontier))
         items.push({
@@ -288,38 +295,71 @@ export function projectRuntimeActivityPath(
           activity: frontier,
         });
       else pushActivity(items, frontier);
-    } else if (notice) items.push(notice);
+    } else if (notice) {
+      if (waiting) {
+        return [...items.map(downgradeInProgressPlanSteps), notice];
+      }
+      items.push(notice);
+    }
     return items;
   }
-  return items.map((item) => {
-    if (item.kind === "tool_calls")
-      return {
-        ...item,
-        calls: item.calls.map((call) => ({
-          ...call,
-          active: false,
-          unconfirmed: call.outcome === undefined,
-        })),
-      };
-    if (item.kind === "command" || item.kind === "activity")
-      return {
-        ...item,
-        active: false,
-        unconfirmed: item.outcome === undefined,
-      };
-    if (item.kind === "thinking" || item.kind === "task")
-      return { ...item, active: false };
-    if (item.kind === "plan")
-      return {
-        ...item,
-        steps: item.steps.map((step) =>
-          step.status === "in_progress"
-            ? { ...step, status: "pending" as const }
-            : step,
-        ),
-      };
+  return items.map((item) => settleInactiveItem(item, { downgradePlan: true }));
+}
+
+function downgradeInProgressPlanSteps(
+  item: RuntimeActivityPathItem,
+): RuntimeActivityPathItem {
+  if (
+    item.kind !== "plan" ||
+    !item.steps.some((step) => step.status === "in_progress")
+  ) {
     return item;
-  });
+  }
+  return {
+    ...item,
+    steps: item.steps.map((step) =>
+      step.status === "in_progress"
+        ? { ...step, status: "pending" as const }
+        : step,
+    ),
+  };
+}
+
+function settleInactiveItem(
+  item: RuntimeActivityPathItem,
+  { downgradePlan }: { downgradePlan: boolean },
+): RuntimeActivityPathItem {
+  if (item.kind === "tool_calls") {
+    return {
+      ...item,
+      calls: item.calls.map((call) => ({
+        ...call,
+        active: false,
+        unconfirmed: call.outcome === undefined,
+      })),
+    };
+  }
+  if (item.kind === "command" || item.kind === "activity") {
+    return {
+      ...item,
+      active: false,
+      unconfirmed: item.outcome === undefined,
+    };
+  }
+  if (item.kind === "thinking" || item.kind === "task") {
+    return { ...item, active: false };
+  }
+  if (downgradePlan) {
+    return downgradeInProgressPlanSteps(item);
+  }
+  return item;
+}
+
+/** Stops spinners and marks unfinished work unconfirmed when a Run yields back into the queue. */
+function settleQueuedItems(items: RuntimeActivityPathItem[]) {
+  for (let i = 0; i < items.length; i += 1) {
+    items[i] = settleInactiveItem(items[i]!, { downgradePlan: false });
+  }
 }
 
 /** Notices, phases and replaced plans can leave the path while their boundary remains. */

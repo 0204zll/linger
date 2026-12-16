@@ -406,6 +406,13 @@ function firstNonEmptyString(...values: unknown[]): string | undefined {
   return undefined;
 }
 
+export type RuntimeCompositionPhase =
+  | "compose_command"
+  | "compose_file_change"
+  | "compose_read"
+  | "compose_search"
+  | "compose_tool";
+
 const compositionMessages = new Map<string, Message<string>>([
   ["compose_command", m.preparingCommand],
   ["compose_file_change", m.preparingFileChange],
@@ -413,6 +420,12 @@ const compositionMessages = new Map<string, Message<string>>([
   ["compose_search", m.preparingSearch],
   ["compose_tool", m.preparingTool],
 ]);
+
+export function isCompositionPhase(
+  title: string,
+): title is RuntimeCompositionPhase {
+  return compositionMessages.has(title);
+}
 
 interface PhaseActivity {
   kind: string;

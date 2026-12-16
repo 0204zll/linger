@@ -457,7 +457,17 @@ request. The Live route must not retry it again, with or without tools.
   plain `"queued"` if activation aborts, goes offline, or recycles before
   claiming, while dropping stale `next_queued_run` previews on overlapping wakes),
   and `RunLoop` reuses that status session and serializes pre-start status
-  before transitioning to `working`. With `prestart_runtime_stages`, a queued
+  before transitioning to `working`. When a running segment yields to higher-
+  priority work (`ProviderRunYieldedError`), `RunLoop` chains
+  `status: "queued", stage: "yielded"` and subsequent `onQueueWait` updates
+  onto `preStartStatusPublish` (drained before requeue or finish and skipped
+  after abort), and transitions back to `working` when the resumed segment
+  starts (with `runtime-status.ts` stripping `stage: "yielded"` before
+  `queue_ahead` on HTTP 400 fallback against older TeamHub releases). When a
+  suspended background-tool `ModelLease` waits to reacquire a busy slot via
+  `lease.resume()`, `RunnerOperationState.pushLeaseQueueStatus` surfaces queued
+  and resumed `status.changed` events in FIFO order on the Operation's event
+  stream. With `prestart_runtime_stages`, a queued
   model retry or context compaction opens a recovery activity on that session.
   At native handoff the Run closes a startup retry and carries an open
   compaction into its native activity so the same row receives its outcome.

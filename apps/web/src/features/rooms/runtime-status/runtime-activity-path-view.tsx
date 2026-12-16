@@ -52,6 +52,7 @@ import {
   runtimeActivityOutcomeLabel,
   runtimeFollowUpWarning,
   runtimeQueueLabel,
+  runtimeQueuedStatusLabel,
 } from "./runtime-live-status";
 import { runtimeStoppedEvent } from "./runtime-presentation-events";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
@@ -72,16 +73,30 @@ const RECENT_BLOCK_LIMIT = 8;
 const FOLLOW_BOTTOM_THRESHOLD_PX = 32;
 const SCROLL_FAB_THRESHOLD_PX = 36;
 
+function stripHiddenWaitingNotices(
+  blocks: RuntimeActivityDisplayBlock[],
+  hideWaitingStatusNotice: boolean,
+): RuntimeActivityDisplayBlock[] {
+  if (!hideWaitingStatusNotice) return blocks;
+  return blocks.filter(
+    (block) =>
+      !(block.kind === "status_notice" && block.stateKind !== "thinking"),
+  );
+}
+
 export function RuntimeActivityPath({
   messages = EMPTY_MESSAGES,
   records,
   lifecycle = "active",
   embedded = false,
   emptyLiveStatus,
+  emptyLiveStatusWarning = false,
+  hideWaitingStatusNotice = false,
   queueAhead,
   roomId,
   startedAt,
   updatedAt,
+  useTaskQueueStatus = false,
   waitingForDecision = false,
   onSelectMessage,
 }: {
@@ -89,11 +104,14 @@ export function RuntimeActivityPath({
   lifecycle?: RuntimeActivityLifecycle;
   embedded?: boolean;
   emptyLiveStatus?: string;
+  emptyLiveStatusWarning?: boolean;
+  hideWaitingStatusNotice?: boolean;
   queueAhead?: number;
   roomId?: string;
   records: readonly TeamHubRuntimePresentationEventRecord[];
   startedAt?: string;
   updatedAt?: string;
+  useTaskQueueStatus?: boolean;
   waitingForDecision?: boolean;
   onSelectMessage?: (messageId: string, roomId?: string) => void;
 }) {
@@ -119,6 +137,17 @@ export function RuntimeActivityPath({
   }, [messages, records, lifecycle, waitingForDecision]);
   const stopped = useMemo(() => runtimeStoppedEvent(records), [records]);
   const isRunActive = lifecycle === "active" && !waitingForDecision && !stopped;
+  const frontierWaiting = useMemo(
+    () =>
+      isRunActive &&
+      items.some(
+        (item) =>
+          item.kind === "status_notice" &&
+          item.active &&
+          item.stateKind !== "thinking",
+      ),
+    [isRunActive, items],
+  );
 
   const containerRef = useRef<HTMLOListElement>(null);
   const shouldFollowLatestRef = useRef(true);
@@ -127,19 +156,25 @@ export function RuntimeActivityPath({
 
   const conciseBlocks = useMemo(
     () =>
-      buildActivityDisplayBlocks(items, {
-        includeIntermediate: false,
-        isRunActive,
-      }),
-    [items, isRunActive],
+      stripHiddenWaitingNotices(
+        buildActivityDisplayBlocks(items, {
+          includeIntermediate: false,
+          isRunActive,
+        }),
+        hideWaitingStatusNotice,
+      ),
+    [items, isRunActive, hideWaitingStatusNotice],
   );
   const fullBlocks = useMemo(
     () =>
-      buildActivityDisplayBlocks(items, {
-        includeIntermediate: true,
-        isRunActive,
-      }),
-    [items, isRunActive],
+      stripHiddenWaitingNotices(
+        buildActivityDisplayBlocks(items, {
+          includeIntermediate: true,
+          isRunActive,
+        }),
+        hideWaitingStatusNotice,
+      ),
+    [items, isRunActive, hideWaitingStatusNotice],
   );
   const blocks = showEarlier ? fullBlocks : conciseBlocks;
   const conciseTrailing = conciseBlocks.at(-1);
@@ -151,6 +186,7 @@ export function RuntimeActivityPath({
   // "Show all activity" never jump during phase handoffs.
   const reserveFallbackSlot =
     isRunActive &&
+    !frontierWaiting &&
     Boolean(emptyLiveStatus) &&
     !hasConciseTrailingLiveBlock &&
     !conciseBlocks.some(
@@ -186,6 +222,7 @@ export function RuntimeActivityPath({
   const visibleBlocks = showEarlier ? fullBlocks : recentBlocks;
   const showLiveNotice =
     isRunActive &&
+    !frontierWaiting &&
     Boolean(emptyLiveStatus) &&
     !visibleBlocks.some(
       (block) =>
@@ -202,9 +239,13 @@ export function RuntimeActivityPath({
     : visibleBlocks;
   const trailingLiveNotice =
     trailingBlock?.kind === "phase" || trailingBlock?.kind === "status_notice"
-      ? liveNoticePresentation(t, trailingBlock, queueAhead)
+      ? liveNoticePresentation(t, trailingBlock, queueAhead, useTaskQueueStatus)
       : showLiveNotice && emptyLiveStatus
-        ? { text: emptyLiveStatus, thinking: false }
+        ? {
+            text: emptyLiveStatus,
+            thinking: false,
+            warning: emptyLiveStatusWarning,
+          }
         : undefined;
   const latestKey = blocks.at(-1)?.key;
 
@@ -280,7 +321,9 @@ export function RuntimeActivityPath({
       onScroll={updateScrollState}
       ref={containerRef}
     >
-      {startedAt ? (
+      {startedAt &&
+      !frontierWaiting &&
+      !(showLiveNotice && emptyLiveStatusWarning) ? (
         <ActivityElapsedBar
           isRunActive={isRunActive}
           startedAt={startedAt}
@@ -316,6 +359,7 @@ export function RuntimeActivityPath({
           onSelectMessage={onSelectMessage}
           queueAhead={queueAhead}
           roomId={roomId}
+          useTaskQueueStatus={useTaskQueueStatus}
         />
       ))}
       {waitingForDecision ? (
@@ -333,6 +377,7 @@ export function RuntimeActivityPath({
           morphKey={trailingLiveNotice.morphKey}
           text={trailingLiveNotice.text}
           thinking={trailingLiveNotice.thinking}
+          warning={trailingLiveNotice.warning}
         />
       ) : null}
     </ol>
@@ -417,16 +462,20 @@ function ActivityStatusNotice({
   morphKey,
   text,
   thinking = false,
+  warning = false,
 }: {
   morphKey?: string;
   text: string;
   thinking?: boolean;
+  warning?: boolean;
 }) {
   return (
     <li className="mb-5 last:mb-0">
       <ActivityMorphLine
+        className={warning ? "text-app-warning" : undefined}
         icon={thinking ? Loading03Icon : Clock01Icon}
         morphKey={morphKey}
+        shimmer={!warning}
         text={text}
       />
     </li>
@@ -440,7 +489,8 @@ function liveNoticePresentation(
     { kind: "phase" | "status_notice" }
   >,
   queueAhead?: number,
-): { morphKey?: string; text: string; thinking: boolean } {
+  useTaskQueueStatus = false,
+): { morphKey?: string; text: string; thinking: boolean; warning: boolean } {
   if (block.kind === "phase") {
     return {
       morphKey:
@@ -450,21 +500,31 @@ function liveNoticePresentation(
           : undefined,
       text: activityPhaseLabel(t, block.activity) ?? block.activity.title,
       thinking: false,
+      warning: false,
     };
   }
   const state = block.stateKind;
   return {
     text:
       state === "queued"
-        ? runtimeQueueLabel(t, block.queueAhead ?? queueAhead)
-        : t(
-            state === "thinking"
-              ? m.stateThinking
-              : state === "loading_local_model"
-                ? m.loadingLocalModel
-                : m.stateWaitingBackground,
-          ),
+        ? useTaskQueueStatus
+          ? runtimeQueuedStatusLabel(t, block.queueAhead ?? queueAhead)
+          : runtimeQueueLabel(t, block.queueAhead ?? queueAhead)
+        : state === "yielded"
+          ? runtimeQueuedStatusLabel(t, block.queueAhead)
+          : t(
+              state === "thinking"
+                ? m.stateThinking
+                : state === "loading_local_model"
+                  ? m.loadingLocalModel
+                  : m.stateWaitingBackground,
+            ),
     thinking: state === "thinking",
+    warning:
+      useTaskQueueStatus &&
+      (state === "queued" ||
+        state === "yielded" ||
+        state === "loading_local_model"),
   };
 }
 
@@ -474,21 +534,29 @@ function RuntimeActivityDisplayRow({
   onSelectMessage,
   queueAhead,
   roomId,
+  useTaskQueueStatus = false,
 }: {
   block: RuntimeActivityDisplayBlock;
   message?: TeamHubMessage;
   onSelectMessage?: (messageId: string, roomId?: string) => void;
   queueAhead?: number;
   roomId?: string;
+  useTaskQueueStatus?: boolean;
 }) {
   const t = useT();
   if (block.kind === "phase" || block.kind === "status_notice") {
-    const notice = liveNoticePresentation(t, block, queueAhead);
+    const notice = liveNoticePresentation(
+      t,
+      block,
+      queueAhead,
+      useTaskQueueStatus,
+    );
     return (
       <ActivityStatusNotice
         morphKey={notice.morphKey}
         text={notice.text}
         thinking={notice.thinking}
+        warning={notice.warning}
       />
     );
   }

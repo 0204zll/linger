@@ -3347,6 +3347,15 @@ describe("Runtime activity path", () => {
           localized("Loading local model…", m.loadingLocalModel),
         ],
         [
+          {
+            type: "status.changed",
+            status: "queued",
+            stage: "yielded",
+            queue_ahead: 2,
+          },
+          localized("Queued · 2 ahead", m.queuedAhead.replace("{count}", "2")),
+        ],
+        [
           { type: "status.changed", status: "waiting_background" },
           localized("Waiting for background task", m.stateWaitingBackground),
         ],
@@ -3398,6 +3407,141 @@ describe("Runtime activity path", () => {
         stateKind: "waiting_background",
       }),
     ]);
+  });
+
+  it("marks unfinished work unconfirmed, pauses plan spinners, and renders a yielded notice when a run yields", () => {
+    const records = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "cmd-1",
+        kind: "command",
+        title: "Running tests",
+      }),
+      record("2", {
+        type: "activity.started",
+        activity_id: "edit-1",
+        kind: "file_change",
+        title: "Editing app.ts",
+      }),
+      record("3", {
+        type: "plan.updated",
+        steps: [{ content: "Finish edits", status: "in_progress" }],
+      }),
+      record("4", {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+      }),
+    ];
+    expect(projectRuntimeActivityPath(records)).toEqual([
+      expect.objectContaining({
+        key: "cmd-1",
+        active: false,
+        unconfirmed: true,
+      }),
+      expect.objectContaining({
+        kind: "tool_calls",
+        calls: [
+          expect.objectContaining({
+            id: "edit-1",
+            active: false,
+            unconfirmed: true,
+          }),
+        ],
+      }),
+      expect.objectContaining({
+        kind: "plan",
+        steps: [{ content: "Finish edits", status: "pending" }],
+      }),
+      expect.objectContaining({
+        kind: "status_notice",
+        stateKind: "yielded",
+        active: true,
+      }),
+    ]);
+    const { container, rerender } = render(
+      <RuntimeActivityPath records={records} queueAhead={3} embedded />,
+    );
+    // Yielded status without an event-level queue_ahead must not inherit stale runStatus.queue_ahead.
+    expect(screen.getByText("Queued")).toBeVisible();
+    expect(screen.queryByText("Queued · 3 ahead")).toBeNull();
+    expect(screen.queryByLabelText("In progress")).toBeNull();
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(screen.getAllByText("Unconfirmed")).toHaveLength(2);
+
+    // Embedded task activity renders Queued (never Starting) in soft warning tone when queued without count.
+    rerender(
+      <RuntimeActivityPath
+        records={[record("1", { type: "status.changed", status: "queued" })]}
+        embedded
+        useTaskQueueStatus
+      />,
+    );
+    const taskQueuedNotice = screen.getByText("Queued");
+    expect(taskQueuedNotice).toBeVisible();
+    expect(screen.queryByText("Starting")).toBeNull();
+    expect(taskQueuedNotice.closest("span.text-app-warning")).not.toBeNull();
+
+    // Empty-event queued runs suppress the elapsed Working timer above the warning notice.
+    rerender(
+      <RuntimeActivityPath
+        records={[]}
+        emptyLiveStatus="Queued"
+        emptyLiveStatusWarning
+        startedAt="2026-10-09T09:00:00Z"
+        embedded
+        useTaskQueueStatus
+      />,
+    );
+    expect(screen.getByText("Queued")).toBeVisible();
+    expect(screen.queryByTestId("activity-elapsed-bar")).toBeNull();
+
+    // hideWaitingStatusNotice suppresses duplicate queued/loading notices while keeping prior steps paused.
+    rerender(
+      <RuntimeActivityPath
+        records={records}
+        embedded
+        hideWaitingStatusNotice
+        useTaskQueueStatus
+      />,
+    );
+    expect(screen.queryByText("Queued")).toBeNull();
+    expect(screen.getAllByText("Unconfirmed")).toHaveLength(2);
+    expect(screen.queryByLabelText("In progress")).toBeNull();
+
+    // hideWaitingStatusNotice filters hidden waiting notices before slicing the 8-block recent window
+    // and suppresses fallback emptyLiveStatus while waiting.
+    const eightDistinctBlocks: TeamHubRuntimePresentationEventRecord[] = [
+      ...Array.from({ length: 8 }, (_, index) =>
+        record(String(index + 1), {
+          type: "status.changed",
+          status: "thinking",
+          title: `Step thought ${index + 1}`,
+        }),
+      ),
+      record("9", {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queue_ahead: 1,
+      }),
+    ];
+    rerender(
+      <RuntimeActivityPath
+        records={eightDistinctBlocks}
+        emptyLiveStatus="Running command"
+        embedded
+        hideWaitingStatusNotice
+        useTaskQueueStatus
+      />,
+    );
+    expect(screen.getByText("Step thought 1")).toBeVisible();
+    expect(screen.getByText("Step thought 8")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Show all activity/ }),
+    ).toBeNull();
+    expect(screen.queryByText("Queued · 1 ahead")).toBeNull();
+    expect(screen.queryByText("Running command")).toBeNull();
   });
 
   it("keeps an explicitly titled queue status at the live frontier", () => {
@@ -4028,6 +4172,115 @@ describe("Runtime activity path", () => {
     expect(
       screen.getByRole("button", { name: /Search the web.*Retried/ }),
     ).toBeVisible();
+  });
+
+  it("pauses in-progress plan steps while yielded and restores them on resume without re-emitting the plan", () => {
+    const yieldedRecords: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "plan.updated",
+        steps: [
+          { content: "Collect logs", status: "completed" },
+          { content: "Run diagnostics", status: "in_progress" },
+        ],
+      }),
+      record("2", {
+        type: "activity.started",
+        activity_id: "cmd-1",
+        kind: "command",
+        title: "bash",
+      }),
+      record("3", {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queue_ahead: 1,
+      }),
+    ];
+
+    const whileYielded = projectRuntimeActivityPath(yieldedRecords);
+    expect(whileYielded).toMatchObject([
+      {
+        kind: "plan",
+        steps: [
+          { content: "Collect logs", status: "completed" },
+          { content: "Run diagnostics", status: "pending" },
+        ],
+      },
+      {
+        kind: "command",
+        active: false,
+        unconfirmed: true,
+      },
+      {
+        kind: "status_notice",
+        stateKind: "yielded",
+        queueAhead: 1,
+      },
+    ]);
+
+    const resumedRecords: TeamHubRuntimePresentationEventRecord[] = [
+      ...yieldedRecords,
+      record("4", { type: "status.changed", status: "working" }),
+      record("5", {
+        type: "activity.started",
+        activity_id: "read-2",
+        kind: "read",
+        title: "Read summary",
+      }),
+    ];
+    const afterResume = projectRuntimeActivityPath(resumedRecords);
+    expect(afterResume).toMatchObject([
+      {
+        kind: "plan",
+        steps: [
+          { content: "Collect logs", status: "completed" },
+          { content: "Run diagnostics", status: "in_progress" },
+        ],
+      },
+      {
+        kind: "command",
+        active: false,
+        unconfirmed: true,
+      },
+      {
+        kind: "tool_calls",
+        calls: [{ active: true, kind: "read" }],
+      },
+    ]);
+  });
+
+  it("pauses in-progress plan steps during waiting_background without settling live background commands", () => {
+    const waitingRecords: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "plan.updated",
+        steps: [{ content: "Wait for build", status: "in_progress" }],
+      }),
+      record("2", {
+        type: "activity.started",
+        activity_id: "bg-1",
+        kind: "command",
+        title: "make build",
+      }),
+      record("3", {
+        type: "status.changed",
+        status: "waiting_background",
+      }),
+    ];
+    const projected = projectRuntimeActivityPath(waitingRecords);
+    expect(projected).toMatchObject([
+      {
+        kind: "plan",
+        steps: [{ content: "Wait for build", status: "pending" }],
+      },
+      {
+        kind: "command",
+        active: true,
+      },
+      {
+        kind: "status_notice",
+        stateKind: "waiting_background",
+      },
+    ]);
   });
 });
 

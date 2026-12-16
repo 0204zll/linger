@@ -134,3 +134,134 @@ WHERE item.id IN (
   AND item.task_execution_status IN ('running','waiting_for_approval')
 ORDER BY item.created_at, item.id
 LIMIT 50;
+
+-- name: ListRoomVisibleBackgroundTasks :many
+-- Visible (non-quiet) background Tasks active for this Room, oldest first,
+-- paired with their primary active Local Run (executing Run first, otherwise
+-- next claimable Run in chat-first arrival order).
+SELECT item.id, item.title, item.description, item.created_at,
+       coalesce(item.task_execution_status,'')::text AS task_execution_status,
+       coalesce(active_run.run_id,'')::text AS active_run_id,
+       coalesce(active_run.status,'')::text AS active_run_status
+FROM work_items item
+LEFT JOIN task_execution_generations generation
+  ON generation.task_id=item.id AND generation.tenant_id=item.tenant_id
+ AND generation.generation=item.task_execution_generation
+LEFT JOIN LATERAL (
+  SELECT latest.run_id, latest.status
+  FROM agent_execution_contexts context
+  JOIN agent_local_runs latest ON latest.context_key=context.context_key
+  WHERE context.context_kind='alter_ego'
+    AND context.tenant_id=item.tenant_id
+    AND context.task_id=item.id
+    AND (generation.result_agent_actor_id IS NULL OR context.agent_actor_id=generation.result_agent_actor_id)
+    AND latest.status IN ('queued','running')
+  ORDER BY (latest.status='running') DESC,
+           agent_local_run_serves_chat(latest.run_id) DESC,
+           latest.created_at ASC,
+           latest.run_id ASC
+  LIMIT 1
+) active_run ON true
+WHERE item.id IN (
+    SELECT origin.work_item_id FROM work_item_room_links origin
+    WHERE origin.room_id=sqlc.arg(room_id)::text AND origin.tenant_id=sqlc.arg(tenant_id)::text AND origin.link_type='origin'
+    UNION
+    SELECT live.work_item_id FROM voice_live_tasks live WHERE live.home_room_id=sqlc.arg(room_id)::text
+  )
+  AND item.tenant_id=sqlc.arg(tenant_id)::text AND item.kind='task' AND item.archived_at IS NULL
+  AND item.quiet=FALSE
+  AND item.task_execution_status IN ('running','waiting_for_approval')
+ORDER BY item.created_at, item.id
+LIMIT 50;
+
+-- name: ListBackgroundTaskRunLiveEvents :many
+-- Latest status.changed event, highest event ordinal, latest progress
+-- watermark (activity start, plan, or output proving resumed progress even
+-- after a started activity finishes, without letting pre-wait tool completions
+-- break waiting_background), and still-open activity.started events after the
+-- latest queued transition for each active background Task Run.
+WITH latest_queued AS (
+  SELECT event.local_run_id, max(event.event_ordinal)::bigint AS queued_ordinal
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY(sqlc.arg(run_ids)::text[])
+    AND event.event_type = 'status.changed'
+    AND event.payload->>'status' = 'queued'
+  GROUP BY event.local_run_id
+),
+latest_status AS (
+  SELECT DISTINCT ON (event.local_run_id)
+         event.local_run_id, event.event_ordinal, event.event_type, event.payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY(sqlc.arg(run_ids)::text[])
+    AND event.event_type = 'status.changed'
+  ORDER BY event.local_run_id, event.event_ordinal DESC
+),
+latest_ordinal AS (
+  SELECT event.local_run_id,
+         max(event.event_ordinal)::bigint AS event_ordinal,
+         'ordinal.watermark'::text AS event_type,
+         '{}'::jsonb AS payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY(sqlc.arg(run_ids)::text[])
+  GROUP BY event.local_run_id
+),
+latest_progress AS (
+  SELECT DISTINCT ON (event.local_run_id)
+         event.local_run_id,
+         event.event_ordinal,
+         'progress.watermark'::text AS event_type,
+         '{}'::jsonb AS payload
+  FROM agent_runtime_status_events event
+  WHERE event.local_run_id = ANY(sqlc.arg(run_ids)::text[])
+    AND event.event_type IN ('activity.started', 'plan.updated', 'presentation.output_created')
+  ORDER BY event.local_run_id, event.event_ordinal DESC
+),
+open_activities AS (
+  SELECT started.local_run_id, started.event_ordinal, started.event_type, started.payload
+  FROM agent_runtime_status_events started
+  LEFT JOIN latest_queued queued ON queued.local_run_id = started.local_run_id
+  WHERE started.local_run_id = ANY(sqlc.arg(run_ids)::text[])
+    AND started.event_type = 'activity.started'
+    AND started.event_ordinal > coalesce(queued.queued_ordinal, 0)
+    AND NOT EXISTS (
+      SELECT 1
+      FROM agent_runtime_status_events finished
+      WHERE finished.local_run_id = started.local_run_id
+        AND finished.activity_id = started.activity_id
+        AND finished.event_type = 'activity.finished'
+    )
+)
+SELECT local_run_id, event_ordinal, event_type, payload
+FROM (
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_status
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_ordinal
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM latest_progress
+  UNION ALL
+  SELECT local_run_id, event_ordinal, event_type, payload FROM open_activities
+) combined
+ORDER BY local_run_id, event_ordinal;
+
+-- name: ListTaskOriginRoomIDs :many
+-- Rooms whose background Task indicator displays this visible (non-quiet) Task.
+SELECT DISTINCT room_id::text AS room_id
+FROM (
+  SELECT origin.room_id
+  FROM work_items item
+  JOIN work_item_room_links origin
+    ON origin.work_item_id=item.id
+   AND origin.tenant_id=item.tenant_id
+   AND origin.link_type='origin'
+  WHERE item.id=sqlc.arg(task_id)::text
+    AND item.tenant_id=sqlc.arg(tenant_id)::text
+    AND item.quiet=FALSE
+  UNION
+  SELECT live.home_room_id AS room_id
+  FROM work_items item
+  JOIN voice_live_tasks live ON live.work_item_id=item.id
+  WHERE item.id=sqlc.arg(task_id)::text
+    AND item.tenant_id=sqlc.arg(tenant_id)::text
+    AND item.quiet=FALSE
+) origin_rooms
+ORDER BY room_id;

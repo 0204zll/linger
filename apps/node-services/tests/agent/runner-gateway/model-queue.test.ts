@@ -4283,4 +4283,46 @@ describe("ModelQueue per-place warm slots and shared lanes", () => {
     task1.value!.release(done);
     task2.value!.release(done);
   });
+
+  it("reports queue position and admission through resume(signal, onQueueWait) when a suspended lease waits", async () => {
+    const queue = new ModelQueue(() => ({
+      initial: 1,
+      max: 1,
+      pinned: true,
+    }));
+    const endpoint = { computerId: "c1", runtimeType: "pi" as const };
+    const signal = new AbortController().signal;
+
+    const taskLease = await queue.acquire(
+      endpoint,
+      { priority: runPriorities.task, kind: "task", key: "task-1" },
+      signal,
+    );
+    taskLease.suspend();
+
+    const chatLease = await queue.acquire(
+      endpoint,
+      { priority: runPriorities.chat, kind: "chat", key: "chat-1" },
+      signal,
+    );
+
+    const observed: number[] = [];
+    let resumed = false;
+    const resuming = taskLease
+      .resume(signal, (ahead) => {
+        observed.push(ahead);
+      })
+      .then(() => {
+        resumed = true;
+      });
+    await flush();
+    expect(resumed).toBe(false);
+    expect(observed).toEqual([1]);
+
+    chatLease.release(done);
+    await resuming;
+    expect(resumed).toBe(true);
+    expect(observed).toEqual([1, 0]);
+    taskLease.release(done);
+  });
 });

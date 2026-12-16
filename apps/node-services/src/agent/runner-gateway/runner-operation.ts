@@ -85,9 +85,17 @@ export interface BackgroundWaitTool {
 
 export type RunnerOperationPhase = "running" | "waiting_background";
 
+export type RunnerOperationEvent =
+  | RunEvent
+  | {
+      readonly type: "status.changed";
+      readonly status: "queued";
+      readonly queue_ahead: number;
+    };
+
 export interface RunnerOperation {
   readonly operationId: string;
-  readonly events: AsyncIterable<RunEvent>;
+  readonly events: AsyncIterable<RunnerOperationEvent>;
   readonly result: Promise<OperationResult>;
   input(options: RunnerOperationInput): Promise<ProviderSteerAck>;
   cancel(reason: string): Promise<void>;
@@ -263,7 +271,7 @@ export const DEFAULT_STOPPED_TASK_GRACE_MS = 45_000;
  */
 export class RunnerOperationState {
   start: OperationStart;
-  readonly #events = new AsyncValueQueue<RunEvent>();
+  readonly #events = new AsyncValueQueue<RunnerOperationEvent>();
   readonly #outcome = deferred<OperationResult>();
   readonly #pendingInputs = new Map<string, PendingInput>();
   readonly #createId: () => string;
@@ -315,6 +323,7 @@ export class RunnerOperationState {
   #inputReceipts: Deferred<void> | undefined;
   #turnId: string | undefined;
   #phase: RunnerOperationPhase = "running";
+  #leaseQueued = false;
   #backgroundTools: readonly BackgroundWaitTool[] = [];
 
   // Called after the operation.start frame is written to the Computer peer.
@@ -593,6 +602,40 @@ export class RunnerOperationState {
       input: (options) => this.#input(options),
       cancel: (reason) => this.#cancel(reason),
     };
+  }
+
+  /** Surfaces model-queue admission waits after a suspended lease resumes. */
+  pushLeaseQueueStatus(queueAhead: number): void {
+    if (this.#terminal || this.#phase !== "running") return;
+    if (queueAhead > 0) {
+      this.#leaseQueued = true;
+      void this.#events
+        .push({
+          type: "status.changed",
+          status: "queued",
+          queue_ahead: queueAhead,
+        })
+        .catch(() => undefined);
+      return;
+    }
+    this.#leaseQueued = false;
+    void this.#events
+      .push({ type: "status.changed", status: "working" })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Clears an outstanding lease-queue status after a resume completes without
+   * emitting an admission callback (for example, reconnecting after the slot
+   * became free).
+   */
+  clearLeaseQueueStatus(): void {
+    if (!this.#leaseQueued || this.#terminal || this.#phase !== "running")
+      return;
+    this.#leaseQueued = false;
+    void this.#events
+      .push({ type: "status.changed", status: "working" })
+      .catch(() => undefined);
   }
 
   reconnectCommands(options?: {
@@ -1006,6 +1049,7 @@ export class RunnerOperationState {
         }
         if (envelope.event.type === "run.background_waiting") {
           this.#phase = "waiting_background";
+          this.#leaseQueued = false;
           this.#backgroundTools = envelope.event.tools.map((tool) => ({
             callId: tool.call_id,
             toolName: tool.tool_name,

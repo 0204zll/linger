@@ -2,6 +2,10 @@ package realtime
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -32,25 +36,34 @@ func TestInvalidatePublishesOnTheTenantTopic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := Invalidate(context.Background(), notifier, Invalidation{
+		TenantID: "tenant_1", Resource: InvalidateRoomBackgroundTasks, ID: "room_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	wantRoomRunStatus := store.PublishInvalidationParams{
 		Topic: "tenant:tenant_1", Kind: "invalidate.room-run-status", ResourceID: "room_1", Sequence: 0,
 	}
-	if len(notifier.sent) != 2 || notifier.sent[1] != wantRoomRunStatus {
-		t.Fatalf("sent=%+v want %+v", notifier.sent, wantRoomRunStatus)
+	wantBackgroundTasks := store.PublishInvalidationParams{
+		Topic: "tenant:tenant_1", Kind: "invalidate.room-background-tasks", ResourceID: "room_1", Sequence: 0,
+	}
+	if len(notifier.sent) != 3 || notifier.sent[1] != wantRoomRunStatus || notifier.sent[2] != wantBackgroundTasks {
+		t.Fatalf("sent=%+v want %+v and %+v", notifier.sent, wantRoomRunStatus, wantBackgroundTasks)
 	}
 	for name, hint := range map[string]Invalidation{
-		"unknown resource":              {TenantID: "tenant_1", Resource: "secrets", ID: "x"},
-		"missing tenant":                {Resource: InvalidateDocument, ID: "document_1"},
-		"missing id":                    {TenantID: "tenant_1", Resource: InvalidateDocument},
-		"room_seq on a Tenant hint":     {TenantID: "tenant_1", Resource: InvalidateDirectory, ID: "tenant_1", RoomSeq: 1},
-		"room_seq on a room-run-status": {TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1", RoomSeq: 1},
-		"line break in the identity":    {TenantID: "tenant_1", Resource: InvalidateDocument, ID: "a\nb"},
+		"unknown resource":                    {TenantID: "tenant_1", Resource: "secrets", ID: "x"},
+		"missing tenant":                      {Resource: InvalidateDocument, ID: "document_1"},
+		"missing id":                          {TenantID: "tenant_1", Resource: InvalidateDocument},
+		"room_seq on a Tenant hint":           {TenantID: "tenant_1", Resource: InvalidateDirectory, ID: "tenant_1", RoomSeq: 1},
+		"room_seq on a room-run-status":       {TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1", RoomSeq: 1},
+		"room_seq on a room-background-tasks": {TenantID: "tenant_1", Resource: InvalidateRoomBackgroundTasks, ID: "room_1", RoomSeq: 1},
+		"line break in the identity":          {TenantID: "tenant_1", Resource: InvalidateDocument, ID: "a\nb"},
 	} {
 		if err := Invalidate(context.Background(), notifier, hint); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
-	if len(notifier.sent) != 2 {
+	if len(notifier.sent) != 3 {
 		t.Fatalf("rejected hints were sent: %+v", notifier.sent)
 	}
 }
@@ -71,6 +84,14 @@ func TestDecodeInvalidationNotification(t *testing.T) {
 	roomRunHint, ok := InvalidationFromEvent(roomRunNotice.Event())
 	if !ok || roomRunHint != (Invalidation{TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1"}) {
 		t.Fatalf("roomRunHint=%+v ok=%t", roomRunHint, ok)
+	}
+	bgTasksNotice, err := DecodeNotification([]byte(`{"topic":"tenant:tenant_1","kind":"invalidate.room-background-tasks","resource_id":"room_1","sequence":0,"revision":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bgTasksHint, ok := InvalidationFromEvent(bgTasksNotice.Event())
+	if !ok || bgTasksHint != (Invalidation{TenantID: "tenant_1", Resource: InvalidateRoomBackgroundTasks, ID: "room_1"}) {
+		t.Fatalf("bgTasksHint=%+v ok=%t", bgTasksHint, ok)
 	}
 	if _, err := DecodeNotification([]byte(`{"topic":"tenant:tenant_1","kind":"invalidate.room","resource_id":"room_1","sequence":4,"revision":0}`)); err != nil {
 		t.Fatalf("Room hint with room_seq rejected: %v", err)
@@ -99,6 +120,35 @@ func TestHumanEventsTopicFollowsRoomEventsAndHints(t *testing.T) {
 	if len(burst) != 2 || burst[0].Topic != "room:room_1" || burst[0].Sequence != 3 ||
 		burst[1].Topic != "tenant:tenant_1" || burst[1].Kind != "invalidate.computers" {
 		t.Fatalf("burst=%+v", burst)
+	}
+}
+
+func TestInvalidationResourcesMatchOpenAPIContract(t *testing.T) {
+	specPath := filepath.Join("..", "..", "..", "..", "contracts", "openapi", "components", "human-events.yaml")
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", specPath, err)
+	}
+	match := regexp.MustCompile(`(?s)InvalidationResource:.*?enum:\s*\[([^\]]+)\]`).FindSubmatch(raw)
+	if match == nil {
+		t.Fatalf("InvalidationResource enum not found in %s", specPath)
+	}
+	contractSet := make(map[string]bool)
+	for _, part := range strings.Split(string(match[1]), ",") {
+		name := strings.TrimSpace(part)
+		if name != "" {
+			contractSet[name] = true
+		}
+	}
+	for resource := range invalidationResources {
+		if !contractSet[resource] {
+			t.Errorf("realtime.invalidationResources contains %q which is missing from human-events.yaml", resource)
+		}
+	}
+	for resource := range contractSet {
+		if !invalidationResources[resource] {
+			t.Errorf("human-events.yaml InvalidationResource contains %q which is missing from realtime.invalidationResources", resource)
+		}
 	}
 }
 

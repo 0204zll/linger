@@ -52,6 +52,12 @@ export function runtimeQueueLabel(t: Translate, queueAhead?: number) {
     : t(m.starting);
 }
 
+export function runtimeQueuedStatusLabel(t: Translate, queueAhead?: number) {
+  return queueAhead && queueAhead > 0
+    ? t(m.queuedAhead, { count: queueAhead })
+    : t(m.taskStatusQueued);
+}
+
 export function runtimeBackgroundLabel(
   t: Translate,
   {

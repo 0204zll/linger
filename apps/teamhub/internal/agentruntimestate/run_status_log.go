@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/account"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/realtime"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomevent"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -116,6 +117,10 @@ func closesSegment(eventType string, payload json.RawMessage) bool {
 // the Run reply, or took its reply back, every browser of the Tenant refetches
 // the Room list and Agent status, which leave a replied Run out.
 func (l *runStatusLog) publish(ctx context.Context, queries *store.Queries) error {
+	return l.publishWithTaskOrigins(ctx, queries, true)
+}
+
+func (l *runStatusLog) publishWithTaskOrigins(ctx context.Context, queries *store.Queries, notifyTaskOrigins bool) error {
 	if !l.publishable {
 		return nil
 	}
@@ -146,7 +151,33 @@ func (l *runStatusLog) publish(ctx context.Context, queries *store.Queries) erro
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if notifyTaskOrigins && run.TaskID.Valid {
+		return PublishTaskOriginInvalidations(ctx, queries, run.TenantID, run.TaskID.String)
+	}
+	return nil
+}
+
+// PublishTaskOriginInvalidations sends lightweight commit-time invalidation
+// hints to every origin or Voice Live home Room displaying a non-quiet Task
+// in its background indicator.
+func PublishTaskOriginInvalidations(ctx context.Context, queries *store.Queries, tenantID, taskID string) error {
+	originRoomIDs, err := queries.ListTaskOriginRoomIDs(ctx, store.ListTaskOriginRoomIDsParams{
+		TaskID: taskID, TenantID: tenantID,
+	})
+	if err != nil {
+		return err
+	}
+	for _, originRoomID := range originRoomIDs {
+		if err := realtime.Invalidate(ctx, queries, realtime.Invalidation{
+			TenantID: tenantID, Resource: realtime.InvalidateRoomBackgroundTasks, ID: originRoomID,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OptionalQueueAhead returns a pointer to value when a non-negative queue

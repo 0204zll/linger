@@ -94,7 +94,7 @@ export interface RuntimeOutputPresentation {
   outputId: string;
 }
 
-export type RuntimeStatusStage = "loading_local_model";
+export type RuntimeStatusStage = "loading_local_model" | "yielded";
 
 export type RuntimeChatPresentationItem =
   | {

@@ -35,6 +35,7 @@ import type {
 import {
   anotherMeQueryKey,
   isTenantTeamHubQuery,
+  roomBackgroundTasksQueryKey,
   roomQueriesKey,
   roomQueryKey,
   tenantActorsQueryKey,
@@ -175,6 +176,11 @@ async function applyInvalidation(
     case "room-run-status":
       await refreshActiveQueries(queryClient, [
         tenantRoomActivityQueryKey(tenantId),
+      ]);
+      return;
+    case "room-background-tasks":
+      await refreshActiveQueries(queryClient, [
+        roomBackgroundTasksQueryKey(tenantId, hint.id),
       ]);
       return;
     case "agents":

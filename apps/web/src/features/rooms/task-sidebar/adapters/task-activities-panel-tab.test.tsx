@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -268,5 +269,121 @@ describe("Task activity panel", () => {
     expect(test.subscriptions).toHaveLength(0);
     expect(test.events).not.toHaveBeenCalled();
     mounted.unmount();
+  });
+
+  it("shows queued and yielded status in header badge, run group, and Details tab", async () => {
+    const test = await setup({
+      work_room_id: "room-all",
+      active_items: [runStatus("queued-agent", "active", 1)],
+      history_items: [],
+    });
+    test.events.mockReturnValue({
+      has_more: false,
+      published_through_ordinal: "1",
+      items: [
+        {
+          event_ordinal: "1",
+          segment_id: "queued-agent",
+          event: {
+            type: "status.changed",
+            status: "queued",
+            queue_ahead: 2,
+          },
+        },
+      ],
+    });
+    const mounted = render(test.view());
+    const header = mounted.container.querySelector("header")!;
+    await waitFor(() =>
+      expect(within(header).getByText("Queued · 2 ahead")).toBeVisible(),
+    );
+    expect(within(header).getByText("Queued · 2 ahead").className).toContain(
+      "text-app-warning",
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /queued-agent.*Queued · 2 ahead/,
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("img", { name: "Agent working" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(
+      screen.getAllByText("Queued · 2 ahead").length,
+    ).toBeGreaterThanOrEqual(2);
+    mounted.unmount();
+
+    const yieldedTest = await setup({
+      work_room_id: "room-all",
+      // Newer queued follow-up appears before the executing/yielded primary run.
+      active_items: [
+        {
+          ...runStatus("queued-followup", "active", 1),
+          queued: true,
+          created_at: "2026-10-09T09:05:00Z",
+        },
+        {
+          ...runStatus("yielded-agent", "active", 2),
+          queued: false,
+          created_at: "2026-10-09T09:00:00Z",
+        },
+      ],
+      history_items: [],
+    });
+    yieldedTest.events.mockImplementation(({ params }) => ({
+      has_more: false,
+      published_through_ordinal: params.runId === "yielded-agent" ? "2" : "1",
+      items:
+        params.runId === "yielded-agent"
+          ? [
+              {
+                event_ordinal: "1",
+                segment_id: "yielded-agent",
+                event: { type: "status.changed", status: "working" },
+              },
+              {
+                event_ordinal: "2",
+                segment_id: "yielded-agent",
+                event: {
+                  type: "status.changed",
+                  status: "queued",
+                  stage: "yielded",
+                  queue_ahead: 1,
+                },
+              },
+            ]
+          : [
+              {
+                event_ordinal: "1",
+                segment_id: "queued-followup",
+                event: { type: "status.changed", status: "queued" },
+              },
+            ],
+    }));
+    const yieldedMounted = render(yieldedTest.view());
+    const yieldedHeader = yieldedMounted.container.querySelector("header")!;
+    await waitFor(() =>
+      expect(within(yieldedHeader).getByText("Queued · 1 ahead")).toBeVisible(),
+    );
+    expect(
+      within(yieldedHeader).getByText("Queued · 1 ahead").className,
+    ).toContain("text-app-warning");
+    expect(
+      screen.getByRole("button", {
+        name: /yielded-agent.*Queued · 1 ahead/,
+      }),
+    ).toBeVisible();
+    yieldedMounted.unmount();
+
+    // Before the first Run exists, a successful empty read reports Queued.
+    const pendingTest = await setup({
+      work_room_id: "room-all",
+      active_items: [],
+      history_items: [],
+    });
+    const pendingMounted = render(pendingTest.view());
+    expect(await screen.findByText("Queued")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getAllByText("Queued").length).toBeGreaterThanOrEqual(2);
+    pendingMounted.unmount();
   });
 });

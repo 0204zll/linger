@@ -64,9 +64,14 @@ const invalidationResources = {
   "local-speech": true,
   "local-tts": true,
   room: true,
+  "room-background-tasks": true,
   "room-run-status": true,
   "work-items": true,
 } satisfies Record<TeamHubInvalidationResource, true>;
+
+export const TEAMHUB_INVALIDATION_RESOURCES = Object.keys(
+  invalidationResources,
+) as readonly TeamHubInvalidationResource[];
 
 interface RoomEntry {
   caughtUp: boolean;
