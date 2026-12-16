@@ -810,10 +810,11 @@ model it is:
 - Pi takes them as `--system-prompt`, which drops its built-in
   coding-assistant prompt, tool list and pointers to Pi's own docs.
   For context windows up to 32K (16K with `micro_prefix` disabled), Pi gets
-  a compact skill index after the static prefix. The index reserves space for
-  every name, then shares the remaining 1,500-byte budget among first-sentence
-  hints of up to 160 characters each. If names alone exceed the budget, the
-  index keeps every name and omits all hints.
+  a compact skill index after the static prefix. The index uses the cold-resume
+  estimator to stay within 375 tokens and 1,500 bytes. It reserves space for
+  every name, then shares the remaining budget among first-sentence hints of
+  up to 160 characters each. If names alone exceed either limit, the index
+  keeps every name and omits all hints.
 - Antigravity appends them; see [Antigravity](#antigravity).
 
 ## Personal instructions

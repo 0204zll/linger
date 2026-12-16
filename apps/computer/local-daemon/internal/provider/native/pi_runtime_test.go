@@ -1621,8 +1621,8 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 			t.Fatalf("all-builtin minimal index missing description for %q:\n%s", name, fullIndex)
 		}
 	}
-	if len(fullIndex) > 1500 {
-		t.Fatalf("all-20 minimal skill index exceeded budget: %d bytes\n%s", len(fullIndex), fullIndex)
+	if tokens := piTextTokens(fullIndex); len(fullIndex) > 1500 || tokens > 375 {
+		t.Fatalf("all-20 minimal skill index exceeded budget: %d bytes, %d tokens\n%s", len(fullIndex), tokens, fullIndex)
 	}
 
 	// Replace with custom/folded-YAML/override/multibyte skills to verify dynamic parsing.

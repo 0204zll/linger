@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
 )
@@ -108,16 +109,35 @@ func EstimatePiResumeTokens(ctx context.Context, prompt string, spec RunSpec) (i
 	return tokens, true
 }
 
-func piTextTokens(text string) int {
-	ascii, nonASCII := 0, 0
-	for _, r := range text {
-		if r <= 0x7f {
-			ascii++
-		} else {
-			nonASCII++
-		}
+// Round once across all fragments of a text, even when fitting hints one rune at a time.
+type piTextSize struct {
+	bytes, ascii, nonASCII int
+}
+
+func (s *piTextSize) addRune(r rune) {
+	if r < utf8.RuneSelf {
+		s.ascii++
+		s.bytes++
+	} else {
+		s.nonASCII++
+		s.bytes += utf8.RuneLen(r)
 	}
-	return (ascii+3)/4 + (nonASCII*2+2)/3
+}
+
+func (s *piTextSize) add(text string) {
+	for _, r := range text {
+		s.addRune(r)
+	}
+}
+
+func (s piTextSize) tokens() int {
+	return (s.ascii+3)/4 + (s.nonASCII*2+2)/3
+}
+
+func piTextTokens(text string) int {
+	var size piTextSize
+	size.add(text)
+	return size.tokens()
 }
 
 func piResumeMessageTokens(msg piContextMsg) int {

@@ -27,6 +27,7 @@ const (
 	piSkillFrontmatterReadLimit = 16 * 1024
 	piSkillHintMaxRunes         = 160
 	piSkillIndexMaxBytes        = 1500
+	piSkillIndexMaxTokens       = 375 // Cost of a full ASCII index.
 )
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
@@ -67,7 +68,8 @@ func piMinimalSkillIndex(dir string) string {
 	const footer = "</skills>"
 	type skill struct{ name, hint string }
 	var skills []skill
-	remaining := piSkillIndexMaxBytes - len(header) - len(footer)
+	var used piTextSize
+	used.add(header + footer)
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -79,7 +81,7 @@ func piMinimalSkillIndex(dir string) string {
 			continue
 		}
 		skills = append(skills, skill{name, piSkillHintFromMarkdown(skillFile)})
-		remaining -= len(name) + 1 // Always keep the name and newline.
+		used.add(name + "\n")
 	}
 	if len(skills) == 0 {
 		return ""
@@ -90,14 +92,31 @@ func piMinimalSkillIndex(dir string) string {
 	lines := make([]string, len(skills))
 	for i, s := range skills {
 		lines[i] = s.name
-		budget := max(0, remaining/(len(skills)-i)-len(": "))
-		if hint := piTrimSkillHint(s.hint, truncateBytes(s.hint, budget)); hint != "" {
+		if hint := piFitSkillHint(s.hint, used, len(skills)-i); hint != "" {
 			lines[i] += ": " + hint
-			remaining -= len(": ") + len(hint)
+			used.add(": " + hint)
 		}
 	}
 	slices.Sort(lines)
 	return header + strings.Join(lines, "\n") + "\n" + footer
+}
+
+// Measure against a copy so only the trimmed hint counts toward the next share.
+func piFitSkillHint(hint string, used piTextSize, left int) string {
+	tokens := used.tokens()
+	if used.bytes >= piSkillIndexMaxBytes || tokens >= piSkillIndexMaxTokens {
+		return ""
+	}
+	byteLimit := used.bytes + (piSkillIndexMaxBytes-used.bytes)/left
+	tokenLimit := tokens + (piSkillIndexMaxTokens-tokens)/left
+	used.add(": ")
+	for i, r := range hint {
+		used.addRune(r)
+		if used.bytes > byteLimit || used.tokens() > tokenLimit {
+			return piTrimSkillHint(hint, hint[:i])
+		}
+	}
+	return hint
 }
 
 func piSkillHintFromMarkdown(skillFile string) string {

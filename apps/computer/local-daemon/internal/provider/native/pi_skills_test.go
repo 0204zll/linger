@@ -30,12 +30,26 @@ func TestPiMinimalSkillIndexSharesHintBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Two-byte runes cost more estimated tokens per byte than ASCII or CJK.
+	for i := range 6 {
+		writeSkill(fmt.Sprintf("doc-%03d", i), strings.Repeat("é", 160))
+	}
+	index := piMinimalSkillIndex(dir)
+	if tokens := piTextTokens(index); tokens > 375 || len(index) > 1500 || !utf8.ValidString(index) {
+		t.Fatalf("two-byte index = %d bytes, %d estimated tokens", len(index), tokens)
+	}
+	for i := range 6 {
+		if !strings.Contains(index, fmt.Sprintf("\ndoc-%03d: é", i)) {
+			t.Fatalf("skill %d lost its hint", i)
+		}
+	}
+
 	for i := range 59 {
 		writeSkill(fmt.Sprintf("doc-%03d", i), strings.Repeat("\u6587", 160))
 	}
 	writeSkill("doc-059", "Export PDF.")
-	index := piMinimalSkillIndex(dir)
-	if len(index) > 1500 || !utf8.ValidString(index) {
+	index = piMinimalSkillIndex(dir)
+	if len(index) > 1500 || piTextTokens(index) > 375 || !utf8.ValidString(index) {
 		t.Fatalf("invalid minimal index of %d bytes", len(index))
 	}
 	for i := range 59 {

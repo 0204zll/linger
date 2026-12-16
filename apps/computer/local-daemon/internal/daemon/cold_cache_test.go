@@ -49,12 +49,14 @@ func (r *coldCacheResolver) Resolve(context.Context, protocol.Command, json.RawM
 
 type coldCacheRuntime struct {
 	prompts             []string
+	resumeID            string
 	startErr            error
 	startedID, resultID string
 }
 
-func (b *coldCacheRuntime) Start(_ context.Context, prompt string, _ native.RunSpec) (*native.Run, error) {
+func (b *coldCacheRuntime) Start(_ context.Context, prompt string, spec native.RunSpec) (*native.Run, error) {
 	b.prompts = append(b.prompts, prompt)
+	b.resumeID = spec.ResumeID
 	if b.startErr != nil {
 		return nil, b.startErr
 	}
@@ -91,6 +93,13 @@ func writeColdCacheSession(t *testing.T, root, workspace, id string) string {
 	return file
 }
 
+func coldCacheStartCommand(id string) protocol.Command {
+	command := daemonOperationStart(id, "agent-1")
+	command.RuntimeType, command.OwnerActorID = "pi", "owner-1"
+	command.Payload = mustJSON(map[string]any{"kind": "run.start", "runtime": map[string]string{"type": "pi"}})
+	return command
+}
+
 func TestColdCacheRotationBeforePiAndFreshRetry(t *testing.T) {
 	for _, export := range []bool{true, false} {
 		t.Run(fmt.Sprintf("export=%t", export), func(t *testing.T) {
@@ -113,9 +122,7 @@ func TestColdCacheRotationBeforePiAndFreshRetry(t *testing.T) {
 			}}
 			run := func(id, failure string) {
 				t.Helper()
-				command := daemonOperationStart(id, "agent-1")
-				command.RuntimeType, command.OwnerActorID = "pi", "owner-1"
-				command.Payload = mustJSON(map[string]any{"kind": "run.start", "runtime": map[string]string{"type": "pi"}})
+				command := coldCacheStartCommand(id)
 				if err := d.handleOperationStart(t.Context(), stream, command); err != nil {
 					t.Fatal(err)
 				}
@@ -262,22 +269,54 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 }
 
 func TestColdCacheResumeWithManySkills(t *testing.T) {
-	d, _, spec, _ := coldCacheResumeFixture(t)
-	spec.ContextWindow = 16 * 1024
-	spec.SystemPrompt = strings.Repeat("abc ", 5700)
-	_, withoutSkills := d.inspectPiSessionCache(t.Context(), spec)
-	for i := range 60 {
-		skill := filepath.Join(spec.WorkingDirectory, ".agents", "skills", fmt.Sprintf("doc-%03d", i))
-		if err := os.MkdirAll(skill, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		body := "---\ndescription: " + strings.Repeat("\u6587", 160) + "\n---\n"
-		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= withoutSkills || tokens > coldCacheRotatePromptTokens {
-		t.Fatalf("cold resume with skill index estimated %d tokens, want the index included without rotating", tokens)
+	for _, tc := range []struct {
+		name        string
+		count       int
+		description string
+	}{
+		{"two-byte", 6, strings.Repeat("é", 160)},
+		{"unspaced", 60, strings.Repeat("\u6587", 160)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, stream := acceptedStartDaemon(t, nil, nil, nil)
+			lib := &coldCacheLibrary{instance: &localmodels.PiModelInstance{}}
+			lib.managedPiDir = t.TempDir()
+			d.localModels = lib
+			backend := &coldCacheRuntime{}
+			d.executor = provider.Executor{RuntimeHomeRoot: t.TempDir(), TempBase: t.TempDir(), NewBackend: func(string, native.Profile) (native.Runtime, error) {
+				return backend, nil
+			}}
+			spec := provider.OperationSpec{
+				OperationKind: "run.start", Provider: "pi", Model: localRunModel, ExecutablePath: "/bin/pi", WorkingDirectory: t.TempDir(),
+				ContextWindow: 16 * 1024, SystemPrompt: strings.Repeat("abc ", 5700), Prompt: "next", ResumeSessionID: "old-session",
+			}
+			d.operationResolver = &coldCacheResolver{spec: spec}
+			writeColdCacheSession(t, d.executor.RuntimeHomeRoot, spec.WorkingDirectory, spec.ResumeSessionID)
+			command := coldCacheStartCommand("resume")
+			bound := bindOperationSpec(command, spec)
+			_, withoutSkills := d.inspectPiSessionCache(t.Context(), bound)
+			for i := range tc.count {
+				skill := filepath.Join(spec.WorkingDirectory, ".agents", "skills", fmt.Sprintf("doc-%03d", i))
+				if err := os.MkdirAll(skill, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				body := "---\ndescription: " + tc.description + "\n---\n"
+				if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, tokens := d.inspectPiSessionCache(t.Context(), bound); tokens <= withoutSkills || tokens > coldCacheRotatePromptTokens {
+				t.Errorf("estimated %d tokens, want the index included without rotating", tokens)
+			}
+			if err := d.handleOperationStart(t.Context(), stream, command); err != nil {
+				t.Fatal(err)
+			}
+			d.WaitForOperations()
+			if len(backend.prompts) != 1 || backend.resumeID != spec.ResumeSessionID {
+				t.Fatalf("starts = %d, resume ID = %q, want one cold resume of %q", len(backend.prompts), backend.resumeID, spec.ResumeSessionID)
+			}
+			awaitAcceptedOperationEvent(t, stream, command.OperationID, protocol.EventOperationCompleted)
+		})
 	}
 }
 
