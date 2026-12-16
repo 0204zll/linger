@@ -56,6 +56,7 @@ function createFakeChrome() {
     number,
     { color: ChromeTabGroupColor; title?: string }
   >();
+  const groupWindows = new Map<number, number>();
   const attachedTabs = new Set<number>();
   const tabIcons = new Map<number, Record<string, string>>();
   let globalIcon: Record<string, string> | undefined;
@@ -133,7 +134,12 @@ function createFakeChrome() {
         if (!tab) throw new Error(`Missing tab ${String(tabId)}`);
         return tab;
       },
-      query: async () => [...tabs.values()],
+      query: async (queryInfo) =>
+        [...tabs.values()].filter(
+          (tab) =>
+            queryInfo.windowId === undefined ||
+            tab.windowId === queryInfo.windowId,
+        ),
       update: async (tabId, props) => {
         const existing = tabs.get(tabId) ?? { id: tabId, windowId: 1 };
         const updated: ChromeTab = {
@@ -153,7 +159,15 @@ function createFakeChrome() {
         const assigned = groupId ?? ++nextGroupId;
         for (const id of Array.isArray(tabIds) ? tabIds : [tabIds]) {
           const existing = tabs.get(id);
-          if (existing) tabs.set(id, { ...existing, groupId: assigned });
+          if (existing) {
+            tabs.set(id, { ...existing, groupId: assigned });
+            if (existing.windowId !== undefined) {
+              groupWindows.set(assigned, existing.windowId);
+            }
+          }
+        }
+        if (!groups.has(assigned)) {
+          groups.set(assigned, { color: "blue" });
         }
         return assigned;
       },
@@ -169,7 +183,27 @@ function createFakeChrome() {
       onActivated,
     },
     tabGroups: {
-      query: async () => [],
+      query: async (queryInfo) => {
+        const result: Array<{
+          id: number;
+          color: ChromeTabGroupColor;
+          title?: string;
+          windowId: number;
+        }> = [];
+        for (const [id, info] of groups.entries()) {
+          const windowId = groupWindows.get(id) ?? 1;
+          if (
+            queryInfo.windowId !== undefined &&
+            windowId !== queryInfo.windowId
+          ) {
+            continue;
+          }
+          const hasTabs = [...tabs.values()].some((tab) => tab.groupId === id);
+          if (!hasTabs) continue;
+          result.push({ id, windowId, ...info });
+        }
+        return result;
+      },
       update: async (groupId, props) => {
         const prev = groups.get(groupId) ?? {
           color: "blue" as ChromeTabGroupColor,
@@ -179,7 +213,11 @@ function createFakeChrome() {
           title: props.title ?? prev.title,
         };
         groups.set(groupId, next);
-        return { id: groupId, windowId: 1, ...next };
+        return {
+          id: groupId,
+          windowId: groupWindows.get(groupId) ?? 1,
+          ...next,
+        };
       },
       onRemoved: onGroupRemoved,
     },
@@ -285,6 +323,7 @@ function createFakeChrome() {
     sentCommands,
     windowFocusUpdates,
     onCreated,
+    onRemoved,
     onUpdated,
     onActivated,
     onFocusChanged,
@@ -1675,5 +1714,405 @@ describe("ConnectionBroker", () => {
       ).ungroup = origUngroup;
       broker.disconnectAll("test cleanup");
     }
+  });
+
+  it("reuses the same Linger tab and tab group across idle disconnects, SW restarts, multi-window focus shifts, and concurrent sessions without hijacking user tabs", async () => {
+    const fake = createFakeChrome();
+    let focusedWindowId = 1;
+    (
+      fake.api.windows as {
+        getLastFocused: ChromeApi["windows"]["getLastFocused"];
+        getAll: ChromeApi["windows"]["getAll"];
+      }
+    ).getLastFocused = async () => ({
+      id: focusedWindowId,
+      type: "normal",
+      state: "normal",
+      focused: true,
+    });
+    (
+      fake.api.windows as {
+        getAll: ChromeApi["windows"]["getAll"];
+      }
+    ).getAll = async () => [
+      {
+        id: 1,
+        type: "normal",
+        state: "normal",
+        focused: focusedWindowId === 1,
+      },
+      {
+        id: 2,
+        type: "normal",
+        state: "normal",
+        focused: focusedWindowId === 2,
+      },
+    ];
+
+    const listeners1 = new ChromeListeners();
+    const registry1 = new TabRegistry(fake.api, listeners1);
+    const groups1 = new TabGroupManager(fake.api, registry1, listeners1);
+    await Promise.all([registry1.ready, groups1.ready]);
+
+    const channels: FakeChannel[] = [];
+    const broker1 = new ConnectionBroker(
+      fake.api,
+      registry1,
+      groups1,
+      listeners1,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    // 1. Session 1 creates an extension tab in Window 1 and navigates to a real page.
+    await broker1.connectDirect("ws://127.0.0.1:41051/extension/1", {
+      grantId: "grant-reuse",
+      clientName: "Agent 1",
+      background: true,
+    });
+    const tab1Id = broker1.status()[0]!.tabIds[0]!;
+    let group1Id = 0;
+    await vi.waitFor(() => {
+      const gid = fake.tabs.get(tab1Id)?.groupId;
+      expect(gid).toBeDefined();
+      expect(fake.groups.get(gid!)).toEqual({
+        color: "purple",
+        title: "Linger",
+      });
+      group1Id = gid!;
+    });
+    const navigatedTab = {
+      ...fake.tabs.get(tab1Id)!,
+      url: "https://example.com/task-1",
+    };
+    fake.tabs.set(tab1Id, navigatedTab);
+
+    // Session 1 ends normally (e.g., 10-minute idle expiry or room switch):
+    // tab stays open in the dimmed grey Linger group.
+    channels[0]!.close();
+    await vi.waitFor(() => {
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "grey",
+        title: "Linger",
+      });
+    });
+    expect(fake.tabs.has(tab1Id)).toBe(true);
+
+    // 2. User focuses Chrome Window 2, then Session 2 connects:
+    // MUST pick Window 1 (where the Linger group lives), reuse tab1Id in the
+    // SAME group1Id, and re-illuminate group1Id back to purple without creating
+    // a new tab or duplicate Linger group.
+    focusedWindowId = 2;
+    await broker1.connectDirect("ws://127.0.0.1:41052/extension/2", {
+      grantId: "grant-reuse",
+      clientName: "Agent 2",
+      background: true,
+    });
+    expect(broker1.status()).toHaveLength(1);
+    expect(broker1.status()[0]!.tabIds).toEqual([tab1Id]);
+    expect(fake.tabs.size).toBe(1);
+    await vi.waitFor(() => {
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "purple",
+        title: "Linger",
+      });
+    });
+    expect(fake.groups.size).toBe(1);
+
+    // 3. Simulate an MV3 Service Worker cold restart while Session 2 disconnects:
+    // instantiate fresh Registry + TabGroupManager + Broker over the same storage.session.
+    channels[1]!.close();
+    await vi.waitFor(() => {
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "grey",
+        title: "Linger",
+      });
+    });
+
+    const listeners2 = new ChromeListeners();
+    const registry2 = new TabRegistry(fake.api, listeners2);
+    const groups2 = new TabGroupManager(fake.api, registry2, listeners2);
+    await Promise.all([registry2.ready, groups2.ready]);
+    const broker2 = new ConnectionBroker(
+      fake.api,
+      registry2,
+      groups2,
+      listeners2,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    // 4. Two Agents connect concurrently after the SW restart while 1 idle Linger
+    // tab exists: one reuses tab1Id, the second opens a fresh tab in the SAME
+    // Window 1 and SAME group1Id (zero race, zero duplicate group).
+    await Promise.all([
+      broker2.connectDirect("ws://127.0.0.1:41053/extension/3a", {
+        grantId: "grant-reuse",
+        clientName: "Agent 3A",
+        background: true,
+      }),
+      broker2.connectDirect("ws://127.0.0.1:41054/extension/3b", {
+        grantId: "grant-reuse",
+        clientName: "Agent 3B",
+        background: true,
+      }),
+    ]);
+    expect(broker2.status()).toHaveLength(2);
+    const activeTabIds = broker2.status().flatMap((s) => s.tabIds);
+    expect(activeTabIds).toContain(tab1Id);
+    expect(new Set(activeTabIds).size).toBe(2);
+    const secondTabId = activeTabIds.find((id) => id !== tab1Id)!;
+    expect(fake.tabs.get(secondTabId)?.windowId).toBe(1);
+    await vi.waitFor(() => {
+      expect(fake.tabs.get(tab1Id)?.groupId).toBe(group1Id);
+      expect(fake.tabs.get(secondTabId)?.groupId).toBe(group1Id);
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "purple",
+        title: "Linger",
+      });
+    });
+    expect(fake.groups.size).toBe(1);
+
+    // 4b. When one concurrent session closes while another session stays active
+    // in the same Linger group, the closed session's extension-created tab stays
+    // inside the Linger group (never ejected onto the user's tab strip) and is
+    // immediately reused by the next connecting session.
+    const secondTabNav = {
+      ...fake.tabs.get(secondTabId)!,
+      url: "https://example.com/concurrent-done",
+    };
+    fake.tabs.set(secondTabId, secondTabNav);
+    const secondSessionIdx = broker2
+      .status()
+      .findIndex((s) => s.tabIds.includes(secondTabId));
+    const channelForSecond = channels[channels.length - 2 + secondSessionIdx]!;
+    channelForSecond.close();
+    await vi.waitFor(() => {
+      expect(broker2.status()).toHaveLength(1);
+      expect(fake.tabs.get(secondTabId)?.groupId).toBe(group1Id);
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "purple",
+        title: "Linger",
+      });
+    });
+    await broker2.connectDirect("ws://127.0.0.1:41054/extension/3c", {
+      grantId: "grant-reuse",
+      clientName: "Agent 3C",
+      background: true,
+    });
+    expect(broker2.status()).toHaveLength(2);
+    expect(broker2.status().flatMap((s) => s.tabIds)).toContain(secondTabId);
+    expect(fake.tabs.size).toBe(2);
+
+    // 5. Close both extension tabs and leave only a user-created tab inside the
+    // grey Linger group: a new session MUST NOT hijack the user's tab; it opens
+    // a fresh extension tab inside the same group1Id instead.
+    broker2.disconnectAll("cleanup");
+    await vi.waitFor(() => {
+      expect(broker2.status()).toHaveLength(0);
+    });
+    fake.tabs.delete(tab1Id);
+    fake.onRemoved.emit(tab1Id, { windowId: 1, isWindowClosing: false });
+    fake.tabs.delete(secondTabId);
+    fake.onRemoved.emit(secondTabId, { windowId: 1, isWindowClosing: false });
+    const userOwnedTab: ChromeTab = {
+      id: 888,
+      windowId: 1,
+      url: "https://mail.example.com/inbox",
+      groupId: group1Id,
+    };
+    fake.tabs.set(888, userOwnedTab);
+
+    await broker2.connectDirect("ws://127.0.0.1:41055/extension/4", {
+      grantId: "grant-reuse",
+      clientName: "Agent 4",
+      background: true,
+    });
+    const agent4TabId = broker2.status()[0]!.tabIds[0]!;
+    expect(agent4TabId).not.toBe(888);
+    expect(fake.tabs.get(agent4TabId)?.windowId).toBe(1);
+    await vi.waitFor(() => {
+      expect(fake.tabs.get(agent4TabId)?.groupId).toBe(group1Id);
+      expect(fake.groups.get(group1Id)).toEqual({
+        color: "purple",
+        title: "Linger",
+      });
+    });
+    expect(fake.groups.size).toBe(1);
+    broker2.disconnectAll("test cleanup");
+  });
+
+  it("isolates idle extension tabs per grant, clears on disconnectGrant, and reconciles tabs dragged out while idle", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+    const channels: FakeChannel[] = [];
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    // 1. Grant A opens a tab and navigates to a page, then disconnects cleanly.
+    await broker.connectDirect("ws://127.0.0.1:41061/extension/grant-a-1", {
+      grantId: "grant-a",
+      clientName: "Grant A",
+      background: true,
+    });
+    const tabAId = broker.status()[0]!.tabIds[0]!;
+    await vi.waitFor(() => {
+      expect(fake.tabs.get(tabAId)?.groupId).toBeGreaterThan(0);
+    });
+    const groupId = fake.tabs.get(tabAId)!.groupId!;
+    fake.tabs.set(tabAId, {
+      ...fake.tabs.get(tabAId)!,
+      url: "https://private.example.com/a",
+    });
+    channels[0]!.close();
+    await vi.waitFor(() => {
+      expect(broker.status()).toHaveLength(0);
+      expect(fake.groups.get(groupId)?.color).toBe("grey");
+    });
+    expect(registry.isManagedTabForGrant(tabAId, "grant-a")).toBe(true);
+    expect(registry.isManagedTabForGrant(tabAId, "grant-b")).toBe(false);
+
+    // 2. Grant B connects while tabAId sits idle in the same Linger group:
+    // MUST NOT reuse Grant A's tab across grants.
+    await broker.connectDirect("ws://127.0.0.1:41062/extension/grant-b-1", {
+      grantId: "grant-b",
+      clientName: "Grant B",
+      background: true,
+    });
+    const tabBId = broker.status()[0]!.tabIds[0]!;
+    expect(tabBId).not.toBe(tabAId);
+    fake.tabs.set(tabBId, {
+      ...fake.tabs.get(tabBId)!,
+      url: "https://private.example.com/b",
+    });
+
+    // 3. Two sessions active in the same group, then disconnectAll closes both
+    // synchronously: group MUST still dim to grey without racing orphan().
+    await broker.connectDirect("ws://127.0.0.1:41063/extension/grant-a-2", {
+      grantId: "grant-a",
+      clientName: "Grant A2",
+      background: true,
+    });
+    expect(broker.status()).toHaveLength(2);
+    expect(broker.status().flatMap((s) => s.tabIds)).toContain(tabAId);
+    broker.disconnectAll("shutdown");
+    await vi.waitFor(() => {
+      expect(broker.status()).toHaveLength(0);
+      expect(fake.groups.get(groupId)).toEqual({
+        color: "grey",
+        title: "Linger",
+      });
+    });
+
+    // 4. While ChromeListeners is disabled (0 active sessions), user drags
+    // tabAId out of the Linger group (groupId: -1) so no onUpdated listener runs.
+    // Next connect for Grant A MUST reconcile managed tabs, forget tabAId, and
+    // open a fresh tab instead of reusing tabAId.
+    fake.tabs.set(tabAId, { ...fake.tabs.get(tabAId)!, groupId: -1 });
+    await broker.connectDirect("ws://127.0.0.1:41064/extension/grant-a-3", {
+      grantId: "grant-a",
+      clientName: "Grant A3",
+      background: true,
+    });
+    expect(registry.isManagedTabForGrant(tabAId, "grant-a")).toBe(false);
+    const tabA3Id = broker.status()[0]!.tabIds[0]!;
+    expect(tabA3Id).not.toBe(tabAId);
+    expect(tabA3Id).not.toBe(tabBId);
+
+    // 5. Revoking Grant B forgets Grant B's idle managed tab so a later
+    // reconnect under Grant B cannot reuse it.
+    broker.disconnectGrant("grant-b", "Grant revoked");
+    expect(registry.isManagedTabForGrant(tabBId, "grant-b")).toBe(false);
+    broker.disconnectAll("cleanup");
+  });
+
+  it("excludes tabs mid-dispose from idle reuse until debugger detach settles", async () => {
+    const fake = createFakeChrome();
+    let releaseDetach!: () => void;
+    let blockDetach = false;
+    const origDetach = fake.api.debugger.detach;
+    fake.api.debugger.detach = async (target) => {
+      if (blockDetach) {
+        await new Promise<void>((resolve) => {
+          releaseDetach = resolve;
+        });
+      }
+      await origDetach(target);
+    };
+
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+    const channels: FakeChannel[] = [];
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    await broker.connectDirect("ws://127.0.0.1:41071/extension/dispose-1", {
+      grantId: "grant-dispose",
+      clientName: "Dispose 1",
+      background: true,
+    });
+    const tab1Id = broker.status()[0]!.tabIds[0]!;
+    await vi.waitFor(() => {
+      expect(fake.tabs.get(tab1Id)?.groupId).toBeGreaterThan(0);
+    });
+    // Attach debugger so dispose() awaits chrome.debugger.detach().
+    await channels[0]!.onCommand!("chrome.debugger.attach", [
+      { tabId: tab1Id },
+      "1.3",
+    ]);
+    fake.tabs.set(tab1Id, {
+      ...fake.tabs.get(tab1Id)!,
+      url: "https://example.com/disposing",
+    });
+
+    blockDetach = true;
+    channels[0]!.close();
+    await vi.waitFor(() => {
+      expect(registry.isDisposing(tab1Id)).toBe(true);
+    });
+
+    // While tab1Id is mid-dispose, a concurrent connect MUST NOT reclaim it.
+    await broker.connectDirect("ws://127.0.0.1:41072/extension/dispose-2", {
+      grantId: "grant-dispose",
+      clientName: "Dispose 2",
+      background: true,
+    });
+    const tab2Id = broker.status()[0]!.tabIds[0]!;
+    expect(tab2Id).not.toBe(tab1Id);
+
+    releaseDetach();
+    await vi.waitFor(() => {
+      expect(registry.isDisposing(tab1Id)).toBe(false);
+    });
+    broker.disconnectAll("cleanup");
   });
 });

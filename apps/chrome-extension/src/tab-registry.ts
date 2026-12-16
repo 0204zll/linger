@@ -12,9 +12,12 @@ import {
   type OwnedTabSession,
 } from "./owned-tab.js";
 
+const MANAGED_TABS_STORAGE_KEY = "lingerManagedTabGrants";
+
 export interface ClaimTabOptions {
   readonly announce?: boolean;
   readonly createdByExtension?: boolean;
+  readonly grantId?: string;
 }
 
 /**
@@ -27,13 +30,18 @@ export class TabRegistry {
   readonly ready: Promise<void>;
   readonly #api: ChromeApi;
   readonly #tabs = new Map<number, OwnedTab>();
+  readonly #disposingTabIds = new Set<number>();
   readonly #reservedTabIds = new Set<number>();
+  readonly #managedTabGrants = new Map<number, string>();
   readonly #windowVisible = new Map<number, boolean>();
   onTabClaimed?: (tab: ChromeTab, session: OwnedTabSession) => void;
 
   constructor(api: ChromeApi, listeners: ChromeListeners) {
     this.#api = api;
-    this.ready = detachDebuggersOfPreviousServiceWorker(api);
+    this.ready = Promise.all([
+      detachDebuggersOfPreviousServiceWorker(api),
+      this.#loadManagedTabIds(),
+    ]).then(() => {});
     listeners.add(api.tabs.onCreated, (tab) => this.#onTabCreated(tab));
     listeners.add(api.tabs.onRemoved, (tabId, removeInfo) =>
       this.#onTabRemoved(tabId, removeInfo),
@@ -106,6 +114,69 @@ export class TabRegistry {
     return this.#reservedTabIds.has(tabId);
   }
 
+  isDisposing(tabId: number): boolean {
+    return this.#disposingTabIds.has(tabId);
+  }
+
+  isManagedTab(tabId: number): boolean {
+    return this.#managedTabGrants.has(tabId);
+  }
+
+  isManagedTabForGrant(tabId: number, grantId: string): boolean {
+    return this.#managedTabGrants.get(tabId) === grantId;
+  }
+
+  forgetManagedTab(tabId: number): void {
+    if (!this.#managedTabGrants.delete(tabId)) return;
+    void this.#persistManagedTabs();
+  }
+
+  forgetManagedTabsForGrant(grantId: string): void {
+    let removed = false;
+    for (const [tabId, ownerGrant] of this.#managedTabGrants) {
+      if (ownerGrant === grantId) {
+        this.#managedTabGrants.delete(tabId);
+        removed = true;
+      }
+    }
+    if (removed) {
+      void this.#persistManagedTabs();
+    }
+  }
+
+  async reconcileManagedTabs(
+    validGroupIds: ReadonlySet<number>,
+    liveTabs?: readonly ChromeTab[],
+  ): Promise<void> {
+    await this.ready;
+    if (this.#managedTabGrants.size === 0) return;
+    const tabs =
+      liveTabs ?? (await this.#api.tabs.query({}).catch(() => undefined));
+    if (tabs === undefined) return;
+    const liveById = new Map<number, ChromeTab>();
+    for (const tab of tabs) {
+      if (tab.id !== undefined) {
+        liveById.set(tab.id, tab);
+      }
+    }
+    let pruned = false;
+    for (const tabId of [...this.#managedTabGrants.keys()]) {
+      if (this.#tabs.has(tabId)) continue;
+      const live = liveById.get(tabId);
+      if (
+        !live ||
+        live.groupId === undefined ||
+        !validGroupIds.has(live.groupId)
+      ) {
+        this.#managedTabGrants.delete(tabId);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      await this.#persistManagedTabs();
+    }
+  }
+
   ownedTab(tabId: number): OwnedTab | undefined {
     return this.#tabs.get(tabId);
   }
@@ -156,9 +227,15 @@ export class TabRegistry {
     if (owner) {
       throw new Error("This tab is already connected to another Agent session");
     }
+    if (this.#disposingTabIds.has(tabId)) {
+      throw new Error(
+        "This tab is still detaching from a previous Agent session",
+      );
+    }
     if (this.#reservedTabIds.has(tabId)) {
       throw new Error("This tab is reserved for a connection page");
     }
+    const createdByExtension = options.createdByExtension ?? true;
     this.#tabs.set(
       tabId,
       new OwnedTab(
@@ -166,10 +243,16 @@ export class TabRegistry {
         tab,
         session,
         options.announce ?? true,
-        options.createdByExtension ?? true,
+        createdByExtension,
         this.#isWindowVisible(tab.windowId),
       ),
     );
+    if (createdByExtension && options.grantId) {
+      if (this.#managedTabGrants.get(tabId) !== options.grantId) {
+        this.#managedTabGrants.set(tabId, options.grantId);
+        void this.#persistManagedTabs();
+      }
+    }
     if (tab.windowId !== undefined && !this.#windowVisible.has(tab.windowId)) {
       void this.#refreshWindowVisibility(tab.windowId);
     }
@@ -179,9 +262,14 @@ export class TabRegistry {
   async release(tabId: number): Promise<void> {
     const tab = this.#tabs.get(tabId);
     if (!tab) return;
+    this.#disposingTabIds.add(tabId);
     this.#tabs.delete(tabId);
-    tab.session.tabReleased(tabId);
-    await tab.dispose();
+    try {
+      tab.session.tabReleased(tabId);
+      await tab.dispose();
+    } finally {
+      this.#disposingTabIds.delete(tabId);
+    }
   }
 
   async transfer(
@@ -216,11 +304,62 @@ export class TabRegistry {
 
   #onTabRemoved(tabId: number, removeInfo: ChromeTabRemoveInfo): void {
     this.#reservedTabIds.delete(tabId);
+    this.forgetManagedTab(tabId);
     const tab = this.#tabs.get(tabId);
     if (!tab) return;
     this.#tabs.delete(tabId);
     tab.session.tabClosed(tabId, removeInfo);
     void tab.dispose();
+  }
+
+  async #loadManagedTabIds(): Promise<void> {
+    const stored: Record<string, unknown> = await this.#api.storage.session
+      .get(MANAGED_TABS_STORAGE_KEY)
+      .catch(() => ({}));
+    const raw = stored[MANAGED_TABS_STORAGE_KEY];
+    if (!Array.isArray(raw)) return;
+    const candidates: [number, string][] = [];
+    for (const entry of raw) {
+      if (
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "number" &&
+        Number.isInteger(entry[0]) &&
+        typeof entry[1] === "string" &&
+        entry[1].length > 0
+      ) {
+        candidates.push([entry[0], entry[1]]);
+      }
+    }
+    if (candidates.length === 0) return;
+    const live = await this.#api.tabs.query({}).catch(() => undefined);
+    const liveIds =
+      live !== undefined
+        ? new Set(
+            live
+              .map((tab) => tab.id)
+              .filter((id): id is number => typeof id === "number"),
+          )
+        : undefined;
+    let pruned = false;
+    for (const [id, grantId] of candidates) {
+      if (liveIds !== undefined && !liveIds.has(id)) {
+        pruned = true;
+        continue;
+      }
+      this.#managedTabGrants.set(id, grantId);
+    }
+    if (pruned) {
+      await this.#persistManagedTabs();
+    }
+  }
+
+  async #persistManagedTabs(): Promise<void> {
+    await this.#api.storage.session
+      .set({
+        [MANAGED_TABS_STORAGE_KEY]: [...this.#managedTabGrants.entries()],
+      })
+      .catch(() => {});
   }
 
   #isWindowVisible(windowId: number | undefined): boolean {

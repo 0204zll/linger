@@ -5,11 +5,15 @@ import type { ChromeApi, ChromeTab } from "./chrome-types.js";
 import { ClientSession, type ClientSessionOptions } from "./client-session.js";
 import { KEEPALIVE_INTERVAL_MS } from "./constants.js";
 import {
+  isDebuggableTab,
   isDebuggableUrl,
   type OwnedTab,
   showGlobalBadge,
 } from "./owned-tab.js";
-import type { TabGroupManager } from "./tab-group-manager.js";
+import type {
+  PreferredTabGroup,
+  TabGroupManager,
+} from "./tab-group-manager.js";
 import type { TabRegistry } from "./tab-registry.js";
 
 export interface ActiveSessionSummary {
@@ -51,6 +55,7 @@ export class ConnectionBroker {
   readonly #sessions = new Map<string, ClientSession>();
   readonly #pending = new Set<PendingConnection>();
   readonly #revokedSessions = new Set<ClientSession>();
+  readonly #claimingTabIds = new Set<number>();
   #lastSessionCounter = 0;
   #keepaliveTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -97,13 +102,31 @@ export class ConnectionBroker {
         channel,
         options,
         async () => {
-          const targetWindow = await this.#findBackgroundWindowId();
+          await Promise.all([this.#registry.ready, this.#groups.ready]);
+          const preferredGroup = await this.#groups.findPreferredGroup(
+            options.tabGroup,
+          );
+          await this.#registry.reconcileManagedTabs(
+            this.#groups.knownGroupIds(),
+          );
+          if (preferredGroup !== undefined) {
+            const reusable = await this.#claimReusableIdleTab(
+              preferredGroup,
+              options.grantId,
+            );
+            if (reusable !== undefined) {
+              return { tab: reusable, newlyCreated: false };
+            }
+          }
+          const targetWindow =
+            preferredGroup?.windowId ?? (await this.#findBackgroundWindowId());
           if (targetWindow !== undefined) {
-            return await this.#api.tabs.create({
+            const tab = await this.#api.tabs.create({
               url: "about:blank",
               active: !options.background,
               windowId: targetWindow,
             });
+            return { tab, newlyCreated: true };
           }
           if (typeof this.#api.windows.create === "function") {
             const createdWin = await this.#api.windows.create({
@@ -113,20 +136,22 @@ export class ConnectionBroker {
             });
             const initialTab = createdWin.tabs?.[0];
             if (initialTab?.id !== undefined) {
-              return initialTab;
+              return { tab: initialTab, newlyCreated: true };
             }
             if (createdWin.id !== undefined) {
-              return await this.#api.tabs.create({
+              const tab = await this.#api.tabs.create({
                 url: "about:blank",
                 active: !options.background,
                 windowId: createdWin.id,
               });
+              return { tab, newlyCreated: true };
             }
           }
-          return await this.#api.tabs.create({
+          const tab = await this.#api.tabs.create({
             url: "about:blank",
             active: !options.background,
           });
+          return { tab, newlyCreated: true };
         },
         true,
       );
@@ -179,7 +204,8 @@ export class ConnectionBroker {
             url: "about:blank",
             ...(options.background ? {} : { active: true }),
           });
-          return await this.#waitForDebuggableTab(connectTabId, updated);
+          const tab = await this.#waitForDebuggableTab(connectTabId, updated);
+          return { tab, newlyCreated: true };
         },
         true,
       );
@@ -206,6 +232,7 @@ export class ConnectionBroker {
   }
 
   disconnectGrant(grantId: string, reason = "Grant revoked"): number {
+    this.#registry.forgetManagedTabsForGrant(grantId);
     let closed = 0;
     for (const pending of this.#pending) {
       if (pending.grantId === grantId) {
@@ -245,7 +272,10 @@ export class ConnectionBroker {
   async #attachSession(
     channel: RelayChannel,
     options: ClientSessionOptions,
-    acquireInitialTab: () => Promise<ChromeTab>,
+    acquireInitialTab: () => Promise<{
+      readonly tab: ChromeTab;
+      readonly newlyCreated: boolean;
+    }>,
     createdByExtension: boolean,
   ): Promise<string> {
     const session = new ClientSession(
@@ -268,11 +298,15 @@ export class ConnectionBroker {
       void this.#cleanupClosedSession(session, ownedTabs, closeExtensionTabs);
     };
 
+    let reservedClaimTabId: number | undefined;
     try {
       this.#groups.register(session, options.tabGroup);
-      const tab = await acquireInitialTab();
+      const { tab, newlyCreated } = await acquireInitialTab();
+      if (!newlyCreated && tab.id !== undefined) {
+        reservedClaimTabId = tab.id;
+      }
       if (closedEarly || session.closed) {
-        if (createdByExtension && tab.id !== undefined) {
+        if (newlyCreated && createdByExtension && tab.id !== undefined) {
           await this.#api.tabs.remove(tab.id).catch(() => {});
         }
         throw new Error("Session closed while opening initial tab");
@@ -280,7 +314,12 @@ export class ConnectionBroker {
       this.#registry.claim(tab, session, {
         announce: true,
         createdByExtension,
+        grantId: options.grantId,
       });
+      if (reservedClaimTabId !== undefined) {
+        this.#claimingTabIds.delete(reservedClaimTabId);
+        reservedClaimTabId = undefined;
+      }
       session.didInitialize();
       if (
         !options.background &&
@@ -294,6 +333,9 @@ export class ConnectionBroker {
       }
       return sessionId;
     } catch (error) {
+      if (reservedClaimTabId !== undefined) {
+        this.#claimingTabIds.delete(reservedClaimTabId);
+      }
       const detail = error instanceof Error ? error.message : String(error);
       session.close(detail);
       throw error;
@@ -317,27 +359,55 @@ export class ConnectionBroker {
         }
         continue;
       }
+      if (
+        this.#registry.ownerOf(owned.tabId) !== undefined ||
+        this.#claimingTabIds.has(owned.tabId)
+      ) {
+        continue;
+      }
       const tab = await this.#api.tabs.get(owned.tabId).catch(() => undefined);
       if (
         owned.createdByExtension &&
         tab &&
         (!tab.url || tab.url === "about:blank")
       ) {
-        tabsToClose.push(owned.tabId);
+        if (
+          this.#registry.ownerOf(owned.tabId) === undefined &&
+          !this.#claimingTabIds.has(owned.tabId)
+        ) {
+          tabsToClose.push(owned.tabId);
+        }
       }
     }
-    if (tabsToClose.length > 0) {
-      await this.#api.tabs.remove(tabsToClose).catch(() => {});
+    const stillFree = (tabId: number): boolean =>
+      this.#registry.ownerOf(tabId) === undefined &&
+      !this.#registry.isDisposing(tabId) &&
+      !this.#claimingTabIds.has(tabId);
+    const safeTabsToClose = tabsToClose.filter(stillFree);
+    if (safeTabsToClose.length > 0) {
+      for (const tabId of safeTabsToClose) {
+        this.#registry.forgetManagedTab(tabId);
+      }
+      await this.#api.tabs.remove(safeTabsToClose).catch(() => {});
     }
     for (const tabId of userTabsToUngroup) {
+      if (!stillFree(tabId)) continue;
       await this.#groups.ungroup(tabId);
     }
-    const remainingTabIds = ownedTabs
+    // Only ungroup user-owned (non-extension) tabs when another session remains
+    // active in the shared Linger group; keep extension-created tabs inside the
+    // Linger group so they never leak onto the user's personal tab strip and
+    // can be reused immediately by the next session.
+    const remainingUserTabIds = ownedTabs
+      .filter((owned) => !owned.createdByExtension)
       .map((owned) => owned.tabId)
       .filter(
-        (id) => !tabsToClose.includes(id) && !userTabsToUngroup.includes(id),
+        (id) =>
+          !safeTabsToClose.includes(id) &&
+          !userTabsToUngroup.includes(id) &&
+          stillFree(id),
       );
-    await this.#groups.orphan(session, remainingTabIds);
+    await this.#groups.orphan(session, remainingUserTabIds);
   }
 
   async #waitForDebuggableTab(
@@ -404,6 +474,43 @@ export class ConnectionBroker {
           );
         });
     });
+  }
+
+  /**
+   * Picks an idle extension-created tab already sitting inside the existing
+   * Linger tab group so sequential tasks, room switches, idle expiries, and
+   * service-worker restarts reuse one tab instead of accumulating tabs.
+   * Marks the selected tab in #claimingTabIds synchronously before returning
+   * so concurrent connects never claim the same tab.
+   */
+  async #claimReusableIdleTab(
+    preferredGroup: PreferredTabGroup,
+    grantId: string,
+  ): Promise<ChromeTab | undefined> {
+    const windowTabs = await this.#api.tabs
+      .query({ windowId: preferredGroup.windowId })
+      .catch(() => []);
+    const eligible = windowTabs.filter((tab) => {
+      const tabId = tab.id;
+      if (tabId === undefined) return false;
+      if (tab.groupId !== preferredGroup.groupId) return false;
+      if (!this.#registry.isManagedTabForGrant(tabId, grantId)) return false;
+      if (this.#registry.ownerOf(tabId) !== undefined) return false;
+      if (this.#registry.isDisposing(tabId)) return false;
+      if (this.#registry.isReserved(tabId)) return false;
+      if (this.#claimingTabIds.has(tabId)) return false;
+      return isDebuggableTab(tab);
+    });
+    if (eligible.length === 0) return undefined;
+
+    const blank = eligible.find(
+      (tab) => !tab.url || tab.url.trim().toLowerCase() === "about:blank",
+    );
+    const chosen =
+      blank ?? [...eligible].sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0];
+    if (chosen?.id === undefined) return undefined;
+    this.#claimingTabIds.add(chosen.id);
+    return chosen;
   }
 
   async #findBackgroundWindowId(): Promise<number | undefined> {
