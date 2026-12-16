@@ -122,3 +122,55 @@ func TestAgentRuntimeRunnerOperationTurnsLandOnTheRunOnce(t *testing.T) {
 		t.Fatalf("native turns=%v err=%v", turns, err)
 	}
 }
+
+func TestAgentRuntimeLateOperationUsageAfterRequeueLandsOnce(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("requeue-usage-input", "trusted_turn", "", "requeue")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "requeue-usage-claim", ContextKey: env.contextKey, Epoch: env.epoch,
+	})
+	if err != nil || claimed.Run == nil {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+		OperationID: "operation-before-requeue", RuntimeType: "pi",
+	}); err != nil {
+		t.Fatalf("record start before requeue: %v", err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("requeue run: %v", err)
+	}
+
+	const lateUsage = `[{"provider":"pi","model":"requeue-late-model","input":42,"cache_read":0,"cache_write":0,"output":18}]`
+	// Late terminal usage for an operation already started on the requeued Run succeeds idempotently.
+	for range 2 {
+		if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
+			ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+			OperationID: "operation-before-requeue", RuntimeType: "pi", Usage: json.RawMessage(lateUsage),
+		}); err != nil {
+			t.Fatalf("record late terminal usage on requeued run: %v", err)
+		}
+	}
+	// Unknown operations on a queued Run must still be rejected.
+	if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+		OperationID: "operation-never-started", RuntimeType: "pi", Usage: json.RawMessage(lateUsage),
+	}); !errors.Is(err, agentruntimestate.ErrFenced) {
+		t.Fatalf("unknown operation on queued run err=%v, want ErrFenced", err)
+	}
+	var durableTotal int64
+	if err := env.pool.QueryRow(t.Context(), `SELECT input_tokens FROM agent_usage_totals WHERE provider='pi' AND model='requeue-late-model'`).Scan(&durableTotal); err != nil || durableTotal != 42 {
+		t.Fatalf("durable total=%d err=%v, want 42", durableTotal, err)
+	}
+}

@@ -47,7 +47,13 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 			return OpenStatusResult{}, err
 		}
 		provenance, err := runtimeStatusProvenance(inputs)
-		if err != nil || (input.InitialSourceIDs != nil && !sameStringSet(input.InitialSourceIDs, provenance.SourceInboxIDs)) {
+		if err != nil {
+			return OpenStatusResult{}, ErrConflict
+		}
+		// Reject clearly mismatched source sets before locking, while deferring
+		// the attempt_count > 1 rolling-deploy check until GetAgentLocalRun
+		// runs after lockInboxContext (preserving lock order).
+		if !openRuntimeStatusInitialSourcesCandidate(input.InitialSourceIDs, inputs, provenance) {
 			return OpenStatusResult{}, ErrConflict
 		}
 		contextRow, authority, err := lockInboxContext(ctx, queries, input.ContextKey, provenance.SourceInboxIDs, false)
@@ -62,6 +68,9 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 		}
 		if err != nil {
 			return OpenStatusResult{}, err
+		}
+		if !openRuntimeStatusInitialSourcesMatch(input.InitialSourceIDs, inputs, provenance, run.AttemptCount) {
+			return OpenStatusResult{}, ErrConflict
 		}
 		if run.Status == "running" {
 			if run.Epoch.String != input.Epoch {
@@ -257,10 +266,15 @@ type statusProvenance struct {
 }
 
 func runtimeStatusProvenance(rows []store.ListAgentLocalRunInputsRow) (statusProvenance, error) {
+	return runtimeStatusProvenanceRows(rows, false)
+}
+
+func runtimeStatusProvenanceRows(rows []store.ListAgentLocalRunInputsRow, includeAppliedSteers bool) (statusProvenance, error) {
 	result := statusProvenance{}
 	sources := map[string]struct{}{}
 	for _, row := range rows {
-		if row.RunRelation != "initial" {
+		if row.RunRelation != "initial" &&
+			!(includeAppliedSteers && row.RunRelation == "steer" && row.SteerOutcome.Valid && row.SteerOutcome.String == "applied") {
 			continue
 		}
 		var payload struct {
@@ -280,6 +294,40 @@ func runtimeStatusProvenance(rows []store.ListAgentLocalRunInputsRow) (statusPro
 		}
 	}
 	return result, nil
+}
+
+func openRuntimeStatusInitialSourcesCandidate(
+	requested []string,
+	rows []store.ListAgentLocalRunInputsRow,
+	initialProvenance statusProvenance,
+) bool {
+	if requested == nil || sameStringSet(requested, initialProvenance.SourceInboxIDs) {
+		return true
+	}
+	claimedProvenance, err := runtimeStatusProvenanceRows(rows, true)
+	if err != nil {
+		return false
+	}
+	return sameStringSet(requested, claimedProvenance.SourceInboxIDs)
+}
+
+func openRuntimeStatusInitialSourcesMatch(
+	requested []string,
+	rows []store.ListAgentLocalRunInputsRow,
+	initialProvenance statusProvenance,
+	attemptCount int32,
+) bool {
+	if requested == nil || sameStringSet(requested, initialProvenance.SourceInboxIDs) {
+		return true
+	}
+	if attemptCount <= 1 {
+		return false
+	}
+	// TeamHub-first rolling deploy compatibility: older Agent Services send
+	// sourceInboxIds from every claimed input, which on retried fresh-session
+	// claims includes confirmed applied steers. Accept that set on retries while
+	// still resolving and locking status against initial provenance only.
+	return openRuntimeStatusInitialSourcesCandidate(requested, rows, initialProvenance)
 }
 
 // resolveRuntimeStatusRoom returns the Room that shows a Run's status and the
