@@ -135,7 +135,7 @@ WHERE session.id=$1 AND session.quick_notes_state='pending';
 -- name: SettleCaptureQuickNotes :one
 -- Writes the notes (ready) or gives up (failed) once, while they are pending.
 UPDATE capture_sessions
-SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes)
+SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes), updated_at=clock_timestamp()
 WHERE id=sqlc.arg(id) AND quick_notes_state='pending'
 RETURNING status;
 

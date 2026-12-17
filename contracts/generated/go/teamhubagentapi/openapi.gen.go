@@ -3322,6 +3322,9 @@ type DocumentCommentTextSegment struct {
 
 // DocumentSegment defines model for DocumentSegment.
 type DocumentSegment struct {
+	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	CaptureId *Id `json:"capture_id,omitempty"`
+
 	// Content User-visible Document label included in raw_message.
 	Content string `json:"content"`
 
@@ -3394,7 +3397,7 @@ type Id = string
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string
 
-// MeetingNotesSegment A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it.
+// MeetingNotesSegment A recording's quick notes. TeamHub may post this segment before the recording and transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub creates it.
 type MeetingNotesSegment struct {
 	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	CaptureId Id `json:"capture_id"`

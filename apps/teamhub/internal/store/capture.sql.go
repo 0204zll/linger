@@ -485,7 +485,7 @@ func (q *Queries) MarkCaptureQuickNotesPending(ctx context.Context, id string) e
 
 const settleCaptureQuickNotes = `-- name: SettleCaptureQuickNotes :one
 UPDATE capture_sessions
-SET quick_notes_state=$1, quick_notes=$2
+SET quick_notes_state=$1, quick_notes=$2, updated_at=clock_timestamp()
 WHERE id=$3 AND quick_notes_state='pending'
 RETURNING status
 `

@@ -50,6 +50,7 @@ func verifyRecoveryNotes(t *testing.T, input, scenario string) {
 		outcome = "succeeded"
 	}
 	var notesCalls atomic.Int32
+	releaseTitle := make(chan struct{})
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/model-calls" {
 			http.NotFound(w, r)
@@ -61,12 +62,22 @@ func verifyRecoveryNotes(t *testing.T, input, scenario string) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Input, "Original words") || !strings.Contains(req.Input, "After gap") || strings.Contains(req.Input, "Private") || strings.Contains(req.Input, "Corrected") {
 			t.Errorf("unexpected quick notes input: %q err=%v", req.Input, err)
 		}
+		if scenario == "late_notes" {
+			select {
+			case <-releaseTitle:
+			case <-ctx.Done():
+				return
+			}
+		}
 		notesCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"model":"test","output":{"title":"Live notes","sections":[{"heading":"Plan","bullets":["Original words"]}]}}`)
 	}))
 	t.Cleanup(model.Close)
 	env, alice, root := newHardwareVoiceCaptureEnvWithStorageAndLimitsAndConfig(t, 16<<20, 1<<30, func(cfg *config.Config) { cfg.NodeServicesURL = model.URL }, starting(app.JobQueue), skipping(app.VoiceJobs))
+	if _, err := env.pool.Exec(ctx, "UPDATE agent_registrations SET agent_type='anotherme',receives_all_messages=true,represented_human_actor_id='actor_acme_alice' WHERE actor_id='actor_acme_official'"); err != nil {
+		t.Fatal(err)
+	}
 	q := store.New(env.pool)
 	direct := requestDirectRoom(alice, env.server.URL, "actor_acme_official")
 	if direct.err != nil || direct.roomID == "" {
@@ -135,7 +146,7 @@ func verifyRecoveryNotes(t *testing.T, input, scenario string) {
 			return nil, voicetranscription.ErrProviderTimeout
 		}
 		return []voicetranscription.StreamingResult{{Text: "Corrected words", StartMS: 3000, EndMS: 4000, Final: true}}, nil
-	}), strings.TrimSpace)
+	}), nil) // Local-only services can publish recovered speech without a normalizer.
 	wantCalls := 3
 	if scenario == "offline" {
 		wantCalls = 0
@@ -205,9 +216,23 @@ func verifyRecoveryNotes(t *testing.T, input, scenario string) {
 	if current, err := media.GetCapture(ctx, "account_alice", capture.ID); err != nil || current.Status != "recovering" {
 		t.Fatalf("file delivery blocked the next recording: status=%s err=%v", current.Status, err)
 	}
-	// A delayed completion job must still read the original live words
-	// even after the archive has superseded them.
+	// Memory may already have scanned the finalized transcript without its title.
+	var scannedAt time.Time
+	if scenario == "late_notes" {
+		complete()
+		if err := env.pool.QueryRow(ctx, "SELECT clock_timestamp() FROM memory_source.subject_recordings WHERE capture_id=$1 AND title IS NULL", capture.ID).Scan(&scannedAt); err != nil {
+			t.Fatal(err)
+		}
+		close(releaseTitle)
+	}
 	waitForNotes()
+	if scenario == "late_notes" {
+		if n := countRows(t, env, "SELECT count(*) FROM memory_source.subject_recordings WHERE capture_id=$1 AND title='Live notes' AND ready_at >= $2", capture.ID, scannedAt); n != 1 {
+			t.Fatalf("incremental title updates=%d", n)
+		}
+	} else if n := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1 AND segments @> '[{"type":"document","presentation":"card","capture_id":"capture_notes"}]'`, direct.roomID); n != 1 {
+		t.Fatalf("separate recording deliveries=%d", n)
+	}
 	row := liveKitCaptureForTest(t, q, capture.ID)
 	if row.Status != "finalized" || row.TranscriptRecoveryStatus.String != outcome || (outcome == "failed" && row.TranscriptRecoveryFailures != 3) || row.TranscriptRecoveredAt.Valid != (outcome == "succeeded") || row.QuickNotesState.String != "ready" || notesCalls.Load() != 1 {
 		t.Fatalf("inconsistent delivery: %s %s calls=%d", row.Status, row.TranscriptRecoveryStatus.String, notesCalls.Load())

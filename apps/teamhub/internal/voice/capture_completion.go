@@ -395,17 +395,23 @@ func captureTranscriptObjectKey(sessionID string) string {
 // transcript cards, then the quick notes the Capture will hold. A nil audio
 // leaves only the transcript card and says the audio was not saved.
 func captureCompletionSegments(captureID string, audio *document.Version, transcript document.Version, withNotes bool) []messagecreation.Segment {
+	// Keep background files in chat when the notes card arrived separately.
+	fileCard := func(version document.Version) messagecreation.Segment {
+		card := messagecreation.Segment{Type: "document", Content: version.Filename, DocumentID: version.DocumentID, Presentation: "card"}
+		if !withNotes {
+			card.CaptureID = captureID
+		}
+		return card
+	}
 	segments := []messagecreation.Segment{{Type: "text", Content: captureCompletionWithoutAudioMessage + "\n"}}
 	if audio != nil {
 		segments = []messagecreation.Segment{
 			{Type: "text", Content: captureCompletionMessage + "\n"},
-			{Type: "document", Content: audio.Filename, DocumentID: audio.DocumentID, Presentation: "card"},
+			fileCard(*audio),
 			{Type: "text", Content: "\n"},
 		}
 	}
-	segments = append(segments,
-		messagecreation.Segment{Type: "document", Content: transcript.Filename, DocumentID: transcript.DocumentID, Presentation: "card"},
-	)
+	segments = append(segments, fileCard(transcript))
 	if withNotes {
 		segments = append(segments,
 			messagecreation.Segment{Type: "text", Content: "\n"},

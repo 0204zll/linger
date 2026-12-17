@@ -577,12 +577,16 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 			preservedSpeech = append(preservedSpeech, segment.ID)
 		}
 	}
+	normalize := s.normalizeTranscript
+	if normalize == nil {
+		normalize = strings.TrimSpace
+	}
 	// An empty recognition of an interval that already contained speech
 	// cannot replace that speech, even if the provider acknowledged silence.
 	for i, span := range plan {
 		if replaced[i] && !slices.ContainsFunc(recovered, func(segment voicetranscription.StreamingResult) bool {
 			return segment.StartMS >= span.Start && segment.EndMS <= span.End &&
-				recoveredTranscriptInsertable(segment.Text, s.normalizeTranscript(segment.Text), segment.StartMS, segment.EndMS)
+				recoveredTranscriptInsertable(segment.Text, normalize(segment.Text), segment.StartMS, segment.EndMS)
 		}) {
 			return voicetranscription.ErrInvalidProviderResponse
 		}
@@ -593,10 +597,7 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 	for index, segment := range recovered {
 		start := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.StartMS, true)
 		end := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.EndMS, false)
-		normalized := strings.TrimSpace(segment.Text)
-		if s.normalizeTranscript != nil {
-			normalized = s.normalizeTranscript(segment.Text)
-		}
+		normalized := normalize(segment.Text)
 		if !recoveredTranscriptInsertable(segment.Text, normalized, start, end) {
 			continue
 		}

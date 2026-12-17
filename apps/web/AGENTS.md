@@ -525,7 +525,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   recovery and final delivery end the recording UI. Close the window and
   restore the ordinary Meeting entry. Only the meeting notes footer follows
   archive recovery. It discloses gaps if the final notes use a partial
-  transcript. An older Capture cannot replace a newer recording.
+  transcript. On microphone reconnect, ignore an unrelated saved Capture
+  even if it is still recovering. Keep recording files marked with a
+  `capture_id` in chat without automatically opening the side panel.
   A Stop that failed three times still opens on Retry because the
   microphone may be recording. If browser activation expires during the switch in a browser,
   the new mode opens in the page; the desktop app needs no activation.

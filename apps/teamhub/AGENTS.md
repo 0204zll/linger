@@ -475,7 +475,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Success uses the repaired transcript. Exhaustion delivers available speech
   with a partial-transcript notice and any known unresolved intervals. Keep
   recovery failed and preserve actual coverage. Never enqueue a second
-  notes card at file delivery.
+  notes card at file delivery. Mark separately delivered Document cards with
+  `capture_id` so Web leaves them in chat. Only TeamHub supplies this ID and
+  forwards omit it. Settling Quick Notes advances the Capture update time
+  so Memory can discover a late title during incremental sync.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
   over LiveKit; `off`, a missing `LINGER_SECRET_SEED`, or missing ffmpeg keep
   voice off (the last two log `voice.media_unavailable`) without stopping
