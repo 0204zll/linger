@@ -796,6 +796,27 @@ export function resolveSetupLocalModels({
       choices.availableMemoryBytes ??
       freeReason?.freeBytes ??
       rawMemory?.ramAvailableBytes;
+    const matchedPlanModel = plan
+      ? findMatchingLibraryModel(
+          choices.models,
+          rawLibraryModel,
+          plan.llm.model.id,
+        )
+      : undefined;
+    const matchedPlanUnlock =
+      matchedPlanModel && !matchedPlanModel.tooLarge
+        ? candidateRamUnlockBytes(matchedPlanModel)
+        : undefined;
+    // Compare candidates on the same basis when stack.plan carries a capacity
+    // or budget floor while library reports a higher live unlock threshold.
+    const comparablePlanRequired =
+      stackRamRequired !== undefined && matchedPlanUnlock !== undefined
+        ? Math.max(stackRamRequired, matchedPlanUnlock)
+        : (stackRamRequired ?? matchedPlanUnlock);
+    const isPlanModel = (option: SetupModelOption): boolean =>
+      matchedPlanModel !== undefined &&
+      (option === matchedPlanModel ||
+        option.library === matchedPlanModel.library);
     const smallestCapableRamCandidate = !hasGpuMemoryBlocker
       ? capableUnfitting
           .flatMap((option) => {
@@ -808,31 +829,59 @@ export function resolveSetupLocalModels({
             }
             return [{ option, needed }];
           })
-          .sort((a, b) => a.needed - b.needed)[0]
+          .sort((a, b) => {
+            if (a.needed !== b.needed) return a.needed - b.needed;
+            const aIsPlan = isPlanModel(a.option);
+            const bIsPlan = isPlanModel(b.option);
+            if (aIsPlan !== bIsPlan) return aIsPlan ? -1 : 1;
+            return 0;
+          })[0]
       : undefined;
     const smallestCapableRamModel = smallestCapableRamCandidate?.option;
     const needed = smallestCapableRamCandidate?.needed;
+    const isSamePlanModel =
+      smallestCapableRamModel !== undefined &&
+      isPlanModel(smallestCapableRamModel);
+    const shouldRewriteToSmallest =
+      comparablePlanRequired === undefined ||
+      (needed !== undefined &&
+        (needed < comparablePlanRequired ||
+          (!plan && needed <= comparablePlanRequired)));
+    const shouldRefreshSamePlanModel =
+      isSamePlanModel &&
+      smallestCapableRamModel !== undefined &&
+      smallestCapableRamModel.ramUnlockBytes !== undefined &&
+      stackRamRequired !== undefined &&
+      needed !== undefined &&
+      needed > stackRamRequired;
     if (
       smallestCapableRamModel &&
       needed !== undefined &&
-      (stackRamRequired === undefined ||
-        needed < stackRamRequired ||
-        (!plan && needed <= stackRamRequired))
+      (shouldRewriteToSmallest || shouldRefreshSamePlanModel)
     ) {
       const blockedName =
         smallestCapableRamModel.displayName ?? smallestCapableRamModel.name;
       libraryModel = smallestCapableRamModel.library;
-      estimateResult = {
-        ...defaultEstimate({
-          downloadBytes: smallestCapableRamModel.downloadBytes,
-          diskBytes: smallestCapableRamModel.downloadBytes,
-          memoryBytes: needed,
-          durationSeconds: null,
-          assumption:
-            "Resource estimates supplied by localmodels library; duration is unknown.",
-        }),
-        model: blockedName,
-      };
+      estimateResult =
+        plan && isSamePlanModel
+          ? {
+              ...estimateResult,
+              downloadBytes: plan.budget.download_bytes,
+              diskBytes: plan.budget.disk_needed_bytes,
+              memoryBytes: needed,
+              model: blockedName,
+            }
+          : {
+              ...defaultEstimate({
+                downloadBytes: smallestCapableRamModel.downloadBytes,
+                diskBytes: smallestCapableRamModel.downloadBytes,
+                memoryBytes: needed,
+                durationSeconds: null,
+                assumption:
+                  "Resource estimates supplied by localmodels library; duration is unknown.",
+              }),
+              model: blockedName,
+            };
       if (availableRam !== undefined) {
         memory = {
           ...(rawMemory ?? {}),
@@ -864,17 +913,13 @@ export function resolveSetupLocalModels({
       }
       basis = "capacity";
     } else if (plan) {
-      const matched = findMatchingLibraryModel(
-        choices.models,
-        rawLibraryModel,
-        plan.llm.model.id,
-      );
       const summaryName =
         typeof stack.summary?.llmName === "string" &&
         stack.summary.llmName.trim()
           ? stack.summary.llmName.trim()
           : undefined;
-      const resolvedName = matched?.displayName ?? matched?.name ?? summaryName;
+      const resolvedName =
+        matchedPlanModel?.displayName ?? matchedPlanModel?.name ?? summaryName;
       if (resolvedName) {
         estimateResult = { ...estimateResult, model: resolvedName };
       }

@@ -841,3 +841,63 @@ it("computes live OS-RAM unlock thresholds across minimum_unlock_bytes, load_nee
   });
   expect(gpuListing.models[3]?.ramUnlockBytes).toBeUndefined();
 });
+
+it("omits ramUnlockBytes and preserves fallbackNeeds when a non-GPU row has load_need_bytes <= load_free_bytes", async () => {
+  const GIB = 1024 ** 3;
+  const avail6 = 6 * GIB;
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "darwin",
+        arch: "arm64",
+        ram_total_bytes: 16 * GIB,
+        ram_available_bytes: avail6,
+      },
+      models: [
+        {
+          id: "non-shortfall-less:Q4_K_M",
+          name: "Non-Shortfall Less (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "unified",
+          fits_now: false,
+          download_bytes: Math.round(2.8 * GIB),
+          memory_bytes: Math.round(4.8 * GIB),
+          minimum_memory_bytes: Math.round(7.5 * GIB),
+          load_need_bytes: Math.round(4.0 * GIB),
+          load_free_bytes: Math.round(5.0 * GIB),
+          availability: { downloadable: true },
+        },
+        {
+          id: "non-shortfall-equal:Q4_K_M",
+          name: "Non-Shortfall Equal (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "system",
+          fits_now: false,
+          download_bytes: Math.round(3.0 * GIB),
+          memory_bytes: Math.round(5.2 * GIB),
+          minimum_memory_bytes: Math.round(6.5 * GIB),
+          load_need_bytes: Math.round(5.0 * GIB),
+          load_free_bytes: Math.round(5.0 * GIB),
+          availability: {
+            downloadable: true,
+            reason: {
+              code: "MEMORY_INSUFFICIENT",
+              need_bytes: Math.round(8.2 * GIB),
+            },
+          },
+        },
+      ],
+    }),
+  });
+  expect(listing.models[0]).toMatchObject({
+    library: "non-shortfall-less:Q4_K_M",
+    needsMemoryBytes: Math.round(7.5 * GIB),
+  });
+  expect(listing.models[0]?.ramUnlockBytes).toBeUndefined();
+  expect(listing.models[1]).toMatchObject({
+    library: "non-shortfall-equal:Q4_K_M",
+    needsMemoryBytes: Math.round(8.2 * GIB),
+  });
+  expect(listing.models[1]?.ramUnlockBytes).toBeUndefined();
+});

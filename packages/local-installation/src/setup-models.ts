@@ -328,6 +328,8 @@ function resolveRamUnlockBytes(
   fit: SetupModelFit | undefined,
   hostAvailableRamBytes: number | undefined,
 ): number | undefined {
+  // Upstream library-v2.schema.json guarantees minimum_unlock_bytes is strictly
+  // OS host RAM and omitted on VRAM-only GPU refusals.
   if (positiveByteCount(model.minimum_unlock_bytes)) {
     return model.minimum_unlock_bytes;
   }
@@ -340,19 +342,17 @@ function resolveRamUnlockBytes(
   if (
     loadNeedBytes === undefined ||
     loadFreeBytes === undefined ||
-    hostAvailableRamBytes === undefined
+    hostAvailableRamBytes === undefined ||
+    loadNeedBytes <= loadFreeBytes
   ) {
     return undefined;
   }
   if (fit !== "gpu") {
-    return hostAvailableRamBytes + Math.max(0, loadNeedBytes - loadFreeBytes);
+    return hostAvailableRamBytes + (loadNeedBytes - loadFreeBytes);
   }
   // On discrete GPU rows, load_free_bytes matches host.ram_available_bytes only
   // for host-RAM shortfalls; VRAM refusals report free VRAM instead.
-  if (
-    loadFreeBytes === hostAvailableRamBytes &&
-    loadNeedBytes > loadFreeBytes
-  ) {
+  if (loadFreeBytes === hostAvailableRamBytes) {
     return loadNeedBytes;
   }
   return undefined;

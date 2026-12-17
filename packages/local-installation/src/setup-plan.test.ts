@@ -2846,3 +2846,263 @@ it("handles unknown available RAM and plan-less equal-threshold holds in resolve
     },
   });
 });
+
+it("compares candidates on the same unlock basis and refreshes same-model verified RAM upward without dropping plan budget", async () => {
+  const GIB = 1024 ** 3;
+  const free49 = Math.round(4.9 * GIB);
+  const midTierCapacityReq = Math.round(9.0 * GIB);
+  const midTierP2Unlock = Math.round(12.0 * GIB);
+  const sparkCapacityReq = Math.round(7.42 * GIB);
+  const sparkP2Unlock = Math.round(9.89 * GIB);
+  const sparkDownload = Math.round(2.8 * GIB);
+  const sparkDisk = Math.round(3.1 * GIB);
+
+  const runBlockedInspect = (opts: {
+    planModel: { id: string; quant: string };
+    planBudget: {
+      download_bytes: number;
+      disk_needed_bytes: number;
+      ram_needed_bytes: number;
+    };
+    stackRamRequired: number;
+    libraryModels: Record<string, unknown>[];
+  }) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          forks: 1,
+          include_models: true,
+          report: {
+            schema: "localmodels.setup-report/v1",
+            facts: {
+              platform: "darwin",
+              arch: "arm64",
+              ram: { total_bytes: 16 * GIB },
+              disk: { free_bytes: 186 * GIB },
+              gpus: [],
+            },
+            stack: {
+              available: false,
+              state: "blocked-now",
+              hardwareCapable: true,
+              basis: "capacity",
+              memory: {
+                ramAvailableBytes: free49,
+                ramRequiredBytes: opts.stackRamRequired,
+              },
+              reasons: [
+                {
+                  code: "free-memory-required",
+                  message: "Not enough free memory.",
+                  freeBytes: free49,
+                  requiredBytes: opts.stackRamRequired,
+                },
+              ],
+              plan: {
+                llm: {
+                  model: opts.planModel,
+                  placement: { gpus: [] },
+                },
+                budget: opts.planBudget,
+              },
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: {
+              platform: "darwin",
+              arch: "arm64",
+              ram_total_bytes: 16 * GIB,
+              ram_available_bytes: free49,
+            },
+            models: opts.libraryModels,
+          },
+        }),
+        stderr: "",
+      })),
+    });
+
+  // (a) Mid-tier stack.plan carries capacity-basis 9.0 GiB while p=2 library
+  //     unlock is 12.0 GiB; smallest Spark 4B has p=2 unlock 9.89 GiB ->
+  //     same-basis comparison rewrites to Spark 4B + 9.89 GiB.
+  const midTierSameBasis = await runBlockedInspect({
+    planModel: { id: "ornith-1.5-9b", quant: "Q4_K_M" },
+    planBudget: {
+      download_bytes: Math.round(5.5 * GIB),
+      disk_needed_bytes: Math.round(5.9 * GIB),
+      ram_needed_bytes: midTierCapacityReq,
+    },
+    stackRamRequired: midTierCapacityReq,
+    libraryModels: [
+      {
+        id: "ornith-1.5-9b:Q4_K_M",
+        name: "Ornith 1.5 9B (Q4_K_M)",
+        display_name: "Ornith 1.5 9B",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: Math.round(5.5 * GIB),
+        memory_bytes: Math.round(8.8 * GIB),
+        minimum_memory_bytes: Math.round(8.2 * GIB),
+        minimum_unlock_bytes: midTierP2Unlock,
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        display_name: "Spark-X2.6 4B",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: sparkDownload,
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_memory_bytes: Math.round(4.79 * GIB),
+        minimum_unlock_bytes: sparkP2Unlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(midTierSameBasis.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      downloadBytes: sparkDownload,
+      diskBytes: sparkDownload,
+      memoryBytes: sparkP2Unlock,
+    },
+    memory: {
+      ramAvailableBytes: free49,
+      ramRequiredBytes: sparkP2Unlock,
+    },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: sparkP2Unlock,
+      },
+    ],
+  });
+
+  // (b) stack.plan is already Spark 4B (capacity-basis 7.42 GiB, disk 3.1 GiB),
+  //     and under p=2 library reports verified minimum_unlock_bytes = 9.89 GiB
+  //     (even when another sibling ties at 9.89 GiB ahead in catalog order) ->
+  //     refreshes RAM threshold to 9.89 GiB while preserving plan disk/download.
+  const sameModelVerifiedRefresh = await runBlockedInspect({
+    planModel: { id: "spark-x2.6-4b-q4km", quant: "Q4_K_M" },
+    planBudget: {
+      download_bytes: sparkDownload,
+      disk_needed_bytes: sparkDisk,
+      ram_needed_bytes: sparkCapacityReq,
+    },
+    stackRamRequired: sparkCapacityReq,
+    libraryModels: [
+      {
+        id: "sibling-4b:Q4_K_M",
+        name: "Sibling 4B (Q4_K_M)",
+        display_name: "Sibling 4B",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: Math.round(2.5 * GIB),
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_unlock_bytes: sparkP2Unlock,
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        display_name: "Spark-X2.6 4B",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: sparkDownload,
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_memory_bytes: Math.round(4.79 * GIB),
+        minimum_unlock_bytes: sparkP2Unlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(sameModelVerifiedRefresh.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      downloadBytes: sparkDownload,
+      diskBytes: sparkDisk,
+      memoryBytes: sparkP2Unlock,
+    },
+    memory: {
+      ramAvailableBytes: free49,
+      ramRequiredBytes: sparkP2Unlock,
+    },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: sparkP2Unlock,
+      },
+    ],
+  });
+
+  // (c) Negative guard: when stack.plan is already Spark 4B and library only
+  //     has a legacy bare needsMemoryBytes (ramUnlockBytes === undefined), do
+  //     NOT refresh the RAM threshold upward.
+  const sameModelLegacyFloor = await runBlockedInspect({
+    planModel: { id: "spark-x2.6-4b-q4km", quant: "Q4_K_M" },
+    planBudget: {
+      download_bytes: sparkDownload,
+      disk_needed_bytes: sparkDisk,
+      ram_needed_bytes: sparkCapacityReq,
+    },
+    stackRamRequired: sparkCapacityReq,
+    libraryModels: [
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        display_name: "Spark-X2.6 4B",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: sparkDownload,
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_memory_bytes: sparkP2Unlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(
+    sameModelLegacyFloor.localModels.models?.[0]?.ramUnlockBytes,
+  ).toBeUndefined();
+  expect(sameModelLegacyFloor.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      downloadBytes: sparkDownload,
+      diskBytes: sparkDisk,
+      memoryBytes: sparkCapacityReq,
+    },
+    memory: {
+      ramAvailableBytes: free49,
+      ramRequiredBytes: sparkCapacityReq,
+    },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: sparkCapacityReq,
+      },
+    ],
+  });
+});
