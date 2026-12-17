@@ -575,3 +575,100 @@ func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *t
 		})
 	}
 }
+
+type multiRuntimePrepareResolver struct {
+	specs map[string]provider.OperationSpec
+}
+
+func (r multiRuntimePrepareResolver) Resolve(_ context.Context, command protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
+	spec, ok := r.specs[command.RuntimeType]
+	if !ok {
+		return provider.OperationSpec{}, errors.New("unexpected runtime " + command.RuntimeType)
+	}
+	return spec, nil
+}
+
+func TestProviderPrepareCrossRuntimeSwitchCancelsInFlightAndJoinCancelsStale(t *testing.T) {
+	t.Run("cross_runtime_prepare_cancels_inflight_and_runs_replacement", func(t *testing.T) {
+		codexBackend := &providerPrepareBackend{started: make(chan struct{}), release: make(chan struct{})}
+		agyBackend := &providerPrepareBackend{}
+		stream := &fakeStream{}
+		d, err := newTestDaemon(t, Options{
+			ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+			OperationResolver: multiRuntimePrepareResolver{specs: map[string]provider.OperationSpec{
+				"codex": {
+					OperationKind: "run.start", Provider: "codex", ExecutablePath: "/bin/codex",
+					WorkingDirectory: "/tmp", CodexVersion: "0.155.1", ResumeSessionID: "thread-1",
+				},
+				"antigravity": {
+					OperationKind: "run.start", Provider: "antigravity", ExecutablePath: "/bin/agy",
+					WorkingDirectory: "/tmp",
+				},
+			}},
+			Executor: provider.Executor{NewBackend: func(runtimeType string, _ native.Profile) (native.Runtime, error) {
+				if runtimeType == "antigravity" {
+					return agyBackend, nil
+				}
+				return codexBackend, nil
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := d.handleProviderPrepare(context.Background(), stream, providerPrepareCommand("prepare-codex")); err != nil {
+			t.Fatal(err)
+		}
+		<-codexBackend.started
+
+		agyCmd := providerPrepareCommand("prepare-agy")
+		agyCmd.RuntimeType = "antigravity"
+		agyCmd.Payload = mustJSON(map[string]any{
+			"prepare_id": "prepare-agy",
+			"runtime":    map[string]any{"type": "antigravity"},
+			"session":    map[string]any{"threadId": ""},
+		})
+		if err := d.handleProviderPrepare(context.Background(), stream, agyCmd); err != nil {
+			t.Fatal(err)
+		}
+
+		if payload := waitForProviderPrepared(t, stream, "prepare-codex"); payload["outcome"] != "canceled" {
+			t.Fatalf("codex prepare payload=%v, want canceled", payload)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prepare-agy"); payload["outcome"] != "ready" && payload["outcome"] != "already_ready" {
+			t.Fatalf("antigravity prepare payload=%v, want ready or already_ready", payload)
+		}
+		d.WaitForOperations()
+		if got := len(agyBackend.executions()); got != 1 {
+			t.Fatalf("antigravity executions=%d, want 1", got)
+		}
+	})
+
+	t.Run("cross_runtime_join_cancels_stale_inflight_prepare", func(t *testing.T) {
+		backend := &providerPrepareBackend{started: make(chan struct{}), release: make(chan struct{})}
+		d, stream := providerPrepareFixture(t, backend)
+		if err := d.handleProviderPrepare(context.Background(), stream, providerPrepareCommand("prepare-stale-codex")); err != nil {
+			t.Fatal(err)
+		}
+		<-backend.started
+
+		joined := make(chan struct{})
+		go func() {
+			d.joinProviderPrepare(context.Background(), protocol.Command{
+				ExecutionContextKey: "context-1",
+				RuntimeType:         "antigravity",
+				OperationID:         "operation-agy-1",
+			})
+			close(joined)
+		}()
+		select {
+		case <-joined:
+		case <-time.After(5 * time.Second):
+			t.Fatal("joinProviderPrepare blocked on stale cross-runtime prepare instead of canceling it")
+		}
+		if payload := waitForProviderPrepared(t, stream, "prepare-stale-codex"); payload["outcome"] != "canceled" {
+			t.Fatalf("stale prepare payload=%v, want canceled", payload)
+		}
+		d.WaitForOperations()
+	})
+}

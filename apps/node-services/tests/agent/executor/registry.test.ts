@@ -7387,6 +7387,108 @@ describe("Execution Context Room presence preparation", () => {
     await vi.waitFor(() => expect(resumes(created[1]!)).toHaveLength(2));
     expect(releaseIfIdle).not.toHaveBeenCalled();
   });
+
+  it("replaces a lazy-restored cold superseded Context on presence and prestarts the new Runtime", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-superseded-lazy-restore",
+    );
+    await contextStore.setTargetResidency(ref, "active");
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      shouldActivateOnRestore: async () => false,
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+    expect(created).toHaveLength(1);
+    expect(created[0]!.configurationRevision).toBe("revision-1");
+    expect(created[0]!.activations).toHaveLength(0);
+    expect(await harness.manager.getContextStatus(ref)).toBe("created");
+
+    const current = (await ghostStore.get("agent-1"))!;
+    await ghostStore.replace!("agent-1", current.revision, {
+      ...current,
+      revision: "revision-2",
+      runtimeRevision: "revision-2",
+      runtime: {
+        model: "gemini-4-neon",
+        placement: { runtimeType: "antigravity" },
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]!.calls).toContain("presence"));
+    expect(created[0]!.activations).toHaveLength(0);
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[0]!.calls).not.toContain("presence");
+    expect(created[1]!.configurationRevision).toBe("revision-2");
+    expect(created[1]!.runtimeSettings).toEqual({
+      model: "gemini-4-neon",
+      placement: { runtimeType: "antigravity" },
+    });
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
+
+  it("replaces a loaded suspended superseded Context on presence and prestarts the new Runtime", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-superseded-suspended",
+    );
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("message-1")],
+    });
+    await vi.waitFor(() => expect(created[0]?.runs).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(created[0]!.state.hasPendingWork()).toBe(false),
+    );
+    await harness.manager.suspendContext(ref);
+    expect(await harness.manager.getContextStatus(ref)).toBe("suspended");
+    expect(created[0]!.activations).toHaveLength(1);
+
+    const current = (await ghostStore.get("agent-1"))!;
+    await ghostStore.replace!("agent-1", current.revision, {
+      ...current,
+      revision: "revision-2",
+      runtimeRevision: "revision-2",
+      runtime: {
+        model: "gemini-4-neon",
+        placement: { runtimeType: "antigravity" },
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]!.calls).toContain("presence"));
+    expect(created[0]!.activations).toHaveLength(1);
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[0]!.calls).not.toContain("presence");
+    expect(created[1]!.configurationRevision).toBe("revision-2");
+    expect(created[1]!.runtimeSettings).toEqual({
+      model: "gemini-4-neon",
+      placement: { runtimeType: "antigravity" },
+    });
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
 });
 
 describe("Trusted turn activation", () => {

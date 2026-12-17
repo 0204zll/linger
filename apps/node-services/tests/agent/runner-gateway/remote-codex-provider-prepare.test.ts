@@ -633,12 +633,13 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
 
   it("sends nothing when the provider closed while waiting", async () => {
     const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
     const credential = deferred();
     const provider = createProvider(
       dispatcher,
       { type: "claude" },
       undefined,
-      undefined,
+      logger,
       { beforePresencePrepare: () => credential.promise },
     );
     const session = await claudeSession(provider);
@@ -649,6 +650,11 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
     await flush();
 
     expect(dispatcher.prepares).toHaveLength(0);
+    expect(logger.log).not.toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      expect.anything(),
+    );
   });
 
   it("sends nothing when a Run started while waiting", async () => {

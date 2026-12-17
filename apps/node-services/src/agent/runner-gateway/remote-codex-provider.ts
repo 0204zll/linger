@@ -850,28 +850,11 @@ export class RemoteRuntimeProvider implements AgentProvider {
       this.#runtime.type === "antigravity"
         ? this.#beforePresencePrepare
         : undefined;
-    if (!beforePrepare) {
-      this.#prepare(session, "accepted_input", options.acceptedInputSinceMs);
-      return;
-    }
-    const skip = (reason: string) =>
-      this.#logger?.log("info", "runner.provider.prepare_skipped", {
-        source: "accepted_input",
-        reason,
-      });
-    beforePrepare(this.#closed.signal).then(
-      () => {
-        if (this.#closed.signal.aborted) return;
-        if (this.#activeOperations.size > 0) {
-          skip("run_active");
-          return;
-        }
-        this.#prepare(session, "accepted_input", options.acceptedInputSinceMs);
-      },
-      // The error is not logged: it may carry credential data.
-      () => {
-        if (!this.#closed.signal.aborted) skip("cli_credential_unavailable");
-      },
+    this.#prepareWithHook(
+      session,
+      "accepted_input",
+      beforePrepare,
+      options.acceptedInputSinceMs,
     );
   }
 
@@ -886,23 +869,36 @@ export class RemoteRuntimeProvider implements AgentProvider {
    * started meanwhile owns the process, so nothing is sent then.
    */
   prepareForPresence(session: RuntimeSession): void {
-    const beforePrepare = this.#beforePresencePrepare;
+    this.#prepareWithHook(
+      session,
+      "room_presence",
+      this.#beforePresencePrepare,
+    );
+  }
+
+  #prepareWithHook(
+    session: RuntimeSession,
+    source: "accepted_input" | "room_presence",
+    beforePrepare: ((signal: AbortSignal) => Promise<void>) | undefined,
+    acceptedInputSinceMs?: number,
+  ): void {
     if (!beforePrepare) {
-      this.#prepare(session, "room_presence");
+      this.#prepare(session, source, acceptedInputSinceMs);
       return;
     }
     const skip = (reason: string) =>
       this.#logger?.log("info", "runner.provider.prepare_skipped", {
-        source: "room_presence",
+        source,
         reason,
       });
     beforePrepare(this.#closed.signal).then(
       () => {
+        if (this.#closed.signal.aborted) return;
         if (this.#activeOperations.size > 0) {
           skip("run_active");
           return;
         }
-        this.#prepare(session, "room_presence");
+        this.#prepare(session, source, acceptedInputSinceMs);
       },
       // The error is not logged: it may carry credential data.
       () => {
