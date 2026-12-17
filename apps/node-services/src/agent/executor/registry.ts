@@ -1509,14 +1509,32 @@ export class ExecutorRegistry<
     ) {
       return { status: "skipped" };
     }
-    const record = await this.#contextStore.get(ref);
+    let record = await this.#contextStore.get(ref);
     // A presence hint may also target a used Context, or one restored as
-    // active whose Runtime was deferred; only an already warm Runtime is skipped.
+    // active whose Runtime was deferred; only an already warm, up-to-date
+    // Runtime is skipped.
     if (presence && this.#hasReadyRuntime(key)) {
-      this.#renewIdleOnPresence(key);
-      // Advisory: the executor decides whether the Provider needs an early start.
-      this.#contexts.get(key)!.prestartProviderForPresence();
-      return { status: "skipped" };
+      const existing = this.#contexts.get(key)!;
+      if (!(await this.#isSuperseded(existing))) {
+        this.#renewIdleOnPresence(key);
+        // Advisory: the executor decides whether the Provider needs an early start.
+        existing.prestartProviderForPresence();
+        return { status: "skipped" };
+      }
+      if (existing.preparation !== null) {
+        const invalidated = await existing.invalidateAdmissionIf(
+          () =>
+            existing.preparation !== null &&
+            !existing.isBusy() &&
+            existing.admissionFailure() === null,
+        );
+        if (!invalidated) return { status: "skipped" };
+        await this.#disposeLoadedContext(existing);
+      } else {
+        const replaced = await this.#replaceSupersededIdleContext(existing);
+        if (!replaced) return { status: "skipped" };
+      }
+      record = await this.#contextStore.get(ref);
     }
     if (restart && this.#hasReadyRuntime(key)) return { status: "skipped" };
     if (!record) return { status: "skipped" };

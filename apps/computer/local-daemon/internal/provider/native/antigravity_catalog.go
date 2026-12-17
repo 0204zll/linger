@@ -794,11 +794,20 @@ func antigravityCatalog(session acpSession, windows map[string]int) ModelList {
 		}
 		catalog.add(ModelOption{
 			ID: family.Value, Label: family.Name, Provider: "antigravity",
-			Default: family.Value == families.CurrentValue, Effort: efforts.support(defaultEffort),
+			Default: family.Value == families.CurrentValue, Effort: efforts.support(antigravityDefaultEffort(efforts, defaultEffort)),
 			ContextWindow: windows[family.Value],
 		})
 	}
 	return catalog.list()
+}
+
+func antigravityDefaultEffort(efforts effortCatalog, advertisedDefault string) string {
+	for _, option := range efforts.options {
+		if option.Value == "medium" {
+			return "medium"
+		}
+	}
+	return advertisedDefault
 }
 
 // antigravityLevels are the product reasoning efforts Antigravity also

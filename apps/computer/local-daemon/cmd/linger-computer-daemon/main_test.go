@@ -1076,6 +1076,319 @@ func TestAntigravityExecutableTrackerDetectsPathChanges(t *testing.T) {
 	if !tracker.changed(discovery("/usr/local/bin/agy")) {
 		t.Fatal("reinstalled executable did not report changed")
 	}
+
+	diagDiscovery := func(status, path string) provider.DiscoveryResult {
+		diagnostics := []provider.RuntimeDiagnostic{{
+			Type:           "antigravity",
+			Status:         status,
+			Protocol:       "acp",
+			Version:        "1.5.16",
+			ExecutablePath: path,
+		}}
+		return provider.DiscoveryResult{
+			Diagnostics:   diagnostics,
+			Installations: provider.InstallationsFromDiagnostics(diagnostics),
+		}
+	}
+
+	t.Run("ready_to_error_same_path_does_not_invalidate", func(t *testing.T) {
+		tr := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(diagDiscovery("ready", "/a"))}
+		if tr.changed(diagDiscovery("error", "/a")) {
+			t.Fatal("ready(/a) -> error(/a) unexpectedly reported changed")
+		}
+	})
+
+	t.Run("ready_to_error_empty_to_ready_same_path_does_not_invalidate", func(t *testing.T) {
+		tr := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(diagDiscovery("ready", "/a"))}
+		if tr.changed(diagDiscovery("error", "")) {
+			t.Fatal("ready(/a) -> error('') unexpectedly reported changed")
+		}
+		if tr.changed(diagDiscovery("ready", "/a")) {
+			t.Fatal("error('') -> ready(/a) unexpectedly reported changed")
+		}
+	})
+
+	t.Run("ready_to_error_empty_to_ready_new_path_invalidates", func(t *testing.T) {
+		tr := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(diagDiscovery("ready", "/a"))}
+		if tr.changed(diagDiscovery("error", "")) {
+			t.Fatal("ready(/a) -> error('') unexpectedly reported changed")
+		}
+		if !tr.changed(diagDiscovery("ready", "/b")) {
+			t.Fatal("error('') -> ready(/b) did not report changed")
+		}
+	})
+
+	t.Run("ready_path_swap_and_removal_invalidate", func(t *testing.T) {
+		tr := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(diagDiscovery("ready", "/a"))}
+		if !tr.changed(diagDiscovery("ready", "/b")) {
+			t.Fatal("ready(/a) -> ready(/b) did not report changed")
+		}
+		if !tr.changed(diagDiscovery("not_installed", "")) {
+			t.Fatal("ready(/b) -> not_installed did not report changed")
+		}
+		tr2 := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(diagDiscovery("ready", "/a"))}
+		if !tr2.changed(diagDiscovery("incompatible", "/a")) {
+			t.Fatal("ready(/a) -> incompatible did not report changed")
+		}
+	})
+}
+
+type mainTestBlockingBackend struct {
+	started  chan struct{}
+	release  chan struct{}
+	canceled atomic.Bool
+}
+
+func (b *mainTestBlockingBackend) Start(ctx context.Context, _ string, _ native.RunSpec) (*native.Run, error) {
+	events := make(chan native.Event)
+	outcome := make(chan native.Outcome, 1)
+	go func() {
+		defer close(events)
+		defer close(outcome)
+		close(b.started)
+		select {
+		case <-ctx.Done():
+			b.canceled.Store(true)
+			outcome <- native.Outcome{Status: "aborted", ExitConfirmed: true}
+		case <-b.release:
+			outcome <- native.Outcome{Status: "completed", Parked: true}
+		}
+	}()
+	return &native.Run{Events: events, Outcome: outcome}, nil
+}
+
+type mainTestEchoResolver struct{ dir string }
+
+func (r mainTestEchoResolver) Resolve(_ context.Context, command protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
+	return provider.OperationSpec{
+		OperationKind:    "run.start",
+		Provider:         command.RuntimeType,
+		ExecutablePath:   "/bin/" + command.RuntimeType,
+		WorkingDirectory: r.dir,
+	}, nil
+}
+
+func TestAntigravityApplyDiscoveredPreservesResidentsAcrossTransientErrorEndToEnd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX ACP script")
+	}
+	t.Cleanup(func() { _, _ = native.StopAllParkedResidents() })
+
+	const fakeAgyScript = `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  [ -n "$id" ] || continue
+  case "$method" in
+    initialize) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{},"resume":{}}}}}\n' "$id" ;;
+    session/list) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessions":[]}}\n' "$id" ;;
+    session/new|session/resume) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-main-e2e"}}\n' "$id" ;;
+    session/prompt)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-main-e2e","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}}\n' "$id" ;;
+    *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+`
+	agyPath := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(agyPath, []byte(fakeAgyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parkResident := func(t *testing.T, contextKey string) {
+		t.Helper()
+		root := t.TempDir()
+		backend, err := native.Open("antigravity", native.Profile{
+			Program:    agyPath,
+			Logger:     slog.Default(),
+			ContextKey: contextKey,
+			AgentID:    "agent-1",
+			Env:        map[string]string{"HOME": root, "PATH": "/usr/bin:/bin"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := backend.Start(t.Context(), "hello", native.RunSpec{Dir: root, Budget: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range run.Events {
+		}
+		if out := <-run.Outcome; out.Status != "completed" || out.ExitConfirmed {
+			t.Fatalf("antigravity turn = %+v, want parked completion", out)
+		}
+		if !native.ContextHasParkedResident(contextKey) {
+			t.Fatalf("context %q did not park", contextKey)
+		}
+	}
+
+	makeDiscovery := func(status, version, execPath string) provider.DiscoveryResult {
+		diagnostics := []provider.RuntimeDiagnostic{{
+			Type:           "antigravity",
+			Status:         status,
+			Protocol:       "acp",
+			Version:        version,
+			ExecutablePath: execPath,
+			CheckedAt:      time.Now().UTC(),
+			Models:         []provider.RuntimeModel{},
+		}}
+		return provider.DiscoveryResult{
+			Diagnostics:   diagnostics,
+			Installations: provider.InstallationsFromDiagnostics(diagnostics),
+		}
+	}
+
+	startDaemonWithPrepare := func(t *testing.T, initial provider.DiscoveryResult) (*daemon.Daemon, *antigravityExecutableTracker, *mainTestBlockingBackend, func()) {
+		t.Helper()
+		shapedInitial := shapeDiscoveredResult(initial, "", nil, nil)
+		initialJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(shapedInitial.Diagnostics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := &mainTestBlockingBackend{started: make(chan struct{}), release: make(chan struct{})}
+		preparePayload, _ := json.Marshal(map[string]any{
+			"prepare_id": "prep-main-e2e",
+			"runtime":    map[string]any{"type": "antigravity"},
+			"session":    map[string]any{"threadId": ""},
+		})
+		wait := make(chan struct{})
+		stream := &mainTestStream{
+			wait: wait,
+			commands: []protocol.Command{
+				{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1},
+				{
+					Type:                protocol.CommandProviderPrepare,
+					ProtocolVersion:     protocol.Version,
+					CommandID:           "cmd-prep-main-e2e",
+					RunnerID:            "computer-1",
+					TenantID:            "tenant-1",
+					AgentID:             "agent-1",
+					RuntimeType:         "antigravity",
+					ExecutionContextKey: "ctx-main-e2e-prep",
+					ConnectionEpoch:     1,
+					Payload:             preparePayload,
+				},
+			},
+		}
+		d, err := daemon.New(daemon.Options{
+			ComputerID:         "computer-1",
+			ControlPlane:       mainTestControlPlane{stream: stream},
+			IdentityStore:      mainTestIdentityStore{value: device},
+			Runtimes:           []string{"antigravity"},
+			RuntimeDiagnostics: initialJSON,
+			OperationResolver:  mainTestEchoResolver{dir: t.TempDir()},
+			Ledger:             daemon.NewMemoryLedger(),
+			Registrations:      registration.NewMemoryStore(),
+			Assignments:        assignment.NewMemoryStore(),
+			Executor: provider.Executor{
+				NewBackend: func(string, native.Profile) (native.Runtime, error) { return backend, nil },
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancelRun := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			_ = d.Run(runCtx)
+			close(done)
+		}()
+		select {
+		case <-backend.started:
+		case <-time.After(5 * time.Second):
+			cancelRun()
+			close(wait)
+			<-done
+			t.Fatal("in-flight Antigravity prepare did not start")
+		}
+		cleanup := func() {
+			close(backend.release)
+			cancelRun()
+			close(wait)
+			<-done
+		}
+		tracker := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(shapedInitial)}
+		return d, tracker, backend, cleanup
+	}
+
+	applyStep := func(t *testing.T, d *daemon.Daemon, tracker *antigravityExecutableTracker, raw provider.DiscoveryResult) {
+		t.Helper()
+		shaped := shapeDiscoveredResult(raw, "", nil, nil)
+		if tracker.changed(shaped) {
+			d.InvalidateAntigravityResidents("executable_changed")
+		}
+		diagJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(shaped.Diagnostics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runtimes []string
+		for _, diag := range shaped.Diagnostics {
+			if diag.Status == "ready" {
+				runtimes = append(runtimes, diag.Type)
+			}
+		}
+		if err := d.UpdateRuntimeInventory(t.Context(), runtimes, diagJSON, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("transient_error_and_recovery_keep_resident_and_prepare", func(t *testing.T) {
+		d, tracker, backend, cleanup := startDaemonWithPrepare(t, makeDiscovery("ready", "1.5.16", agyPath))
+		defer cleanup()
+		parkResident(t, "ctx-main-e2e-keep")
+
+		applyStep(t, d, tracker, makeDiscovery("error", "1.5.16", agyPath))
+		applyStep(t, d, tracker, makeDiscovery("error", "", ""))
+		applyStep(t, d, tracker, makeDiscovery("ready", "1.5.16", agyPath))
+
+		if !native.ContextHasParkedResident("ctx-main-e2e-keep") {
+			t.Fatal("parked Antigravity resident was evicted across ready -> error -> ready")
+		}
+		if backend.canceled.Load() {
+			t.Fatal("in-flight Antigravity prepare was canceled across ready -> error -> ready")
+		}
+	})
+
+	t.Run("authentication_required_invalidates_resident_and_prepare", func(t *testing.T) {
+		d, tracker, backend, cleanup := startDaemonWithPrepare(t, makeDiscovery("ready", "1.5.16", agyPath))
+		defer cleanup()
+		parkResident(t, "ctx-main-e2e-logout")
+
+		applyStep(t, d, tracker, makeDiscovery("authentication_required", "1.5.16", agyPath))
+
+		deadline := time.Now().Add(5 * time.Second)
+		for native.ContextHasParkedResident("ctx-main-e2e-logout") || !backend.canceled.Load() {
+			if time.Now().After(deadline) {
+				t.Fatalf("authentication_required did not invalidate resident/prepare: parked=%v canceled=%v",
+					native.ContextHasParkedResident("ctx-main-e2e-logout"), backend.canceled.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("new_executable_path_after_error_invalidates_resident_and_prepare", func(t *testing.T) {
+		d, tracker, backend, cleanup := startDaemonWithPrepare(t, makeDiscovery("ready", "1.5.16", agyPath))
+		defer cleanup()
+		parkResident(t, "ctx-main-e2e-newpath")
+
+		applyStep(t, d, tracker, makeDiscovery("error", "", ""))
+		if !native.ContextHasParkedResident("ctx-main-e2e-newpath") || backend.canceled.Load() {
+			t.Fatal("transient error invalidated resident/prepare before path changed")
+		}
+		applyStep(t, d, tracker, makeDiscovery("ready", "1.5.16", agyPath+"-replaced"))
+
+		deadline := time.Now().Add(5 * time.Second)
+		for native.ContextHasParkedResident("ctx-main-e2e-newpath") || !backend.canceled.Load() {
+			if time.Now().After(deadline) {
+				t.Fatalf("new executable path did not invalidate resident/prepare: parked=%v canceled=%v",
+					native.ContextHasParkedResident("ctx-main-e2e-newpath"), backend.canceled.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 }
 
 type mainTestIdentityStore struct{ value transport.Identity }
