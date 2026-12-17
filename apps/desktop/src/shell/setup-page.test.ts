@@ -3170,6 +3170,9 @@ describe("setup page model picker", () => {
             other("ornith-coder:Q4_K_M", { sourceOrg: "ornith-ai" }),
             other("ling-lite:Q4_K_M"),
             other("tiny-1b:Q4_K_M", { sourceOrg: "someone" }),
+            other("minicpm5-15b-a2.5b:Q4_K_M", { sourceOrg: "bartowski" }),
+            other("ternary-bonsai-2.5-27b:PTQ1_0", { family: "qwen" }),
+            other("future-9b:Q4_K_M", { sourceOrg: "nvidia" }),
           ],
         }),
         platform: "darwin" as const,
@@ -3190,6 +3193,11 @@ describe("setup page model picker", () => {
       "ornith",
       "inclusionai",
       "default",
+      // The id names the publisher even when a re-quantizer hosts the weights.
+      "openbmb",
+      // A fine-tune keeps its publisher's mark over its base model's family.
+      "prismml",
+      "nvidia",
     ]);
     expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
       "true",
@@ -3199,6 +3207,9 @@ describe("setup page model picker", () => {
       "true",
       "true",
       "false",
+      "true",
+      "true",
+      "true",
     ]);
     expect(icons[3]!.querySelector("img")).toBeNull();
     expect(icons[3]!.querySelector("svg path")).not.toBeNull();
