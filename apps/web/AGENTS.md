@@ -165,9 +165,17 @@ tool completions and the next call, until a narrative beat or Run stop.
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
   memory or unified memory is constrained), keeps memory in each model row and
   `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), keeps the per-row `Use` action to switch
-  the active local model (rows show only the model's own state; the Agents' model simply offers no `Use`) (returning from BYOK on both direct-Pi and legacy
-  Bifrost Daemons) alongside `Start` / `Stop`, enables cross-mode per-agent
+  button (`POST .../local-models`), offers the per-row `Use` action that
+  switches the whole Computer's model source to that local model on older
+  Daemons without `status.direct_pi` (whose Agents follow that one model) and
+  on direct-Pi Computers outside local mode (the way back from BYOK or a
+  subscription). On older Daemons `Use` replaces `Start` on a stopped model;
+  on direct-Pi Computers it sits beside `Start`, which loads a model for the
+  Agents that name it without moving the rest. The Agents' model offers no
+  `Use`. A direct-Pi Computer in local mode assigns models per
+  Agent in Runtime settings, so its rows keep only `Start` / `Resume` /
+  `Stop`, and its recorded `runtime_model` never marks a model as the Agents'
+  (only Agents' own models do). The page enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
   models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
   Inkling 2 Mini in a `Featured` section of its own
