@@ -257,9 +257,6 @@ describe("PEP 440 a/b/rc/dev parsing and CLI flags", () => {
       "--overlay-only",
       "--fixture-dir",
       "--base-url",
-      "--manifest-only",
-      "--apply-manifest",
-      "--linger-version",
     ]) {
       expect(() => parseArgs([removedFlag]), removedFlag).toThrow(
         /Unknown option/,

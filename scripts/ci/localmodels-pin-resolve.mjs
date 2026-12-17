@@ -8,6 +8,10 @@ import { parseArgs } from "./localmodels-pin/cli-args.mjs";
 import { discoverDistributionTargets } from "./localmodels-pin/distribution.mjs";
 import { loadReleaseArtifacts } from "./localmodels-pin/fetch.mjs";
 import {
+  runApplyManifestMode,
+  runManifestOnlyMode,
+} from "./localmodels-pin/manifest-cli.mjs";
+import {
   applyUpdates,
   formatDiffSummary,
   planUpdates,
@@ -31,11 +35,19 @@ export * from "./localmodels-pin/url.mjs";
 export * from "./localmodels-pin/version.mjs";
 
 const USAGE =
-  "Usage: node scripts/ci/localmodels-pin-resolve.mjs [--version <V> | --check]\n";
+  "Usage: node scripts/ci/localmodels-pin-resolve.mjs " +
+  "[--version <V> | --check | --manifest-only --version <V> | --apply-manifest <file> --sig <sig>]\n";
 
 export async function runResolve(argv, deps = {}) {
   const opts = parseArgs(argv);
   if (opts.help) return { exitCode: 0, stdout: USAGE, stderr: "" };
+  if (opts.applyManifest) return runApplyManifestMode(opts, deps);
+  if (opts.manifestOnly) {
+    if (!opts.version) {
+      throw new Error("--manifest-only requires --version <version>");
+    }
+    return runManifestOnlyMode(opts, deps);
+  }
   if (opts.check && !opts.version) {
     const result = checkLocalConsistency({ root: opts.root });
     const summary = {
@@ -61,7 +73,9 @@ export async function runResolve(argv, deps = {}) {
     };
   }
   if (!opts.version) {
-    throw new Error("Missing --version <version> (or pass --check)");
+    throw new Error(
+      "Missing --version <version> (or pass --check / --apply-manifest)",
+    );
   }
   if (
     parseLocalmodelsVersion(opts.version).isPrerelease &&
@@ -81,6 +95,8 @@ export async function runResolve(argv, deps = {}) {
     version: opts.version,
     distributionTargets,
     allowPrerelease: opts.allowPrerelease,
+    lingerVersion: opts.lingerVersion,
+    daemonVersion: opts.daemonVersion,
     publicKeys: deps.publicKeys,
   });
   const scriptBodyGuard = assertNoUnauthorizedScriptBodyChanges({

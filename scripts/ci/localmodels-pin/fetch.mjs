@@ -66,6 +66,18 @@ async function loadNamedArtifacts(
   return { files, sourceLabel: prefix };
 }
 
+export async function loadManifestArtifacts(options) {
+  const { files, sourceLabel } = await loadNamedArtifacts(
+    ["manifest.json", "manifest.json.sig"],
+    options,
+  );
+  return {
+    manifestBytes: files["manifest.json"],
+    manifestSignature: files["manifest.json.sig"].toString("utf8"),
+    sourceLabel,
+  };
+}
+
 export async function loadReleaseArtifacts(options) {
   const { files, sourceLabel } = await loadNamedArtifacts(
     [

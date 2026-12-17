@@ -103,6 +103,8 @@ export function validateReleaseBundle(input) {
     stackPs1Bytes,
     distributionTargets = REQUIRED_DESKTOP_TARGETS,
     allowPrerelease = false,
+    lingerVersion,
+    daemonVersion,
     publicKeys,
   } = input;
   if (parseLocalmodelsVersion(version).isPrerelease && !allowPrerelease) {
@@ -118,6 +120,8 @@ export function validateReleaseBundle(input) {
   const manifest = verifySignedPinManifest(manifestBytes, manifestSignature, {
     expectedVersion: version,
     allowPrerelease,
+    lingerVersion,
+    daemonVersion,
     publicKeys,
     requiredTargets: targets,
   });

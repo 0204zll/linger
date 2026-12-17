@@ -161,3 +161,11 @@ export function atomicWritePreservingMode(fullPath, nextBytes, index) {
     throw error;
   }
 }
+
+export function applyDistributionUpdates(plans) {
+  const changed = plans.filter((entry) => entry.changed);
+  changed.forEach((entry, index) =>
+    atomicWritePreservingMode(entry.fullPath, entry.nextBytes, index),
+  );
+  return changed.map((entry) => entry.relativePath);
+}
