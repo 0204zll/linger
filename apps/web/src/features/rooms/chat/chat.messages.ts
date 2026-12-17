@@ -153,6 +153,11 @@ export const chatMessages = defineMessages("chat", {
   meetingNotes: "Meeting notes",
   meetingSummary: "Meeting summary",
   pullingKeyPoints: "Pulling the key points out of the transcript…",
+  recoveringNotes: "Restoring the transcript before generating meeting notes…",
+  partialNotesReady:
+    "Meeting notes are ready. Some speech was missing from the transcript.",
+  partialNotesSoon:
+    "Preparing notes from the available transcript in <link>Library › Meetings</link>…",
   fullNotesReady: "Full meeting notes are ready",
   fullNotesSoon:
     "Full meeting notes in a few minutes, in <link>Library › Meetings</link>",

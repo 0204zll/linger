@@ -2314,8 +2314,8 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Retry persisted archive transcription without repeating voice commands.
-     * @description Only the person who recorded the Capture may retry, from any of their login sessions.
+     * Wake a pending automatic transcription attempt for an older client.
+     * @description Only the recorder may wake pending work. This cannot reset the attempt limit or restart settled work.
      */
     post: operations["retryVoiceCaptureTranscript"];
     delete?: never;
@@ -8916,7 +8916,7 @@ export interface components {
       /** @enum {string} */
       status: "accepted";
     };
-    /** @description Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript. */
+    /** @description Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes. */
     VoiceCaptureQuickNotes: {
       /** @enum {string} */
       state: "pending" | "ready" | "failed";
@@ -8954,7 +8954,7 @@ export interface components {
       transcript_recovery_attempt?: number;
       /**
        * Format: int64
-       * @description Attempts a recovery makes before it fails and waits for the account's retry.
+       * @description Maximum automatic attempts before delivering the available transcript with a gap notice.
        */
       transcript_recovery_max_attempts?: number;
       audio_document_version_id?: components["schemas"]["Id"];

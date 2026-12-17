@@ -458,6 +458,24 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Notes, and the Meeting Wiki picks it up as any finalized recording. The
   Meetings browser still lists only recordings with audio. Without speech,
   integrity or coverage within the transcript wait, the Capture fails.
+- Archive transcript recovery keeps verified live speech outside each planned
+  interval. If a word crosses the start of an interval and cannot be clipped,
+  retry its first block without leading context before a full replay. For
+  conflicting archive blocks, try alternate cuts with word alignment first,
+  then keep the accepted left block and transcribe only the right block's
+  exact audio once. An empty or invalid replacement cannot certify the splice.
+  Each Capture gets at most three attempts including the first, with 5 s
+  and 15 s delays. A worker restart spends the interrupted attempt. Boundary
+  repairs share the current attempt. Older clients can wake pending work
+  but cannot reset the budget.
+- Starting recovery also queues completion for Direct Room Quick Notes.
+  When live speech exists, post one card using the original in-window live
+  rows even if recovery supersedes them before the notes job runs. Only
+  finalization delivers the files and exposes the meeting to Memory.
+  Success uses the repaired transcript. Exhaustion delivers available speech
+  with a partial-transcript notice and any known unresolved intervals. Keep
+  recovery failed and preserve actual coverage. Never enqueue a second
+  notes card at file delivery.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
   over LiveKit; `off`, a missing `LINGER_SECRET_SEED`, or missing ffmpeg keep
   voice off (the last two log `voice.media_unavailable`) without stopping

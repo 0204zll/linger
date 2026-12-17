@@ -27,34 +27,10 @@ export type VoiceCaptureState =
   | { status: "idle" }
   | {
       capture: TeamHubVoiceCapture;
-      status: "starting" | "recording" | "finalizing" | "recovering";
+      status: "starting" | "recording" | "finalizing";
     }
   | { capture: TeamHubVoiceCapture; status: "completed" }
   | { capture?: TeamHubVoiceCapture; reason: unknown; status: "failed" };
-
-/**
- * Saving stopped on a transcript recovery that needs the user's Retry. The
- * recording is safe and no longer occupies the microphone, so it neither shows
- * as saving nor blocks the next recording.
- */
-export function isTranscriptRecoveryPaused(state: VoiceCaptureState) {
-  return (
-    state.status === "recovering" &&
-    state.capture.transcript_recovery_status === "failed"
-  );
-}
-
-/** How much of the recording its transcript recovery has covered, 0–100. */
-export function transcriptRecoveryPercent(capture: TeamHubVoiceCapture) {
-  return Math.min(
-    100,
-    Math.floor(
-      ((capture.transcript_recovery_progress_ms ?? 0) /
-        Math.max(1, capture.transcript_recovery_total_ms ?? 1)) *
-        100,
-    ),
-  );
-}
 
 export interface VoiceTranscriptItem {
   updatedAt?: string;

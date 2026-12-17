@@ -12671,7 +12671,7 @@ type VoiceCapture struct {
 	Id              Id      `json:"id"`
 	LastFailureCode *string `json:"last_failure_code,omitempty"`
 
-	// QuickNotes Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript.
+	// QuickNotes Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes.
 	QuickNotes *VoiceCaptureQuickNotes `json:"quick_notes,omitempty"`
 
 	// RequestedStartOffsetMs Original Capture start request on the VoiceSession audio timeline. Stable across media startup alignment; scopes transient ASR previews, not archived audio trimming.
@@ -12690,7 +12690,7 @@ type VoiceCapture struct {
 	// TranscriptRecoveryAttempt The recovery attempt that is running or due next; once recovery failed, the attempts already made. Present with transcript_recovery_status.
 	TranscriptRecoveryAttempt *int64 `json:"transcript_recovery_attempt,omitempty"`
 
-	// TranscriptRecoveryMaxAttempts Attempts a recovery makes before it fails and waits for the account's retry.
+	// TranscriptRecoveryMaxAttempts Maximum automatic attempts before delivering the available transcript with a gap notice.
 	TranscriptRecoveryMaxAttempts *int64                                `json:"transcript_recovery_max_attempts,omitempty"`
 	TranscriptRecoveryProgressMs  *int64                                `json:"transcript_recovery_progress_ms,omitempty"`
 	TranscriptRecoveryStatus      *VoiceCaptureTranscriptRecoveryStatus `json:"transcript_recovery_status,omitempty"`
@@ -12751,7 +12751,7 @@ type VoiceCaptureQuestionSource struct {
 	Text          string `json:"text"`
 }
 
-// VoiceCaptureQuickNotes Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript.
+// VoiceCaptureQuickNotes Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes.
 type VoiceCaptureQuickNotes struct {
 	Sections *[]struct {
 		Bullets []string `json:"bullets"`

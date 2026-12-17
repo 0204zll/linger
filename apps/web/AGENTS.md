@@ -521,10 +521,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a
-  Stop or save is under way: a transcript recovery shows its attempt
-  ("Recovering 2/8"), and a Stop that failed three times or a failed recovery
-  shows a red dot and opens the window on its Retry without starting a new
-  recording. If browser activation expires during the switch in a browser,
+  Stop or save is under way. Once TeamHub reports the audio saved, both
+  recovery and final delivery end the recording UI. Close the window and
+  restore the ordinary Meeting entry. Only the meeting notes footer follows
+  archive recovery. It discloses gaps if the final notes use a partial
+  transcript. An older Capture cannot replace a newer recording.
+  A Stop that failed three times still opens on Retry because the
+  microphone may be recording. If browser activation expires during the switch in a browser,
   the new mode opens in the page; the desktop app needs no activation.
   During Live, the Meeting entry offers to start a new Meeting even while an
   earlier one is saving. Both in-page voice windows retain a visible, draggable
