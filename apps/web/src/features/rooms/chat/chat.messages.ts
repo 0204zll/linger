@@ -73,7 +73,6 @@ export const chatMessages = defineMessages("chat", {
     "<author>{author}</author> updated local search ({sources} · {limit} results)",
   noticeWebLocalSearchDisabled:
     "<author>{author}</author> disabled local search",
-  noticeWebSearchOpenLink: "Open Web search",
   noticeFieldName: "name",
   noticeFieldDescription: "description",
   noticeFieldPrompt: "prompt",
