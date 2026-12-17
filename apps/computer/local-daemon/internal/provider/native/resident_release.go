@@ -130,22 +130,6 @@ func ContextHasParkedResident(contextKey string) bool {
 	return false
 }
 
-// TouchParkedResidentForContext reports whether a live process of any provider
-// is parked for a Context, and renews the idle reclaim deadline of every
-// matching unadopted prestart without short-circuiting across providers.
-func TouchParkedResidentForContext(contextKey string) bool {
-	if contextKey == "" {
-		return false
-	}
-	found := false
-	for _, store := range residentStores() {
-		if store.touchParkedFor(contextKey) {
-			found = true
-		}
-	}
-	return found
-}
-
 // TouchParkedResidentForContextRuntime reports whether a live process of
 // runtimeType is parked for a Context, and renews the idle reclaim deadline of
 // matching unadopted prestarts for that Runtime only.

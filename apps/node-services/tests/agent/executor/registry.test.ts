@@ -7489,6 +7489,148 @@ describe("Execution Context Room presence preparation", () => {
     expect(created[1]!.activations).toHaveLength(1);
     expect(await harness.manager.getContextStatus(ref)).toBe("active");
   });
+
+  it("skips presence without reactivating a superseded Context whose idle deactivation is in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        "room-presence-superseded-deactivating",
+      );
+      const suspendGate = new Deferred();
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          if (created.length === 0) {
+            fake.suspendGate = suspendGate;
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.submitTrustedTurn({
+        target: ref,
+        messages: [message("message-1")],
+      });
+      await vi.waitFor(() => expect(created[0]?.runs).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(created[0]!.state.hasPendingWork()).toBe(false),
+      );
+      expect(created[0]!.activations).toHaveLength(1);
+
+      // Trigger idle suspend and hold deactivation in flight so the Context
+      // remains status === "active" while isRuntimeReady() is false.
+      await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+      await vi.waitFor(() => expect(created[0]!.calls).toContain("deactivate"));
+
+      const current = (await ghostStore.get("agent-1"))!;
+      await ghostStore.replace!("agent-1", current.revision, {
+        ...current,
+        revision: "revision-2",
+        runtimeRevision: "revision-2",
+        runtime: {
+          model: "gemini-4-neon",
+          placement: { runtimeType: "antigravity" },
+        },
+      });
+
+      const claimed = vi.fn(claim);
+      harness.manager.prepareContextForPresence(ref, claimed);
+      await vi.waitFor(() => expect(claimed).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(created).toHaveLength(1);
+      expect(created[0]!.activations).toHaveLength(1);
+      expect(created[0]!.calls).not.toContain("presence");
+      expect(created[0]!.calls).not.toContain("resume");
+
+      // Completing deactivation leaves the superseded Context cleanly
+      // suspended with no reactivation queued behind it.
+      suspendGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await harness.manager.getContextStatus(ref)).toBe("suspended");
+      expect(created[0]!.activations).toHaveLength(1);
+      expect(created[0]!.calls).not.toContain("presence");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("replaces an idle unready superseded active Context on presence instead of reactivating the old Runtime", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-superseded-unready-active",
+    );
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("message-1")],
+    });
+    await vi.waitFor(() => expect(created[0]?.runs).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(created[0]!.state.hasPendingWork()).toBe(false),
+    );
+    expect(created[0]!.activations).toHaveLength(1);
+
+    // Trigger a failed runtime recovery so the active Context is idle with
+    // status === "active", preparation === null, and isRuntimeReady() === false.
+    const prepareGate = new Deferred();
+    created[0]!.prepareNextRun = async () => {
+      await prepareGate.promise;
+      return false;
+    };
+    created[0]!.startError = new Error("recovery offline");
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("message-2")],
+    });
+    prepareGate.resolve();
+    // Wait for both recovery attempts to fail (1 initial start + 2 resumes) and
+    // for the failed preparation to settle the queued Run.
+    await vi.waitFor(() => expect(created[0]!.activations).toHaveLength(3));
+    await vi.waitFor(() =>
+      expect(created[0]!.state.hasPendingWork()).toBe(false),
+    );
+    await nextTurn();
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+
+    const current = (await ghostStore.get("agent-1"))!;
+    await ghostStore.replace!("agent-1", current.revision, {
+      ...current,
+      revision: "revision-2",
+      runtimeRevision: "revision-2",
+      runtime: {
+        model: "gemini-4-neon",
+        placement: { runtimeType: "antigravity" },
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]!.calls).toContain("presence"));
+    expect(created[0]!.activations).toHaveLength(3);
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[0]!.calls).not.toContain("presence");
+    expect(created[1]!.configurationRevision).toBe("revision-2");
+    expect(created[1]!.runtimeSettings).toEqual({
+      model: "gemini-4-neon",
+      placement: { runtimeType: "antigravity" },
+    });
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
 });
 
 describe("Trusted turn activation", () => {

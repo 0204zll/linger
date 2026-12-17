@@ -159,19 +159,19 @@ func supportsProviderPrepareRuntime(runtimeType string) bool {
 }
 
 func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream, command protocol.Command, request providerPrepareRequest, entry *providerPrepare, supersedes *providerPrepare) {
-	outcome, reason := "", ""
 	if supersedes != nil {
-		select {
-		case <-supersedes.done:
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				outcome, reason = "canceled", "Provider prepare canceled"
-			} else {
-				outcome, reason = "failed", "Provider prepare deadline exceeded"
-			}
-		}
+		// Wait unconditionally for the canceled predecessor to release its
+		// runtime home before this prepare either runs or clears providerPrepares.
+		<-supersedes.done
 	}
-	if outcome == "" {
+	var outcome, reason string
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			outcome, reason = "canceled", "Provider prepare canceled"
+		} else {
+			outcome, reason = "failed", "Provider prepare deadline exceeded"
+		}
+	} else {
 		// A compaction holds the Context's parked process; the prepare runs after it.
 		d.interruptSessionCompact(ctx, entry.contextKey, "provider_prepare")
 		if _, err := native.StopOtherParkedResidentsForContext(entry.runtimeType, entry.contextKey); err != nil {
