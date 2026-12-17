@@ -1,5 +1,17 @@
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 
+import {
+  CLI_CONTRACT_MAJOR_MINOR_PATTERN,
+  DESKTOP_APP_VERSION_PATTERN,
+  DESKTOP_UPDATE_PUBLIC_KEY_PEM,
+  DesktopAppManifestError,
+  HEX40_PATTERN,
+  HEX64_PATTERN,
+  RUNTIME_PACKAGE_PATTERN,
+  TOOL_VERSION_PATTERN,
+  isValidHttpsExternalUrl,
+  verifyDesktopAppManifestSignatureAndParseJson,
+} from "@linger/local-installation/desktop-app-manifest";
 import { isSafeRelativePath } from "@linger/local-installation/release-descriptor";
 import { z } from "zod";
 
@@ -17,40 +29,22 @@ export const APP_MANIFEST_FILE = "app-manifest.json";
 export const APP_SIGNATURE_FILE = "app-manifest.json.sig";
 export const CHANGELOG_FILE = "changelog.json";
 
-// Preview release key. The private half never leaves the release machine.
-export const UPDATE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4=
------END PUBLIC KEY-----`;
+// Preview release key. Single source of truth lives in
+// `@linger/local-installation/desktop-app-manifest`; the private half never
+// leaves the release machine.
+export const UPDATE_PUBLIC_KEY = DESKTOP_UPDATE_PUBLIC_KEY_PEM;
 
-const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const CLI_CONTRACT = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const SHA256 = /^[0-9a-f]{64}$/;
-const HEX40 = /^[0-9a-f]{40}$/;
-const TOOL_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
-const RUNTIME_PACKAGE = /^@simplexai\/localmodels-python-[a-z0-9]+-[a-z0-9]+$/;
+const VERSION = DESKTOP_APP_VERSION_PATTERN;
+const CLI_CONTRACT = CLI_CONTRACT_MAJOR_MINOR_PATTERN;
+const SHA256 = HEX64_PATTERN;
+const HEX40 = HEX40_PATTERN;
+const TOOL_VERSION = TOOL_VERSION_PATTERN;
+const RUNTIME_PACKAGE = RUNTIME_PACKAGE_PATTERN;
 const SAFE_ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const HTTPS_URL = z
-  .string()
-  .url()
-  .refine(
-    (value) => {
-      try {
-        const parsed = new URL(value);
-        return (
-          parsed.protocol === "https:" &&
-          Boolean(parsed.hostname) &&
-          !parsed.username &&
-          !parsed.password
-        );
-      } catch {
-        return false;
-      }
-    },
-    {
-      message: "URL must use https without embedded credentials",
-    },
-  );
+const HTTPS_URL = z.string().url().refine(isValidHttpsExternalUrl, {
+  message: "URL must use https without embedded credentials",
+});
 // Safe feed-relative bundle path (e.g. `bundles/web/web-abc123.tar.zst`) so a
 // single Ed25519-signed manifest stays verifiable across any HTTPS CDN, mirror,
 // or local/LAN test feed host without re-signing.
@@ -390,17 +384,20 @@ function verifySignatureAndParseJson(
   signature: string,
   publicKey: string,
 ): unknown {
-  const valid = verify(
-    null,
-    bytes,
-    createPublicKey(publicKey),
-    Buffer.from(signature.trim(), "base64"),
-  );
-  if (!valid) throw new ManifestError("Update signature does not match");
   try {
-    return JSON.parse(bytes.toString("utf8")) as unknown;
-  } catch {
-    throw new ManifestError("Update manifest is not JSON");
+    return verifyDesktopAppManifestSignatureAndParseJson(
+      bytes,
+      signature,
+      publicKey,
+    );
+  } catch (error) {
+    if (error instanceof DesktopAppManifestError) {
+      if (error.code === "invalid_json") {
+        throw new ManifestError("Update manifest is not JSON");
+      }
+      throw new ManifestError("Update signature does not match");
+    }
+    throw error;
   }
 }
 
