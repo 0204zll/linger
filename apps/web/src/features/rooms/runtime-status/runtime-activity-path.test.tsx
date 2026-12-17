@@ -187,14 +187,27 @@ describe("Runtime activity path", () => {
       container.querySelector("[data-runtime-failure-detail]"),
     ).toHaveTextContent(detail);
   });
-  it("offers no Technical details without a diagnostic or raw error", () => {
+  it.each([
+    ["a canceled Run", { outcome: "canceled" as const }],
+    [
+      "an interrupted Run",
+      {
+        outcome: "failed" as const,
+        failure: {
+          code: "interrupted" as const,
+          runtime_type: "claude" as const,
+          detail: "stopped by restart",
+        },
+      },
+    ],
+  ])("offers no Technical details for %s", (_, outcome) => {
     render(
       <RuntimeActivityPath
         records={[
           record("1", {
             type: "status.changed",
             status: "stopped",
-            outcome: "canceled",
+            ...outcome,
           }),
         ]}
         lifecycle="ended"
@@ -227,7 +240,7 @@ describe("Runtime activity path", () => {
         embedded
       />,
     );
-    expect(screen.getByText(detail)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
     expect(
       container.querySelector("[data-runtime-failure-detail]"),
     ).toHaveTextContent(detail);

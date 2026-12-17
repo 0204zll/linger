@@ -1036,10 +1036,14 @@ function OutcomeRow({
   const t = useT();
   const technicalId = useId();
   // The Runtime's raw error is for whoever diagnoses it; the message above
-  // already says what happened in words.
+  // already says what happened in words. An interrupted Run did not fail, so
+  // it has nothing to diagnose.
   const [technicalOpen, setTechnicalOpen] = useState(false);
-  const detail = item.failure?.detail?.trim();
-  const diagnostic = runtimeFailureDiagnostic(item.failure);
+  const failed = item.tone === "failed";
+  const detail = failed ? item.failure?.detail?.trim() : undefined;
+  const diagnostic = failed
+    ? runtimeFailureDiagnostic(item.failure)
+    : undefined;
   const baseMessage =
     item.tone === "failed" || item.failure
       ? runtimeFailureMessage(t, item.failure)
@@ -1104,7 +1108,12 @@ function OutcomeRow({
                 ) : null}
                 {detail ? (
                   <p
-                    className="mt-2 border-t border-app-activity-hairline-inner pt-2 font-mono text-[12px] leading-[1.6] break-words text-app-body"
+                    className={cn(
+                      diagnostic
+                        ? "mt-2 border-t border-app-activity-hairline-inner pt-2"
+                        : "mt-1",
+                      "font-mono text-[12px] leading-[1.6] break-words text-app-body",
+                    )}
                     data-runtime-failure-detail=""
                   >
                     {detail}
