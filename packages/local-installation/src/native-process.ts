@@ -1647,6 +1647,7 @@ async function reclaimUnrecordedLeases(
     const birth = await observed(pid, lease);
     if (!birth) continue;
     const request = stopRequest(root, name, lease);
+    await privateDirectory(path.dirname(request));
     await requestStop(request);
     await stopLease(name, { pid, birth, lease }, 12_000);
     await rm(request, { force: true });
