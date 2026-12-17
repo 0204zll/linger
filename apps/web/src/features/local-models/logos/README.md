@@ -11,7 +11,11 @@ These avatars are bundled locally so model rows do not request remote images.
 
 ## Chat models
 
-Each is the publisher's Hugging Face organization avatar.
+Each comes from the publisher's Hugging Face organization avatar. The
+Liquid AI, NVIDIA, OpenBMB and PrismML files keep only the mark on a
+transparent background (NVIDIA's eye without its wordmark), so they sit on
+the neutral tile like the family marks; the rest are illustrations and fill
+the tile.
 
 - `liquidai.webp`: [Liquid AI](https://huggingface.co/LiquidAI), publisher of LFM.
 - `loyalai.webp`: [Loyal.ai](https://huggingface.co/LoyalAI), which holds

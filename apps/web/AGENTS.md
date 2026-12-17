@@ -226,7 +226,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
   memory is full and switching the model source once loaded, and `Make room`
   automatic Agent handoff once the replacement model loads when `Pi` is ready;
   rows offer no per-Agent `Use with` or `Open chat`), and maps every code and enum
-  label to English in `local-models-copy.ts`. Without `?computer=` the page
+  label to English in `local-models-copy.ts`. A row's publisher mark
+  (`local-model-brand-icon.tsx`, mirrored by Desktop Setup) is matched by
+  catalog id prefix, then `family`, then Hugging Face org, and drawn as a
+  transparent mark on the neutral tile; a one-color dark mark sets
+  `invertInDark`, and only an illustration with no separable mark fills the
+  tile (`fullBleed`). Without `?computer=` the page
   reopens the last owned Computer chosen in this browser
   (`last-models-computer.ts`, cleared on logout), else the desktop app opens its
   own Computer and a browser prefers an online Computer. The header

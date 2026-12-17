@@ -3207,9 +3207,9 @@ describe("setup page model picker", () => {
       "true",
       "true",
       "false",
-      "true",
-      "true",
-      "true",
+      "false",
+      "false",
+      "false",
     ]);
     expect(icons[3]!.querySelector("img")).toBeNull();
     expect(icons[3]!.querySelector("svg path")).not.toBeNull();

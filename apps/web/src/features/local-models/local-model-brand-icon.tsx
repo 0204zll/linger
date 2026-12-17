@@ -33,6 +33,8 @@ interface ModelBrandAsset {
   /** Whether the logo is a full-bleed square badge/avatar vs a transparent mark. */
   readonly fullBleed?: boolean;
   readonly id: string;
+  /** A one-color dark mark, drawn light on the dark theme's tiles. */
+  readonly invertInDark?: boolean;
   readonly src: string;
 }
 
@@ -68,13 +70,13 @@ const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
   // ConwayResearch's repositories moved to LoyalAI on Hugging Face.
   conwayresearch: loyalAiBrand,
   inclusionai: { fullBleed: true, id: "inclusionai", src: inclusionAiLogo },
-  liquidai: { fullBleed: true, id: "liquidai", src: liquidAiLogo },
+  liquidai: { id: "liquidai", invertInDark: true, src: liquidAiLogo },
   loyalai: loyalAiBrand,
   nanbeige: { fullBleed: true, id: "nanbeige", src: nanbeigeLogo },
-  nvidia: { fullBleed: true, id: "nvidia", src: nvidiaLogo },
-  openbmb: { fullBleed: true, id: "openbmb", src: openbmbLogo },
+  nvidia: { id: "nvidia", src: nvidiaLogo },
+  openbmb: { id: "openbmb", src: openbmbLogo },
   "ornith-ai": { fullBleed: true, id: "ornith", src: ornithLogo },
-  "prism-ml": { fullBleed: true, id: "prismml", src: prismMlLogo },
+  "prism-ml": { id: "prismml", invertInDark: true, src: prismMlLogo },
   thinkingmachines: thinkingMachinesBrand,
   ukisai: { fullBleed: true, id: "ukisai", src: ukisaiLogo },
   xhtoken: { id: "xhtoken", src: xhtokenLogo },
@@ -214,6 +216,7 @@ function BrandIconTile({
             brand.fullBleed
               ? "size-full object-cover"
               : "size-[19px] object-contain",
+            brand.invertInDark && "[:root[data-theme=dark]_&]:invert",
             muted && "opacity-75 grayscale",
           )}
           src={brand.src}
