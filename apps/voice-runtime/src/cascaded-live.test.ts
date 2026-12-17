@@ -3881,9 +3881,9 @@ describe("CascadedLiveSession", () => {
   });
 
   it.each([
-    { delay: 5_000, cleanupMs: 0, retry: true },
-    { delay: 24_000, cleanupMs: 0, retry: false },
-    { delay: 22_000, cleanupMs: 2_500, retry: false },
+    { delay: 30_000, cleanupMs: 0, retry: true },
+    { delay: 44_000, cleanupMs: 0, retry: false },
+    { delay: 42_000, cleanupMs: 2_500, retry: false },
   ])(
     "shares the model deadline across a $delay ms stale response and $cleanupMs ms of cleanup",
     async ({ delay, cleanupMs, retry }) => {
@@ -3967,15 +3967,15 @@ describe("CascadedLiveSession", () => {
       await started.promise;
       await vi.advanceTimersByTimeAsync(4_000);
       expect(seen.some((e) => e.type === "audio_delta")).toBe(false);
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(45_000);
       await events;
       expect(seen.filter((e) => e.type === "text_delta")).toHaveLength(1);
-      expect(calls[1]?.timeoutMs).toBe(25_000);
+      expect(calls[1]?.timeoutMs).toBe(45_000);
       if (retry) {
         expect(calls).toHaveLength(3);
         expect(calls[2]).toMatchObject({
           allowRetry: false,
-          timeoutMs: 20_000,
+          timeoutMs: 15_000,
         });
       } else {
         expect(calls).toHaveLength(2);

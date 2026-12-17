@@ -48,7 +48,7 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
   The browser receives only new words with the preceding turn ID in
   `continuation_of`, or null for an independent turn. An empty interruption
   resumes the original reply owner without publishing a new user turn.
-- A resident session recovery shares the original 25-second model budget and
+- A resident session recovery shares the original 45-second model budget and
   consumes the one pre-output retry. It requires at least two seconds left
   after the stale stream closes. A failed call with no output gives the
   user a short notice without invoking the model again. If that notice also

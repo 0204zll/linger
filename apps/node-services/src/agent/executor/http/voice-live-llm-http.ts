@@ -25,7 +25,7 @@ export {
 export const VOICE_LIVE_LLM_STREAM_PATH: keyof NodeServicesInternalPaths =
   "/internal/v1/voice/live-llm/stream";
 const VOICE_LIVE_LLM_MAX_BODY_BYTES = 2 * 1024 * 1024;
-const VOICE_LIVE_LLM_DEFAULT_TIMEOUT_MS = 25_000;
+const VOICE_LIVE_LLM_DEFAULT_TIMEOUT_MS = 45_000;
 const VOICE_LIVE_LLM_MAX_TIMEOUT_MS = 60_000;
 const VOICE_LIVE_RETRY_MIN_REMAINING_MS = 2_000;
 
