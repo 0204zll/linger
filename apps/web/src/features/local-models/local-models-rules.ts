@@ -638,6 +638,33 @@ function maxHardwareCapacity(view: LocalModelsView) {
   );
 }
 
+const GIB = 1024 ** 3;
+const MAX_RESERVED_RAM_BYTES = 2 * GIB;
+const MAX_RESERVED_RAM_FRACTION = 0.05;
+const STANDARD_RAM_TIERS_GIB = [
+  16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 384, 512,
+] as const;
+
+/**
+ * Snaps OS-usable system RAM up to a standard physical tier when BIOS or an
+ * integrated GPU carves out a small reservation just below that tier (for
+ * example 63.41 GiB on a 64 GB PC or 23.41 GiB on a 24 GB PC).
+ */
+function nominalRamCapacityBytes(usableBytes: number): number {
+  if (usableBytes <= 0) return 0;
+  for (const tierGiB of STANDARD_RAM_TIERS_GIB) {
+    const tierBytes = tierGiB * GIB;
+    if (usableBytes >= tierBytes) continue;
+    const tolerance = Math.min(
+      MAX_RESERVED_RAM_BYTES,
+      Math.round(tierBytes * MAX_RESERVED_RAM_FRACTION),
+    );
+    if (tierBytes - usableBytes <= tolerance) return tierBytes;
+    break;
+  }
+  return usableBytes;
+}
+
 /**
  * Whether an unavailable model failed only because external apps currently
  * hold memory on hardware that could otherwise fit it.
@@ -662,7 +689,7 @@ export function memoryReclaimable(
     );
     return (
       systemPools.some((pool) => poolOtherBytes(pool) > 0) &&
-      reason.need_bytes <= ramCapacity
+      reason.need_bytes <= nominalRamCapacityBytes(ramCapacity)
     );
   }
   const gpus = view.pools.filter((pool) => pool.kind === "gpu");
