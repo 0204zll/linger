@@ -153,6 +153,9 @@ export function mergeDesktopUpdateState({
     }
   }
   if (bundleState?.kind === "shell-required") {
+    if (shellState.kind === "checking") {
+      return { kind: "checking" };
+    }
     if (shellState.kind === "failed") {
       return shellState;
     }
@@ -225,6 +228,8 @@ export async function installDesktopUpdate({
     state(): UpdateState;
     install(): Promise<void>;
     openDownloadPage(minShellVersion: string): Promise<void>;
+    check?(): Promise<void>;
+    canSelfUpdate?(): boolean;
   };
   readonly orchestrator?: {
     state(): OrchestratorState;
@@ -235,6 +240,9 @@ export async function installDesktopUpdate({
   };
 }): Promise<void> {
   const shellKind = updater.state().kind;
+  if (shellKind === "downloading") {
+    return;
+  }
   const shellOwnsInstall =
     shellKind === "available" ||
     shellKind === "ready" ||
@@ -249,8 +257,22 @@ export async function installDesktopUpdate({
     await orchestrator!.applyStaged();
     return;
   }
+  if (shellKind === "checking") {
+    return;
+  }
   const bundleState = bundleUpdater?.state();
   if (bundleState?.kind === "shell-required") {
+    if (shellKind === "idle" && updater.canSelfUpdate?.() && updater.check) {
+      await updater.check();
+      const afterCheck = updater.state().kind;
+      if (afterCheck === "available") {
+        await updater.install();
+        return;
+      }
+      if (afterCheck !== "idle") {
+        return;
+      }
+    }
     await updater.openDownloadPage(bundleState.minShellVersion);
     return;
   }

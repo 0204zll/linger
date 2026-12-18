@@ -141,6 +141,126 @@ describe("update-state merging", () => {
     });
   });
 
+  it("keeps merged state in checking instead of download-shell while Shell updater is checking", () => {
+    const merged = mergeDesktopUpdateState({
+      shellState: shellUpdateView({ kind: "checking" }),
+      orchestratorState: { kind: "idle" },
+      bundleState: {
+        kind: "shell-required",
+        version: "0.2.6",
+        minShellVersion: "0.2.6",
+      },
+      bundleLastCheckSucceeded: true,
+      hasCustomV2Feed: false,
+    });
+    expect(merged).toEqual({ kind: "checking" });
+  });
+
+  it("does not open the download page while Shell updater is checking or downloading", async () => {
+    const install = vi.fn(async () => {});
+    const openDownloadPage = vi.fn(async () => {});
+    const applyStaged = vi.fn(async () => true);
+
+    for (const shellState of [
+      { kind: "checking" as const },
+      { kind: "downloading" as const, version: "0.2.6" },
+    ]) {
+      await installDesktopUpdate({
+        updater: { state: () => shellState, install, openDownloadPage },
+        orchestrator: { state: () => ({ kind: "idle" }), applyStaged },
+        bundleUpdater: {
+          state: () => ({
+            kind: "shell-required",
+            version: "0.2.6",
+            minShellVersion: "0.2.6",
+          }),
+        },
+      });
+    }
+    expect(openDownloadPage).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(applyStaged).not.toHaveBeenCalled();
+  });
+
+  it("tries in-app Shell check before opening the download page on self-updatable installs", async () => {
+    const install = vi.fn(async () => {});
+    const openDownloadPage = vi.fn(async () => {});
+
+    // Case 1: check() stages the Shell update in-app -> never open GitHub or force restart.
+    let currentState:
+      | { readonly kind: "idle" }
+      | { readonly kind: "ready"; readonly version: string }
+      | { readonly kind: "failed"; readonly error: string } = { kind: "idle" };
+    const checkToReady = vi.fn(async () => {
+      currentState = { kind: "ready", version: "0.2.6" };
+    });
+    await installDesktopUpdate({
+      updater: {
+        state: () => currentState,
+        install,
+        openDownloadPage,
+        check: checkToReady,
+        canSelfUpdate: () => true,
+      },
+      bundleUpdater: {
+        state: () => ({
+          kind: "shell-required",
+          version: "0.2.6",
+          minShellVersion: "0.2.6",
+        }),
+      },
+    });
+    expect(checkToReady).toHaveBeenCalledOnce();
+    expect(openDownloadPage).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+
+    // Case 2: check() fails -> surface error instead of jumping to GitHub.
+    currentState = { kind: "idle" };
+    const checkToFailed = vi.fn(async () => {
+      currentState = { kind: "failed", error: "network timeout" };
+    });
+    await installDesktopUpdate({
+      updater: {
+        state: () => currentState,
+        install,
+        openDownloadPage,
+        check: checkToFailed,
+        canSelfUpdate: () => true,
+      },
+      bundleUpdater: {
+        state: () => ({
+          kind: "shell-required",
+          version: "0.2.6",
+          minShellVersion: "0.2.6",
+        }),
+      },
+    });
+    expect(checkToFailed).toHaveBeenCalledOnce();
+    expect(openDownloadPage).not.toHaveBeenCalled();
+
+    // Case 3: check() settles back to idle (e.g. no package for platform/arch) -> open release page.
+    currentState = { kind: "idle" };
+    const checkStaysIdle = vi.fn(async () => {});
+    await installDesktopUpdate({
+      updater: {
+        state: () => currentState,
+        install,
+        openDownloadPage,
+        check: checkStaysIdle,
+        canSelfUpdate: () => true,
+      },
+      bundleUpdater: {
+        state: () => ({
+          kind: "shell-required",
+          version: "0.2.6",
+          minShellVersion: "0.2.6",
+        }),
+      },
+    });
+    expect(checkStaysIdle).toHaveBeenCalledOnce();
+    expect(openDownloadPage).toHaveBeenCalledWith("0.2.6");
+  });
+
   it("routes checkDesktopUpdates through bundleUpdater alone when it manages local updates, and falls back to updater otherwise", async () => {
     const shellCheck = vi.fn(async () => {});
     const bundleCheck = vi.fn(async () => {});
