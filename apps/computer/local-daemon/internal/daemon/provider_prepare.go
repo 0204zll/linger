@@ -179,7 +179,8 @@ func (d *Daemon) handleProviderPrepareWithComposeSeq(ctx context.Context, stream
 		if !inFlight.parkedOnly {
 			supersedes = inFlight
 		}
-	} else if touchParked(command.RuntimeType, key) {
+	}
+	if supersedes == nil && touchParked(command.RuntimeType, key) {
 		// Every presence hint is a prepare; a Context that already has a parked
 		// process for the requested Runtime is ready without resolving or
 		// projecting anything again, while renewing an unadopted prestart's
@@ -188,6 +189,9 @@ func (d *Daemon) handleProviderPrepareWithComposeSeq(ctx context.Context, stream
 		d.cleanupWG.Add(1)
 		_, _, isMetaRoom := parseMetaRoomContextKey(key)
 		if !(request.WarmPrefix && command.RuntimeType == "pi" && d.warmupRoomPrefix != nil && isMetaRoom && activeOps == 0) {
+			if inFlight := d.providerPrepares[key]; inFlight != nil && inFlight.parkedOnly {
+				delete(d.providerPrepares, key)
+			}
 			d.providerPrepareMu.Unlock()
 			d.admissionMu.Unlock()
 			go func() {

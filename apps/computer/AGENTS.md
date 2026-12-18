@@ -607,17 +607,21 @@
   (Layer-1 `ram`/`disk` pins omit `require_transactional`, while Layer-2
   includes it so a backend swapped between `GET /v1/status` and `POST` refuses
   or skips atomically with zero eviction), deduplicates the latest warmed
-  fingerprint per model for 5 minutes (so repeated hints in the same Room skip
-  re-warming while returning to Room A after Room B replaced PolyStrata's single
-  ephemeral slot re-warms A), leaves an in-flight Layer-2 warm-up intact when
-  another Room sends a bare browse (`warm_prefix: false`) hint (including for
-  another runtime) to avoid cross-window cancellation, assigns compose arrival
-  order on the receive loop before per-Context worker dispatch so an older
-  queued or delayed compose completion cannot cancel or overwrite a newer
-  eligible Room's warm-up (while bare browse hints and ineligible composes
-  remain independent), replaces an obsolete in-flight Pi prepare (model mismatch
-  or invalidated epoch) instead of coalescing when a fresh local Pi compose
-  arrives, invalidates outstanding prepare epochs and cancels any matching pending or active Pi
+  fingerprint per model for 5 minutes (a warmed-fingerprint cache hit still
+  establishes the newest compose sequence and cancels any pending older warm-up,
+  pre-admission skips keep the prior cached fingerprint intact, and admitting a
+  different prefix to prefill retires that model's prior cached fingerprint so
+  returning to Room A after Room B was admitted re-warms A), leaves an in-flight
+  Layer-2 warm-up intact when another Room sends a bare browse
+  (`warm_prefix: false`) hint (including for another runtime) to avoid
+  cross-window cancellation, assigns compose arrival order on the receive loop
+  before per-Context worker dispatch so an older queued or delayed compose
+  completion cannot cancel or overwrite a newer eligible Room's warm-up (while
+  bare browse hints and ineligible composes remain independent), replaces an
+  obsolete in-flight Pi prepare (model mismatch or invalidated epoch) instead of
+  coalescing when a fresh local Pi compose arrives (preserving `parkedOnly` with
+  zero foreground join wait when replacing a `parkedOnly` entry while Pi remains
+  parked), invalidates outstanding prepare epochs and cancels any matching pending or active Pi
   warm-up slot on a same-context switch to another runtime or another Pi model
   as well as on local model changes (`InvalidateRoomPrefixWarmups`), and cancels
   immediately on a newer eligible Room's compose warm-up, `operation.start`,

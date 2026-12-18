@@ -845,180 +845,516 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 		}
 	})
 
-	t.Run("tracks latest warmed fingerprint per model for A -> A, A -> B -> A, and failed or canceled B", func(t *testing.T) {
+	t.Run("tracks latest warmed fingerprint per model across cache hits, pre-admission skips, and admission retirement", func(t *testing.T) {
 		const model = "localmodels/qwen3-32b"
-		cmdA1 := piProviderPrepareCmdWithModel("prep-aba-a1", "agent-1", "room-aba-a", model, true)
-		cmdA2 := piProviderPrepareCmdWithModel("prep-aba-a2", "agent-1", "room-aba-a", model, true)
-		cmdB1 := piProviderPrepareCmdWithModel("prep-aba-b1", "agent-1", "room-aba-b", model, true)
-		cmdA3 := piProviderPrepareCmdWithModel("prep-aba-a3", "agent-1", "room-aba-a", model, true)
-		cmdB2Fail := piProviderPrepareCmdWithModel("prep-aba-b2-fail", "agent-1", "room-aba-b", model, true)
-		cmdA4 := piProviderPrepareCmdWithModel("prep-aba-a4", "agent-1", "room-aba-a", model, true)
-		cmdB3Cancel := piProviderPrepareCmdWithModel("prep-aba-b3-cancel", "agent-1", "room-aba-b", model, true)
-		cmdA5 := piProviderPrepareCmdWithModel("prep-aba-a5", "agent-1", "room-aba-a", model, true)
-		roomAKey := cmdA1.ExecutionContextKey
-		roomBKey := cmdB1.ExecutionContextKey
+		roomAKey := string(mustJSON([]string{"meta", "agent-1", "room", "room-aba-a"}))
+		roomBKey := string(mustJSON([]string{"meta", "agent-1", "room", "room-aba-b"}))
 
-		var (
-			nowMu          sync.Mutex
-			now            = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-			warmACalls     atomic.Int32
-			warmBCalls     atomic.Int32
-			failB          atomic.Bool
-			blockBOnCancel atomic.Bool
-			bCancelEntered = make(chan struct{}, 1)
-			baseSpec       provider.OperationSpec
-		)
-		advance := func(delta time.Duration) {
-			nowMu.Lock()
-			now = now.Add(delta)
-			nowMu.Unlock()
-		}
-		specFor := func(contextKey string) provider.OperationSpec {
-			spec := baseSpec
-			spec.SystemPrompt = baseSpec.SystemPrompt + "\nContext: " + contextKey
-			return spec
-		}
-		fingerprintFor := func(d *Daemon, contextKey string) string {
-			spec := specFor(contextKey)
-			effectivePrompt := native.EffectivePiSystemPrompt(native.RunSpec{
-				Dir:                spec.WorkingDirectory,
-				Model:              spec.Model,
-				DefaultModel:       spec.DefaultModel,
-				ContextWindow:      spec.ContextWindow,
-				DisableMicroPrefix: d.executor.DisableMicroPrefix,
-				SystemPrompt:       spec.SystemPrompt,
-			})
-			return roomPrefixWarmupFingerprint(spec.Model, spec.ThinkingLevel, spec.WorkingDirectory, "", spec.ContextSkillDigest, effectivePrompt)
+		type abaHarness struct {
+			fixture           *piRoomWarmupFixture
+			fpA               string
+			fpB               string
+			nowMu             sync.Mutex
+			now               time.Time
+			orderMu           sync.Mutex
+			order             []string
+			probeCalls        atomic.Int32
+			skipProbe         atomic.Bool
+			blockNextProbe    atomic.Bool
+			probeEntered      chan context.Context
+			releaseProbe      chan struct{}
+			closeReleaseProbe func()
+			failB             atomic.Bool
+			blockBInWarmup    atomic.Bool
+			bWarmupEntered    chan context.Context
+			bCanceled         atomic.Bool
 		}
 
-		f := newPiRoomWarmupFixture(t, func(opts *Options) {
-			opts.OperationResolver = roomWarmupResolverFunc(func(_ context.Context, cmd protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
-				return specFor(cmd.ExecutionContextKey), nil
-			})
-			opts.WarmupRoomPrefix = func(ctx context.Context, req RoomPrefixWarmupRequest) (int, error) {
-				if strings.Contains(req.SystemPrompt, roomAKey) {
-					warmACalls.Add(1)
-					return 410, nil
-				}
-				if strings.Contains(req.SystemPrompt, roomBKey) {
-					warmBCalls.Add(1)
-					if failB.Load() {
-						return 0, errors.New("transient warmup error")
-					}
-					if blockBOnCancel.Load() {
-						select {
-						case bCancelEntered <- struct{}{}:
-						default:
-						}
-						<-ctx.Done()
-						return 0, ctx.Err()
-					}
-					return 420, nil
-				}
-				return 0, errors.New("unexpected warmup room")
-			}
-		})
-		baseSpec = f.spec
-		f.daemon.touchParkedResident = func(string, string) bool { return true }
-		f.daemon.now = func() time.Time {
-			nowMu.Lock()
-			defer nowMu.Unlock()
-			return now
-		}
-
-		fpA := fingerprintFor(f.daemon, roomAKey)
-		fpB := fingerprintFor(f.daemon, roomBKey)
-		assertLatestFP := func(wantFP string) {
+		newABAHarness := func(t *testing.T) *abaHarness {
 			t.Helper()
-			f.daemon.roomWarmupMu.Lock()
-			entry, ok := f.daemon.roomWarmupWarmed[model]
-			count := len(f.daemon.roomWarmupWarmed)
-			f.daemon.roomWarmupMu.Unlock()
+			h := &abaHarness{
+				now:            time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+				probeEntered:   make(chan context.Context, 4),
+				releaseProbe:   make(chan struct{}),
+				bWarmupEntered: make(chan context.Context, 4),
+			}
+			var releaseProbeOnce sync.Once
+			h.closeReleaseProbe = func() { releaseProbeOnce.Do(func() { close(h.releaseProbe) }) }
+			t.Cleanup(h.closeReleaseProbe)
+
+			var baseSpec provider.OperationSpec
+			specFor := func(contextKey string) provider.OperationSpec {
+				spec := baseSpec
+				spec.SystemPrompt = baseSpec.SystemPrompt + "\nContext: " + contextKey
+				return spec
+			}
+			fingerprintFor := func(d *Daemon, contextKey string) string {
+				spec := specFor(contextKey)
+				effectivePrompt := native.EffectivePiSystemPrompt(native.RunSpec{
+					Dir:                spec.WorkingDirectory,
+					Model:              spec.Model,
+					DefaultModel:       spec.DefaultModel,
+					ContextWindow:      spec.ContextWindow,
+					DisableMicroPrefix: d.executor.DisableMicroPrefix,
+					SystemPrompt:       spec.SystemPrompt,
+				})
+				return roomPrefixWarmupFingerprint(spec.Model, spec.ThinkingLevel, spec.WorkingDirectory, "", spec.ContextSkillDigest, effectivePrompt)
+			}
+
+			boolFalse := false
+			h.fixture = newPiRoomWarmupFixture(t, func(opts *Options) {
+				opts.OperationResolver = roomWarmupResolverFunc(func(_ context.Context, cmd protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
+					return specFor(cmd.ExecutionContextKey), nil
+				})
+				opts.ProbeRoomWarmupCapabilities = func(probeCtx context.Context, _ string) localmodels.PolyStrataWarmupCapabilities {
+					h.probeCalls.Add(1)
+					if h.blockNextProbe.CompareAndSwap(true, false) {
+						h.probeEntered <- probeCtx
+						<-h.releaseProbe
+					}
+					if h.skipProbe.Load() {
+						return localmodels.PolyStrataWarmupCapabilities{
+							Probed:                 true,
+							AllCached:              &boolFalse,
+							EphemeralTransactional: false,
+							PromptPerSecond:        220,
+							RAMTotalGiB:            16,
+						}
+					}
+					return localmodels.PolyStrataWarmupCapabilities{
+						Probed:                 true,
+						AllCached:              &boolFalse,
+						EphemeralTransactional: true,
+						PromptPerSecond:        220,
+						RAMTotalGiB:            16,
+					}
+				}
+				opts.WarmupRoomPrefix = func(ctx context.Context, req RoomPrefixWarmupRequest) (int, error) {
+					if strings.Contains(req.SystemPrompt, roomAKey) {
+						h.orderMu.Lock()
+						h.order = append(h.order, "A")
+						h.orderMu.Unlock()
+						return 410, nil
+					}
+					if strings.Contains(req.SystemPrompt, roomBKey) {
+						h.orderMu.Lock()
+						h.order = append(h.order, "B")
+						h.orderMu.Unlock()
+						if h.failB.Load() {
+							return 0, errors.New("transient warmup error")
+						}
+						if h.blockBInWarmup.Load() {
+							h.bWarmupEntered <- ctx
+							<-ctx.Done()
+							h.bCanceled.Store(true)
+							return 0, ctx.Err()
+						}
+						return 420, nil
+					}
+					return 0, errors.New("unexpected warmup room")
+				}
+			})
+			baseSpec = h.fixture.spec
+			h.fixture.daemon.touchParkedResident = func(string, string) bool { return true }
+			h.fixture.daemon.now = func() time.Time {
+				h.nowMu.Lock()
+				defer h.nowMu.Unlock()
+				return h.now
+			}
+			h.fpA = fingerprintFor(h.fixture.daemon, roomAKey)
+			h.fpB = fingerprintFor(h.fixture.daemon, roomBKey)
+			return h
+		}
+
+		advance := func(h *abaHarness, delta time.Duration) {
+			h.nowMu.Lock()
+			h.now = h.now.Add(delta)
+			h.nowMu.Unlock()
+		}
+		getOrder := func(h *abaHarness) []string {
+			h.orderMu.Lock()
+			defer h.orderMu.Unlock()
+			return append([]string(nil), h.order...)
+		}
+		assertOrder := func(t *testing.T, h *abaHarness, want ...string) {
+			t.Helper()
+			got := getOrder(h)
+			if len(got) != len(want) {
+				t.Fatalf("warmup order = %v, want %v", got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("warmup order = %v, want %v", got, want)
+				}
+			}
+		}
+		assertLatestFP := func(t *testing.T, d *Daemon, wantFP string) {
+			t.Helper()
+			d.roomWarmupMu.Lock()
+			entry, ok := d.roomWarmupWarmed[model]
+			count := len(d.roomWarmupWarmed)
+			d.roomWarmupMu.Unlock()
 			if count != 1 || !ok || entry.fingerprint != wantFP {
 				t.Fatalf("roomWarmupWarmed count=%d ok=%v fp=%q, want 1 true %q", count, ok, entry.fingerprint, wantFP)
 			}
 		}
-		runCompose := func(cmd protocol.Command) {
+		assertNoWarmedFP := func(t *testing.T, d *Daemon) {
 			t.Helper()
-			if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, cmd); err != nil {
+			d.roomWarmupMu.Lock()
+			count := len(d.roomWarmupWarmed)
+			d.roomWarmupMu.Unlock()
+			if count != 0 {
+				t.Fatalf("roomWarmupWarmed count=%d, want 0", count)
+			}
+		}
+		waitForLatestSeq := func(t *testing.T, d *Daemon, wantSeq uint64) uint64 {
+			t.Helper()
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				d.roomWarmupMu.Lock()
+				got := d.roomWarmupLatestSeq
+				d.roomWarmupMu.Unlock()
+				if got >= wantSeq {
+					return got
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("roomWarmupLatestSeq = %d, want >= %d", got, wantSeq)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		runCompose := func(t *testing.T, h *abaHarness, cmd protocol.Command) {
+			t.Helper()
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, cmd); err != nil {
 				t.Fatal(err)
 			}
-			f.daemon.preparationWG.Wait()
-			f.daemon.roomWarmupWG.Wait()
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
 		}
 
-		// A -> A within 5m TTL warms A once and dedups the second compose.
-		runCompose(cmdA1)
-		if warmACalls.Load() != 1 {
-			t.Fatalf("warmACalls after A1 = %d, want 1", warmACalls.Load())
-		}
-		assertLatestFP(fpA)
+		t.Run("A -> A warms once and A -> B -> A sequential re-warms A", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-aba-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
 
-		advance(20 * time.Second)
-		runCompose(cmdA2)
-		if warmACalls.Load() != 1 {
-			t.Fatalf("warmACalls after A2 dedup = %d, want 1", warmACalls.Load())
-		}
-		assertLatestFP(fpA)
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-aba-a2", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
 
-		// A -> B -> A within 5m TTL: B replaces PolyStrata's single ephemeral slot, so returning to A re-warms A.
-		advance(20 * time.Second)
-		runCompose(cmdB1)
-		if warmBCalls.Load() != 1 {
-			t.Fatalf("warmBCalls after B1 = %d, want 1", warmBCalls.Load())
-		}
-		assertLatestFP(fpB)
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-aba-b1", "agent-1", "room-aba-b", model, true))
+			assertOrder(t, h, "A", "B")
+			assertLatestFP(t, h.fixture.daemon, h.fpB)
 
-		advance(20 * time.Second)
-		runCompose(cmdA3)
-		if warmACalls.Load() != 2 {
-			t.Fatalf("warmACalls after A -> B -> A = %d, want 2", warmACalls.Load())
-		}
-		assertLatestFP(fpA)
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-aba-a3", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A", "B", "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
 
-		// A -> failed B -> A: failed B does not overwrite A's recorded fingerprint, so A stays deduped.
-		failB.Store(true)
-		advance(20 * time.Second)
-		runCompose(cmdB2Fail)
-		failB.Store(false)
-		if warmBCalls.Load() != 2 {
-			t.Fatalf("warmBCalls after failed B2 = %d, want 2", warmBCalls.Load())
-		}
-		assertLatestFP(fpA)
+		t.Run("A -> B pre-admission probe skip -> A keeps A cached", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-skip-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+			if h.probeCalls.Load() != 1 {
+				t.Fatalf("probeCalls after A1 = %d, want 1", h.probeCalls.Load())
+			}
 
-		advance(20 * time.Second)
-		runCompose(cmdA4)
-		if warmACalls.Load() != 2 {
-			t.Fatalf("warmACalls after A -> failed B -> A = %d, want 2", warmACalls.Load())
-		}
-		assertLatestFP(fpA)
+			// B skips in capability probe before warmupFn admission, so A stays cached.
+			h.skipProbe.Store(true)
+			advance(h, 10*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-skip-b1", "agent-1", "room-aba-b", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+			if h.probeCalls.Load() != 2 {
+				t.Fatalf("probeCalls after B probe skip = %d, want 2", h.probeCalls.Load())
+			}
 
-		// A -> canceled B -> A: canceled B does not overwrite A's recorded fingerprint, so A stays deduped.
-		blockBOnCancel.Store(true)
-		advance(20 * time.Second)
-		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, cmdB3Cancel); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-bCancelEntered:
-		case <-time.After(2 * time.Second):
-			t.Fatal("B3 did not enter WarmupRoomPrefix")
-		}
-		f.daemon.cancelRoomPrefixWarmup()
-		f.daemon.preparationWG.Wait()
-		f.daemon.roomWarmupWG.Wait()
-		blockBOnCancel.Store(false)
-		if warmBCalls.Load() != 3 {
-			t.Fatalf("warmBCalls after canceled B3 = %d, want 3", warmBCalls.Load())
-		}
-		assertLatestFP(fpA)
+			// Expire the 30s negative probe cache while staying inside the 5m warmed TTL;
+			// returning to A hits the warmed cache directly with 0 probes and 0 prefill.
+			h.skipProbe.Store(false)
+			advance(h, roomWarmupCapCacheTTL+time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-skip-a2", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+			if h.probeCalls.Load() != 2 {
+				t.Fatalf("probeCalls after A cache hit = %d, want 2", h.probeCalls.Load())
+			}
+		})
 
-		advance(20 * time.Second)
-		runCompose(cmdA5)
-		if warmACalls.Load() != 2 {
-			t.Fatalf("warmACalls after A -> canceled B -> A = %d, want 2", warmACalls.Load())
-		}
-		assertLatestFP(fpA)
+		t.Run("A -> B canceled in probe before warmupFn -> A keeps A cached", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-precancel-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			h.blockNextProbe.Store(true)
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-precancel-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			var probeCtx context.Context
+			select {
+			case probeCtx = <-h.probeEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("B did not enter probe")
+			}
+			h.fixture.daemon.cancelRoomPrefixWarmup()
+			select {
+			case <-probeCtx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("B probeCtx was not canceled")
+			}
+			h.closeReleaseProbe()
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
+
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			advance(h, 10*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-precancel-a2", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B held sending receipt -> return to A -> release B rejects B", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-receipt-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			receiptBlocked := make(chan struct{})
+			releaseReceipt := make(chan struct{})
+			var releaseOnce sync.Once
+			closeReleaseReceipt := func() { releaseOnce.Do(func() { close(releaseReceipt) }) }
+			t.Cleanup(closeReleaseReceipt)
+
+			wrappedStream := &interceptProviderPreparedStream{
+				fakeStream:      h.fixture.stream,
+				targetPrepareID: "prep-receipt-b1",
+				blocked:         receiptBlocked,
+				release:         releaseReceipt,
+			}
+
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), wrappedStream, piProviderPrepareCmdWithModel("prep-receipt-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-receiptBlocked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("B did not block in sendProviderPrepared")
+			}
+
+			// Return to A while B is blocked sending its receipt; A's cache hit must advance roomWarmupLatestSeq.
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), wrappedStream, piProviderPrepareCmdWithModel("prep-receipt-a2", "agent-1", "room-aba-a", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			waitForProviderPrepared(t, h.fixture.stream, "prep-receipt-a2")
+			if seq := waitForLatestSeq(t, h.fixture.daemon, 3); seq != 3 {
+				t.Fatalf("roomWarmupLatestSeq after A cache hit = %d, want 3", seq)
+			}
+
+			// Releasing B must be rejected as stale (composeSeq 2 < latestSeq 3).
+			closeReleaseReceipt()
+			waitForProviderPrepared(t, h.fixture.stream, "prep-receipt-b1")
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
+
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B held in debounce -> return to A cancels B and advances seq", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-debounce-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+			if h.probeCalls.Load() != 1 {
+				t.Fatalf("probeCalls after A1 = %d, want 1", h.probeCalls.Load())
+			}
+
+			// Hold B inside a long debounce so A's cache hit cancels it before probing.
+			h.fixture.daemon.roomWarmupDebounce = 5 * time.Second
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-debounce-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			waitForProviderPrepared(t, h.fixture.stream, "prep-debounce-b1")
+			h.fixture.daemon.preparationWG.Wait()
+			if seq := waitForLatestSeq(t, h.fixture.daemon, 2); seq != 2 {
+				t.Fatalf("roomWarmupLatestSeq while B debounces = %d, want 2", seq)
+			}
+
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-debounce-a2", "agent-1", "room-aba-a", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			waitForProviderPrepared(t, h.fixture.stream, "prep-debounce-a2")
+			h.fixture.daemon.preparationWG.Wait()
+
+			warmupsSettled := make(chan struct{})
+			go func() {
+				h.fixture.daemon.roomWarmupWG.Wait()
+				close(warmupsSettled)
+			}()
+			select {
+			case <-warmupsSettled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("A cache hit did not cancel B waiting in debounce")
+			}
+
+			if seq := waitForLatestSeq(t, h.fixture.daemon, 3); seq != 3 {
+				t.Fatalf("roomWarmupLatestSeq after A cache hit = %d, want 3", seq)
+			}
+			if h.probeCalls.Load() != 1 {
+				t.Fatalf("probeCalls = %d, want 1 (B canceled before probe)", h.probeCalls.Load())
+			}
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B held in probe -> return to A cancels B and advances seq", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-probe-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			h.blockNextProbe.Store(true)
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-probe-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			var bProbeCtx context.Context
+			select {
+			case bProbeCtx = <-h.probeEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("B did not enter probe")
+			}
+
+			// Return to A while B is blocked in probe; A's cache hit cancels B and advances seq.
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-probe-a2", "agent-1", "room-aba-a", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-bProbeCtx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("A cache hit did not cancel B blocked in probe")
+			}
+
+			h.closeReleaseProbe()
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
+
+			if seq := waitForLatestSeq(t, h.fixture.daemon, 3); seq != 3 {
+				t.Fatalf("roomWarmupLatestSeq after A cache hit = %d, want 3", seq)
+			}
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B admitted into warmupFn and held -> return to A cancels B and re-warms A", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-held-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			h.blockBInWarmup.Store(true)
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-held-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			var bWarmupCtx context.Context
+			select {
+			case bWarmupCtx = <-h.bWarmupEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("B did not enter warmupFn")
+			}
+			// A's cached fingerprint must already be retired on B's admission to warmupFn.
+			assertNoWarmedFP(t, h.fixture.daemon)
+
+			advance(h, 10*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-held-a2", "agent-1", "room-aba-a", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-bWarmupCtx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("returning to A did not cancel held B in warmupFn")
+			}
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
+
+			if !h.bCanceled.Load() {
+				t.Fatal("held B in warmupFn did not observe cancellation")
+			}
+			assertOrder(t, h, "A", "B", "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B admitted into warmupFn and fails -> return to A re-warms A", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			h.failB.Store(true)
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-b1", "agent-1", "room-aba-b", model, true))
+			h.failB.Store(false)
+			assertOrder(t, h, "A", "B")
+			assertNoWarmedFP(t, h.fixture.daemon)
+
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-a2", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A", "B", "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
+
+		t.Run("A -> B admitted into warmupFn and canceled -> return to A re-warms A", func(t *testing.T) {
+			h := newABAHarness(t)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-cancel-a1", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+
+			h.blockBInWarmup.Store(true)
+			advance(h, 20*time.Second)
+			if err := h.fixture.daemon.handleProviderPrepare(t.Context(), h.fixture.stream, piProviderPrepareCmdWithModel("prep-cancel-b1", "agent-1", "room-aba-b", model, true)); err != nil {
+				t.Fatal(err)
+			}
+			var bWarmupCtx context.Context
+			select {
+			case bWarmupCtx = <-h.bWarmupEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("B did not enter warmupFn")
+			}
+			assertNoWarmedFP(t, h.fixture.daemon)
+
+			h.fixture.daemon.cancelRoomPrefixWarmup()
+			select {
+			case <-bWarmupCtx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("B warmupCtx was not canceled")
+			}
+			h.fixture.daemon.preparationWG.Wait()
+			h.fixture.daemon.roomWarmupWG.Wait()
+			h.blockBInWarmup.Store(false)
+			if !h.bCanceled.Load() {
+				t.Fatal("B did not observe cancellation in warmupFn")
+			}
+			assertNoWarmedFP(t, h.fixture.daemon)
+
+			advance(h, 20*time.Second)
+			runCompose(t, h, piProviderPrepareCmdWithModel("prep-cancel-a2", "agent-1", "room-aba-a", model, true))
+			assertOrder(t, h, "A", "B", "A")
+			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		})
 	})
 }
 
@@ -2191,6 +2527,399 @@ func TestRoomPrefixWarmupParkedComposeNeverBlocksStartOrCompact(t *testing.T) {
 		if warmupCalls.Load() != 0 {
 			t.Fatalf("prepare on canceled connection scheduled %d warmups, want 0", warmupCalls.Load())
 		}
+	})
+}
+
+func TestRoomPrefixWarmupReplacingParkedOnlyComposeNeverBlocksOperationStart(t *testing.T) {
+	const (
+		localModel = "localmodels/qwen3-32b"
+		byokModel  = "localmodels-byok/gpt-4o-mini"
+	)
+
+	assertOperationCompleted := func(t *testing.T, stream *fakeStream, operationID string) {
+		t.Helper()
+		var completed bool
+		stream.mu.Lock()
+		for _, ev := range stream.events {
+			if ev.OperationID == operationID && ev.Type == protocol.EventOperationCompleted {
+				completed = true
+				break
+			}
+		}
+		stream.mu.Unlock()
+		if !completed {
+			t.Fatalf("real operation %q did not emit operation.completed", operationID)
+		}
+	}
+
+	for _, tc := range []struct {
+		name              string
+		roomID            string
+		firstPrepareID    string
+		firstModel        string
+		invalidateBetween bool
+		secondPrepareID   string
+		operationID       string
+	}{
+		{
+			name:              "invalidated parkedOnly local compose replaced by fresh local compose while Pi stays parked",
+			roomID:            "room-replace-parked-inv",
+			firstPrepareID:    "prep-parked-inv-1",
+			firstModel:        localModel,
+			invalidateBetween: true,
+			secondPrepareID:   "prep-parked-inv-2",
+			operationID:       "op-replace-parked-inv",
+		},
+		{
+			name:              "parkedOnly BYOK compose replaced by fresh local compose while Pi stays parked",
+			roomID:            "room-replace-parked-byok",
+			firstPrepareID:    "prep-parked-byok-1",
+			firstModel:        byokModel,
+			invalidateBetween: false,
+			secondPrepareID:   "prep-parked-local-after-byok",
+			operationID:       "op-replace-parked-byok",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var warmupCalls atomic.Int32
+			composeCtxs := make(chan context.Context, 4)
+			releaseCompose := make(chan struct{})
+			var releaseOnce sync.Once
+			closeReleaseCompose := func() { releaseOnce.Do(func() { close(releaseCompose) }) }
+
+			var baseSpec provider.OperationSpec
+			f := newPiRoomWarmupFixture(t, func(opts *Options) {
+				opts.OperationResolver = roomWarmupResolverFunc(func(ctx context.Context, cmd protocol.Command, payload json.RawMessage) (provider.OperationSpec, error) {
+					if cmd.Type == protocol.CommandProviderPrepare {
+						composeCtxs <- ctx
+						<-releaseCompose
+						var start struct {
+							Runtime json.RawMessage `json:"runtime"`
+						}
+						spec := baseSpec
+						if json.Unmarshal(payload, &start) == nil {
+							if model := providerPrepareRequestedModel(cmd.RuntimeType, start.Runtime); model != "" {
+								spec.Model = model
+								if localmodels.IsByokRuntimeModel(model) {
+									spec.LocalEngine = ""
+								}
+							}
+						}
+						return spec, nil
+					}
+					return baseSpec, nil
+				})
+				opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+					warmupCalls.Add(1)
+					return 400, nil
+				}
+			})
+			baseSpec = f.spec
+			t.Cleanup(closeReleaseCompose)
+			f.daemon.operationStream = f.stream
+			f.daemon.touchParkedResident = func(string, string) bool { return true }
+
+			firstCmd := piProviderPrepareCmdWithModel(tc.firstPrepareID, "agent-1", tc.roomID, tc.firstModel, true)
+			key := firstCmd.ExecutionContextKey
+			if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, firstCmd); err != nil {
+				t.Fatal(err)
+			}
+			var firstCtx context.Context
+			select {
+			case firstCtx = <-composeCtxs:
+			case <-time.After(2 * time.Second):
+				t.Fatal("first parkedOnly compose resolver did not enter")
+			}
+			if f.daemon.providerPrepareInFlight(key) {
+				t.Fatal("providerPrepareInFlight(key) = true for first parkedOnly prepare, want false")
+			}
+
+			if tc.invalidateBetween {
+				f.daemon.InvalidateRoomPrefixWarmups()
+			}
+
+			secondCmd := piProviderPrepareCmdWithModel(tc.secondPrepareID, "agent-1", tc.roomID, localModel, true)
+			if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, secondCmd); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-firstCtx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("first parkedOnly compose was not canceled by replacement")
+			}
+			var secondCtx context.Context
+			select {
+			case secondCtx = <-composeCtxs:
+			case <-time.After(2 * time.Second):
+				t.Fatal("replacement parkedOnly compose resolver did not enter")
+			}
+			if f.daemon.providerPrepareInFlight(key) {
+				t.Fatal("providerPrepareInFlight(key) = true for replacement parkedOnly prepare, want false")
+			}
+			f.daemon.providerPrepareMu.Lock()
+			tracked := f.daemon.providerPrepares[key]
+			f.daemon.providerPrepareMu.Unlock()
+			if tracked == nil || tracked.id != tc.secondPrepareID || !tracked.parkedOnly {
+				t.Fatalf("tracked replacement entry = %+v, want id=%q parkedOnly=true", tracked, tc.secondPrepareID)
+			}
+
+			// Start a real Operation BEFORE releasing the resolver barrier.
+			opCmd := startFromPrepare(prepareCommand(tc.operationID))
+			opCmd.RuntimeType = "pi"
+			opCmd.ExecutionContextKey = key
+			if err := f.daemon.handleOperationStart(t.Context(), f.stream, opCmd); err != nil {
+				t.Fatal(err)
+			}
+
+			opDone := make(chan struct{})
+			go func() {
+				f.daemon.operationWG.Wait()
+				close(opDone)
+			}()
+			select {
+			case <-opDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("real operation.start blocked on replacement parkedOnly compose prepare")
+			}
+
+			assertOperationCompleted(t, f.stream, opCmd.OperationID)
+			if execs := f.backend.executions(); len(execs) != 1 || execs[0].PrepareOnly {
+				t.Fatalf("backend executions = %+v, want single non-PrepareOnly real user run", execs)
+			}
+			select {
+			case <-secondCtx.Done():
+			default:
+				t.Fatal("replacement parkedOnly compose ctx was not canceled by operation.start")
+			}
+
+			closeReleaseCompose()
+			firstReceipt := waitForProviderPrepared(t, f.stream, tc.firstPrepareID)
+			if firstReceipt["outcome"] != "canceled" {
+				t.Fatalf("first prepare receipt = %+v, want canceled", firstReceipt)
+			}
+			secondReceipt := waitForProviderPrepared(t, f.stream, tc.secondPrepareID)
+			if secondReceipt["outcome"] != "canceled" {
+				t.Fatalf("second prepare receipt = %+v, want canceled", secondReceipt)
+			}
+			f.daemon.preparationWG.Wait()
+			f.daemon.roomWarmupWG.Wait()
+			if warmupCalls.Load() != 0 {
+				t.Fatalf("canceled parkedOnly compose prepares ran %d warmups, want 0", warmupCalls.Load())
+			}
+		})
+	}
+
+	t.Run("early-return already_ready replacing parkedOnly Pi compose clears canceled entry", func(t *testing.T) {
+		var warmupCalls atomic.Int32
+		resolver := &nonCooperativeComposeResolver{
+			composeCtx:     make(chan context.Context, 1),
+			releaseCompose: make(chan struct{}),
+		}
+		var releaseOnce sync.Once
+		closeRelease := func() { releaseOnce.Do(func() { close(resolver.releaseCompose) }) }
+
+		f := newPiRoomWarmupFixture(t, func(opts *Options) {
+			opts.EnabledRuntimes = []string{"pi", "codex"}
+			opts.Runtimes = []string{"pi", "codex"}
+			opts.OperationResolver = resolver
+			opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+				warmupCalls.Add(1)
+				return 400, nil
+			}
+		})
+		resolver.spec = f.spec
+		t.Cleanup(closeRelease)
+		f.daemon.touchParkedResident = func(string, string) bool { return true }
+
+		piCmd := piProviderPrepareCmd("prep-parked-pi-early-clean", "agent-1", "room-parked-early-clean", true)
+		key := piCmd.ExecutionContextKey
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, piCmd); err != nil {
+			t.Fatal(err)
+		}
+		var piCtx context.Context
+		select {
+		case piCtx = <-resolver.composeCtx:
+		case <-time.After(2 * time.Second):
+			t.Fatal("parkedOnly Pi compose resolver did not enter")
+		}
+
+		codexCmd := piCmd
+		codexCmd.CommandID = "cmd-parked-codex-early-clean"
+		codexCmd.RuntimeType = "codex"
+		codexCmd.Payload = mustJSON(map[string]any{
+			"prepare_id": "prep-parked-codex-early-clean",
+			"runtime":    map[string]any{"type": "codex"},
+			"session":    map[string]any{"threadId": "thread-1"},
+		})
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, codexCmd); err != nil {
+			t.Fatal(err)
+		}
+		codexReceipt := waitForProviderPrepared(t, f.stream, "prep-parked-codex-early-clean")
+		if codexReceipt["outcome"] != "already_ready" {
+			t.Fatalf("parked codex receipt = %+v, want already_ready", codexReceipt)
+		}
+		select {
+		case <-piCtx.Done():
+		default:
+			t.Fatal("parkedOnly Pi compose ctx was not canceled by parked codex switch")
+		}
+		f.daemon.providerPrepareMu.Lock()
+		remaining := f.daemon.providerPrepares[key]
+		f.daemon.providerPrepareMu.Unlock()
+		if remaining != nil {
+			t.Fatalf("canceled parkedOnly Pi entry %+v remained in d.providerPrepares after early already_ready", remaining)
+		}
+
+		closeRelease()
+		piReceipt := waitForProviderPrepared(t, f.stream, "prep-parked-pi-early-clean")
+		if piReceipt["outcome"] != "canceled" {
+			t.Fatalf("pi prepare receipt = %+v, want canceled", piReceipt)
+		}
+		f.daemon.preparationWG.Wait()
+		f.daemon.roomWarmupWG.Wait()
+		if warmupCalls.Load() != 0 {
+			t.Fatalf("canceled parkedOnly Pi compose ran %d warmups, want 0", warmupCalls.Load())
+		}
+	})
+
+	t.Run("replacing genuine cold prepare stays cold and operation.start still joins it", func(t *testing.T) {
+		firstBackend := &parkedPrepareBackend{
+			started: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		secondBackend := &parkedPrepareBackend{
+			started: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		opBackend := &providerPrepareBackend{}
+		var (
+			backendCalls atomic.Int32
+			parked       atomic.Bool
+			baseSpec     provider.OperationSpec
+		)
+		var releaseFirstOnce, releaseSecondOnce sync.Once
+		closeFirst := func() { releaseFirstOnce.Do(func() { close(firstBackend.release) }) }
+		closeSecond := func() { releaseSecondOnce.Do(func() { close(secondBackend.release) }) }
+
+		f := newPiRoomWarmupFixture(t, func(opts *Options) {
+			opts.ModelSource = &gatewayModelSource{}
+			opts.Executor.NewBackend = func(string, native.Profile) (native.Runtime, error) {
+				switch backendCalls.Add(1) {
+				case 1:
+					return firstBackend, nil
+				case 2:
+					return secondBackend, nil
+				default:
+					return opBackend, nil
+				}
+			}
+			opts.OperationResolver = roomWarmupResolverFunc(func(_ context.Context, cmd protocol.Command, payload json.RawMessage) (provider.OperationSpec, error) {
+				spec := baseSpec
+				if cmd.Type == protocol.CommandProviderPrepare {
+					var start struct {
+						Runtime json.RawMessage `json:"runtime"`
+					}
+					if json.Unmarshal(payload, &start) == nil {
+						if model := providerPrepareRequestedModel(cmd.RuntimeType, start.Runtime); model != "" {
+							spec.Model = model
+							if localmodels.IsByokRuntimeModel(model) {
+								spec.LocalEngine = ""
+							}
+						}
+					}
+				}
+				return spec, nil
+			})
+			opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+				return 400, nil
+			}
+		})
+		baseSpec = f.spec
+		t.Cleanup(closeFirst)
+		t.Cleanup(closeSecond)
+		f.daemon.operationStream = f.stream
+		f.daemon.touchParkedResident = func(string, string) bool { return parked.Load() }
+
+		// Start a genuine cold BYOK browse prepare (!parkedOnly).
+		coldByokCmd := piProviderPrepareCmdWithModel("prep-cold-byok-control", "agent-1", "room-cold-replace-control", byokModel, false)
+		key := coldByokCmd.ExecutionContextKey
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, coldByokCmd); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-firstBackend.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("cold BYOK prepare did not start")
+		}
+
+		// Even if a parked resident check would now report true, superseding a genuine
+		// cold prepare (supersedes != nil) must keep the replacement cold.
+		parked.Store(true)
+		coldLocalCmd := piProviderPrepareCmdWithModel("prep-cold-local-control", "agent-1", "room-cold-replace-control", localModel, true)
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, coldLocalCmd); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-secondBackend.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("replacement cold local prepare did not start after predecessor exited")
+		}
+		if !f.daemon.providerPrepareInFlight(key) {
+			t.Fatal("providerPrepareInFlight(key) = false for cold replacement prepare, want true")
+		}
+		f.daemon.providerPrepareMu.Lock()
+		tracked := f.daemon.providerPrepares[key]
+		f.daemon.providerPrepareMu.Unlock()
+		if tracked == nil || tracked.id != "prep-cold-local-control" || tracked.parkedOnly {
+			t.Fatalf("tracked cold replacement = %+v, want id=prep-cold-local-control parkedOnly=false", tracked)
+		}
+
+		// Real operation.start must join the in-flight cold replacement prepare instead of skipping it.
+		opCmd := startFromPrepare(prepareCommand("op-joins-cold-replacement"))
+		opCmd.RuntimeType = "pi"
+		opCmd.ExecutionContextKey = key
+		if err := f.daemon.handleOperationStart(t.Context(), f.stream, opCmd); err != nil {
+			t.Fatal(err)
+		}
+
+		opDone := make(chan struct{})
+		go func() {
+			f.daemon.operationWG.Wait()
+			close(opDone)
+		}()
+		select {
+		case <-opDone:
+			t.Fatal("operation.start returned before in-flight cold replacement prepare finished")
+		case <-time.After(50 * time.Millisecond):
+		}
+		if execs := opBackend.executions(); len(execs) != 0 {
+			t.Fatalf("opBackend executions before cold prepare release = %d, want 0", len(execs))
+		}
+
+		closeSecond()
+		select {
+		case <-opDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("operation.start did not complete after cold replacement prepare finished")
+		}
+		assertOperationCompleted(t, f.stream, opCmd.OperationID)
+
+		byokReceipt := waitForProviderPrepared(t, f.stream, "prep-cold-byok-control")
+		if byokReceipt["outcome"] != "canceled" {
+			t.Fatalf("superseded cold BYOK receipt = %+v, want canceled", byokReceipt)
+		}
+		localReceipt := waitForProviderPrepared(t, f.stream, "prep-cold-local-control")
+		if localReceipt["outcome"] != "ready" && localReceipt["outcome"] != "already_ready" {
+			t.Fatalf("replacement cold local receipt = %+v, want ready or already_ready", localReceipt)
+		}
+		if execs := secondBackend.executions(); len(execs) != 1 || !execs[0].PrepareOnly {
+			t.Fatalf("secondBackend executions = %+v, want single PrepareOnly cold prepare", execs)
+		}
+		if execs := opBackend.executions(); len(execs) != 1 || execs[0].PrepareOnly {
+			t.Fatalf("opBackend executions = %+v, want single non-PrepareOnly real user run", execs)
+		}
+		f.daemon.preparationWG.Wait()
+		f.daemon.roomWarmupWG.Wait()
 	})
 }
 

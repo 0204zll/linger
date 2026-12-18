@@ -376,6 +376,18 @@ func (d *Daemon) clearRoomWarmupSlot(gen uint64) {
 	d.roomWarmupMu.Unlock()
 }
 
+func (d *Daemon) retireDifferentWarmedFingerprintIfCurrent(gen uint64, model, incomingFingerprint string) bool {
+	d.roomWarmupMu.Lock()
+	defer d.roomWarmupMu.Unlock()
+	if d.roomWarmupClosed || d.roomWarmupGen != gen {
+		return false
+	}
+	if entry, ok := d.roomWarmupWarmed[model]; ok && entry.fingerprint != incomingFingerprint {
+		delete(d.roomWarmupWarmed, model)
+	}
+	return true
+}
+
 func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec provider.OperationSpec) (roomPrefixWarmupTarget, bool) {
 	if command.RuntimeType != "pi" || spec.OperationKind != "run.start" {
 		return roomPrefixWarmupTarget{}, false
@@ -496,7 +508,18 @@ func (d *Daemon) scheduleRoomPrefixWarmupSlot(target roomPrefixWarmupTarget, exp
 		return nil, nil, 0, false
 	}
 	if entry, warmed := d.roomWarmupWarmed[target.req.Model]; warmed && entry.fingerprint == target.fingerprint && now.Sub(entry.warmedAt) <= roomWarmupWarmedTTL {
+		if composeSeq > d.roomWarmupLatestSeq {
+			d.roomWarmupLatestSeq = composeSeq
+		}
+		var staleCancel context.CancelFunc
+		if d.roomWarmupActive.cancel != nil {
+			d.roomWarmupGen++
+			staleCancel = d.clearRoomWarmupSlotLocked()
+		}
 		d.roomWarmupMu.Unlock()
+		if staleCancel != nil {
+			staleCancel()
+		}
 		return nil, nil, 0, false
 	}
 	if composeSeq > d.roomWarmupLatestSeq {
@@ -584,6 +607,9 @@ func (d *Daemon) runRoomPrefixWarmup(
 		defer releaseUse()
 		if warmCtx.Err() != nil {
 			return 0, warmCtx.Err()
+		}
+		if !d.retireDifferentWarmedFingerprintIfCurrent(gen, target.req.Model, target.fingerprint) {
+			return 0, context.Canceled
 		}
 		return warmupFn(warmCtx, target.req)
 	}()
