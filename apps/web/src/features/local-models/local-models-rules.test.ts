@@ -707,13 +707,67 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
         ],
       });
 
-    // 63.41 GiB and 63.40 GiB Windows 64 GB PCs reclaimable against a 64 GiB floor.
+    // 63.41 GiB and 63.40 GiB Windows 64 GB PCs reclaimable against a 64 GiB floor
+    // when free RAM is strictly below ram_total_bytes and external apps hold RAM.
     const model64 = ramFloorModel(64, 18);
     expect(
       memoryReclaimable(systemView(win64Usable, model64, gb(40)), model64),
     ).toBe(true);
+    const model64Free42 = ramFloorModel(64, 42);
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, model64Free42, gb(21.4)),
+        model64Free42,
+      ),
+    ).toBe(true);
     expect(
       memoryReclaimable(systemView(gb(63.4), model64, gb(40)), model64),
+    ).toBe(true);
+
+    // Static total-RAM floor refusal (have_bytes === ram_total_bytes) is not reclaimable
+    // even when external apps hold RAM, because closing apps cannot raise ram_total_bytes.
+    const staticTotalRamRefusal = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: win64Usable,
+          memory_kind: "ram",
+          need_bytes: gb(64),
+        },
+      },
+      fit: "none",
+      id: "ram-static-64g:Q4",
+      name: "RAM Static 64G",
+      pool: undefined,
+    });
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, staticTotalRamRefusal, gb(21.4)),
+        staticTotalRamRefusal,
+      ),
+    ).toBe(false);
+
+    // Legacy snapshot omitting have_bytes falls back to external holders and tier capacity.
+    const model64NoHave = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          memory_kind: "ram",
+          need_bytes: gb(64),
+        },
+      },
+      fit: "none",
+      id: "ram-floor-no-have:Q4",
+      name: "RAM Floor No Have",
+      pool: undefined,
+    });
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, model64NoHave, gb(21.4)),
+        model64NoHave,
+      ),
     ).toBe(true);
 
     // 23.41 GiB Windows 24 GB PC reclaimable against a 24 GiB floor.
@@ -747,6 +801,49 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(
       memoryReclaimable(systemView(gb(60), model64, gb(40)), model64),
     ).toBe(false);
+
+    // Apple Silicon unified pool caps models at unified.total_bytes (~75-80% of physical RAM);
+    // models between unified.total_bytes and ram_total_bytes cannot become runnable by closing apps.
+    const unifiedOverCap = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(48),
+          need_bytes: gb(52),
+        },
+      },
+      fit: "none",
+      id: "unified-52g:Q4",
+      name: "Unified 52G",
+      pool: undefined,
+    });
+    const unifiedWithinCap = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(32),
+          need_bytes: gb(40),
+        },
+      },
+      fit: "none",
+      id: "unified-40g:Q4",
+      name: "Unified 40G",
+      pool: undefined,
+    });
+    const busyMac64 = macView({
+      models: [modelView(unifiedOverCap), modelView(unifiedWithinCap)],
+      pools: [
+        {
+          ...memoryPool("unified", 48),
+          external_holders: [{ bytes: gb(16), name: "Browser" }],
+          used_bytes: gb(16),
+        },
+      ],
+    });
+    expect(memoryReclaimable(busyMac64, unifiedOverCap)).toBe(false);
+    expect(memoryReclaimable(busyMac64, unifiedWithinCap)).toBe(true);
 
     // VRAM checks keep strict GPU capacity without RAM-tier snapping.
     const vramModel = localModel({

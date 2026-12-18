@@ -631,11 +631,10 @@ function maxHardwareCapacity(view: LocalModelsView) {
     );
   }
   const unifiedOrSystem = view.pools.map((pool) => pool.total_bytes);
-  return Math.max(
-    view.computer.host?.ram_total_bytes ?? 0,
-    ...unifiedOrSystem,
-    0,
-  );
+  if (unifiedOrSystem.length) {
+    return Math.max(...unifiedOrSystem);
+  }
+  return view.computer.host?.ram_total_bytes ?? 0;
 }
 
 const GIB = 1024 ** 3;
@@ -689,6 +688,7 @@ export function memoryReclaimable(
     );
     return (
       systemPools.some((pool) => poolOtherBytes(pool) > 0) &&
+      (reason.have_bytes === undefined || reason.have_bytes < ramCapacity) &&
       reason.need_bytes <= nominalRamCapacityBytes(ramCapacity)
     );
   }
