@@ -56,6 +56,10 @@ const ALL_TARGETS = [
   "win32-x64",
 ] as const;
 
+// Use a far-future synthetic version so createRepoFixture() overlay tests
+// always exercise a real version transition against committed 0.2.x pins.
+const SYNTHETIC_OVERRIDE_VERSION = "0.99.5";
+
 interface WorkflowStep {
   name?: string;
   id?: string;
@@ -373,13 +377,13 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
     );
 
     const fixture = buildSignedManifestFixture({
-      version: "0.2.5",
+      version: SYNTHETIC_OVERRIDE_VERSION,
       minLingerVersion: "0.2.4",
       maxLingerVersion: "0.3.0",
       minDaemonVersion: "0.79.0",
     });
     const { baseUrl, requests } = await startManifestServer(
-      "0.2.5",
+      SYNTHETIC_OVERRIDE_VERSION,
       fixture.manifestBytes,
       fixture.manifestSignature,
     );
@@ -391,7 +395,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
         [
           "--manifest-only",
           "--version",
-          "0.2.5",
+          SYNTHETIC_OVERRIDE_VERSION,
           "--linger-version",
           "0.2.7",
           "--daemon-version",
@@ -419,7 +423,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
       [
         "--manifest-only",
         "--version",
-        "0.2.5",
+        SYNTHETIC_OVERRIDE_VERSION,
         "--linger-version",
         "0.2.7",
         "--daemon-version",
@@ -442,8 +446,8 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
 
     // Never fetches unsigned release.json, stack.sh, or stack.ps1.
     expect(requests.sort()).toEqual([
-      "/cli/localmodels/0.2.5/manifest.json",
-      "/cli/localmodels/0.2.5/manifest.json.sig",
+      `/cli/localmodels/${SYNTHETIC_OVERRIDE_VERSION}/manifest.json`,
+      `/cli/localmodels/${SYNTHETIC_OVERRIDE_VERSION}/manifest.json.sig`,
     ]);
     expect((await readdir(manifestDir)).sort()).toEqual([
       "manifest.json",
@@ -465,7 +469,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
           "--expected-manifest-sha256",
           "0".repeat(64),
           "--expected-version",
-          "0.2.5",
+          SYNTHETIC_OVERRIDE_VERSION,
           "--linger-version",
           "0.2.7",
           "--daemon-version",
@@ -488,7 +492,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
           "--expected-manifest-sha256",
           fixture.manifestSha256,
           "--expected-version",
-          "0.2.5",
+          SYNTHETIC_OVERRIDE_VERSION,
           "--linger-version",
           "0.4.0",
           "--daemon-version",
@@ -511,7 +515,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
           "--expected-manifest-sha256",
           fixture.manifestSha256,
           "--expected-version",
-          "0.2.5",
+          SYNTHETIC_OVERRIDE_VERSION,
           "--linger-version",
           "0.2.7",
           "--daemon-version",
@@ -543,7 +547,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
         "--expected-manifest-sha256",
         fixture.manifestSha256,
         "--expected-version",
-        "0.2.5",
+        SYNTHETIC_OVERRIDE_VERSION,
         "--linger-version",
         "0.2.7",
         "--daemon-version",
@@ -564,7 +568,7 @@ describe("Manifest-only mode (--manifest-only, --apply-manifest, and --daemon-ve
         "utf8",
       ),
     );
-    expect(dist.localmodelsTool.version).toBe("0.2.5");
+    expect(dist.localmodelsTool.version).toBe(SYNTHETIC_OVERRIDE_VERSION);
     expect(dist.localmodelsTool.sha256).toBe(
       fixture.kitShaByTarget["linux-x64"],
     );
@@ -673,7 +677,7 @@ describe("3+1 bundle planning and shell seed manifest with overlaid distribution
 
     // Overlay new localmodels version on disk WITHOUT committing to git.
     const fixture = buildSignedManifestFixture({
-      version: "0.2.5",
+      version: SYNTHETIC_OVERRIDE_VERSION,
       minLingerVersion: "0.2.4",
       minDaemonVersion: "0.78.0",
     });
@@ -696,7 +700,7 @@ describe("3+1 bundle planning and shell seed manifest with overlaid distribution
         "--expected-manifest-sha256",
         fixture.manifestSha256,
         "--expected-version",
-        "0.2.5",
+        SYNTHETIC_OVERRIDE_VERSION,
         "--linger-version",
         "0.2.7",
         "--daemon-version",
@@ -729,7 +733,9 @@ describe("3+1 bundle planning and shell seed manifest with overlaid distribution
 
     // External 3+1 localmodels bundles pick up the overlaid working-tree pins.
     expect(overlaidPlan.bundles.localmodels.action).toBe("EXTERNAL");
-    expect(overlaidPlan.bundles.localmodels.version).toBe("0.2.5");
+    expect(overlaidPlan.bundles.localmodels.version).toBe(
+      SYNTHETIC_OVERRIDE_VERSION,
+    );
     expect(
       (
         overlaidPlan.bundles.localmodels.targets?.["linux-x64"] as {
@@ -757,7 +763,7 @@ describe("3+1 bundle planning and shell seed manifest with overlaid distribution
     expect(seed.bundles.backend.inputHash).toBe(
       baselinePlan.bundles.backend.inputHash,
     );
-    expect(seed.bundles.localmodels?.version).toBe("0.2.5");
+    expect(seed.bundles.localmodels?.version).toBe(SYNTHETIC_OVERRIDE_VERSION);
     expect(seed.bundles.localmodels?.sha256).toBe(
       fixture.kitShaByTarget["linux-x64"],
     );

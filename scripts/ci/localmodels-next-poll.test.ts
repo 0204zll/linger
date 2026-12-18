@@ -50,6 +50,9 @@ const WORKFLOW_PATH = path.join(
 
 const DEFAULT_FIXTURE_DAEMON_VERSION = "0.79.0";
 const DEFAULT_FIXTURE_LINGER_VERSIONS = ["0.2.6"];
+const SYNTHETIC_RESOLVE_PINNED_RC = "0.99.5rc1";
+const SYNTHETIC_RESOLVE_NEXT_RC = "0.99.5rc2";
+const SYNTHETIC_RESOLVE_FORMAL = "0.99.5";
 
 const fixtureHarness = createPinFixtureHarness();
 
@@ -458,17 +461,19 @@ describe("localmodels-next-poll fail-closed security and compatibility checks", 
   });
 
   it("blocks unauthorized launcher script body changes in scheduled mode (allow_script_body_changes=false)", async () => {
-    const root = await createRepoFixture({ pinnedVersion: "0.2.5rc1" });
+    const root = await createRepoFixture({
+      pinnedVersion: SYNTHETIC_RESOLVE_PINNED_RC,
+    });
     const beforeStackSh = await readFile(
       path.join(root, "scripts/installs/stack.sh"),
     );
     const artifact = buildNextChannelBundle({
-      version: "0.2.5rc2",
+      version: SYNTHETIC_RESOLVE_NEXT_RC,
       appendStackShBodyWithMatchingDigest:
         'echo "unexpected upstream executable change"',
     });
     const { baseUrl } = await startChannelServer(artifact, {
-      "0.2.5rc2": artifact,
+      [SYNTHETIC_RESOLVE_NEXT_RC]: artifact,
     });
 
     const poll = await pollNextChannel({
@@ -477,7 +482,7 @@ describe("localmodels-next-poll fail-closed security and compatibility checks", 
       publicKeys: artifact.publicKeys,
     });
     expect(poll.shouldBump).toBe(true);
-    expect(poll.candidateVersion).toBe("0.2.5rc2");
+    expect(poll.candidateVersion).toBe(SYNTHETIC_RESOLVE_NEXT_RC);
 
     await expect(
       runResolve(
@@ -501,10 +506,14 @@ describe("localmodels-next-poll fail-closed security and compatibility checks", 
   });
 
   it("completes scheduled poll -> resolve flow cleanly for a staged formal release when launcher bodies match", async () => {
-    const root = await createRepoFixture({ pinnedVersion: "0.2.5rc1" });
-    const artifact = buildNextChannelBundle({ version: "0.2.5" });
+    const root = await createRepoFixture({
+      pinnedVersion: SYNTHETIC_RESOLVE_PINNED_RC,
+    });
+    const artifact = buildNextChannelBundle({
+      version: SYNTHETIC_RESOLVE_FORMAL,
+    });
     const { baseUrl } = await startChannelServer(artifact, {
-      "0.2.5": artifact,
+      [SYNTHETIC_RESOLVE_FORMAL]: artifact,
     });
 
     const poll = await pollNextChannel({
@@ -528,7 +537,7 @@ describe("localmodels-next-poll fail-closed security and compatibility checks", 
       { publicKeys: artifact.publicKeys, syncScriptPath: SYNC_SCRIPT },
     );
     expect(resolved.exitCode).toBe(0);
-    expect(resolved.summary?.version).toBe("0.2.5");
+    expect(resolved.summary?.version).toBe(SYNTHETIC_RESOLVE_FORMAL);
     expect(resolved.summary?.scriptBodyChangedFiles).toEqual([]);
   });
 
