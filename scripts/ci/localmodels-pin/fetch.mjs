@@ -1,22 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-import { nonPublicUrlReason } from "../check-localmodels-kit-downloads.mjs";
-import { DEFAULT_FEED_BASE_URL } from "./url.mjs";
+import { DEFAULT_FEED_BASE_URL, validateFeedUrl } from "./url.mjs";
 import { parseLocalmodelsVersion } from "./version.mjs";
 
-const FETCH_TIMEOUT_MS = 30_000;
-
-function isLoopbackHost(hostname) {
-  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return (
-    normalized === "localhost" ||
-    normalized === "127.0.0.1" ||
-    normalized === "::1" ||
-    normalized.endsWith(".localhost")
-  );
-}
+export const FETCH_TIMEOUT_MS = 30_000;
 
 function readLocalArtifacts(dir, names) {
   const out = {};
@@ -30,7 +18,7 @@ function readLocalArtifacts(dir, names) {
   return out;
 }
 
-async function fetchArtifactBytes(url, fetchImpl) {
+export async function fetchArtifactBytes(url, fetchImpl = globalThis.fetch) {
   let response;
   try {
     response = await fetchImpl(url, {
@@ -58,42 +46,16 @@ async function loadNamedArtifacts(
 ) {
   parseLocalmodelsVersion(version);
 
-  let parsedBase;
-  try {
-    parsedBase = new URL(feedBaseUrl);
-  } catch {
-    throw new Error(`Invalid --feed-base-url: ${feedBaseUrl}`);
-  }
-  if (parsedBase.protocol === "file:") {
-    const dir = path.join(fileURLToPath(parsedBase), version);
+  const resolved = validateFeedUrl(feedBaseUrl, "--feed-base-url");
+  if (resolved.filePath !== undefined) {
+    const dir = path.join(resolved.filePath, version);
     return { files: readLocalArtifacts(dir, names), sourceLabel: dir };
-  }
-  if (parsedBase.protocol === "http:") {
-    if (!isLoopbackHost(parsedBase.hostname)) {
-      throw new Error(
-        `Refusing non-loopback HTTP --feed-base-url "${feedBaseUrl}": use public HTTPS, file:, or loopback HTTP`,
-      );
-    }
-  } else if (parsedBase.protocol === "https:") {
-    const reason = nonPublicUrlReason(feedBaseUrl, { allowLoopback: true });
-    if (reason) {
-      throw new Error(`Refusing --feed-base-url "${feedBaseUrl}": ${reason}`);
-    }
-  } else {
-    throw new Error(
-      `Refusing unsupported --feed-base-url "${feedBaseUrl}": use https:, file:, or loopback http:`,
-    );
-  }
-  if (parsedBase.search || parsedBase.hash) {
-    throw new Error(
-      `--feed-base-url must not contain query or fragment: ${feedBaseUrl}`,
-    );
   }
   if (typeof fetchImpl !== "function") {
     throw new Error("Global fetch is unavailable in this Node runtime");
   }
 
-  const prefix = `${feedBaseUrl.replace(/\/+$/, "")}/${version}`;
+  const prefix = `${resolved.url.replace(/\/+$/, "")}/${version}`;
   const buffers = await Promise.all(
     names.map((name) => fetchArtifactBytes(`${prefix}/${name}`, fetchImpl)),
   );

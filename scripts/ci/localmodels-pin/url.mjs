@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { nonPublicUrlReason } from "../check-localmodels-kit-downloads.mjs";
 import { hasControlChar } from "./version.mjs";
 
@@ -34,6 +36,64 @@ export function safeRelativeKitPath(raw) {
   return true;
 }
 
+function hasEmbeddedCredentials(raw, parsed) {
+  const schemeSep = raw.indexOf("://");
+  const afterScheme = schemeSep === -1 ? raw : raw.slice(schemeSep + 3);
+  const slashIdx = afterScheme.indexOf("/");
+  const authority =
+    slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  return Boolean(parsed.username || parsed.password || authority.includes("@"));
+}
+
+export function isLoopbackHost(hostname) {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized.endsWith(".localhost")
+  );
+}
+
+export function validateFeedUrl(rawUrl, label = "URL") {
+  const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!url) {
+    throw new Error(`${label} must not be empty`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid ${label}: ${url}`);
+  }
+  if (parsed.search || parsed.hash || url.includes("?") || url.includes("#")) {
+    throw new Error(`${label} must not contain query or fragment: ${url}`);
+  }
+  if (parsed.protocol === "file:") {
+    return { url, parsed, filePath: fileURLToPath(parsed) };
+  }
+  if (hasEmbeddedCredentials(url, parsed)) {
+    throw new Error(`Refusing ${label} with embedded credentials: ${url}`);
+  }
+  if (parsed.protocol === "http:") {
+    if (!isLoopbackHost(parsed.hostname)) {
+      throw new Error(
+        `Refusing non-loopback HTTP ${label} "${url}": use public HTTPS, file:, or loopback HTTP`,
+      );
+    }
+  } else if (parsed.protocol === "https:") {
+    const reason = nonPublicUrlReason(url, { allowLoopback: true });
+    if (reason) {
+      throw new Error(`Refusing ${label} "${url}": ${reason}`);
+    }
+  } else {
+    throw new Error(
+      `Refusing unsupported ${label} "${url}": use https:, file:, or loopback http:`,
+    );
+  }
+  return { url, parsed };
+}
+
 export function publicHttpsUrlReason(raw) {
   if (typeof raw !== "string" || !raw || raw.trim() !== raw) {
     return "URL must not be empty or contain surrounding whitespace";
@@ -47,12 +107,7 @@ export function publicHttpsUrlReason(raw) {
   if (parsed.protocol !== "https:") {
     return `scheme "${parsed.protocol}" is not https`;
   }
-  const schemeSep = raw.indexOf("://");
-  const afterScheme = schemeSep === -1 ? raw : raw.slice(schemeSep + 3);
-  const slashIdx = afterScheme.indexOf("/");
-  const authority =
-    slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
-  if (parsed.username || parsed.password || authority.includes("@")) {
+  if (hasEmbeddedCredentials(raw, parsed)) {
     return "embedded credentials are forbidden";
   }
   if (parsed.search || parsed.hash || raw.includes("?") || raw.includes("#")) {
