@@ -731,15 +731,36 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
 - Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
   enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
   known reads (`readTools`, Composio `readOnlyHint` without destructive
-  hints/verbs, and read-only Linear GraphQL queries) run immediately, and safe
-  preparatory writes (`directWriteTools`) run unless `write_policy` is
-  `always_ask`; rememberable workspace writes (`workspaceWriteTools`) follow
-  `write_policy` (`auto` posts a card with `can_remember: true`, `always_allow`
-  runs immediately, `always_ask` posts without remember); strict actions
-  (`strictConfirmTools`, destructive hints/verbs, and all unlisted tools) always
-  require confirmation with `can_remember: false`. Approving a rememberable
-  `connector_write` card with `remember: true` updates `write_policy` to
-  `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
+  hints/verbs, and read-only Linear/GitHub GraphQL queries via
+  `LINEAR_RUN_QUERY_OR_MUTATION` and `GITHUB_RUN_GRAPH_QL_QUERY`) run
+  immediately, and safe preparatory writes (`directWriteTools`) run unless
+  `write_policy` is `always_ask`; rememberable workspace writes
+  (`workspaceWriteTools`, plus argument-checked non-delete, non-`force`
+  `GITHUB_COMMIT_MULTIPLE_FILES` and non-DELETE `GOOGLECALENDAR_BATCH_EVENTS`)
+  follow `write_policy` (`auto` posts a card with `can_remember: true`,
+  `always_allow` runs immediately, `always_ask` posts without remember); strict
+  actions (`strictConfirmTools`, destructive hints/verbs, and all unlisted
+  tools) always require confirmation with `can_remember: false`. Approving a
+  rememberable `connector_write` card with `remember: true` updates
+  `write_policy` to `always_allow` atomically via
+  `SetAgentConnectionWritePolicyInTx` (forward-only: existing pending
+  `connector_write` cards are never auto-executed). Approving an already-active
+  connection on a `connection_auth` card may pass `remember: true` (signaled by
+  `can_remember_active: true`) to grant access and set `write_policy` to
+  `always_allow` atomically via `GrantAgentConnectionWithPolicyInTx`, while
+  sibling pending `connection_auth` cards settle asynchronously.
+  `LookupConnectorWriteDecisionReplay` replays an existing `connector_write`
+  card (or rejects mismatched retries with `409 idempotency_conflict`) under
+  `X-TeamHub-Operation-Id` even after `write_policy` flips to `always_allow`,
+  without reserving or persisting direct executions or read responses. Agents
+  can withdraw their own pending `connector_write` or `connection_auth` cards
+  via `POST /api/agent/v1/apps/confirmations/withdraw` (CLI:
+  `teamhub apps cancel-confirmation`), and an explicit Human Stop
+  (`CancelLocalRun`, setting `agent_local_runs.cancellation_requested = true`
+  for both `running` and `queued` Runs) synchronously blocks late approval or
+  card creation and expires remaining pending `connector_write` cards for that
+  Run with `status = 'expired'` and `result.outcome_code`
+  (`withdrawn_by_agent` or `stopped_by_user`).
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.
 - V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
