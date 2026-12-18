@@ -864,7 +864,8 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 			probeEntered      chan context.Context
 			releaseProbe      chan struct{}
 			closeReleaseProbe func()
-			failB             atomic.Bool
+			bTokens           int
+			bErr              error
 			blockBInWarmup    atomic.Bool
 			bWarmupEntered    chan context.Context
 			bCanceled         atomic.Bool
@@ -873,6 +874,7 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 		newABAHarness := func(t *testing.T) *abaHarness {
 			t.Helper()
 			h := &abaHarness{
+				bTokens:        420,
 				now:            time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
 				probeEntered:   make(chan context.Context, 4),
 				releaseProbe:   make(chan struct{}),
@@ -880,7 +882,6 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 			}
 			var releaseProbeOnce sync.Once
 			h.closeReleaseProbe = func() { releaseProbeOnce.Do(func() { close(h.releaseProbe) }) }
-			t.Cleanup(h.closeReleaseProbe)
 
 			var baseSpec provider.OperationSpec
 			specFor := func(contextKey string) provider.OperationSpec {
@@ -940,20 +941,18 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 						h.orderMu.Lock()
 						h.order = append(h.order, "B")
 						h.orderMu.Unlock()
-						if h.failB.Load() {
-							return 0, errors.New("transient warmup error")
-						}
 						if h.blockBInWarmup.Load() {
 							h.bWarmupEntered <- ctx
 							<-ctx.Done()
 							h.bCanceled.Store(true)
 							return 0, ctx.Err()
 						}
-						return 420, nil
+						return h.bTokens, h.bErr
 					}
 					return 0, errors.New("unexpected warmup room")
 				}
 			})
+			t.Cleanup(h.closeReleaseProbe)
 			baseSpec = h.fixture.spec
 			h.fixture.daemon.touchParkedResident = func(string, string) bool { return true }
 			h.fixture.daemon.now = func() time.Time {
@@ -1298,24 +1297,31 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 			assertLatestFP(t, h.fixture.daemon, h.fpA)
 		})
 
-		t.Run("A -> B admitted into warmupFn and fails -> return to A re-warms A", func(t *testing.T) {
-			h := newABAHarness(t)
-			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-a1", "agent-1", "room-aba-a", model, true))
-			assertOrder(t, h, "A")
-			assertLatestFP(t, h.fixture.daemon, h.fpA)
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"failure", errors.New("transient warmup error")},
+			{"zero tokens", nil},
+		} {
+			t.Run("A -> B prefill with "+tc.name+" -> A re-warms", func(t *testing.T) {
+				h := newABAHarness(t)
+				h.bTokens, h.bErr = 0, tc.err
+				runCompose(t, h, piProviderPrepareCmd("prep-a1", "agent-1", "room-aba-a", true))
+				assertOrder(t, h, "A")
+				assertLatestFP(t, h.fixture.daemon, h.fpA)
 
-			h.failB.Store(true)
-			advance(h, 20*time.Second)
-			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-b1", "agent-1", "room-aba-b", model, true))
-			h.failB.Store(false)
-			assertOrder(t, h, "A", "B")
-			assertNoWarmedFP(t, h.fixture.daemon)
+				advance(h, 20*time.Second)
+				runCompose(t, h, piProviderPrepareCmd("prep-b1", "agent-1", "room-aba-b", true))
+				assertOrder(t, h, "A", "B")
+				assertNoWarmedFP(t, h.fixture.daemon)
 
-			advance(h, 20*time.Second)
-			runCompose(t, h, piProviderPrepareCmdWithModel("prep-fail-a2", "agent-1", "room-aba-a", model, true))
-			assertOrder(t, h, "A", "B", "A")
-			assertLatestFP(t, h.fixture.daemon, h.fpA)
-		})
+				advance(h, 20*time.Second)
+				runCompose(t, h, piProviderPrepareCmd("prep-a2", "agent-1", "room-aba-a", true))
+				assertOrder(t, h, "A", "B", "A")
+				assertLatestFP(t, h.fixture.daemon, h.fpA)
+			})
+		}
 
 		t.Run("A -> B admitted into warmupFn and canceled -> return to A re-warms A", func(t *testing.T) {
 			h := newABAHarness(t)

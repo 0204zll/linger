@@ -376,18 +376,6 @@ func (d *Daemon) clearRoomWarmupSlot(gen uint64) {
 	d.roomWarmupMu.Unlock()
 }
 
-func (d *Daemon) retireDifferentWarmedFingerprintIfCurrent(gen uint64, model, incomingFingerprint string) bool {
-	d.roomWarmupMu.Lock()
-	defer d.roomWarmupMu.Unlock()
-	if d.roomWarmupClosed || d.roomWarmupGen != gen {
-		return false
-	}
-	if entry, ok := d.roomWarmupWarmed[model]; ok && entry.fingerprint != incomingFingerprint {
-		delete(d.roomWarmupWarmed, model)
-	}
-	return true
-}
-
 func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec provider.OperationSpec) (roomPrefixWarmupTarget, bool) {
 	if command.RuntimeType != "pi" || spec.OperationKind != "run.start" {
 		return roomPrefixWarmupTarget{}, false
@@ -482,12 +470,6 @@ func (d *Daemon) scheduleRoomPrefixWarmupSlot(target roomPrefixWarmupTarget, exp
 	now := d.roomWarmupNow()
 	timeout := d.effectiveRoomWarmupTimeout()
 
-	var (
-		prevCancel context.CancelFunc
-		warmCtx    context.Context
-		cancel     context.CancelFunc
-		myGen      uint64
-	)
 	d.roomWarmupMu.Lock()
 	if d.roomWarmupClosed {
 		d.roomWarmupMu.Unlock()
@@ -507,28 +489,19 @@ func (d *Daemon) scheduleRoomPrefixWarmupSlot(target roomPrefixWarmupTarget, exp
 		d.roomWarmupMu.Unlock()
 		return nil, nil, 0, false
 	}
-	if entry, warmed := d.roomWarmupWarmed[target.req.Model]; warmed && entry.fingerprint == target.fingerprint && now.Sub(entry.warmedAt) <= roomWarmupWarmedTTL {
-		if composeSeq > d.roomWarmupLatestSeq {
-			d.roomWarmupLatestSeq = composeSeq
-		}
-		var staleCancel context.CancelFunc
-		if d.roomWarmupActive.cancel != nil {
-			d.roomWarmupGen++
-			staleCancel = d.clearRoomWarmupSlotLocked()
-		}
+	// A cache hit still supersedes older composes, including delayed receipts.
+	d.roomWarmupLatestSeq = max(d.roomWarmupLatestSeq, composeSeq)
+	d.roomWarmupGen++
+	if prevCancel := d.clearRoomWarmupSlotLocked(); prevCancel != nil {
+		defer prevCancel() // after unlocking
+	}
+	if entry, warmed := d.roomWarmupWarmed[target.req.Model]; warmed && entry.fingerprint == target.fingerprint {
 		d.roomWarmupMu.Unlock()
-		if staleCancel != nil {
-			staleCancel()
-		}
 		return nil, nil, 0, false
 	}
-	if composeSeq > d.roomWarmupLatestSeq {
-		d.roomWarmupLatestSeq = composeSeq
-	}
-	prevCancel = d.roomWarmupActive.cancel
-	d.roomWarmupGen++
-	myGen = d.roomWarmupGen
-	warmCtx, cancel = context.WithTimeout(context.Background(), timeout)
+
+	myGen := d.roomWarmupGen
+	warmCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	d.roomWarmupActive = roomWarmupSlot{
 		cancel:       cancel,
 		roomID:       target.roomID,
@@ -538,10 +511,6 @@ func (d *Daemon) scheduleRoomPrefixWarmupSlot(target roomPrefixWarmupTarget, exp
 	}
 	d.roomWarmupWG.Add(1)
 	d.roomWarmupMu.Unlock()
-
-	if prevCancel != nil {
-		prevCancel()
-	}
 	return warmCtx, cancel, myGen, true
 }
 
@@ -605,12 +574,18 @@ func (d *Daemon) runRoomPrefixWarmup(
 	warmedTokens, err := func() (int, error) {
 		releaseUse := d.acquireLocalModelUse("pi", target.req.Model)
 		defer releaseUse()
-		if warmCtx.Err() != nil {
-			return 0, warmCtx.Err()
+		if err := warmCtx.Err(); err != nil {
+			return 0, err
 		}
-		if !d.retireDifferentWarmedFingerprintIfCurrent(gen, target.req.Model, target.fingerprint) {
+		// PolyStrata can evict the previous prefix even if this prefill fails
+		// or is canceled. Only the current generation may retire it.
+		d.roomWarmupMu.Lock()
+		if d.roomWarmupGen != gen {
+			d.roomWarmupMu.Unlock()
 			return 0, context.Canceled
 		}
+		delete(d.roomWarmupWarmed, target.req.Model)
+		d.roomWarmupMu.Unlock()
 		return warmupFn(warmCtx, target.req)
 	}()
 
