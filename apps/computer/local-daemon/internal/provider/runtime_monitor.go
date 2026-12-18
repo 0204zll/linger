@@ -356,7 +356,12 @@ func retainReadyRuntimesDuringTransientFailures(current, published, next Discove
 			delete(failures, diagnostics[index].Type)
 			continue
 		}
-		sameExecutable := !runtimeExecutableChanged(*previous) && previous.ExecutablePath == diagnostics[index].ExecutablePath
+		antigravityVersionChanged := diagnostics[index].Type == "antigravity" &&
+			previous.Version != "" && diagnostics[index].Version != "" &&
+			previous.Version != diagnostics[index].Version
+		sameExecutable := !runtimeExecutableChanged(*previous) &&
+			previous.ExecutablePath == diagnostics[index].ExecutablePath &&
+			!antigravityVersionChanged
 		transient := false
 		if publishedReady(current, published, diagnostics[index].Type) {
 			switch diagnostics[index].Status {

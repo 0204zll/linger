@@ -1687,6 +1687,399 @@ done
 	}
 }
 
+func TestAntigravityInPlaceUpgradeThroughMonitorRetiresResidentAndCancelsPrepare(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX ACP script")
+	}
+	t.Cleanup(func() { _, _ = native.StopAllParkedResidents() })
+
+	const readyAgyScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo '1.5.16'
+  exit 0
+fi
+if [ -n "$FAKE_PID_FILE" ]; then
+  echo "$$" > "$FAKE_PID_FILE"
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  [ -n "$id" ] || continue
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{},"resume":{}}}}}\n' "$id" ;;
+    session/list)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessions":[]}}\n' "$id" ;;
+    session/new)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-inplace","models":{"availableModels":[{"modelId":"gemini-pro-low","name":"Gemini Pro (Low)"}],"currentModelId":"gemini-pro-low"},"configOptions":[{"id":"model","category":"model","currentValue":"gemini-pro","options":[{"value":"gemini-pro","name":"Gemini Pro"}]}]}}\n' "$id" ;;
+    session/resume)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-inplace"}}\n' "$id" ;;
+    session/prompt)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-inplace","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}}\n' "$id" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+`
+	failingAgyScript := func(version string) string {
+		return fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo '%s'
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  [ -n "$id" ] || continue
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    session/new)
+      exit 2 ;;
+  esac
+done
+`, version)
+	}
+
+	replaceInPlace := func(t *testing.T, targetPath, script string) {
+		t.Helper()
+		staged := targetPath + ".staged"
+		if err := os.WriteFile(staged, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(staged, targetPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	processAlive := func(pid string) bool {
+		return exec.Command("kill", "-0", pid).Run() == nil
+	}
+
+	type scenarioFixture struct {
+		agyPath         string
+		residentPID     string
+		contextKey      string
+		prepID          string
+		initial         provider.DiscoveryResult
+		shapedInitial   provider.DiscoveryResult
+		discoveryOpts   provider.DiscoveryOptions
+		localDaemon     *daemon.Daemon
+		stream          *mainTestLiveStream
+		blockingBackend *mainTestBlockingBackend
+		cleanup         func()
+	}
+
+	setupScenario := func(t *testing.T, contextKey, prepContextKey, prepID string) *scenarioFixture {
+		t.Helper()
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		appData := filepath.Join(home, ".gemini", "antigravity-cli")
+		binDir := filepath.Join(root, "bin")
+		for _, dir := range []string{appData, binDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(appData, "antigravity-oauth-token"), []byte("token-v1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(readyAgyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		discoveryOpts := provider.DiscoveryOptions{
+			ConfiguredPaths: map[string]string{"antigravity": agyPath},
+			Runtimes:        []string{"antigravity"},
+			TempBase:        filepath.Join(root, "operation-tmp"),
+			Timeout:         10 * time.Second,
+			Environment: map[string]string{
+				"HOME":        home,
+				"USERPROFILE": home,
+				"PATH":        binDir + ":/usr/bin:/bin",
+				"SHELL":       filepath.Join(root, "no-shell"),
+			},
+		}
+		initial, err := provider.Discover(t.Context(), discoveryOpts)
+		if err != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || initial.Diagnostics[0].Version != "1.5.16" {
+			t.Fatalf("initial discovery = %+v err=%v", initial, err)
+		}
+
+		// Park a real 1.5.16 Antigravity resident and capture its OS PID.
+		pidFile := filepath.Join(root, "resident.pid")
+		workDir := t.TempDir()
+		residentBackend, err := native.Open("antigravity", native.Profile{
+			Program:    agyPath,
+			Logger:     slog.Default(),
+			ContextKey: contextKey,
+			AgentID:    "agent-1",
+			Env:        map[string]string{"HOME": home, "PATH": binDir + ":/usr/bin:/bin", "FAKE_PID_FILE": pidFile},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parkRun, err := residentBackend.Start(t.Context(), "hello", native.RunSpec{Dir: workDir, Budget: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range parkRun.Events {
+		}
+		if out := <-parkRun.Outcome; out.Status != "completed" || out.ExitConfirmed {
+			t.Fatalf("antigravity turn = %+v, want parked completion", out)
+		}
+		rawPID, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		residentPID := strings.TrimSpace(string(rawPID))
+		if residentPID == "" || !processAlive(residentPID) || !native.ContextHasParkedResident(contextKey) {
+			t.Fatalf("parked resident %q did not stay alive for context %q", residentPID, contextKey)
+		}
+
+		shapedInitial := shapeDiscoveredResult(initial, "", nil, nil)
+		initialJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(shapedInitial.Diagnostics))
+		if err != nil {
+			t.Fatal(err)
+		}
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := &mainTestLiveStream{
+			commands: make(chan protocol.Command, 8),
+			events:   make(chan protocol.Event, 32),
+		}
+		blockingBackend := &mainTestBlockingBackend{started: make(chan struct{}), release: make(chan struct{})}
+		localDaemon, err := daemon.New(daemon.Options{
+			ComputerID:         "computer-1",
+			ControlPlane:       mainTestControlPlane{stream: stream},
+			IdentityStore:      mainTestIdentityStore{value: device},
+			Runtimes:           []string{"antigravity"},
+			RuntimeDiagnostics: initialJSON,
+			OperationResolver:  mainTestEchoResolver{dir: workDir},
+			Ledger:             daemon.NewMemoryLedger(),
+			Registrations:      registration.NewMemoryStore(),
+			Assignments:        assignment.NewMemoryStore(),
+			Executor: provider.Executor{
+				NewBackend: func(string, native.Profile) (native.Runtime, error) { return blockingBackend, nil },
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		runCtx, cancelRun := context.WithCancel(t.Context())
+		daemonDone := make(chan struct{})
+		go func() {
+			_ = localDaemon.Run(runCtx)
+			close(daemonDone)
+		}()
+		var closeOnce sync.Once
+		cleanup := func() {
+			closeOnce.Do(func() {
+				close(blockingBackend.release)
+				cancelRun()
+				close(stream.commands)
+				<-daemonDone
+			})
+		}
+
+		stream.commands <- protocol.Command{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1}
+		welcomeDeadline := time.Now().Add(5 * time.Second)
+		for localDaemon.GatewayState() != "connected" {
+			if time.Now().After(welcomeDeadline) {
+				cleanup()
+				t.Fatal("daemon did not accept welcome")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		preparePayload, _ := json.Marshal(map[string]any{
+			"prepare_id": prepID,
+			"runtime":    map[string]any{"type": "antigravity"},
+			"session":    map[string]any{"threadId": ""},
+		})
+		stream.commands <- protocol.Command{
+			Type:                protocol.CommandProviderPrepare,
+			ProtocolVersion:     protocol.Version,
+			CommandID:           "cmd-" + prepID,
+			RunnerID:            "computer-1",
+			TenantID:            "tenant-1",
+			AgentID:             "agent-1",
+			RuntimeType:         "antigravity",
+			ExecutionContextKey: prepContextKey,
+			ConnectionEpoch:     1,
+			Payload:             preparePayload,
+		}
+		select {
+		case <-blockingBackend.started:
+		case <-time.After(5 * time.Second):
+			cleanup()
+			t.Fatal("in-flight Antigravity prepare did not start")
+		}
+
+		return &scenarioFixture{
+			agyPath:         agyPath,
+			residentPID:     residentPID,
+			contextKey:      contextKey,
+			prepID:          prepID,
+			initial:         initial,
+			shapedInitial:   shapedInitial,
+			discoveryOpts:   discoveryOpts,
+			localDaemon:     localDaemon,
+			stream:          stream,
+			blockingBackend: blockingBackend,
+			cleanup:         cleanup,
+		}
+	}
+
+	t.Run("in_place_upgrade_error_retires_resident_and_cancels_prepare_on_first_full_probe", func(t *testing.T) {
+		fx := setupScenario(t, "ctx-agy-inplace-upgrade", "ctx-agy-inplace-upgrade-prep", "prep-inplace-upgrade")
+		defer fx.cleanup()
+
+		replaceInPlace(t, fx.agyPath, failingAgyScript("1.5.17"))
+
+		monitorCtx, cancelMonitor := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancelMonitor()
+		var ticks atomic.Int32
+		var changedOnTick int32
+		var published provider.RuntimeDiagnostic
+		monitorErr := provider.MonitorRuntimeDiagnostics(monitorCtx, provider.RuntimeMonitorOptions{
+			Initial:          fx.initial,
+			InitialPublished: &fx.shapedInitial,
+			Discovery:        fx.discoveryOpts,
+			Shape: func(res provider.DiscoveryResult) provider.DiscoveryResult {
+				return shapeDiscoveredResult(res, "", nil, nil)
+			},
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			FullRefreshAllowed:          func() bool { return fx.localDaemon.ActiveOperationCount() == 0 },
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 12 {
+					cancelMonitor()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next provider.DiscoveryResult) error {
+				published = next.Diagnostics[0]
+				changedOnTick = ticks.Load()
+				diagJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(next.Diagnostics))
+				if err != nil {
+					return err
+				}
+				if err := fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil); err != nil {
+					return err
+				}
+				cancelMonitor()
+				return nil
+			},
+		})
+		if !errors.Is(monitorErr, context.Canceled) {
+			t.Fatalf("monitor exited with %v, want context.Canceled", monitorErr)
+		}
+		if changedOnTick != 4 || published.Status != "error" || published.Version != "1.5.17" {
+			t.Fatalf("published = %+v on tick %d, want error (1.5.17) on tick 4", published, changedOnTick)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for native.ContextHasParkedResident(fx.contextKey) || processAlive(fx.residentPID) {
+			if time.Now().After(deadline) {
+				t.Fatalf("parked 1.5.16 resident pid=%s survived in-place upgrade error: parked=%v alive=%v",
+					fx.residentPID, native.ContextHasParkedResident(fx.contextKey), processAlive(fx.residentPID))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		waitDeadline := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-fx.stream.events:
+				if event.Type != protocol.EventProviderPrepared {
+					continue
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal(event.Payload, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if decoded["prepare_id"] != fx.prepID {
+					continue
+				}
+				if decoded["outcome"] != "canceled" {
+					t.Fatalf("prepare outcome = %v, want canceled", decoded)
+				}
+				return
+			case <-waitDeadline:
+				t.Fatalf("timed out waiting for canceled EventProviderPrepared %q", fx.prepID)
+			}
+		}
+	})
+
+	t.Run("same_version_error_preserves_resident_and_prepare_across_transient_probes", func(t *testing.T) {
+		fx := setupScenario(t, "ctx-agy-inplace-samever", "ctx-agy-inplace-samever-prep", "prep-inplace-samever")
+		defer fx.cleanup()
+
+		replaceInPlace(t, fx.agyPath, failingAgyScript("1.5.16"))
+
+		monitorCtx, cancelMonitor := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancelMonitor()
+		var ticks atomic.Int32
+		var onChangedCalls atomic.Int32
+		monitorErr := provider.MonitorRuntimeDiagnostics(monitorCtx, provider.RuntimeMonitorOptions{
+			Initial:          fx.initial,
+			InitialPublished: &fx.shapedInitial,
+			Discovery:        fx.discoveryOpts,
+			Shape: func(res provider.DiscoveryResult) provider.DiscoveryResult {
+				return shapeDiscoveredResult(res, "", nil, nil)
+			},
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			FullRefreshAllowed:          func() bool { return fx.localDaemon.ActiveOperationCount() == 0 },
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 9 {
+					cancelMonitor()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next provider.DiscoveryResult) error {
+				onChangedCalls.Add(1)
+				diagJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(next.Diagnostics))
+				if err != nil {
+					return err
+				}
+				return fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil)
+			},
+		})
+		if !errors.Is(monitorErr, context.Canceled) {
+			t.Fatalf("monitor exited with %v, want context.Canceled", monitorErr)
+		}
+		if got := onChangedCalls.Load(); got != 0 {
+			t.Fatalf("OnChanged calls = %d, want 0 across transient same-version probes (ticks 4 and 8)", got)
+		}
+		if !native.ContextHasParkedResident(fx.contextKey) || !processAlive(fx.residentPID) {
+			t.Fatalf("parked 1.5.16 resident pid=%s was evicted during transient same-version errors: parked=%v alive=%v",
+				fx.residentPID, native.ContextHasParkedResident(fx.contextKey), processAlive(fx.residentPID))
+		}
+		if fx.blockingBackend.canceled.Load() {
+			t.Fatal("in-flight Antigravity prepare was canceled during transient same-version errors")
+		}
+		for {
+			select {
+			case event := <-fx.stream.events:
+				if event.Type == protocol.EventProviderPrepared {
+					t.Fatalf("unexpected EventProviderPrepared during transient same-version errors: %s", event.Payload)
+				}
+			default:
+				return
+			}
+		}
+	})
+}
+
 type mainTestIdentityStore struct{ value transport.Identity }
 
 func (s mainTestIdentityStore) LoadOrCreate(context.Context) (transport.Identity, error) {

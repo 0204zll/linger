@@ -735,6 +735,70 @@ func TestRetainRulesFollowThePublishedStatus(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("antigravity_in_place_version_change_bypasses_retention", func(t *testing.T) {
+		agyReady := RuntimeDiagnostic{
+			Type: "antigravity", Status: "ready", Version: "1.5.16", ExecutablePath: "/agy",
+			Models: []RuntimeModel{{ID: "gemini-pro", AllowedReasoningEffort: []string{}}},
+		}
+		agyErrorNewVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "1.5.17", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+		agyIncompatNewVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "incompatible", Version: "1.5.17", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_INCOMPATIBLE"},
+		}
+		agyErrorSameVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "1.5.16", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+		agyErrorEmptyVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+
+		// ready (1.5.16) -> error (1.5.17) bypasses retention and clears old models and failure count.
+		failures := map[string]int{"antigravity": 1}
+		got := retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "error" || got.Diagnostics[0].Version != "1.5.17" || len(got.Diagnostics[0].Models) != 0 || failures["antigravity"] != 0 {
+			t.Fatalf("ready -> error (new version): diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// ready (1.5.16) -> incompatible (1.5.17) also bypasses retention immediately.
+		failures = map[string]int{"antigravity": 1}
+		got = retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyIncompatNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "incompatible" || got.Diagnostics[0].Version != "1.5.17" || failures["antigravity"] != 0 {
+			t.Fatalf("ready -> incompatible (new version): diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// Same-version error retains ready, then a subsequent new-version error bypasses retention immediately.
+		failures = map[string]int{}
+		retained := retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorSameVer), failures, false, nil)
+		if retained.Diagnostics[0].Status != "ready" || failures["antigravity"] != 1 {
+			t.Fatalf("same-version first error: diag=%+v failures=%v", retained.Diagnostics[0], failures)
+		}
+		upgraded := retainReadyRuntimesDuringTransientFailures(retained, retained, result(agyErrorNewVer), failures, false, nil)
+		if upgraded.Diagnostics[0].Status != "error" || upgraded.Diagnostics[0].Version != "1.5.17" || failures["antigravity"] != 0 {
+			t.Fatalf("subsequent new-version error: diag=%+v failures=%v", upgraded.Diagnostics[0], failures)
+		}
+
+		// Empty-version error keeps transient retention.
+		failures = map[string]int{}
+		got = retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorEmptyVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "ready" || failures["antigravity"] != 1 {
+			t.Fatalf("empty-version error: diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// Non-Antigravity runtimes keep existing transient retention behavior.
+		codexReady := RuntimeDiagnostic{Type: "codex", Status: "ready", Version: "0.171.0", ExecutablePath: "/codex"}
+		codexErrNewVer := RuntimeDiagnostic{Type: "codex", Status: "error", Version: "0.172.0", ExecutablePath: "/codex"}
+		failures = map[string]int{}
+		got = retainReadyRuntimesDuringTransientFailures(result(codexReady), result(codexReady), result(codexErrNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "ready" || failures["codex"] != 1 {
+			t.Fatalf("codex new-version error: diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+	})
 }
 
 // The monitor's first comparison is against what the caller published, such
@@ -2372,7 +2436,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 		}
 	})
 
-	setupDiscovered := func(t *testing.T) (tokenPath, traceFile, modeFile string, initial DiscoveryResult, discovery DiscoveryOptions) {
+	setupDiscovered := func(t *testing.T) (tokenPath, traceFile, modeFile, versionFile string, initial DiscoveryResult, discovery DiscoveryOptions) {
 		t.Helper()
 		root := t.TempDir()
 		home := filepath.Join(root, "home")
@@ -2389,19 +2453,24 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 		if err := os.WriteFile(modeFile, []byte(""), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		versionFile = filepath.Join(root, "version.txt")
+		if err := os.WriteFile(versionFile, []byte("1.5.16"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		discovery = DiscoveryOptions{
 			ConfiguredPaths: map[string]string{"antigravity": executable},
 			Runtimes:        []string{"antigravity"},
 			TempBase:        filepath.Join(root, "operation-tmp"),
 			Timeout:         5 * time.Second,
 			Environment: map[string]string{
-				"HOME":                     home,
-				"USERPROFILE":              home,
-				"PATH":                     filepath.Dir(executable),
-				"SHELL":                    filepath.Join(root, "no-shell"),
-				testAgyProtocolHelperEnv:   filepath.Join(root, "meta.json"),
-				testAgyProtocolTraceEnv:    traceFile,
-				testAgyProtocolModeFileEnv: modeFile,
+				"HOME":                        home,
+				"USERPROFILE":                 home,
+				"PATH":                        filepath.Dir(executable),
+				"SHELL":                       filepath.Join(root, "no-shell"),
+				testAgyProtocolHelperEnv:      filepath.Join(root, "meta.json"),
+				testAgyProtocolTraceEnv:       traceFile,
+				testAgyProtocolModeFileEnv:    modeFile,
+				testAgyProtocolVersionFileEnv: versionFile,
 			},
 		}
 		var discoverErr error
@@ -2412,11 +2481,11 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 		if err := os.Remove(traceFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		return tokenPath, traceFile, modeFile, initial, discovery
+		return tokenPath, traceFile, modeFile, versionFile, initial, discovery
 	}
 
 	t.Run("preserves_transient_failure_count_across_skipped_ticks_until_threshold", func(t *testing.T) {
-		_, _, modeFile, initial, discovery := setupDiscovered(t)
+		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
 		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -2454,7 +2523,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("resets_transient_failure_count_when_fresh_probe_succeeds", func(t *testing.T) {
-		_, _, modeFile, initial, discovery := setupDiscovered(t)
+		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
 		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -2506,7 +2575,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("signals_credential_rotation_once_without_on_changed_when_ready_stays_identical", func(t *testing.T) {
-		tokenPath, traceFile, modeFile, initial, discovery := setupDiscovered(t)
+		tokenPath, traceFile, modeFile, _, initial, discovery := setupDiscovered(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		var ticks atomic.Int32
@@ -2562,6 +2631,88 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 		}
 		if got := probeCount(traceFile); got < 2 {
 			t.Fatalf("probe count after rotation and retry = %d, want at least 2", got)
+		}
+	})
+
+	t.Run("bypasses_transient_retention_when_in_place_upgrade_changes_version", func(t *testing.T) {
+		_, _, modeFile, versionFile, initial, discovery := setupDiscovered(t)
+		if initial.Diagnostics[0].Version != "1.5.16" {
+			t.Fatalf("initial version = %q, want 1.5.16", initial.Diagnostics[0].Version)
+		}
+		if err := os.WriteFile(versionFile, []byte("1.5.17"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observed RuntimeDiagnostic
+		var observedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 12 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observed = next.Diagnostics[0]
+				observedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedOnTick != 4 || observed.Status != "error" || observed.Version != "1.5.17" {
+			t.Fatalf("published = %+v on tick %d, want error (1.5.17) immediately on tick 4", observed, observedOnTick)
+		}
+		if len(observed.Models) != 0 {
+			t.Fatalf("models = %+v, want empty (must not carry over 1.5.16 models across upgrade)", observed.Models)
+		}
+	})
+
+	t.Run("retains_ready_on_empty_version_error_at_same_path", func(t *testing.T) {
+		_, _, _, versionFile, initial, discovery := setupDiscovered(t)
+		if err := os.WriteFile(versionFile, []byte("error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var onChangedCalls atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 9 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				onChangedCalls.Add(1)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if got := onChangedCalls.Load(); got != 0 {
+			t.Fatalf("OnChanged calls = %d, want 0 during transient empty-version errors before threshold", got)
 		}
 	})
 }
