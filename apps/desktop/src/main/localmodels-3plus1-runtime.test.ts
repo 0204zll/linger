@@ -1014,7 +1014,7 @@ describe("3+1 unified localmodels runtime hot-swap", () => {
     await host.stop("quit");
   });
 
-  it("does not penalize canceled or library_stopping outcomes and permanently suppresses unpack_verify_failed", async () => {
+  it("does not penalize transient non-kit error codes (canceled, library_stopping, updater_disabled, update_in_progress) and permanently suppresses unpack_verify_failed", async () => {
     const home = await makeTempDir("linger-orch-lm-cancel-");
     const store = new BundleStoreModule({ home });
     const watchdog = new HealthWatchdogModule();
@@ -1097,12 +1097,37 @@ describe("3+1 unified localmodels runtime hot-swap", () => {
 
     nextOutcome = {
       ok: false,
+      errorCode: "updater_disabled",
+      error: "localmodels updater is disabled until tools root is provisioned",
+    };
+    await orchestrator.onBundleStaged("0.2.7");
+    await vi.waitFor(() => expect(applyLocalmodels).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() =>
+      expect(orchestrator.state()).toEqual({ kind: "idle" }),
+    );
+    expect(await store.isLocalmodelsBlocked("0.2.1", lmV2)).toBe(false);
+
+    nextOutcome = {
+      ok: false,
+      errorCode: "update_in_progress",
+      error: "another localmodels update is already running",
+    };
+    await orchestrator.onBundleStaged("0.2.7");
+    await vi.waitFor(() => expect(applyLocalmodels).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() =>
+      expect(orchestrator.state()).toEqual({ kind: "idle" }),
+    );
+    expect(await store.isLocalmodelsBlocked("0.2.1", lmV2)).toBe(false);
+    expect((await store.readLocalmodelsDenylist()).entries).toEqual([]);
+
+    nextOutcome = {
+      ok: false,
       errorCode: "unpack_verify_failed",
       error: "corrupt archive",
     };
     await store.writeReleaseDescriptor(v3);
     await orchestrator.onBundleStaged("0.2.8");
-    await vi.waitFor(() => expect(applyLocalmodels).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(applyLocalmodels).toHaveBeenCalledTimes(5));
     await vi.waitFor(() =>
       expect(orchestrator.state()).toEqual({ kind: "idle" }),
     );

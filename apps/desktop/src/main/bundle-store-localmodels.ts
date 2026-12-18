@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -8,10 +7,13 @@ import {
   renameRetrying,
 } from "@linger/local-installation/fs-retry";
 import { localmodelsToolsRoot } from "@linger/local-installation/localmodels-active";
+import { atomicPrivate } from "@linger/local-installation/private-files";
 import {
   resolveSafeHomePath,
+  writeJsonAtomic,
   type OptionalBundleModuleId,
 } from "@linger/local-installation/release-descriptor";
+import { sha256File } from "@linger/local-installation/verified-stamps";
 
 export interface LocalmodelsDenylistEntry {
   readonly version: string;
@@ -40,27 +42,6 @@ const LOCALMODELS_BACKOFF_BASE_MS = 5 * 60_000;
 const LOCALMODELS_BACKOFF_MAX_MS = 6 * 60 * 60_000;
 const LOCALMODELS_MAX_TRANSIENT_ATTEMPTS = 6;
 const LOCALMODELS_MAX_DENYLIST_ENTRIES = 64;
-
-async function sha256File(filePath: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(filePath)) {
-    hash.update(chunk as Buffer);
-  }
-  return hash.digest("hex");
-}
-
-async function writeJsonAtomic(
-  filePath: string,
-  value: unknown,
-): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  await renameRetrying(tmp, filePath);
-}
 
 /**
  * Checks whether the content-addressed shared Python runtime for `sha256` has
@@ -160,21 +141,11 @@ export async function writeSignedManifestSnapshot(
 ): Promise<void> {
   const dir = resolveSafeHomePath(home, `releases/${appVersion}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const manifestTmp = path.join(
-    dir,
-    `app-manifest.json.tmp-${process.pid}-${Date.now()}`,
+  await atomicPrivate(path.join(dir, "app-manifest.json"), rawBytes);
+  await atomicPrivate(
+    path.join(dir, "app-manifest.json.sig"),
+    `${signature.trim()}\n`,
   );
-  const sigTmp = path.join(
-    dir,
-    `app-manifest.json.sig.tmp-${process.pid}-${Date.now()}`,
-  );
-  await writeFile(manifestTmp, rawBytes, { mode: 0o600 });
-  await renameRetrying(manifestTmp, path.join(dir, "app-manifest.json"));
-  await writeFile(sigTmp, `${signature.trim()}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  await renameRetrying(sigTmp, path.join(dir, "app-manifest.json.sig"));
 }
 
 export async function readSignedManifestSnapshot(

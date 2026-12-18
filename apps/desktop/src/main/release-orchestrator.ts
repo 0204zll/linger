@@ -198,6 +198,8 @@ const NON_PENALIZED_LOCALMODELS_ERROR_CODES = new Set<string>([
   "library_stopping",
   "daemon_restarting",
   "daemon_stopping",
+  "updater_disabled",
+  "update_in_progress",
 ]);
 
 function isPermanentLocalmodelsError(errorCode: string | undefined): boolean {
