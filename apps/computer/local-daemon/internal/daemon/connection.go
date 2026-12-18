@@ -527,6 +527,8 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	shouldInvalidate := antigravityInventoryChanged(previousDiagnostics, diagnostics, lastReadyVersion)
 	if currAntigravityOK && currAntigravity.Status == "ready" && currAntigravity.Version != "" {
 		d.lastReadyAntigravityVersion = currAntigravity.Version
+	} else if currAntigravityOK && currAntigravity.Status == "error" && currAntigravity.Version != "" && shouldInvalidate {
+		d.lastReadyAntigravityVersion = currAntigravity.Version
 	} else if !currAntigravityOK || currAntigravity.Status == "not_installed" || currAntigravity.Status == "incompatible" {
 		d.lastReadyAntigravityVersion = ""
 	}
@@ -607,16 +609,23 @@ func antigravityInventoryChanged(previous, next json.RawMessage, lastReadyVersio
 	if prev.Status != curr.Status {
 		if (prev.Status == "ready" && curr.Status == "error") || (prev.Status == "error" && curr.Status == "ready") {
 			// Transient diagnostic timeouts or errors must not evict warm
-			// residents unless the executable version changed on recovery.
+			// residents unless a changed executable version is observed.
 			knownReadyVersion := lastReadyVersion
 			if knownReadyVersion == "" && prev.Status == "ready" {
 				knownReadyVersion = prev.Version
 			}
-			return curr.Status == "ready" && knownReadyVersion != "" && curr.Version != "" && knownReadyVersion != curr.Version
+			return knownReadyVersion != "" && curr.Version != "" && knownReadyVersion != curr.Version
 		}
 		return true
 	}
-	return prev.Status == "ready" && prev.Version != curr.Version
+	switch prev.Status {
+	case "ready":
+		return prev.Version != curr.Version
+	case "error":
+		return lastReadyVersion != "" && curr.Version != "" && lastReadyVersion != curr.Version
+	default:
+		return false
+	}
 }
 
 func (d *Daemon) runtimeInventoryWithRevision() ([]string, json.RawMessage, []transport.RegistrationObservation, uint64) {

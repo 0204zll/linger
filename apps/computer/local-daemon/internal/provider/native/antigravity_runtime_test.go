@@ -363,7 +363,7 @@ func TestAntigravityProbeListsModelFamiliesWithTheirLevels(t *testing.T) {
 	if pro.ID != "gemini-pro" || pro.Label != "Gemini Pro" || !pro.Default || pro.Effort == nil || pro.Effort.Default != "low" || len(pro.Effort.Options) != 2 || pro.Effort.Options[0].Value != "low" {
 		t.Fatalf("pro=%+v effort=%+v", pro, pro.Effort)
 	}
-	if flash.ID != "gemini-flash" || flash.Default || flash.Effort == nil || flash.Effort.Default != "medium" || flash.Effort.Options[0].Value != "medium" {
+	if flash.ID != "gemini-flash" || flash.Default || flash.Effort == nil || flash.Effort.Default != "" || flash.Effort.Options[0].Value != "medium" {
 		t.Fatalf("flash=%+v effort=%+v", flash, flash.Effort)
 	}
 	if len(h.requests(t)["session/prompt"]) != 0 {
@@ -2858,76 +2858,6 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 			}
 		}
 	})
-}
-
-func TestAntigravityCatalogDefaultsEffortToMediumWhenSupported(t *testing.T) {
-	decodeSession := func(raw string) acpSession {
-		t.Helper()
-		var session acpSession
-		if err := json.Unmarshal([]byte(raw), &session); err != nil {
-			t.Fatal(err)
-		}
-		return session
-	}
-	session := decodeSession(`{
-		"sessionId": "sess-1",
-		"models": {
-			"currentModelId": "gemini-4-neon-high",
-			"availableModels": [
-				{"modelId": "gemini-4-neon-low"},
-				{"modelId": "gemini-4-neon-medium"},
-				{"modelId": "gemini-4-neon-high"},
-				{"modelId": "gemini-4-neon-xhigh"},
-				{"modelId": "gemini-no-medium-low"},
-				{"modelId": "gemini-no-medium-high"}
-			]
-		},
-		"configOptions": [{
-			"id": "model",
-			"category": "model",
-			"currentValue": "gemini-4-neon",
-			"options": [
-				{"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
-				{"value": "gemini-no-medium", "name": "Gemini No Medium"}
-			]
-		}]
-	}`)
-	list := antigravityCatalog(session, nil)
-	if len(list.Models) != 2 {
-		t.Fatalf("models = %+v, want 2", list.Models)
-	}
-	neon := list.Models[0]
-	if neon.ID != "gemini-4-neon" || !neon.Default || neon.Effort == nil || neon.Effort.Default != "medium" {
-		t.Fatalf("neon = %+v effort = %+v, want Default=medium", neon, neon.Effort)
-	}
-	noMedium := list.Models[1]
-	if noMedium.ID != "gemini-no-medium" || noMedium.Default || noMedium.Effort == nil || noMedium.Effort.Default != "" {
-		t.Fatalf("noMedium = %+v effort = %+v, want empty default fallback", noMedium, noMedium.Effort)
-	}
-
-	// When the current model omits medium, preserve the server's advertised default.
-	currentNoMedium := decodeSession(`{
-		"sessionId": "sess-2",
-		"models": {
-			"currentModelId": "gemini-no-medium-high",
-			"availableModels": [
-				{"modelId": "gemini-no-medium-low"},
-				{"modelId": "gemini-no-medium-high"}
-			]
-		},
-		"configOptions": [{
-			"id": "model",
-			"category": "model",
-			"currentValue": "gemini-no-medium",
-			"options": [
-				{"value": "gemini-no-medium", "name": "Gemini No Medium"}
-			]
-		}]
-	}`)
-	fallback := antigravityCatalog(currentNoMedium, nil)
-	if len(fallback.Models) != 1 || fallback.Models[0].Effort == nil || fallback.Models[0].Effort.Default != "high" {
-		t.Fatalf("fallback = %+v, want advertised default high", fallback.Models)
-	}
 }
 
 func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testing.T) {

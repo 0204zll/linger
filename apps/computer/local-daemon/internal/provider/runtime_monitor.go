@@ -26,9 +26,13 @@ type RuntimeMonitorOptions struct {
 	// Runtimes to every N ticks when > 1; Antigravity bypasses the skip
 	// immediately when its local auth fingerprint changes. Nil probes every tick.
 	SteadyAuthRefreshEveryTicks map[string]int
-	OnChanged                   func(DiscoveryResult) error
-	OnError                     func(error)
-	Discover                    func(context.Context, DiscoveryOptions) (DiscoveryResult, error)
+	// OnAntigravityCredentialsChanged runs once per distinct local Antigravity
+	// auth fingerprint change so callers can retire stale parked residents even
+	// when the public Runtime diagnostic stays unchanged.
+	OnAntigravityCredentialsChanged func()
+	OnChanged                       func(DiscoveryResult) error
+	OnError                         func(error)
+	Discover                        func(context.Context, DiscoveryOptions) (DiscoveryResult, error)
 	// TerminalEnvironment caches the login-shell PATH across full discovery
 	// ticks when Discover is nil. When nil, the monitor creates its own cache.
 	TerminalEnvironment *TerminalEnvironmentCache
@@ -98,9 +102,26 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 	prevManaged := maps.Clone(activeDiscovery.ManagedPaths)
 	prevBundled := maps.Clone(activeDiscovery.BundledPaths)
 	prevPinned := maps.Clone(activeDiscovery.PinnedVersions)
+	lastObservedAntigravityFP := localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
 	lastAntigravityAuthFingerprint := ""
 	if antigravityResultConclusive(current) {
-		lastAntigravityAuthFingerprint = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
+		lastAntigravityAuthFingerprint = lastObservedAntigravityFP
+	}
+	notifyAntigravityCredentialsIfChanged := func(currentFP string) {
+		if currentFP == "" {
+			return
+		}
+		if lastObservedAntigravityFP == "" {
+			lastObservedAntigravityFP = currentFP
+			return
+		}
+		if currentFP == lastObservedAntigravityFP {
+			return
+		}
+		lastObservedAntigravityFP = currentFP
+		if options.OnAntigravityCredentialsChanged != nil {
+			options.OnAntigravityCredentialsChanged()
+		}
 	}
 	transientFailures := make(map[string]int)
 	termCache := options.TerminalEnvironment
@@ -124,6 +145,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			targeted := activeDiscovery
 			targeted.Runtimes = slices.Clone(options.BackfillRuntimes)
 			backfillAntigravityFP := localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
+			notifyAntigravityCredentialsIfChanged(backfillAntigravityFP)
 			found, err := discover(ctx, targeted, false)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -191,6 +213,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			// Sample before discover so credential changes during discovery
 			// trigger an immediate auth probe on the next tick.
 			sampledAntigravityFP = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
+			notifyAntigravityCredentialsIfChanged(sampledAntigravityFP)
 			next, err = discover(ctx, activeDiscovery, executablesChanged)
 			if err == nil {
 				requested = false
@@ -203,17 +226,23 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 					antigravityProbed = true
 					antigravityConclusive = antigravityResultConclusive(next)
 				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
+				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged, nil)
 				if transientFailures["antigravity"] > 0 {
 					antigravityConclusive = false
 				}
 			}
 		} else {
+			if findRuntimeDiagnostic(current.Diagnostics, "antigravity") != nil {
+				notifyAntigravityCredentialsIfChanged(localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment))
+			}
+			skippedAuthRefresh := make(map[string]bool)
 			shouldProbe := func(diagnostic RuntimeDiagnostic, environment map[string]string) bool {
 				every := options.SteadyAuthRefreshEveryTicks[diagnostic.Type]
 				if diagnostic.Type == "antigravity" {
 					currentFP := localworkspace.AntigravityAuthFingerprint(environment)
+					notifyAntigravityCredentialsIfChanged(currentFP)
 					if diagnostic.Status == "ready" && every > 1 && tick%every != 0 && currentFP != "" && currentFP == lastAntigravityAuthFingerprint {
+						skippedAuthRefresh[diagnostic.Type] = true
 						return false
 					}
 					antigravityProbed = true
@@ -221,6 +250,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 					return true
 				}
 				if diagnostic.Status == "ready" && every > 1 && tick%every != 0 {
+					skippedAuthRefresh[diagnostic.Type] = true
 					return false
 				}
 				return true
@@ -233,7 +263,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				if options.RuntimeBusy != nil && options.RuntimeBusy() {
 					next = retainReadyRuntimesDuringInconclusiveProbes(current, published, next)
 				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
+				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged, skippedAuthRefresh)
 				if transientFailures["antigravity"] > 0 {
 					antigravityConclusive = false
 				}
@@ -248,6 +278,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 					targetedAntigravityFP := ""
 					if slices.Contains(changed, "antigravity") {
 						targetedAntigravityFP = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
+						notifyAntigravityCredentialsIfChanged(targetedAntigravityFP)
 					}
 					var found DiscoveryResult
 					if found, err = discover(ctx, targeted, false); err == nil {
@@ -314,9 +345,12 @@ func publishedReady(current, published DiscoveryResult, runtimeType string) bool
 	return false
 }
 
-func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, failures map[string]int, envChanged bool) DiscoveryResult {
+func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, failures map[string]int, envChanged bool, skipped map[string]bool) DiscoveryResult {
 	diagnostics := append([]RuntimeDiagnostic(nil), next.Diagnostics...)
 	for index := range diagnostics {
+		if skipped[diagnostics[index].Type] {
+			continue
+		}
 		previous := findRuntimeDiagnostic(current.Diagnostics, diagnostics[index].Type)
 		if previous == nil {
 			delete(failures, diagnostics[index].Type)

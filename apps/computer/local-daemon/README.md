@@ -1044,17 +1044,16 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   authentication and catalog probes use a 30-second timeout cap; while `ready`
   and its local authentication fingerprint is unchanged, steady-state monitor
   refreshes run every 4 ticks (and probe immediately on the next tick when
-  local credentials change).
+  local credentials change, invalidating parked residents independently of
+  public status changes).
 - When `session/new` needs authentication and the environment carries
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`, the adapter selects the
   `gemini-api-key` method once and retries. A Google sign-in is never
   replaced by a key.
 - The model catalog is the session's `model` config option: one model per
   family. A family's reasoning efforts are the levels its
-  `<family>-<level>` entries in `availableModels` name, defaulting to `medium`
-  whenever `medium` is supported (otherwise keeping the server's advertised
-  default), and each model's `ContextWindow` comes from explicit ACP
-  `usage_update.size` notifications
+  `<family>-<level>` entries in `availableModels` name, and each model's
+  `ContextWindow` comes from explicit ACP `usage_update.size` notifications
   (switching families via `session/set_config_option` during discovery, then
   verifying deferred or deduplicated models on fresh sessions against an
   alternate-size anchor without timer-based carry-forward). A Run selects them
@@ -1101,7 +1100,7 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   changes, real logout (`authentication_required`), binary removal or
   incompatibility, version upgrades, Agent stop or removal, and Daemon
   shutdown. Transient `ready <-> error` diagnostic transitions preserve parked
-  residents unless the executable version changed on recovery. Cancelled,
+  residents unless a changed executable version is observed. Cancelled,
   timed-out, failed, or background-continuation turns never park and confirm
   process-tree exit.
 - Idle session compaction (`session_compact`, Computer 0.66.0 or later) takes a

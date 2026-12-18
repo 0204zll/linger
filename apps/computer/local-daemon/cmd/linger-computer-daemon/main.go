@@ -823,6 +823,11 @@ func run(args []string) (resultErr error) {
 				return localDaemon.ActiveOperationCount() > 0
 			},
 			Refresh: runtimeRefresh,
+			OnAntigravityCredentialsChanged: func() {
+				if localDaemon != nil {
+					localDaemon.InvalidateAntigravityResidents("credentials_changed")
+				}
+			},
 			OnChanged: func(next provider.DiscoveryResult) error {
 				return applyDiscovered(ctx, next)
 			},

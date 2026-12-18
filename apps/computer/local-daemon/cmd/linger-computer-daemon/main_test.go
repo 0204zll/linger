@@ -1391,6 +1391,302 @@ done
 	})
 }
 
+type mainTestLiveStream struct {
+	commands chan protocol.Command
+	events   chan protocol.Event
+}
+
+func (s *mainTestLiveStream) Receive(ctx context.Context) (protocol.Command, error) {
+	select {
+	case cmd, ok := <-s.commands:
+		if !ok {
+			return protocol.Command{}, io.EOF
+		}
+		return cmd, nil
+	case <-ctx.Done():
+		return protocol.Command{}, ctx.Err()
+	}
+}
+
+func (s *mainTestLiveStream) Send(_ context.Context, event protocol.Event) error {
+	select {
+	case s.events <- event:
+	default:
+	}
+	return nil
+}
+
+func (s *mainTestLiveStream) Close() error { return nil }
+
+type mainTestCountingPrepareBackend struct {
+	starts *atomic.Int32
+}
+
+func (b mainTestCountingPrepareBackend) Start(context.Context, string, native.RunSpec) (*native.Run, error) {
+	b.starts.Add(1)
+	events := make(chan native.Event)
+	outcome := make(chan native.Outcome, 1)
+	close(events)
+	outcome <- native.Outcome{Status: "completed", Parked: true}
+	close(outcome)
+	return &native.Run{Events: events, Outcome: outcome}, nil
+}
+
+func TestAntigravityCredentialRotationRetiresParkedResidentBeforeNextPrepare(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX ACP script")
+	}
+	t.Cleanup(func() { _, _ = native.StopAllParkedResidents() })
+
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	appData := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(appData, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(appData, "antigravity-oauth-token")
+	if err := os.WriteFile(tokenPath, []byte("token-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const fakeAgyScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 'agy 1.5.16'
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  [ -n "$id" ] || continue
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{},"resume":{}}}}}\n' "$id" ;;
+    session/list)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessions":[]}}\n' "$id" ;;
+    session/new)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-cred-rot","models":{"availableModels":[{"modelId":"gemini-pro-low","name":"Gemini Pro (Low)"}],"currentModelId":"gemini-pro-low"},"configOptions":[{"id":"model","category":"model","currentValue":"gemini-pro","options":[{"value":"gemini-pro","name":"Gemini Pro"}]}]}}\n' "$id" ;;
+    session/resume)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-cred-rot"}}\n' "$id" ;;
+    session/prompt)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-cred-rot","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}}\n' "$id" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+`
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(binDir, "agy")
+	if err := os.WriteFile(agyPath, []byte(fakeAgyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	discoveryOpts := provider.DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"antigravity": agyPath},
+		Runtimes:        []string{"antigravity"},
+		TempBase:        filepath.Join(root, "operation-tmp"),
+		Timeout:         10 * time.Second,
+		Environment: map[string]string{
+			"HOME":        home,
+			"USERPROFILE": home,
+			"PATH":        binDir + ":/usr/bin:/bin",
+		},
+	}
+	initial, err := provider.Discover(t.Context(), discoveryOpts)
+	if err != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
+		t.Fatalf("initial discovery = %+v err=%v", initial, err)
+	}
+
+	// Park a real Antigravity resident under token-v1.
+	const contextKey = "ctx-agy-cred-rotate-e2e"
+	workDir := t.TempDir()
+	residentBackend, err := native.Open("antigravity", native.Profile{
+		Program:    agyPath,
+		Logger:     slog.Default(),
+		ContextKey: contextKey,
+		AgentID:    "agent-1",
+		Env:        map[string]string{"HOME": home, "PATH": binDir + ":/usr/bin:/bin"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkRun, err := residentBackend.Start(t.Context(), "hello", native.RunSpec{Dir: workDir, Budget: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range parkRun.Events {
+	}
+	if out := <-parkRun.Outcome; out.Status != "completed" || out.ExitConfirmed {
+		t.Fatalf("antigravity turn = %+v, want parked completion", out)
+	}
+	if !native.ContextHasParkedResident(contextKey) {
+		t.Fatalf("context %q did not park before credential rotation", contextKey)
+	}
+
+	shapedInitial := shapeDiscoveredResult(initial, "", nil, nil)
+	initialJSON, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(shapedInitial.Diagnostics))
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := &mainTestLiveStream{
+		commands: make(chan protocol.Command, 8),
+		events:   make(chan protocol.Event, 32),
+	}
+	var freshPrepareStarts atomic.Int32
+	localDaemon, err := daemon.New(daemon.Options{
+		ComputerID:         "computer-1",
+		ControlPlane:       mainTestControlPlane{stream: stream},
+		IdentityStore:      mainTestIdentityStore{value: device},
+		Runtimes:           []string{"antigravity"},
+		RuntimeDiagnostics: initialJSON,
+		OperationResolver:  mainTestEchoResolver{dir: workDir},
+		Ledger:             daemon.NewMemoryLedger(),
+		Registrations:      registration.NewMemoryStore(),
+		Assignments:        assignment.NewMemoryStore(),
+		Executor: provider.Executor{
+			NewBackend: func(string, native.Profile) (native.Runtime, error) {
+				return mainTestCountingPrepareBackend{starts: &freshPrepareStarts}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(t.Context())
+	daemonDone := make(chan struct{})
+	go func() {
+		_ = localDaemon.Run(runCtx)
+		close(daemonDone)
+	}()
+	defer func() {
+		cancelRun()
+		close(stream.commands)
+		<-daemonDone
+	}()
+
+	stream.commands <- protocol.Command{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1}
+	welcomeDeadline := time.Now().Add(5 * time.Second)
+	for localDaemon.GatewayState() != "connected" {
+		if time.Now().After(welcomeDeadline) {
+			t.Fatal("daemon did not accept welcome")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sendPrepare := func(t *testing.T, prepareID string) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"prepare_id": prepareID,
+			"runtime":    map[string]any{"type": "antigravity"},
+			"session":    map[string]any{"threadId": ""},
+		})
+		stream.commands <- protocol.Command{
+			Type:                protocol.CommandProviderPrepare,
+			ProtocolVersion:     protocol.Version,
+			CommandID:           "cmd-" + prepareID,
+			RunnerID:            "computer-1",
+			TenantID:            "tenant-1",
+			AgentID:             "agent-1",
+			RuntimeType:         "antigravity",
+			ExecutionContextKey: contextKey,
+			ConnectionEpoch:     1,
+			Payload:             payload,
+		}
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-stream.events:
+				if event.Type != protocol.EventProviderPrepared {
+					continue
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal(event.Payload, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if decoded["prepare_id"] == prepareID {
+					return decoded
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for EventProviderPrepared %q", prepareID)
+			}
+		}
+	}
+
+	// Confirm the parked resident satisfies prepare before rotation.
+	if got := sendPrepare(t, "prep-before-rotation"); got["outcome"] != "already_ready" || freshPrepareStarts.Load() != 0 {
+		t.Fatalf("before rotation: outcome=%v starts=%d, want already_ready with 0 starts", got, freshPrepareStarts.Load())
+	}
+
+	// Wire MonitorRuntimeDiagnostics just like main() and rotate the OAuth token
+	// while the probe stays ready with an identical version and catalog.
+	monitorCtx, cancelMonitor := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancelMonitor()
+	var ticks atomic.Int32
+	var onChangedCalls atomic.Int32
+	var credChanges atomic.Int32
+	monitorErr := provider.MonitorRuntimeDiagnostics(monitorCtx, provider.RuntimeMonitorOptions{
+		Initial:          initial,
+		InitialPublished: &shapedInitial,
+		Discovery:        discoveryOpts,
+		Shape: func(res provider.DiscoveryResult) provider.DiscoveryResult {
+			return shapeDiscoveredResult(res, "", nil, nil)
+		},
+		RefreshInterval:             5 * time.Millisecond,
+		FullRefreshEveryTicks:       4,
+		SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+		RefreshAllowed: func() bool {
+			n := ticks.Add(1)
+			if n == 2 {
+				if err := os.WriteFile(tokenPath, []byte("token-v2"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			if n > 5 {
+				cancelMonitor()
+				return false
+			}
+			return true
+		},
+		OnAntigravityCredentialsChanged: func() {
+			credChanges.Add(1)
+			localDaemon.InvalidateAntigravityResidents("credentials_changed")
+		},
+		OnChanged: func(provider.DiscoveryResult) error {
+			onChangedCalls.Add(1)
+			return nil
+		},
+	})
+	if !errors.Is(monitorErr, context.Canceled) {
+		t.Fatalf("monitor exited with %v, want context.Canceled", monitorErr)
+	}
+	if got := onChangedCalls.Load(); got != 0 {
+		t.Fatalf("OnChanged calls = %d, want 0 while staying ready with identical catalog", got)
+	}
+	if got := credChanges.Load(); got != 1 {
+		t.Fatalf("OnAntigravityCredentialsChanged calls = %d, want 1", got)
+	}
+	if native.ContextHasParkedResident(contextKey) {
+		t.Fatal("stale parked Antigravity resident survived OAuth token rotation")
+	}
+
+	// Next CommandProviderPrepare must NOT return already_ready for the retired resident.
+	got := sendPrepare(t, "prep-after-rotation")
+	if got["outcome"] != "ready" {
+		t.Fatalf("after rotation: outcome=%v, want ready (fresh prepare, not already_ready)", got)
+	}
+	if starts := freshPrepareStarts.Load(); starts != 1 {
+		t.Fatalf("fresh prepare starts after rotation = %d, want 1", starts)
+	}
+}
+
 type mainTestIdentityStore struct{ value transport.Identity }
 
 func (s mainTestIdentityStore) LoadOrCreate(context.Context) (transport.Identity, error) {
