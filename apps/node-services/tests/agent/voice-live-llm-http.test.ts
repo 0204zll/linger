@@ -670,6 +670,7 @@ describe("voice-live-llm-http", () => {
       });
       const body = await res.text();
       expect(exhaustedSpy).toHaveBeenCalledTimes(1);
+      expect(exhaustedSpy.mock.calls[0]?.[0].timeoutMs).toBe(6_000);
       expect(body).toContain("event: error");
       expect(body).toContain('"code":"invalid_output"');
     } finally {

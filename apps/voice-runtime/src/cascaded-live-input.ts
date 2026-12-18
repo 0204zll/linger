@@ -23,6 +23,7 @@ const EXTERNAL_VAD_WINDOW_SAMPLES = 512; // 32 ms at 16 kHz (matches Silero)
 export interface CascadedInputCommit {
   readonly itemId: string;
   readonly text: string;
+  readonly language?: string;
   readonly eouWaitMs: number;
   readonly eotInferenceMs: number;
 }
@@ -86,6 +87,7 @@ export class CascadedInputPipeline {
   #uncommittedSpeechPending = false;
   #committedSegments: string[] = [];
   #currentPartial = "";
+  #language?: string;
   #carriedTurn: CascadedInputCommit | undefined;
 
   constructor(options: CascadedInputPipelineOptions) {
@@ -421,6 +423,7 @@ export class CascadedInputPipeline {
               event.endOffsetMs,
             );
           }
+          if (event.language) this.#language = event.language;
           const isFinal = event.kind === "final";
           if (isFinal) {
             this.#committedSegments.push(text);
@@ -534,6 +537,7 @@ export class CascadedInputPipeline {
       if (event.type === "speech_started") {
         this.#activeItemId = this.#callbacks.nextItemId();
         this.#uncommittedSpeechPending = true;
+        this.#language = undefined;
         this.#committedSegments = [];
         this.#currentPartial = "";
         this.#lastTurnTranscriptEndMs = 0;
@@ -597,6 +601,7 @@ export class CascadedInputPipeline {
         this.#callbacks.onCommit({
           itemId: carried && !spoken ? carried.itemId : itemId,
           text: carried ? joinPhrases([carried.text, spoken]) : spoken,
+          language: this.#language ?? carried?.language,
           eouWaitMs: event.eouWaitMs,
           eotInferenceMs: event.eotInferenceMs,
         });

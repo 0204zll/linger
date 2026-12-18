@@ -112,6 +112,7 @@ describe("Soniox streaming", () => {
       enable_endpoint_detection: true,
     });
     expect(config).not.toHaveProperty("language_hints");
+    expect(config).not.toHaveProperty("enable_language_identification");
     expect(config).not.toHaveProperty("enable_speaker_diarization");
     expect(config).not.toHaveProperty("endpoint_latency_adjustment_level");
     expect(config).not.toHaveProperty("endpoint_sensitivity");
@@ -175,6 +176,7 @@ describe("Soniox streaming", () => {
               tokens: [
                 {
                   text: "Hello",
+                  language: "en",
                   is_final: true,
                   start_ms: 80,
                   end_ms: 320,
@@ -202,6 +204,7 @@ describe("Soniox streaming", () => {
       apiKey: "soniox-secret",
       model: "stt-rt-v6",
       languageHints: ["zh"],
+      identifyLanguage: true,
       webSocketUrl: `ws://127.0.0.1:${port}`,
       dictation: true,
     });
@@ -219,9 +222,11 @@ describe("Soniox streaming", () => {
         sonioxRealtimeSessionConfig({
           model: "stt-rt-v6",
           languageHints: ["zh"],
+          identifyLanguage: true,
           dictation: true,
         }),
       ]);
+      expect(configs[0]).toHaveProperty("enable_language_identification", true);
       // The key goes with the connection, never in the start request.
       expect(authorization).toBe("Bearer soniox-secret");
       expect(JSON.stringify(configs)).not.toContain("soniox-secret");
@@ -232,6 +237,7 @@ describe("Soniox streaming", () => {
         startOffsetMs: 80,
         endOffsetMs: 720,
         text: "Hello world",
+        language: "en",
         speakerId: "spk_1",
       });
       expect(final?.words).toEqual([

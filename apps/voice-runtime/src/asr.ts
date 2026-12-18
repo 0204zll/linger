@@ -19,6 +19,7 @@ export interface ASREvent {
   endOffsetMs: number;
   committedThroughMs?: number;
   text?: string;
+  language?: string;
   words?: ASRWord[];
   speakerId?: string;
 }
