@@ -127,12 +127,13 @@ interface ActiveReplyTurn {
   failureHistoryEntry?: ConversationMessage;
 }
 
+// Keep speech in sync with the Web zh-CN.json entries
+// voiceSession.liveTimeoutBeforeTool and voiceSession.liveTimeoutAfterTool.
 function timeoutNotice(
   afterTool: boolean,
-  spokenLanguage?: string,
+  language?: string,
   interfaceLanguage?: string,
 ): LiveTimeoutNotice {
-  const language = spokenLanguage?.toLowerCase().split("-")[0];
   const chinese =
     language === "zh" || (language !== "en" && interfaceLanguage === "zh-CN");
   if (afterTool)

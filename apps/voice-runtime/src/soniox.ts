@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import WebSocket from "ws";
 
 import {
+  addSpeechDuration,
   type ASREvent,
   type ASRProvider,
   type ASRStream,
   type ASRWord,
+  dominantLanguage,
   speakerIdFromOneBased,
 } from "./asr.js";
 import { ASREventQueue } from "./event-queue.js";
@@ -545,8 +547,19 @@ export class SonioxASRStream implements ASRStream {
       endOffsetMs: endMs,
       text: trimmed,
     };
-    const language = tokens.find((token) => token.language)?.language;
-    if (language) event.language = language;
+    const languageMs = new Map<string, number>();
+    for (const token of timed) {
+      if (!token.language || !/[\p{L}\p{N}]/u.test(token.text ?? "")) continue;
+      addSpeechDuration(
+        languageMs,
+        token.language,
+        token.end_ms! - token.start_ms!,
+      );
+    }
+    if (languageMs.size) {
+      event.languageMs = languageMs;
+      event.language = dominantLanguage(languageMs);
+    }
     const speakerId = sonioxSpeakerId(tokens);
     if (speakerId) event.speakerId = speakerId;
     const words = mapSonioxWords(trimmed, endMs, tokens);

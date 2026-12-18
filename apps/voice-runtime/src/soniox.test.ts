@@ -183,7 +183,8 @@ describe("Soniox streaming", () => {
                   speaker: "1",
                 },
                 {
-                  text: " world",
+                  text: " \u4f60\u597d",
+                  language: "zh",
                   is_final: true,
                   start_ms: 320,
                   end_ms: 720,
@@ -236,13 +237,19 @@ describe("Soniox streaming", () => {
       expect(final).toMatchObject({
         startOffsetMs: 80,
         endOffsetMs: 720,
-        text: "Hello world",
-        language: "en",
+        text: "Hello \u4f60\u597d",
+        language: "zh",
         speakerId: "spk_1",
       });
+      expect(final?.languageMs).toEqual(
+        new Map([
+          ["en", 240],
+          ["zh", 400],
+        ]),
+      );
       expect(final?.words).toEqual([
         { startOffsetMs: 80, endOffsetMs: 320, textStart: 0, textEnd: 5 },
-        { startOffsetMs: 320, endOffsetMs: 720, textStart: 6, textEnd: 11 },
+        { startOffsetMs: 320, endOffsetMs: 720, textStart: 6, textEnd: 8 },
       ]);
       expect(
         seen.find((event) => event.kind === "utterance_end"),

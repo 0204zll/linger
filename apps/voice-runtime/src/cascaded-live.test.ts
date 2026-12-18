@@ -2,7 +2,12 @@ import { once } from "node:events";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { sanitizeTextForSpeech } from "./tts-text.js";
-import type { ASREvent, ASRProvider, ASRStream } from "./asr.js";
+import {
+  offsetASREvent,
+  type ASREvent,
+  type ASRProvider,
+  type ASRStream,
+} from "./asr.js";
 import {
   CascadedLiveSession,
   type CascadedLiveTurnMetrics,
@@ -1806,6 +1811,105 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  const zhTimeoutBeforeTool =
+    "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002";
+
+  it("chooses each timeout language by speech duration and falls back to the current partial", async () => {
+    const asr = createFakeAsr();
+    const speech = Array<boolean>(6).fill(true);
+    const silence = Array<boolean>(12).fill(false);
+    function final(
+      language: string | undefined,
+      text: string,
+      startOffsetMs = 0,
+      endOffsetMs = 192,
+    ): ASREvent {
+      return { kind: "final", language, text, startOffsetMs, endOffsetMs };
+    }
+    const en = "My reply timed out. I didn't take any action.";
+    const turns: [ASREvent[], string][] = [
+      [
+        [
+          final("en", "OK", 0, 40),
+          final("zh", "\u67e5\u770b", 40, 96),
+          final("zh_CN", "\u4eca\u5929\u7684", 96, 152),
+          final("en", "PR", 152),
+        ],
+        zhTimeoutBeforeTool,
+      ],
+      [
+        [
+          { ...final("zh", "\u67e5"), kind: "partial" },
+          final(undefined, "Check my calendar."),
+        ],
+        en,
+      ],
+      [[final("yue", "\u4f60\u597d")], zhTimeoutBeforeTool],
+      [
+        [
+          {
+            ...final("zh", "OK \u67e5\u770b", 0, 160),
+            languageMs: new Map([
+              ["en", 76],
+              ["zh", 84],
+            ]),
+          },
+          final("en", "PR", 160),
+        ],
+        en,
+      ],
+      [
+        [{ ...final(" cmn-Hans ", "\u67e5\u770b"), kind: "partial" }],
+        zhTimeoutBeforeTool,
+      ],
+    ];
+    const spoken: string[] = [];
+    const session = await CascadedLiveSession.open({
+      asr: asr.provider,
+      vad: createScriptedVad(turns.flatMap(() => [...speech, ...silence])),
+      eotDetector: { predict: async () => 0.95 },
+      turnControllerOptions: {
+        requireFinalForCommit: false,
+        fastCommitSilenceMs: 160,
+        shortUtteranceSilenceMs: 160,
+      },
+      setup: {
+        instructions: "Speak briefly.",
+        tools: [],
+        history: [],
+        interfaceLanguage: () => "en",
+      },
+      llmStream: async function* () {
+        yield { type: "error", code: "timed_out", message: "deadline" };
+      },
+      tts: {
+        synthesize: async ({ text }) => {
+          spoken.push(text);
+          return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
+        },
+      },
+    });
+    onTestFinished(() => session.close());
+    const iter = session.events()[Symbol.asyncIterator]();
+    const turnMs = (speech.length + silence.length) * 32;
+    for (const [i, [events, expected]] of turns.entries()) {
+      for (let j = 0; j < speech.length; j++)
+        await session.appendAudio(new Int16Array(768));
+      for (const event of events)
+        await asr.push(offsetASREvent(event, i * turnMs));
+      for (let j = 0; j < silence.length; j++)
+        await session.appendAudio(new Int16Array(768));
+      const reply = await collectUntil(
+        iter,
+        (ev) => ev.type === "response_finished",
+      );
+      expect(spoken[i]).toEqual(expected);
+      expect(reply).toContainEqual(
+        expect.objectContaining({ type: "text_delta", text: spoken[i] }),
+      );
+    }
+  });
+
   it.each([
     { mode: "silent", usesTool: false, noAudio: false },
     {
@@ -1813,8 +1917,7 @@ describe("CascadedLiveSession", () => {
       usesTool: false,
       noAudio: false,
       language: "zh",
-      expected:
-        "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002",
+      expected: zhTimeoutBeforeTool,
     },
     {
       mode: "Chinese speech after tool",
@@ -1830,8 +1933,7 @@ describe("CascadedLiveSession", () => {
       usesTool: false,
       noAudio: false,
       ui: "zh-CN",
-      expected:
-        "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002",
+      expected: zhTimeoutBeforeTool,
     },
     {
       mode: "English speech",

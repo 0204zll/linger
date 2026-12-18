@@ -58,9 +58,10 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
   request and its failure record from history.
 - A foreground model timeout keeps the user request and its execution status
   in conversation history. Speak a short notice through local TTS without a
-  second model call. Use the current utterance's recognized language for the
-  English or Chinese notice, falling back to the publisher's interface language
-  and then English. Keep that language through tool rounds. Retain tool results
+  second model call. Choose the English or Chinese notice by total recognized
+  speech duration in the current turn's final segments. Use the current partial
+  only without a final language, then fall back to the publisher's interface
+  language and English. Keep that language through tool rounds. Retain tool results
   and never infer failure or retry a write from a reply timeout. If the notice
   cannot play, send its text in `reply_done.timeout_notice` for display only.
   Keep `reply_done.code` so older clients can localize it.
