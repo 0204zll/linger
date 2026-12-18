@@ -466,19 +466,27 @@ export function setupModelsFromDocuments(
     const memoryKind = !fits
       ? parseSetupModelEnum(reason?.memory_kind, SETUP_MEMORY_KINDS)
       : undefined;
+    const isDiskInsufficient = unavailableCode === "DISK_INSUFFICIENT";
+    const minimumMemoryBytes = byteCount(model.minimum_memory_bytes)
+      ? model.minimum_memory_bytes
+      : undefined;
+    // Disk refusals carry disk bytes in reason.need_bytes; never fall back to
+    // RAM minimums for disk needs or copy disk needs into memoryBytes.
     const fallbackNeeds = byteCount(reason?.need_bytes)
       ? reason.need_bytes
-      : byteCount(model.minimum_memory_bytes)
-        ? model.minimum_memory_bytes
+      : !isDiskInsufficient
+        ? minimumMemoryBytes
         : undefined;
     const ramUnlockBytes =
-      !tooLarge && !fits
+      !tooLarge && !fits && !isDiskInsufficient
         ? resolveRamUnlockBytes(model, fit, hostAvailableRamBytes)
         : undefined;
     const needs = ramUnlockBytes ?? fallbackNeeds;
     const memoryBytes = byteCount(model.memory_bytes)
       ? model.memory_bytes
-      : (fallbackNeeds ?? needs ?? 0);
+      : isDiskInsufficient
+        ? (minimumMemoryBytes ?? 0)
+        : (fallbackNeeds ?? needs ?? 0);
     const name = text(model.name) ?? library;
     const displayName = text(model.display_name, 120);
     const rawGroupId = text(model.group_id, 120);

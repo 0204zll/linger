@@ -3839,6 +3839,14 @@ describe("setup page model picker", () => {
         needsMemoryBytes: Math.round(24.2 * GB),
         memoryBytes: 10 * GB,
       }),
+      option({
+        library: "disk-low-generic:Q4_K_M",
+        name: "Disk Low Generic (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "DISK_INSUFFICIENT",
+        memoryBytes: 10 * GB,
+      }),
     ];
 
     // 63.41 GiB (64 GB PC with ~600 MiB iGPU reservation) matches exact 64.00 GiB
@@ -3880,6 +3888,9 @@ describe("setup page model picker", () => {
       expect(
         rowFor("disk-low:Q4_K_M").querySelector(".needs")!.textContent,
       ).toBe("Needs 25 GB of disk space");
+      expect(
+        rowFor("disk-low-generic:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Not enough disk space");
     }
 
     // Chinese locale verifies translated GPU/VRAM/RAM copy on 63.41 GiB Windows host.
@@ -3908,6 +3919,9 @@ describe("setup page model picker", () => {
     expect(
       rowFor("gpu-unsupported:Q4_K_M").querySelector(".needs")!.textContent,
     ).toBe(zhCN.setup.needsGpuUnsupported);
+    expect(
+      rowFor("disk-low-generic:Q4_K_M").querySelector(".needs")!.textContent,
+    ).toBe(zhCN.setup.needsMoreDiskSpace);
 
     // Reserved-RAM tier tolerance across 16 / 24 / 32 / 48 GB machines (and exact 32 GB
     // does not over-snap to 36 GB).
