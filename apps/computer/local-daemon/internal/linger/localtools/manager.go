@@ -46,8 +46,11 @@ type Options struct {
 	// window-share watcher helper; empty auto-discovers next to the daemon.
 	WindowShareHelperPath string
 	// UIFeatures overrides rollout toggles; nil resolves from Environment.
-	UIFeatures  *computerconfig.UIFeatures
-	Environment map[string]string
+	UIFeatures *computerconfig.UIFeatures
+	// CLICredentials looks up the Daemon-managed Agent TeamHub CLI credential
+	// for best-effort Computer Use progress screenshot uploads.
+	CLICredentials CLICredentialLookup
+	Environment    map[string]string
 }
 
 type Manager struct {

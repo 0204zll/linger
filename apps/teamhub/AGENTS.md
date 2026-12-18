@@ -857,3 +857,20 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   (`InvalidateRoomBackgroundTasks`, registered in `human-events.yaml`) hints to
   every origin/home Room (`ListTaskOriginRoomIDs`, excluding quiet Tasks)
   without adding origin `room_events` rows or locks.
+- Computer Use progress screenshots (`POST /api/agent/v1/computer/progress-screenshot`,
+  `internal/agentsendmessage/computer_screenshot.go`, `agentauth` action
+  `post_computer_screenshot`): accepts one multipart image upload
+  (`image/jpeg`, `image/png`, or `image/webp`, up to 5 MiB, verified by magic
+  bytes and SHA-256, with server-derived filename and an optional single-line
+  plain-text `summary` up to 120 runes that rejects URLs, `@mentions`, and
+  Markdown formatting; omitted `summary` posts image-only) from either a Room Meta (`room`) or
+  delegated Task (`task`) context without opening `send_message` to Tasks.
+  TeamHub locks `agent_registrations FOR UPDATE` before `AuthorizeInTx`
+  (preventing `FOR SHARE -> FOR UPDATE` upgrade deadlocks with concurrent `Send`
+  or parallel Operations), restricts delivery strictly to the Agent's direct
+  chat with its owner/sponsor (rejecting group Rooms, Threads, and non-owner
+  chats with `403`, so desktop screenshots never leak to other members or wake
+  other Agents), enforces a server-side 10 s minimum interval and
+  20-per-10-minute burst cap (`429 rate_limited`), omits Task document bindings
+  and `local_run_id`, and publishes an inline image attachment message with
+  `continues=true`.

@@ -10365,6 +10365,9 @@ type Message struct {
 	// ContextMessages Ordered immutable Room Messages explicitly selected as context for this top-level Message. This is not a Thread or reply hierarchy. Omitted on historical payloads.
 	ContextMessages *[]MessageContext `json:"context_messages,omitempty"`
 
+	// Continues Present and true on an interim Agent progress Message while the Agent is still working (such as --continuing updates or throttled Computer Use progress screenshots); Web keeps these attachments inline instead of auto-opening the side panel.
+	Continues *bool `json:"continues,omitempty"`
+
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt Timestamp `json:"created_at"`
 

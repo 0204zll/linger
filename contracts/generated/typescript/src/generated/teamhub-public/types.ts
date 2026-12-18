@@ -7689,6 +7689,8 @@ export interface components {
       routine_name?: string;
       /** @description Formal Message in this Room that this Message directly answers. */
       reply_to_message_id?: components["schemas"]["Id"];
+      /** @description Present and true on an interim Agent progress Message while the Agent is still working (such as --continuing updates or throttled Computer Use progress screenshots); Web keeps these attachments inline instead of auto-opening the side panel. */
+      continues?: boolean;
       /** @description Shared Thread rooted at this parent-timeline Message. Omitted until the Thread room exists. */
       thread?: components["schemas"]["MessageThreadSummary"];
       /** @description Public emoji Reactions grouped by Reaction ID in first-reacted order. Omitted when the Message has none or does not support Reactions. */

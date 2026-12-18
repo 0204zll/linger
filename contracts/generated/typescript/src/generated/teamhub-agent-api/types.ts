@@ -1069,6 +1069,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/computer/progress-screenshot": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Post a throttled Computer Use progress screenshot to the owner's direct chat.
+     * @description Posts a single image attachment message (with an optional short single-line plain-text summary written in the user's language) and continues=true into the authenticated Agent's direct chat with its owner (either directly from a Room Meta context or from a delegated Task whose work Room is that direct chat). Group Rooms, Threads, Document contexts, URLs, @mentions, and Markdown formatting in summary are rejected, and TeamHub enforces a server-side minimum interval and window cap per Agent.
+     */
+    post: operations["postAgentComputerProgressScreenshot"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/apps/tools/bind": {
     parameters: {
       query?: never;
@@ -1828,6 +1848,7 @@ export interface components {
       | "invalid_tool_arguments"
       | "provider_auth_failed"
       | "provider_rate_limited"
+      | "rate_limited"
       | "provider_unavailable"
       | "tool_execution_failed"
       | "incomplete_response"
@@ -5199,6 +5220,53 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  postAgentComputerProgressScreenshot: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "multipart/form-data": {
+          /** @description Strict JSON metadata object (at most 16 KiB) sent before the file part: invocation_id, media_type (image/jpeg, image/png, or image/webp), size_bytes (1..5242880), sha256 (64 lowercase hex), optional filename (validated; stored name is server-derived), and optional summary (single-line plain text up to 120 runes, no URLs, @mentions, or Markdown syntax; omit for image-only). */
+          metadata: string;
+          /**
+           * Format: binary
+           * @description Raw screenshot image bytes, filename "screenshot", at most 5 MiB.
+           */
+          file: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Screenshot message committed or replayed idempotently. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            accepted: boolean;
+            room_id: string;
+            message_id: string;
+            document_id: string;
+            document_version_id: string;
+            replayed: boolean;
+          };
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      409: components["responses"]["Conflict"];
+      413: components["responses"]["PayloadTooLarge"];
+      429: components["responses"]["TooManyRequests"];
       503: components["responses"]["ServiceUnavailable"];
       default: components["responses"]["InternalError"];
     };

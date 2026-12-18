@@ -31,6 +31,7 @@ func (a *App) agentAPIRoutes() []contractRoute {
 		route(http.MethodPost, "/api/agent/v1/computer/browser-connection", nil, a.requestAgentBrowserConnection),
 		route(http.MethodPost, "/api/agent/v1/computer/permissions/request", nil, a.requestAgentComputerPermissions),
 		route(http.MethodPost, "/api/agent/v1/computer/permissions/status", nil, a.getAgentComputerPermissions),
+		route(http.MethodPost, "/api/agent/v1/computer/progress-screenshot", nil, a.postAgentComputerProgressScreenshot),
 		route(http.MethodPost, "/api/agent/v1/creation-approval-requests", nil, a.submitAgentCreationApprovalRequest),
 		route(http.MethodPost, "/api/agent/v1/direct-messages", nil, a.sendAgentDirectMessage),
 		route(http.MethodPost, "/api/agent/v1/document-comments/replies", nil, a.replyAgentDocumentComment),
