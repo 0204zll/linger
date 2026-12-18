@@ -138,6 +138,11 @@ type Manager struct {
 	// readLoop to exit.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
+	// windowShareMu guards windowShare, the shared macOS ScreenCaptureKit +
+	// floating PiP helper across all active Operations so concurrent CUA tasks
+	// stack in one preview deck. Never hold windowShareMu while calling close().
+	windowShareMu sync.Mutex
+	windowShare   *windowShareWatcher
 	// routeMu guards persisted per-owner Domain Route Memory.
 	routeMu      sync.Mutex
 	domainRoutes map[string]map[string]domainRouteRecord
@@ -573,12 +578,12 @@ func (m *Manager) discoverCatalog(ctx context.Context, op *operation) (*toolCata
 // closes its client; if that cleanup is unconfirmed, the client stays in
 // op.cua for op.close and later calls fail instead of opening a second one.
 func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
-	// Close any replaced window-share watcher after releasing cuaMu so its
+	// Release any replaced window-share handle after releasing cuaMu so its
 	// readLoop callback cannot deadlock with StopComputerUseApp/StopAllComputerUse.
-	var oldWatcher *windowShareWatcher
+	var oldSession *cuaSession
 	defer func() {
-		if oldWatcher != nil {
-			oldWatcher.close()
+		if oldSession != nil {
+			oldSession.releaseWindowShare()
 		}
 	}()
 	op.cuaMu.Lock()
@@ -611,7 +616,11 @@ func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
 		return nil, errors.Join(err, closeErr)
 	}
 	if previous := op.cua; previous != nil {
-		oldWatcher = previous.windowShare
+		// Only release non-shared (per-session) watchers on driver replacement;
+		// the Manager-shared singleton keeps this Operation's live task watches.
+		if !previous.windowShareShared {
+			oldSession = previous
+		}
 		// A session replacing one whose driver stopped keeps the app it
 		// brought forward, so a user who switched apps meanwhile has still
 		// taken over.
@@ -1031,6 +1040,7 @@ func (m *Manager) Close() error {
 		}
 	}
 	m.mu.Unlock()
+	m.closeSharedWindowShare()
 	closeMacQueryHelper()
 	return errors.Join(errs...)
 }
