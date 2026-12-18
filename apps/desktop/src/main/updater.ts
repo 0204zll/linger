@@ -413,7 +413,6 @@ export class UpdaterModule implements Module {
         (current.kind === "ready" ||
           current.kind === "waiting" ||
           current.kind === "installing" ||
-          current.kind === "downloading" ||
           current.kind === "available") &&
         compareVersions(current.version, shell.version) >= 0
       ) {

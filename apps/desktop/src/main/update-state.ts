@@ -237,6 +237,8 @@ export async function installDesktopUpdate({
   };
   readonly bundleUpdater?: {
     state(): BundleUpdaterState;
+    shouldManageUpdates?(): Promise<boolean> | boolean;
+    check?(): Promise<void>;
   };
 }): Promise<void> {
   const shellKind = updater.state().kind;
@@ -257,21 +259,37 @@ export async function installDesktopUpdate({
     await orchestrator!.applyStaged();
     return;
   }
-  if (shellKind === "checking") {
+  if (shellKind === "checking" || shellKind === "failed") {
     return;
   }
   const bundleState = bundleUpdater?.state();
   if (bundleState?.kind === "shell-required") {
     if (shellKind === "idle" && updater.canSelfUpdate?.() && updater.check) {
-      await updater.check();
-      const afterCheck = updater.state().kind;
-      if (afterCheck === "available") {
-        await updater.install();
+      await checkDesktopUpdates({
+        updater: { check: () => updater.check!() },
+        ...(bundleUpdater?.check
+          ? {
+              bundleUpdater: {
+                ...(bundleUpdater.shouldManageUpdates
+                  ? {
+                      shouldManageUpdates: () =>
+                        bundleUpdater.shouldManageUpdates!(),
+                    }
+                  : {}),
+                check: () => bundleUpdater.check!(),
+              },
+            }
+          : {}),
+      });
+      const nextBundleState = bundleUpdater?.state();
+      if (
+        updater.state().kind !== "idle" ||
+        nextBundleState?.kind !== "shell-required"
+      ) {
         return;
       }
-      if (afterCheck !== "idle") {
-        return;
-      }
+      await updater.openDownloadPage(nextBundleState.minShellVersion);
+      return;
     }
     await updater.openDownloadPage(bundleState.minShellVersion);
     return;
