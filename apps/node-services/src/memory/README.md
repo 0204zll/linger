@@ -196,8 +196,13 @@ Core configuration:
   (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
-  step, retry or correction. An answer still invalid after them is split into two halves, and windows whose facts drift into another
-  language are extracted once more; both are steps of the same chain (`first`, `split-<n>`, `<step>-drift`). Each
+  step, retry or correction. An answer still invalid after them is split into two halves in the same chain.
+  If the first half fails without completing a window, the second half receives one chain call without further
+  splitting. This limits a 16-window batch with invalid output on every call to nine calls. Memory stores
+  completed windows (even those with an empty fact list) and retries missing ones on the next sync. If a half
+  fails and neither half completes a window, Memory reports the failure. An offline Computer still fails the
+  batch. Windows whose facts drift into another
+  language are extracted once more. Both retries use the same chain (`first`, `split-<n>`, `<step>-drift`). Each
   sync keeps at most two batches on the queue at once. Backfill write transactions are short and share Memory's connection pool
   with recall. Windows are recorded by content hash in `memory_index.session_fact_windows`, so only new or changed
   windows are extracted and failed windows retry on the next sync; facts of unchanged windows are rebound to the
