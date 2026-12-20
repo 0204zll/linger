@@ -181,7 +181,8 @@ Core configuration:
   and does not start without it. It also enables the Raw Chunk persistent index and search.
 - The full Raw Chunk reconciliation runs once at service start and then at the built-in interval.
 - Session facts: after Raw Chunk sync finishes an Agent (without blocking indexing), Memory extracts Session facts
-  into `memory_index.session_facts`, following Hindsight retain. Facts come from Room conversations, recording
+  into `memory_index.session_facts`, following Hindsight retain. A source that failed to index does not hold this back: facts are
+  extracted from every source's last indexed version, and the sync still reports the failure. Facts come from Room conversations, recording
   transcripts, Pocket Notes and imported mail; My pages, the Wiki, period reports and the Profile stay chunk-only.
   Mail is chosen by the `- Class:` line TeamHub writes into it: `self_sent`, `direct_inbound` and
   `system_notification` are extracted, and so is every message of a thread with a `self_sent` message; marketing,
