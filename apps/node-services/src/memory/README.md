@@ -392,7 +392,7 @@ Memory does not normalize Documents: it reads My pages and imported mail as the 
 Documents whose indexed hash differs, `personal_document_markdown`. A My pages Document is dated by its Version; an
 imported mail message by the send time in its `- Timestamp:` header and named by its `# subject` line, because TeamHub
 stores every message at the time of the import (the Version time and file name are used only when the header has no
-readable time or subject). The normalizer TeamHub's job calls is
+readable time, a time outside the years 1000 to 9999, or no subject). The normalizer TeamHub's job calls is
 `apps/node-services/src/document-normalizer`, served by LLM Wiki in a restricted worker thread of this process. It
 converts PDF, DOC/DOCX, PPTX, XLSX, ODT/ODS/ODP, EPUB, EML/MHTML, Office templates and SVG into canonical Markdown.
 There is no OCR: a PDF gives only its text layer, so a scanned PDF has no text, and raster images are unsupported.
