@@ -13793,6 +13793,12 @@ type ListDocumentHistoryParams struct {
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// OpenDocumentParams defines parameters for OpenDocument.
+type OpenDocumentParams struct {
+	// Background Skip Recent for session renewals and panels whose explicit opens are recorded separately.
+	Background *bool `form:"background,omitempty" json:"background,omitempty"`
+}
+
 // ListDocumentVersionsParams defines parameters for ListDocumentVersions.
 type ListDocumentVersionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`

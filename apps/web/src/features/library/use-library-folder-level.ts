@@ -19,6 +19,7 @@ import { folderChildren, folderTrail } from "./library-folder-browser";
 import type { WorkspaceTab } from "./library-workspace-tabs";
 
 export type LibraryView = "recent" | "shared";
+export const RECENT_CARD_LIMIT = 12;
 
 interface LibraryFolderLevelInput {
   client: TeamHubClient;
@@ -97,7 +98,7 @@ export function useLibraryDocuments(view: LibraryView, enabled: boolean) {
             query: {
               view,
               ...(pageParam ? { cursor: pageParam } : {}),
-              limit: 50,
+              limit: view === "recent" ? RECENT_CARD_LIMIT : 50,
             },
           },
         }),

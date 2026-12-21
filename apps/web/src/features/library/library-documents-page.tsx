@@ -25,7 +25,6 @@ import {
 import { DocumentDeleteDialog } from "./document-delete-dialog";
 import {
   LibraryGetStarted,
-  LibraryGuideRecentCards,
   LibraryGuideRows,
 } from "./guides/library-get-started";
 import { LibraryTabIntro } from "./guides/library-tab-intro";
@@ -51,6 +50,7 @@ import { MyDocumentsTreeView } from "./my-documents-tree-view";
 import { SharedDocumentsTree } from "./shared-documents-tree";
 import { canRenameDocument, useDocumentRename } from "./use-document-rename";
 import {
+  RECENT_CARD_LIMIT,
   useLibraryDocuments,
   useLibraryFolderLevel,
 } from "./use-library-folder-level";
@@ -64,9 +64,6 @@ const UnifiedDocumentTimelineDialog = lazy(() =>
     (module) => ({ default: module.UnifiedDocumentTimelineDialog }),
   ),
 );
-
-/** The centered Library column fits one row of four Recent cards. */
-const RECENT_CARD_LIMIT = 12;
 
 export function LibraryDocumentsPage() {
   const { client } = useTeamHubRuntime();
@@ -136,7 +133,7 @@ export function LibraryDocumentsPage() {
   const createBusy =
     Boolean(treeModel.creating) || treeModel.pending || Boolean(tree.error);
   // My pages' top level always ends with the guides; with nothing of one's
-  // own yet they are all it lists. Recent always ends with them too.
+  // own yet they are all it lists.
   const nothingOwned =
     tree.isSuccess &&
     treeItems.length === 0 &&
@@ -236,7 +233,6 @@ export function LibraryDocumentsPage() {
               error={recent.error}
               pending={recent.isPending}
               tenantId={tenantId}
-              trailing={<LibraryGuideRecentCards tenantId={tenantId} />}
             />
             {/* Each tab's own control sits at the end of the tab row. */}
             <div className="workspace-tab-row">

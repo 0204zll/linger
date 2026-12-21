@@ -75,6 +75,18 @@ func TestUnifiedDocumentSharedTreeIsActorPrivateAndAccessFiltered(t *testing.T) 
 		t.Fatalf("Wiki page capabilities=%+v draft=%s native=%t error=%v",
 			wikiPage.Capabilities, wikiPage.DraftCapability, wikiPage.CanEditNativeContent, err)
 	}
+	if err := service.RecordRecentOpen(ctx, "account_document_a", wikiPage.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Older clients could record a generated page. Filter those rows on read too.
+	if _, err := db.ExecContext(ctx, `INSERT INTO document_recent_opens(tenant_id,document_id,last_opened_at)
+		VALUES('tenant_document_a','document_wiki_page_a',clock_timestamp())`); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := service.List(ctx, document.ListInput{AccountID: "account_document_a", View: document.ViewRecent, Limit: 1})
+	if err != nil || len(recent.Items) != 0 {
+		t.Fatalf("generated Wiki page in Recent: %+v err=%v", recent.Items, err)
+	}
 	folder, err := service.CreateSharedFolder(ctx, document.SharedFolderInput{AccountID: "account_document_a", TenantID: "tenant_document_a", Name: "Projects"})
 	if err != nil {
 		t.Fatal(err)

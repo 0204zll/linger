@@ -42,7 +42,7 @@ export type LibraryRowDocument = TeamHubDocumentTreeSummary &
   Partial<Pick<TeamHubDocument, "from">>;
 
 /**
- * The most recently updated Documents as one row of cards above the tabs, so
+ * The most recently opened Documents as one row of cards above the tabs, so
  * the file a reader was just in is one click away.
  */
 export function RecentDocumentCards({
@@ -50,14 +50,11 @@ export function RecentDocumentCards({
   error,
   pending,
   tenantId,
-  trailing,
 }: {
   documents: TeamHubDocument[];
   error: Error | null;
   pending: boolean;
   tenantId: string;
-  /** Cards after the opened Documents: the guides. */
-  trailing?: ReactNode;
 }) {
   const translation = useTranslation();
   const { t } = translation;
@@ -65,8 +62,7 @@ export function RecentDocumentCards({
   // it comes back after loading or an error.
   const shown = !pending && !error;
   const carousel = useCarouselEdges(shown ? documents.length : -1);
-  // Nothing opened and nothing to follow: the row would only say so.
-  if (!pending && !error && documents.length === 0 && !trailing) return null;
+  if (shown && documents.length === 0) return null;
   const arrow = buttonClassName({ size: "icon" });
   return (
     <section aria-label={t(m.recent)} className="workspace-recent">
@@ -119,7 +115,6 @@ export function RecentDocumentCards({
               </article>
             );
           })}
-          {trailing}
         </div>
       )}
     </section>

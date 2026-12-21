@@ -8,8 +8,10 @@
   The built-in guides (`guides/`, bundled in Web, never Documents or Wiki
   sources) are example pages: rows in the My pages root, below one's own
   pages (alone, above a bar that points to New and drops, while nothing is
-  owned), and covers at the end of Recent, after the Documents opened most
-  recently, so Recent always shows. Each guide reads at
+  owned). Recent shows up to twelve explicitly opened files from My pages or
+  Shared with me across folders, newest open first. Hide it when empty.
+  Guides, generated Wiki pages, imported mail and meeting files stay out.
+  A personal page used as a Wiki source remains eligible. Each guide reads at
   `/library/guides/:guideId`.
   An empty Shared with me root, and Meetings before the first meeting, show
   the same kind of bar saying where their items come from. The bars carry no

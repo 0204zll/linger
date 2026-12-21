@@ -615,7 +615,12 @@ describe("Library Documents", () => {
             .map((request) =>
               Object.fromEntries(new URL(request.url).searchParams),
             ),
-        ).toContainEqual(expect.objectContaining({ limit: "50", view })),
+        ).toContainEqual(
+          expect.objectContaining({
+            limit: view === "recent" ? "12" : "50",
+            view,
+          }),
+        ),
       );
     },
   );
@@ -653,23 +658,23 @@ describe("Library Documents", () => {
         .requestsTo("GET", "/v0/library/documents")
         .map((request) => new URL(request.url).searchParams.get("view")),
     ).not.toContain("owned");
-    const recent = screen.getByRole("region", { name: "Recent" });
-    for (const place of [examples, recent]) {
-      expect(
-        within(place).getByRole("link", {
-          name: /Getting started with Linger/,
-        }),
-      ).toHaveAttribute(
-        "href",
-        "/t/tenant-northstar/library/guides/getting-started",
-      );
-      expect(
-        within(place).getByRole("link", { name: /How your Wiki learns/ }),
-      ).toHaveAttribute(
-        "href",
-        "/t/tenant-northstar/library/guides/how-your-wiki-learns",
-      );
-    }
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Recent" })).toBeNull(),
+    );
+    expect(
+      within(examples).getByRole("link", {
+        name: /Getting started with Linger/,
+      }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/library/guides/getting-started",
+    );
+    expect(
+      within(examples).getByRole("link", { name: /How your Wiki learns/ }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/library/guides/how-your-wiki-learns",
+    );
     expect(within(examples).getAllByText("Example")).toHaveLength(2);
     // .workspace-file-context is unlayered and sets display, so a flex
     // utility on the same element would lose; the layout sits inside it.
@@ -689,25 +694,23 @@ describe("Library Documents", () => {
     ).toBeNull();
   });
 
-  it("keeps the guides in Recent on Shared with me while nothing is owned", async () => {
+  it("limits Recent to the first twelve opened files without appending example pages", async () => {
     const runtime = await signedInRuntime();
+    const base = seedNativeDocument(runtime, "my-page");
     runtime.server.on("GET", "/v0/library/documents", () => ({
-      items: [],
+      items: Array.from({ length: 15 }, (_, i) => ({
+        ...base,
+        id: "open-" + i,
+        title: "Opened " + i,
+      })),
       page: { has_more: false },
     }));
     renderPage(runtime);
-
-    fireEvent.click(await screen.findByRole("tab", { name: "Shared with me" }));
-    expect(
-      await screen.findByRole("heading", {
-        name: "Nothing shared with you yet",
-      }),
-    ).toBeVisible();
-    expect(
-      within(screen.getByRole("region", { name: "Recent" })).getByRole("link", {
-        name: /Getting started with Linger/,
-      }),
-    ).toBeVisible();
+    const recent = await screen.findByRole("region", { name: "Recent" });
+    const links = await within(recent).findAllByRole("link");
+    expect(links).toHaveLength(12);
+    expect(links[0]).toHaveAccessibleName(/Opened 0/);
+    expect(links.at(-1)).toHaveAccessibleName(/Opened 11/);
   });
 
   it("keeps the guides below one's own pages in My pages", async () => {
@@ -722,12 +725,6 @@ describe("Library Documents", () => {
     expect(links.at(-1)).toHaveAccessibleName(/How your Wiki learns/);
     expect(links.length).toBeGreaterThan(2);
     expect(screen.queryByText("Add your first page")).toBeNull();
-    // Recent keeps them after whatever was opened.
-    expect(
-      within(screen.getByRole("region", { name: "Recent" })).getByRole("link", {
-        name: /Getting started with Linger/,
-      }),
-    ).toBeVisible();
   });
 
   it("does not expose Favorite controls or views", async () => {

@@ -6205,25 +6205,6 @@ button.question-choice:focus-visible {
 .workspace-recent-card:focus-within .workspace-recent-frame {
   background: hsl(var(--town-accent));
 }
-/* A guide's card: its cover over the title, in a white card as tall as the
-   page sketches' frames. */
-.workspace-recent-guide {
-  height: 148px;
-  overflow: hidden;
-  background: hsl(var(--town-card));
-  box-shadow: var(--town-shadow-outline);
-  transition: box-shadow 0.15s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.workspace-recent-guide:hover {
-  box-shadow: var(--town-shadow-sm);
-}
-.workspace-recent-guide > img {
-  display: block;
-  width: 100%;
-  min-height: 0;
-  flex: 1;
-  object-fit: cover;
-}
 .workspace-recent-sheet {
   display: flex;
   min-width: 0;
