@@ -63,14 +63,32 @@ function createTranslation(
 
 export const sourceTranslation = createTranslation(SOURCE_LANGUAGE, undefined);
 let translation = sourceTranslation;
+const loadedTranslations = new Map<Language, Translation>();
+
+/** Document readers can reuse a loaded catalog before mounting the editor. */
+export function getLoadedTranslation(
+  language: Language,
+): Translation | undefined {
+  return language === SOURCE_LANGUAGE
+    ? sourceTranslation
+    : loadedTranslations.get(language);
+}
 
 /** Load a document's catalog without changing the interface or the account. */
 export async function loadTranslation(
   language: Language,
 ): Promise<Translation> {
   if (language === SOURCE_LANGUAGE) return sourceTranslation;
-  return createTranslation(language, await catalogLoaders[language]());
+  const cached = loadedTranslations.get(language);
+  if (cached) return cached;
+  const catalog = await catalogLoaders[language]();
+  // Another reader may have finished the same import while we waited.
+  const loaded =
+    loadedTranslations.get(language) ?? createTranslation(language, catalog);
+  loadedTranslations.set(language, loaded);
+  return loaded;
 }
+
 // A newer choice wins when two catalogs are still loading.
 let latestRequest = 0;
 const listeners = new Set<() => void>();
@@ -177,5 +195,6 @@ export async function restoreLanguage() {
 export function resetLanguageForTest() {
   latestRequest += 1;
   translation = sourceTranslation;
+  loadedTranslations.clear();
   for (const listener of listeners) listener();
 }

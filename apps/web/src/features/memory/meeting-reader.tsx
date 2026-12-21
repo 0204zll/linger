@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useKnowledgeTranslation } from "@/components/use-knowledge-translation";
 import { ReadOnlyBlockNoteDocumentLoader } from "@/components/read-only-blocknote-document-loader";
 import { Button } from "@/components/ui/button";
+import { DocumentBodySkeleton } from "@/features/rooms/documents/document-body-skeleton";
 import { ArtifactContentRendererLoader } from "@/features/rooms/files/artifact-content-renderer-loader";
 import {
   downloadArtifactPreview,
@@ -65,7 +66,9 @@ export function MeetingReader({
 }) {
   const t = useT();
   const meeting = entry.meeting!;
-  const pageT = useKnowledgeTranslation(entry.content);
+  const pageT = useKnowledgeTranslation(
+    meeting.summary_ready ? entry.content : "",
+  );
   const [deleting, setDeleting] = useState(false);
   const tab: MeetingTab =
     file === "summary" || file === "transcript"
@@ -167,7 +170,7 @@ export function MeetingReader({
             </button>
           ))}
         </div>
-        {tab === "summary" && meeting.summary_ready ? (
+        {tab === "summary" && meeting.summary_ready && pageT ? (
           <div className="pb-1.5">
             <Button
               size="compact"
@@ -208,7 +211,9 @@ export function MeetingReader({
       >
         {tab === "summary" ? (
           <>
-            {meeting.summary_ready ? (
+            {!pageT ? (
+              <DocumentBodySkeleton />
+            ) : meeting.summary_ready ? (
               <>
                 {/* One reading surface: the table of contents reads every
                     heading inside it, the card's included. */}

@@ -1,35 +1,39 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  getTranslation,
+  getLoadedTranslation,
   isLanguage,
   loadTranslation,
   sourceTranslation,
+  type Language,
   type Translate,
 } from "@/i18n/language";
 import { pageFields } from "./knowledge-page-fields";
 
-/** Stored markers are English on untagged pages. A UI switch never changes them. */
-export function useKnowledgeTranslation(markdown: string): Translate {
-  const language = useMemo(() => pageFields(markdown).language, [markdown]);
-  const [loaded, setLoaded] = useState(getTranslation);
+/** Only a supported page language awaiting its catalog needs a loading state. */
+export function useKnowledgeTranslation(
+  markdown: string,
+): Translate | undefined {
+  const tag = useMemo(() => pageFields(markdown).language, [markdown]);
+  const language = isLanguage(tag) ? tag : sourceTranslation.language;
+  const [resolved, setResolved] = useState<{
+    language: Language;
+    t: Translate;
+  }>();
+  const pageT =
+    getLoadedTranslation(language)?.t ??
+    (resolved?.language === language ? resolved.t : undefined);
+
   useEffect(() => {
-    if (
-      !isLanguage(language) ||
-      language === sourceTranslation.language ||
-      loaded.language === language
-    )
-      return;
+    if (pageT) return;
     let active = true;
     void loadTranslation(language)
-      .then((next) => {
-        if (active) setLoaded(next);
-      })
-      .catch(() => {
-        // Keep the source labels if the catalog is unavailable.
+      .catch(() => sourceTranslation)
+      .then(({ t }) => {
+        if (active) setResolved({ language, t });
       });
     return () => {
       active = false;
     };
-  }, [language, loaded.language]);
-  return loaded.language === language ? loaded.t : sourceTranslation.t;
+  }, [language, pageT]);
+  return pageT;
 }

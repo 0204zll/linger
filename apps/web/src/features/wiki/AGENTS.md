@@ -13,7 +13,9 @@
 - A Wiki page is a read-only Markdown file Document: open it with the file preview and the knowledge presentation, never a collaboration session.
 - Knowledge reading presentation (`knowledge-reading-extension.ts`, `knowledge-document.css`, `read-only-markdown-presentation.ts`, and `room-document-knowledge-presentation.ts`) shares the Profile typography scale (`28px` title, `18px` H2 and Open/Closed item tabs, `14px` body, subheadings, attributes, relations, items, and dates) in unified dark body ink with compact refined bullet lists and no section divider rules: `Change Log` and empty entity sections (`None observed.`) are hidden from readers without mutating stored Markdown or collaborative Y.Docs; `Project Directions` strips the raw `Direction:` prefix and aligns `Last updated` on the heading row; non-empty `Open Items` + `Closed Items` combine into a text-only tab switcher ordered newest first and showing the newest five entries until View more (matching `Interaction History`). Use the page frontmatter `language` to localize canonical section headings, Basic Info keys, metadata and tab titles from the Web catalogs. Keep the English markers for missing or unsupported tags. Interface controls such as View more still follow the interface language.
 - Keep the reading pane stationary when switching Wiki documents. Use the same
-  delayed skeleton while opening a published page and loading its file preview.
+  delayed skeleton while opening a published page, loading its file preview
+  and waiting for a missing language catalog. Mount the reader with the page
+  labels ready and reuse loaded catalogs synchronously on later pages.
   Directory clicks and inline links seed the destination's metadata for layout
   only. Opening a page still requires TeamHub to authorize the read.
 - Web observes generation state. It does not call LLM Wiki directly or orchestrate compilation.
