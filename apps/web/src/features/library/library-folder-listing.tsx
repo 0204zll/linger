@@ -80,7 +80,7 @@ export function LibraryFolderListing({
     document: TeamHubDocumentTreeSummary,
   ) => RoomDocumentMenuActions;
   documents: LibraryRowDocument[];
-  selection: LibrarySelection;
+  selection: LibrarySelection | null;
   items: TeamHubDocumentPlacementNode[];
   error: string | null;
   /** Shown in place of the empty message when the level holds nothing. */

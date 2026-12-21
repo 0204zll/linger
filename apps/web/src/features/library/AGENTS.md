@@ -25,8 +25,10 @@
   `?folder=<placement id>` opens one Folder: a breadcrumb, then only its direct
   child Folders and Documents from that tab's tree. On My pages the New menu
   and file drops target the open Folder.
-- On Home, Select and the checkboxes beside filenames operate on direct
-  Documents of the current folder. Shift uses the displayed sort order.
+- On desktop Web and in the Desktop shell, Home offers file selection and
+  folder menus. Touch-only browsers keep the original file links, single-file
+  actions and folder navigation. Select and the checkboxes beside filenames
+  operate on direct Documents of the current folder. Shift uses the displayed sort order.
   Changing Tenant, tab or folder clears the selection. Guides, Recent,
   pending uploads, Meetings and folders are never batch targets.
   Send one move or trash request for at most 500 Documents. Moving shared

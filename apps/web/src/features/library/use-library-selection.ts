@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { isDesktopShell } from "@/app/desktop-shell";
+
 import type { LibraryRowDocument } from "./library-document-results";
 import type { WorkspaceTab } from "./library-workspace-tabs";
 
@@ -10,7 +12,9 @@ interface SelectionState {
   anchor?: { id: string; sortBy: string };
 }
 
-export type LibrarySelection = ReturnType<typeof useLibrarySelection>;
+export type LibrarySelection = NonNullable<
+  ReturnType<typeof useLibrarySelection>
+>;
 
 export function useLibrarySelection(
   documents: LibraryRowDocument[],
@@ -19,6 +23,13 @@ export function useLibrarySelection(
   folderId: string | undefined,
   sortBy: string,
 ) {
+  // A narrow Desktop or browser window still supports file organization.
+  // Touch-only browsers keep the original icon links and folder rows.
+  const [enabled] = useState(
+    () =>
+      isDesktopShell() ||
+      !window.matchMedia("(pointer: coarse) and (hover: none)").matches,
+  );
   const scope = JSON.stringify([tenantId, tab, folderId]);
   const empty: SelectionState = { scope, ids: new Set(), active: false };
   const [state, setState] = useState(empty);
@@ -50,6 +61,8 @@ export function useLibrarySelection(
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [active, scope]);
+
+  if (!enabled) return null;
 
   function toggle(id: string, range: boolean) {
     const next = new Set(ids);

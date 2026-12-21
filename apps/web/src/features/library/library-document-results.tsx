@@ -249,7 +249,7 @@ export function LibraryDocumentResults({
   /** Shown in place of the empty message when there is nothing at all. */
   examples?: ReactNode;
   folders: readonly LibraryFolder[];
-  selection: LibrarySelection;
+  selection: LibrarySelection | null;
   onFolderAction: (action: FolderAction) => void;
   onCopy: (document: LibraryRowDocument) => void;
   onOpenFolder: (folderId: string) => void;
@@ -302,7 +302,11 @@ export function LibraryDocumentResults({
           editedInline={own}
           folder={folder}
           actions={
-            <LibraryFolderMenu folder={folder} onAction={onFolderAction} />
+            selection ? (
+              <LibraryFolderMenu folder={folder} onAction={onFolderAction} />
+            ) : (
+              <span aria-hidden="true" />
+            )
           }
           key={folder.id}
           onOpen={onOpenFolder}
@@ -385,7 +389,7 @@ function DocumentRow({
   tenantId,
 }: {
   context: string;
-  selection: LibrarySelection;
+  selection: LibrarySelection | null;
   editedInline: boolean;
   document: LibraryRowDocument;
   actions: RoomDocumentMenuActions;
@@ -396,23 +400,29 @@ function DocumentRow({
   const fileName = documentFileName(document);
   return (
     <div
-      className="workspace-file-row library-selectable"
-      data-selecting={selection.active || undefined}
-      data-selected={selection.ids.has(document.id) || undefined}
+      className={
+        selection
+          ? "workspace-file-row library-selectable"
+          : "workspace-file-row"
+      }
+      data-selecting={selection?.active || undefined}
+      data-selected={selection?.ids.has(document.id) || undefined}
     >
-      <label className="library-file-check">
-        <input
-          type="checkbox"
-          aria-label={t(m.selectFile, { name: fileName })}
-          checked={selection.ids.has(document.id)}
-          onChange={(event) =>
-            selection.toggle(
-              document.id,
-              (event.nativeEvent as MouseEvent).shiftKey,
-            )
-          }
-        />
-      </label>
+      {selection ? (
+        <label className="library-file-check">
+          <input
+            type="checkbox"
+            aria-label={t(m.selectFile, { name: fileName })}
+            checked={selection.ids.has(document.id)}
+            onChange={(event) =>
+              selection.toggle(
+                document.id,
+                (event.nativeEvent as MouseEvent).shiftKey,
+              )
+            }
+          />
+        </label>
+      ) : null}
       <Link
         aria-label={fileName}
         className="workspace-file-name"

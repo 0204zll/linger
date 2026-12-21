@@ -163,6 +163,10 @@ export function LibraryDocumentsPage() {
   // Until the top level loads it is unknown whether the listing or the intro
   // belongs there; drawing the listing's loading state first would flash.
   const sharedLoading = tab === "shared" && !folderId && browsedTree.isPending;
+  const sortControl =
+    ownedEmpty || sharedLoading || sharedEmpty ? null : (
+      <LibrarySortSelect onChange={setSortBy} value={sortBy} />
+    );
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -250,17 +254,23 @@ export function LibraryDocumentsPage() {
               tenantId={tenantId}
             />
             {/* Each tab's own control sits at the end of the tab row. */}
-            <div className="workspace-tab-row flex-wrap">
+            <div
+              className={
+                selection ? "workspace-tab-row flex-wrap" : "workspace-tab-row"
+              }
+            >
               <WorkspaceTabs onChange={chooseTab} value={tab} />
               {tab === "meetings" ? (
                 <MeetingsRangeControl tenantId={tenantId} />
-              ) : ownedEmpty || sharedLoading || sharedEmpty ? null : (
+              ) : selection && sortControl ? (
                 <div className="ml-auto flex items-center gap-3">
                   {documents.length > 0 && !browsedTree.error ? (
                     <LibrarySelectControl selection={selection} />
                   ) : null}
-                  <LibrarySortSelect onChange={setSortBy} value={sortBy} />
+                  {sortControl}
                 </div>
+              ) : (
+                sortControl
               )}
             </div>
             {tab === "meetings" ? (
@@ -278,7 +288,7 @@ export function LibraryDocumentsPage() {
                   browsedPending={browsedTree.isPending}
                   documentActions={documentActions}
                   documents={documents}
-                  key={selection.scope}
+                  key={selection?.scope}
                   selection={selection}
                   items={items}
                   examples={
@@ -305,11 +315,11 @@ export function LibraryDocumentsPage() {
               </div>
             )}
           </div>
-          {selection.active ? (
+          {selection?.active ? (
             <div aria-hidden="true" className="h-36" />
           ) : null}
         </main>
-        {tab !== "meetings" && selection.active ? (
+        {tab !== "meetings" && selection?.active ? (
           <LibrarySelectionBar
             key={selection.scope}
             selection={selection}

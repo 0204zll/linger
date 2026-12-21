@@ -2316,6 +2316,60 @@ describe("Library Documents", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps both phone tabs browsable without desktop selection or folder actions", async () => {
+    stubTouchBrowser();
+    const runtime = await signedInRuntime();
+    const file = seedNativeDocument(runtime, "phone-file");
+    const folder = seedFolder(runtime, "phone-folder", { name: "Plans" });
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/me/shared-document-tree",
+      () => ({
+        items: [folder, treeDocumentNode(file)],
+      }),
+    );
+    renderPage(runtime);
+    for (const view of ["My pages", "Shared with me"]) {
+      if (view === "Shared with me")
+        fireEvent.click(screen.getByRole("tab", { name: view }));
+      const listing = within(await screen.findByLabelText(`${view} documents`));
+      expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+      expect(listing.queryByRole("checkbox")).toBeNull();
+      expect(
+        listing.queryByRole("button", { name: "Actions for Plans" }),
+      ).toBeNull();
+      expect(
+        listing.getByRole("button", { name: "Open folder Plans" }),
+      ).toBeVisible();
+      expect(
+        listing.getByRole("button", { name: `Actions for ${file.title}` }),
+      ).toBeVisible();
+      expect(
+        listing.getByRole("link", { name: documentFileName(file) }),
+      ).toHaveAttribute("href", `/t/tenant-northstar/documents/${file.id}`);
+      expect(
+        screen.getByRole("combobox", { name: "Sort documents" }),
+      ).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Open folder Plans" }));
+    expect(await screen.findByText("This folder is empty")).toBeVisible();
+  });
+
+  it("keeps selection and folder actions in the Desktop shell with a touch display", async () => {
+    vi.stubGlobal("lingerDesktop", { platform: "win32" });
+    stubTouchBrowser();
+    const runtime = await signedInRuntime();
+    seedNativeDocument(runtime, "desktop-file");
+    seedFolder(runtime, "desktop-folder", { name: "Plans" });
+    renderPage(runtime);
+    const listing = within(await screen.findByLabelText("My pages documents"));
+    expect(
+      listing.getByRole("button", { name: "Actions for Plans" }),
+    ).toBeVisible();
+    fireEvent.click(listing.getByRole("checkbox"));
+    expect(screen.getByRole("group", { name: "File actions" })).toBeVisible();
+  });
+
   it("selects only visible files in display order and clears on folder, tab and Escape", async () => {
     const runtime = await signedInRuntime();
     const base = (await listOwnedDocuments(runtime)).items[0]!;
@@ -2844,6 +2898,14 @@ function treeDocumentNode(
     sort_key: document.id,
     updated_at: document.updated_at,
   };
+}
+
+function stubTouchBrowser() {
+  const matchMedia = window.matchMedia.bind(window);
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    ...matchMedia(media),
+    matches: media === "(pointer: coarse) and (hover: none)",
+  }));
 }
 
 async function signedInRuntime() {
