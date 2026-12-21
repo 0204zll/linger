@@ -105,7 +105,10 @@ import {
   type PowerApi,
 } from "./power-guard.js";
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
-import { SetupTelemetryController } from "./setup-telemetry.js";
+import {
+  SetupTelemetryController,
+  type SetupTelemetryChannel,
+} from "./setup-telemetry.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
@@ -335,6 +338,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       ?.currentRelease()
       .catch(() => undefined);
     return release?.appVersion ?? shellVersion;
+  };
+  const activeReleaseChannel = async (): Promise<
+    SetupTelemetryChannel | undefined
+  > => {
+    const release = await bundleStoreRef.current
+      ?.currentRelease()
+      .catch(() => undefined);
+    return release?.channel;
   };
   const localServer = new LocalServerModule({
     home,
@@ -1146,6 +1157,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       setupTelemetry: new SetupTelemetryController({
         config,
         currentVersion: activeAppVersion,
+        currentChannel: activeReleaseChannel,
         fetch: outboundFetch,
         log,
       }),

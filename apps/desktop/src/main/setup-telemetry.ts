@@ -5,17 +5,21 @@ import type {
   SetupTelemetryDecision,
   SetupTelemetryState,
 } from "../shared/api.js";
-import type { ConfigStore, DesktopConfig } from "./config.js";
+import {
+  configuredUpdateChannelEnv,
+  type ConfigStore,
+  type DesktopConfig,
+} from "./config.js";
 import { isUploadUrl } from "./diagnostics-upload.js";
 import type { Logger } from "./log.js";
-import { compareVersions } from "./update-manifest.js";
+import { compareVersions, type UpdateChannel } from "./update-manifest.js";
 
 // One-time anonymous setup telemetry (docs/setup-telemetry.md).
 // Never prompts on first install; records the baseline version and only becomes
 // eligible after a subsequent update when a receiver URL is configured.
 // Any interaction permanently suppresses future prompts, and Share sends a
-// single fire-and-forget POST with strictly five anonymous hardware/version
-// fields.
+// single fire-and-forget POST with strictly six anonymous hardware/version/
+// channel fields plus an X-Linger-Channel header.
 
 declare const __HOSTED_SETUP_TELEMETRY_URL__: string | null | undefined;
 export const HOSTED_SETUP_TELEMETRY_URL: string | undefined =
@@ -30,6 +34,9 @@ export const setupTelemetryUrl = (
 
 export type SetupTelemetryOsType = "macos" | "windows" | "linux";
 export type SetupTelemetryRamTier = "8G" | "16G" | "24G" | "32G+";
+export type SetupTelemetryChannel = UpdateChannel;
+
+export const SETUP_TELEMETRY_CHANNEL_HEADER = "X-Linger-Channel";
 
 export interface SetupTelemetryPayload {
   readonly deployment_id: string;
@@ -37,6 +44,7 @@ export interface SetupTelemetryPayload {
   readonly os_version: string;
   readonly ram_tier: SetupTelemetryRamTier;
   readonly app_version: string;
+  readonly channel: SetupTelemetryChannel;
 }
 
 export interface SetupTelemetryHost {
@@ -99,9 +107,45 @@ export function classifyRamTier(totalBytes: number): SetupTelemetryRamTier {
   return "32G+";
 }
 
+// Matches the release-workflow prerelease channel mapping:
+// `-beta*` / `-rc*` -> "beta"; any other SemVer prerelease (such as
+// `-canary.*` or `-v2test.*`) -> "canary"; stable versions -> undefined.
+export function inferPrereleaseChannel(
+  version: string,
+): Exclude<SetupTelemetryChannel, "stable"> | undefined {
+  const dash = version.indexOf("-");
+  if (dash < 0) return undefined;
+  const prerelease = version.slice(dash + 1);
+  if (!prerelease) return undefined;
+  if (version.includes("-beta") || version.includes("-rc")) {
+    return "beta";
+  }
+  return "canary";
+}
+
+// Resolves the effective release channel at send time so non-stable bundles,
+// prerelease installers/test packs, and LINGER_UPDATE_CHANNEL overrides are
+// never misreported as stable.
+export function resolveSetupTelemetryChannel(options: {
+  readonly activeChannel?: SetupTelemetryChannel | undefined;
+  readonly currentVersion: string;
+  readonly envChannel?: SetupTelemetryChannel | undefined;
+  readonly configChannel?: SetupTelemetryChannel | undefined;
+}): SetupTelemetryChannel {
+  if (options.activeChannel === "beta" || options.activeChannel === "canary") {
+    return options.activeChannel;
+  }
+  const prerelease = inferPrereleaseChannel(options.currentVersion);
+  if (prerelease) return prerelease;
+  if (options.envChannel) return options.envChannel;
+  return options.configChannel ?? "stable";
+}
+
 export interface SetupTelemetryControllerOptions {
   readonly config: Pick<ConfigStore, "get" | "update">;
   readonly currentVersion: () => Promise<string>;
+  readonly currentChannel?: () => Promise<SetupTelemetryChannel | undefined>;
+  readonly envChannel?: () => SetupTelemetryChannel | undefined;
   readonly hostedUrl?: string | undefined;
   readonly fetch?: typeof fetch;
   readonly platform?: string;
@@ -116,6 +160,10 @@ export interface SetupTelemetryControllerOptions {
 export class SetupTelemetryController implements SetupTelemetryHost {
   readonly #config: Pick<ConfigStore, "get" | "update">;
   readonly #currentVersion: () => Promise<string>;
+  readonly #currentChannel:
+    | (() => Promise<SetupTelemetryChannel | undefined>)
+    | undefined;
+  readonly #envChannel: () => SetupTelemetryChannel | undefined;
   readonly #hostedUrl: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #platform: string;
@@ -131,6 +179,9 @@ export class SetupTelemetryController implements SetupTelemetryHost {
   constructor(options: SetupTelemetryControllerOptions) {
     this.#config = options.config;
     this.#currentVersion = options.currentVersion;
+    this.#currentChannel = options.currentChannel;
+    this.#envChannel =
+      options.envChannel ?? (() => configuredUpdateChannelEnv());
     this.#hostedUrl =
       "hostedUrl" in options ? options.hostedUrl : HOSTED_SETUP_TELEMETRY_URL;
     this.#fetch = options.fetch ?? fetch;
@@ -217,6 +268,14 @@ export class SetupTelemetryController implements SetupTelemetryHost {
       return;
     }
 
+    const activeChannel = await this.#currentChannel?.().catch(() => undefined);
+    const channel = resolveSetupTelemetryChannel({
+      activeChannel,
+      currentVersion,
+      envChannel: this.#envChannel(),
+      configChannel: cfg.updateChannel,
+    });
+
     const payload: SetupTelemetryPayload = {
       deployment_id: this.#randomUuid(),
       os_type: normalizeOsType(this.#platform),
@@ -227,6 +286,7 @@ export class SetupTelemetryController implements SetupTelemetryHost {
       ),
       ram_tier: classifyRamTier(this.#totalMemoryBytes()),
       app_version: currentVersion,
+      channel,
     };
 
     // Fire-and-forget: never block UI dismissal, never retry, and silently
@@ -249,6 +309,7 @@ export class SetupTelemetryController implements SetupTelemetryHost {
         headers: {
           "content-type": "application/json",
           accept: "application/json",
+          [SETUP_TELEMETRY_CHANNEL_HEADER]: payload.channel,
         },
         body: JSON.stringify(payload),
         // A redirect could leave https; receivers answer directly.
@@ -263,6 +324,7 @@ export class SetupTelemetryController implements SetupTelemetryHost {
       }
       this.#log?.info("setup_telemetry.sent", {
         app_version: payload.app_version,
+        channel: payload.channel,
       });
     } catch (error) {
       this.#log?.warn("setup_telemetry.send_failed", {
