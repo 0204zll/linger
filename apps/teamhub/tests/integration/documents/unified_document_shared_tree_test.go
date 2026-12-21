@@ -145,4 +145,25 @@ func TestUnifiedDocumentSharedTreeIsActorPrivateAndAccessFiltered(t *testing.T) 
 	if mappings != 1 {
 		t.Fatalf("retained mappings=%d", mappings)
 	}
+
+	// A Wiki refresh retires only the binding. Its active Document may still
+	// have a historical visit or be opened again via a direct link.
+	if _, err := db.ExecContext(ctx, `UPDATE document_context_bindings
+		SET status='suspended',access_epoch=access_epoch+1 WHERE id='binding_wiki_page_shared_tree'`); err != nil {
+		t.Fatal(err)
+	}
+	recent, err = service.List(ctx, document.ListInput{AccountID: "account_document_a", View: document.ViewRecent, Limit: 1})
+	if err != nil || len(recent.Items) != 0 {
+		t.Fatalf("retired Wiki page in Recent: %+v err=%v", recent.Items, err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM document_recent_opens WHERE document_id=$1`, wikiPage.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordRecentOpen(ctx, "account_document_a", wikiPage.ID); err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM document_recent_opens WHERE document_id=$1)`, wikiPage.ID).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("recorded retired Wiki page: %t err=%v", recorded, err)
+	}
 }

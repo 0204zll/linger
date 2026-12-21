@@ -45,6 +45,7 @@ import {
 import { useRoomOutletContext } from "./room-connectivity";
 import { RoomSurface } from "./room-surface";
 import {
+  closePanelTab,
   openPanelTab,
   setActivePanelTab,
 } from "./task-sidebar/panel-tab-store";
@@ -1398,6 +1399,39 @@ describe("RoomSurface command availability", () => {
     await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(2));
     expect(recordOpen).toHaveBeenLastCalledWith(
       expect.objectContaining({ params: { documentId } }),
+    );
+  });
+
+  it("records only the files actually restored when the closed stack changes outside React", async () => {
+    const runtime = surfaceRuntime();
+    const recordOpen = listenForRecentOpens(runtime);
+    await renderRoomSurface("room-all", "", runtime);
+    await openPanelLauncher();
+    const scope = {
+      accountId: "account-jenny",
+      tenantId: "tenant-northstar",
+      roomId: "room-all",
+    };
+    // Another window closes two files without updating this render.
+    const first = "document-top-level-architecture";
+    const second = "document-room-agent-flow";
+    for (const documentId of [first, second]) {
+      openPanelTab(scope, { kind: "file", documentId, title: documentId });
+      closePanelTab(scope, panelTabKey("file", { documentId }));
+    }
+    // Repeat before React renders again, including one press on an empty stack.
+    act(() => {
+      for (let i = 0; i < 3; i++)
+        fireEvent.keyDown(window, { key: "t", metaKey: true, shiftKey: true });
+    });
+    await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(2));
+    expect(recordOpen).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ params: { documentId: second } }),
+    );
+    expect(recordOpen).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ params: { documentId: first } }),
     );
   });
 

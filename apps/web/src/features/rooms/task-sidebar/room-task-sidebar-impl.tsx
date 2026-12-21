@@ -338,8 +338,7 @@ export function RoomTaskSidebarImpl({
       onOpenProfile={onOpenProfile}
       onOpenRoomSettings={onOpenRoomSettings}
       onRestoreClosed={() => {
-        const restored = tabState.closedStack[0];
-        const next = restoreClosedPanelTab(scope);
+        const { state: next, restored } = restoreClosedPanelTab(scope);
         if (restored?.kind === "file" && restored.documentId)
           recordPanelOpen(restored.documentId);
         setTabState(next);

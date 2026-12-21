@@ -172,6 +172,7 @@ func oneOf(value string, allowed ...string) bool {
 // needs a live placement, while a shared file can be at the virtual root.
 // Meeting files stay out even when only the transcript survived. A wiki_source
 // binding on an ordinary page does not make it a generated Wiki page.
+// A generated page stays excluded after a refresh suspends its binding.
 const recentDocumentSQL = `
  AND (document.owner_actor_id<>principal.id OR EXISTS (
      SELECT 1 FROM document_placements placement
@@ -182,7 +183,7 @@ const recentDocumentSQL = `
  AND NOT EXISTS (
      SELECT 1 FROM document_context_bindings binding
      WHERE binding.tenant_id=document.tenant_id AND binding.document_id=document.id
-       AND binding.binding_kind='wiki_page' AND binding.status='active'
+       AND binding.binding_kind='wiki_page'
  )
  AND NOT EXISTS (
      SELECT 1 FROM capture_sessions capture
