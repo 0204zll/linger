@@ -18,6 +18,10 @@ describe("Artifact renderer policy", () => {
     ["photo.png", "image/png", 1024, "image"],
     ["meeting.mp4", "video/mp4", 500 * 1024 * 1024, "media"],
     ["interview.mp3", "audio/mpeg", 500 * 1024 * 1024, "media"],
+    ["voice-note.opus", "audio/ogg", 1024, "media"],
+    ["voice-note.opus", "audio/opus", 1024, "download"],
+    ["binary-voice-note.opus", "application/octet-stream", 1024, "media"],
+    ["voice-note.opus", "video/ogg", 1024, "download"],
     ["source.ts", "text/plain", 1024, "text"],
     ["workspace.yaml", "application/yaml", 1024, "text"],
     ["workspace.yml", "application/x-yaml", 1024, "text"],
@@ -165,6 +169,9 @@ describe("Artifact renderer policy", () => {
       resolveArtifactPreviewMediaType("clip.m4v", "application/octet-stream"),
     ).toBe("video/mp4");
     expect(resolveArtifactPreviewMediaType("notes.mmd", "")).toBe("text/plain");
+    expect(resolveArtifactPreviewMediaType("voice-note.opus", "")).toBe(
+      "audio/ogg",
+    );
     expect(
       resolveArtifactPreviewMediaType(
         "model.xlsx",

@@ -222,6 +222,9 @@ func TestImmutableContentDisposition(t *testing.T) {
 	}{
 		{name: "video", filename: "demo.mp4", mediaType: "video/mp4", want: "inline"},
 		{name: "audio with parameter", filename: "voice.mp3", mediaType: "audio/mpeg; charset=binary", want: "inline"},
+		{name: "opus audio in ogg", filename: "voice.opus", mediaType: "audio/ogg", want: "inline"},
+		{name: "opus type browsers do not play", filename: "voice.opus", mediaType: "audio/opus", want: "attachment"},
+		{name: "opus with video type", filename: "voice.opus", mediaType: "video/ogg", want: "attachment"},
 		{name: "html active content", filename: "page.html", mediaType: "text/html", want: "attachment"},
 		{name: "svg active content", filename: "diagram.svg", mediaType: "image/svg+xml", want: "attachment"},
 		{name: "conflicting media type", filename: "page.html", mediaType: "video/mp4", want: "attachment"},

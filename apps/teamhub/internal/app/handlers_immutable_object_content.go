@@ -157,6 +157,7 @@ var inlineImmutableMediaTypes = map[string]map[string]struct{}{
 	".oga":  {"audio/ogg": {}},
 	".ogg":  {"audio/ogg": {}, "video/ogg": {}},
 	".ogv":  {"video/ogg": {}},
+	".opus": {"audio/ogg": {}},
 	".wav":  {"audio/wav": {}, "audio/x-wav": {}},
 	".webm": {"audio/webm": {}, "video/webm": {}},
 }

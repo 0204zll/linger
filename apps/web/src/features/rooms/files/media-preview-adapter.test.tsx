@@ -41,6 +41,25 @@ describe("MediaPreviewAdapter", () => {
     ).toBeVisible();
   });
 
+  it("shows the download fallback when the browser rejects the audio source", () => {
+    const { container } = render(
+      <MediaPreviewAdapter
+        filename="voice-note.opus"
+        mediaType="audio/ogg"
+        objectUrl="blob:audio"
+      />,
+    );
+    // A <source> the browser cannot use fires error on itself; React still
+    // delivers it to the audio element's onError.
+    fireEvent.error(container.querySelector("audio source")!);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This browser cannot play the file's media codec",
+    );
+    expect(
+      screen.getByRole("button", { name: "Download original" }),
+    ).toBeVisible();
+  });
+
   it("preloads media data so a revisited video can decode its first frame", () => {
     const { container } = render(
       <MediaPreviewAdapter

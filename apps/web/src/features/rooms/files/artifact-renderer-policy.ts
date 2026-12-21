@@ -70,6 +70,7 @@ const mediaTypesByExtension: Record<string, string[]> = {
   oga: ["audio/ogg"],
   ogg: ["audio/ogg", "video/ogg"],
   ogv: ["video/ogg"],
+  opus: ["audio/ogg"],
   wav: ["audio/wav", "audio/x-wav"],
   m4v: ["video/mp4"],
   mov: ["video/quicktime"],
