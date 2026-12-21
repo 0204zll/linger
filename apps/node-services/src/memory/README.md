@@ -196,9 +196,13 @@ Core configuration:
   (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
-  step, retry or correction. An answer still invalid after them is split into two halves in the same chain.
-  If the first half fails without completing a window, the second half receives one chain call without further
-  splitting. This limits a 16-window batch with invalid output on every call to nine calls. Memory stores
+  step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,
+  Memory splits the batch in two. Split calls skip invalid-output retries and retain the usual retries for
+  transient failures. If the first half fails outright with invalid output, the second half does not split
+  again for invalid output. This limits a 16-window batch with invalid answers throughout to 11 model attempts
+  across nine chain calls. Memory deduplicates windows by content hash before splitting. A Runtime
+  `context_too_long` result always splits a multi-window request immediately, even after a failed sibling.
+  An oversized single window stays pending. Memory stores
   completed windows (even those with an empty fact list) and retries missing ones on the next sync. If a half
   fails and neither half completes a window, Memory reports the failure. An offline Computer still fails the
   batch. Windows whose facts drift into another
