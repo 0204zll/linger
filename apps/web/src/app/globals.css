@@ -5762,9 +5762,15 @@ button.question-choice:focus-visible {
 
 /* Keep the checkbox and link as siblings in the same grid cell. The icon
    reserves its usual space when the check replaces it. */
-.library-selectable > .workspace-file-name,
+.workspace-file-row[data-selecting] > .workspace-file-name,
 .library-file-check {
   grid-area: 1 / 1;
+}
+.workspace-file-row[data-selecting] .workspace-file-icon {
+  visibility: hidden;
+}
+.workspace-file-row[data-selected] {
+  background: var(--app-selected);
 }
 .library-file-check {
   z-index: 1;
@@ -5774,7 +5780,6 @@ button.question-choice:focus-visible {
   height: 100%;
   min-height: 32px;
   cursor: pointer;
-  opacity: 0;
 }
 .library-my-pages .library-file-check {
   width: 40px;
@@ -5804,17 +5809,6 @@ button.question-choice:focus-visible {
 .library-file-check input:focus-visible {
   outline: 2px solid var(--app-ring);
   outline-offset: 3px;
-}
-.library-selectable:is(:hover, :focus-within, [data-selecting])
-  .library-file-check {
-  opacity: 1;
-}
-.library-selectable:is(:hover, :focus-within, [data-selecting])
-  .workspace-file-icon {
-  visibility: hidden;
-}
-.workspace-file-row.library-selectable[data-selected] {
-  background: var(--app-selected);
 }
 .library-selection-dock {
   container-type: inline-size;

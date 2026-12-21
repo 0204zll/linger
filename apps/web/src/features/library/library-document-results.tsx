@@ -400,15 +400,11 @@ function DocumentRow({
   const fileName = documentFileName(document);
   return (
     <div
-      className={
-        selection
-          ? "workspace-file-row library-selectable"
-          : "workspace-file-row"
-      }
+      className="workspace-file-row"
       data-selecting={selection?.active || undefined}
       data-selected={selection?.ids.has(document.id) || undefined}
     >
-      {selection ? (
+      {selection?.active ? (
         <label className="library-file-check">
           <input
             type="checkbox"

@@ -27,8 +27,9 @@
   and file drops target the open Folder.
 - On desktop Web and in the Desktop shell, Home offers file selection and
   folder menus. Touch-only browsers keep the original file links, single-file
-  actions and folder navigation. Select and the checkboxes beside filenames
-  operate on direct Documents of the current folder. Shift uses the displayed sort order.
+  actions and folder navigation. File icons remain links on hover and focus.
+  Only Select enters selection mode, replacing the icons of direct Documents
+  in the current folder with checkboxes. Shift uses the displayed sort order.
   Changing Tenant, tab or folder clears the selection. Guides, Recent,
   pending uploads, Meetings and folders are never batch targets.
   Send one move or trash request for at most 500 Documents. Moving shared

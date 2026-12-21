@@ -2366,8 +2366,12 @@ describe("Library Documents", () => {
     expect(
       listing.getByRole("button", { name: "Actions for Plans" }),
     ).toBeVisible();
+    expect(listing.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.click(listing.getByRole("checkbox"));
     expect(screen.getByRole("group", { name: "File actions" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Exit selection" }));
+    expect(listing.queryByRole("checkbox")).toBeNull();
   });
 
   it("selects only visible files in display order and clears on folder, tab and Escape", async () => {
@@ -2391,10 +2395,13 @@ describe("Library Documents", () => {
     renderPage(runtime);
     const root = await screen.findByLabelText("My pages documents");
     const boxes = () => within(root).getAllByRole("checkbox");
+    const file = within(root).getByRole("link", { name: "Delta.md" });
+    expect(file).toHaveAttribute("href", "/t/tenant-northstar/documents/Delta");
+    fireEvent.mouseOver(file);
+    file.focus();
+    expect(within(root).queryAllByRole("checkbox")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     expect(boxes()).toHaveLength(4);
-    expect(
-      within(root).getByRole("link", { name: "Delta.md" }),
-    ).toHaveAttribute("href", "/t/tenant-northstar/documents/Delta");
     fireEvent.click(boxes()[0]!);
     expect(
       screen.getByRole("checkbox", { name: "Select all files in this folder" }),
@@ -2413,12 +2420,15 @@ describe("Library Documents", () => {
     );
     expect(screen.getByText("4 files selected")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open folder Specs" }));
-    await screen.findByLabelText("Specs documents");
+    const nested = within(await screen.findByLabelText("Specs documents"));
     expect(screen.queryByRole("group", { name: "File actions" })).toBeNull();
+    expect(nested.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "File actions" })).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(nested.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(nested.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("tab", { name: "Shared with me" }));
     expect(screen.queryByRole("group", { name: "File actions" })).toBeNull();
   });
@@ -2446,8 +2456,12 @@ describe("Library Documents", () => {
     });
     renderPage(runtime);
     fireEvent.click(await screen.findByRole("tab", { name: "Shared with me" }));
-    await screen.findByLabelText("Shared with me documents");
+    const shared = within(
+      await screen.findByLabelText("Shared with me documents"),
+    );
+    expect(shared.queryAllByRole("checkbox")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect(shared.getAllByRole("checkbox")).toHaveLength(2);
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Select all files in this folder" }),
     );
@@ -2505,6 +2519,7 @@ describe("Library Documents", () => {
       await screen.findByRole("button", { name: "Open folder Drafts" }),
     );
     const listing = await screen.findByLabelText("Drafts documents");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     for (const box of within(listing).getAllByRole("checkbox"))
       fireEvent.click(box);
     const remove = screen.getByRole("button", { name: "Delete" });
@@ -2627,6 +2642,7 @@ describe("Library Documents", () => {
       await screen.findByRole("button", { name: "Open folder Archive" }),
     );
     const listing = await screen.findByLabelText("Archive documents");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.click(within(listing).getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     const picker = await screen.findByRole("dialog");
