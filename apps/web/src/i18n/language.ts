@@ -61,7 +61,16 @@ function createTranslation(
   };
 }
 
-let translation = createTranslation(SOURCE_LANGUAGE, undefined);
+export const sourceTranslation = createTranslation(SOURCE_LANGUAGE, undefined);
+let translation = sourceTranslation;
+
+/** Load a document's catalog without changing the interface or the account. */
+export async function loadTranslation(
+  language: Language,
+): Promise<Translation> {
+  if (language === SOURCE_LANGUAGE) return sourceTranslation;
+  return createTranslation(language, await catalogLoaders[language]());
+}
 // A newer choice wins when two catalogs are still loading.
 let latestRequest = 0;
 const listeners = new Set<() => void>();
@@ -109,8 +118,7 @@ async function showLanguage(
   save?: () => Promise<void>,
 ): Promise<boolean> {
   const request = ++latestRequest;
-  const catalog =
-    language === SOURCE_LANGUAGE ? undefined : await catalogLoaders[language]();
+  const next = await loadTranslation(language);
   if (request !== latestRequest) return false;
   // Save only after the catalog is ready. A failed save leaves both the
   // interface and the remembered choice on the previous language.
@@ -118,7 +126,7 @@ async function showLanguage(
     await save();
     if (request !== latestRequest) return false;
   }
-  translation = createTranslation(language, catalog);
+  translation = next;
   if (typeof document !== "undefined") {
     document.documentElement.lang = language;
     loadHanFont([language, ...navigator.languages]);
@@ -168,6 +176,6 @@ export async function restoreLanguage() {
 /** Puts the interface back to English between tests. */
 export function resetLanguageForTest() {
   latestRequest += 1;
-  translation = createTranslation(SOURCE_LANGUAGE, undefined);
+  translation = sourceTranslation;
   for (const listener of listeners) listener();
 }

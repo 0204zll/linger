@@ -22,11 +22,13 @@
 - `X-Linger-Output-Language` selects the language of new pages, including
   meeting titles, notes and action items. Without it, follow the source.
   Persist `language` in page frontmatter. Use it for all future prose and
-  labels on that page, even in a batch containing other languages. When a
+  field values on that page, even in a batch containing other languages. When a
   legacy page next needs a write, the model infers its language from the
   existing prose in the same proposal. Keep existing wording and headings,
-  canonical names, paths, JSON keys and item IDs stable. Match stored headings
-  through `@linger/knowledge-format/sections`. Switching languages never
+  canonical names, paths, JSON keys and item IDs stable. Only replace a Session
+  title if it is a recording ID. Store headings and template field names as
+  canonical English markers from `@linger/knowledge-format/sections`. Web
+  localizes them using the page tag. Switching languages never
   schedules a backfill or a read-time translation.
 - Contact identity introductions and relationship narratives, and Project
   direction arrays, are authored as structured fields or kept as they are on an

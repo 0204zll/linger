@@ -10,10 +10,7 @@ import {
   sessionSourceUri,
 } from "../session-source.js";
 import type { PersonalKnowledgeQueryRequest } from "@linger/wire-contracts/node-services-internal/client";
-import {
-  SESSION_ITEM_LABELS,
-  wikiFieldPattern,
-} from "@linger/knowledge-format/sections";
+import { SESSION_ITEM_LABELS } from "@linger/knowledge-format/sections";
 import { localIsoString } from "../date.js";
 import { markMemoryChanged } from "../fs-utils.js";
 import { agentWorkspaceRoot } from "../paths.js";
@@ -268,7 +265,7 @@ export function documentRawSource(input: DocumentRawSourceInput): RawSource {
 const citationLabelPart = String.raw`[ \t]*R\d+(?:[ \t]*(?:[-–—~,;，；、]|and|&)[ \t]*R?\d+)*[ \t]*`;
 const citationLabel = String.raw`(?:\\?\[${citationLabelPart}\\?\](?![(:])|[(（]${citationLabelPart}[)）])`;
 const citationLabels = new RegExp(
-  String.raw`[ \t\u3000]*(?:${wikiFieldPattern(SESSION_ITEM_LABELS.evidence)})?${citationLabel}(?:[ \t]*[,，、;；]?[ \t]*${citationLabel})*`,
+  String.raw`[ \t\u3000]*(?:${SESSION_ITEM_LABELS.evidence}: )?${citationLabel}(?:[ \t]*[,，、;；]?[ \t]*${citationLabel})*`,
   "gu",
 );
 

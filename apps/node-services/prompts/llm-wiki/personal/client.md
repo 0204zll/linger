@@ -160,7 +160,7 @@ existing durable record before writing. Maintain the record as a time series:
 - Current Phase: <supported phase>
 - Relationship Health: <supported fact>
 
-Leave out a line the evidence does not support. Write new field labels and values in the output language. Record
+Leave out a line the evidence does not support. Keep the English field labels and write values in the output language. Record
 only durable organization profile and relationship attributes as `Label: value`
 entries here; never put dated events, one-off transactions, billing/card payment
 receipts, or meeting logs in `Basic Info` (material completed outcomes belong in

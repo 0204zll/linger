@@ -89,7 +89,7 @@ function renderMeeting(entryToShow = entry) {
   );
 }
 
-describe("the meeting reader in the language on screen", () => {
+describe("the meeting reader in the language of the summary", () => {
   afterEach(() => {
     resetLanguageForTest();
   });
@@ -113,23 +113,23 @@ describe("the meeting reader in the language on screen", () => {
       ...entry,
       content: [
         "---",
-        '{"type":"Session","generated":{"by":"linger-llm-wiki/1"}}',
+        '{"type":"Session","language":"zh-CN","generated":{"by":"linger-llm-wiki/1"}}',
         "---",
-        "## \u4f1a\u8bae\u7eaa\u8981",
+        "## Meeting Notes",
         "",
         "Launch review. [R1]",
         "",
-        "## \u4e0b\u4e00\u6b65",
+        "## Action Items",
         "",
-        "- \u884c\u52a8\u9879\uff1aReview launch [R1]",
-        "  - \u8d1f\u8d23\u4eba\uff1aSam",
-        "  - \u4f9d\u636e\uff1a[R1]",
+        "- Action: Review launch [R1]",
+        "  - Owner: Sam",
+        "  - Evidence: [R1]",
       ].join("\n"),
     });
     expect(
       await screen.findByRole("heading", { name: "\u4e0b\u4e00\u6b65" }),
     ).toBeVisible();
     expect(screen.getByText("Review launch")).toBeVisible();
-    expect(screen.getByText("(Sam)")).toBeVisible();
+    expect(screen.getByText("\uff08Sam\uff09")).toBeVisible();
   });
 });

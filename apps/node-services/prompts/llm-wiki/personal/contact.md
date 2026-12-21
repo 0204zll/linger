@@ -165,7 +165,7 @@ replaces a detail line:
 
 When the evidence explicitly supports additional identity or contact details
 (such as `Email`, `Work Email`, `Phone`, `Mobile`, `Office`, `Department`, or
-`Location`), write new labels and values in the output language. Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
+`Location`), keep the English labels and write values in the output language. Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
 Never derive a person's name, job title, or responsibilities from an email
 address prefix. Omit unsupported details rather than filling a profile template.
 

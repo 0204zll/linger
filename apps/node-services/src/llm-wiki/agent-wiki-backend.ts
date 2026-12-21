@@ -474,7 +474,7 @@ class Generation {
       ...task,
       instructions: `${choice}
 Choose the output language separately for each page. For an existing page always use its stored language, even for additions and corrections. If missing, infer it from the existing prose and description, ignoring template headings, proper names, routing notes and new evidence. Return that page's language as a BCP 47 tag. Use en for English and zh-CN for Simplified Chinese.
-Write titles, summaries, prose, notes, actions, reasons, field labels and values in the page's output language. Never translate existing text. Keep published titles and canonical names verbatim unless evidence establishes a real rename. Preserve aliases, identifiers, paths, citations, JSON keys and section IDs.
+Write titles, summaries, prose, notes, actions, reasons and field values in the page's output language. Never translate existing text. Keep registered template labels in English. Keep published titles and canonical names verbatim unless evidence establishes a real rename or a meeting title is only a recording ID. Preserve aliases, identifiers, paths, citations, JSON keys and section IDs.
 For new titles and prose use established local names and brand spellings. For people prefer the attested name in the target language, otherwise use standard transliteration where needed. Do not invent names. Keep source names as aliases where supported.
 
 ${task.instructions}`,

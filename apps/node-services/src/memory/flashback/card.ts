@@ -1,7 +1,5 @@
 import {
   DAILY_REPORT_SECTIONS,
-  canonicalActionLine,
-  wikiSectionKey,
   EMPTY_SECTION_TEXT,
   LEGACY_SESSION_SECTIONS,
   SESSION_ACTION_PRIORITIES,
@@ -67,12 +65,8 @@ const roomCitation = /\]\(teamhub:\/\/rooms\/([^/)\s]+)/gu;
 export function experienceCard(body: string): ExperienceCard {
   const sections = topSections(body);
   const section = (heading: string) =>
-    sections.find((item) => wikiSectionKey(item.heading) === heading)?.text ??
-    "";
-  const actions = section(SESSION_SECTIONS.actionItems)
-    .split("\n")
-    .map(canonicalActionLine)
-    .join("\n");
+    sections.find((item) => item.heading === heading)?.text ?? "";
+  const actions = section(SESSION_SECTIONS.actionItems);
   const outcomes = section(LEGACY_SESSION_SECTIONS.decisionsAndOutcomes);
   return {
     situation: clip(

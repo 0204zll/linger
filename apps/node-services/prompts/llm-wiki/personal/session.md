@@ -27,7 +27,7 @@ to skip reading a long or difficult source; read it through its end instead.
 
 ### title
 
-Keep an existing page title verbatim. For a new page, write a concise human-readable meeting title in the output language: a brief calendar-event label (at most 6 words in spaced scripts or about 10 characters in unspaced scripts), never a full sentence, trailing punctuation, or a recording/capture ID. For a new page with a human-readable source title, preserve its meaning in the output language.
+Keep an existing readable title verbatim. For a new page or a title that only identifies the recording, write a concise human-readable meeting title in the output language: a brief calendar-event label (at most 6 words in spaced scripts or about 10 characters in unspaced scripts), never a full sentence, trailing punctuation, or a recording/capture ID. For a new page with a human-readable source title, preserve its meaning in the output language.
 
 ### session_id
 

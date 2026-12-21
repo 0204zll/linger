@@ -2,10 +2,8 @@ import { cn } from "@/lib/cn";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { Fragment } from "react";
 import { Icon } from "@/components/ui/icon";
-import {
-  LEGACY_SESSION_SECTIONS,
-  EMPTY_SECTION_TEXT,
-} from "@linger/knowledge-format/sections";
+import { sourceTranslation, type Translate } from "@/i18n/language";
+import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
 import type {
@@ -13,7 +11,7 @@ import type {
   MeetingOutcome,
   MeetingTopic,
 } from "./meeting-overview";
-import { meetingStepMeta, NEXT_STEPS_TITLE } from "./meeting-overview";
+import { meetingsExtrasMessages } from "./meetings-extras.messages";
 import { meetingsMessages as m } from "./meetings.messages";
 
 /**
@@ -43,7 +41,13 @@ const LONG_TOPIC_TEXT = 120;
  * The Session page's Meeting Summary section, shown in place as one card per
  * topic. The heading matches the knowledge document's H2 around it.
  */
-export function MeetingOverviewCard({ topics }: { topics: MeetingTopic[] }) {
+export function MeetingOverviewCard({
+  topics,
+  pageT = sourceTranslation.t,
+}: {
+  topics: MeetingTopic[];
+  pageT?: Translate;
+}) {
   const t = useT();
   const longTopics = topics.some(
     (topic) =>
@@ -57,7 +61,7 @@ export function MeetingOverviewCard({ topics }: { topics: MeetingTopic[] }) {
       className={cn("@container", sectionFrame)}
     >
       <h2 className={sectionHeading}>
-        {LEGACY_SESSION_SECTIONS.meetingSummary}
+        {pageT(meetingsExtrasMessages.meetingSummary)}
       </h2>
       <ol
         aria-label={t(m.topics)}
@@ -157,6 +161,17 @@ const outcomeTints: Record<NonNullable<MeetingOutcome["label"]>, string> = {
     "border-(--app-status-warning-border) bg-(--app-status-warning-surface) text-(--app-status-warning-text)",
 };
 
+// The stored page marks each entry in English; the tag names its kind in
+// the language of the published summary.
+const outcomeNames: Record<
+  NonNullable<MeetingOutcome["label"]>,
+  Message<string>
+> = {
+  Decision: m.outcomeDecision,
+  Completed: m.outcomeCompleted,
+  Action: m.outcomeAction,
+};
+
 /**
  * Decisions And Outcomes or Action Items, each entry led by its kind as a
  * tag instead of the `Decision:` / `Completed:` / `Action:` prefix.
@@ -164,16 +179,18 @@ const outcomeTints: Record<NonNullable<MeetingOutcome["label"]>, string> = {
 export function MeetingOutcomes({
   outcomes,
   title,
+  pageT: t = sourceTranslation.t,
 }: {
   outcomes: MeetingOutcome[];
   title: string;
+  pageT?: Translate;
 }) {
   return (
     <section aria-label={title} className={sectionFrame}>
       <h2 className={sectionHeading}>{title}</h2>
       {outcomes.length === 0 ? (
         <p className="text-[14px] leading-[1.65] text-app-body">
-          {EMPTY_SECTION_TEXT}
+          {t(meetingsExtrasMessages.noneObserved)}
         </p>
       ) : null}
       <ul className="space-y-2 text-[14px] leading-[1.65] text-app-body">
@@ -186,7 +203,7 @@ export function MeetingOutcomes({
                   outcomeTints[item.label],
                 )}
               >
-                {item.label}
+                {t(outcomeNames[item.label])}
               </span>
             ) : null}
             <div className="min-w-0">
@@ -215,11 +232,13 @@ export function MeetingOutcomes({
  */
 export function MeetingNextSteps({
   steps,
-  title = NEXT_STEPS_TITLE,
+  pageT: t = sourceTranslation.t,
 }: {
   steps: MeetingNextStep[];
-  title?: string;
+  pageT?: Translate;
 }) {
+  const title = t(meetingsExtrasMessages.nextSteps);
+  const separator = t(meetingsExtrasMessages.nextStepMetaSeparator);
   return (
     <section aria-label={title} className={sectionFrame}>
       <h3 className="mb-2 mt-[22px] text-[16px] font-semibold leading-[1.45] tracking-[-0.01em] text-app-ink">
@@ -227,7 +246,15 @@ export function MeetingNextSteps({
       </h3>
       <ul className="space-y-2 text-[14px] leading-[1.65] text-app-body">
         {steps.map((step, index) => {
-          const meta = meetingStepMeta(step);
+          const metaParts = [step.owner, step.deadline].filter(
+            (value): value is string => Boolean(value),
+          );
+          const meta =
+            metaParts.length > 0
+              ? t(meetingsExtrasMessages.nextStepMeta, {
+                  meta: metaParts.join(separator),
+                })
+              : "";
           return (
             <li
               className="relative pl-[18px] before:absolute before:left-[3px] before:top-[calc(0.825em-2px)] before:block before:size-1 before:rounded-full before:bg-app-ink before:content-['']"

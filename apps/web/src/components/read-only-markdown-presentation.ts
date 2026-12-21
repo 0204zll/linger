@@ -5,8 +5,6 @@ import {
   LEGACY_SESSION_SECTIONS,
   REPORT_SOURCES_SECTION,
   SESSION_ITEM_LABELS,
-  wikiSectionKey,
-  wikiFieldPattern,
 } from "@linger/knowledge-format/sections";
 
 export type ReadOnlyMarkdownPresentation = "default" | "knowledge";
@@ -17,7 +15,7 @@ export function isKnowledgeSourceHeading(title: string): boolean {
 }
 
 const evidenceMarker = new RegExp(
-  String.raw`^\s*(?:[-*+]\s+)?${wikiFieldPattern(SESSION_ITEM_LABELS.evidence)}\[R\d+\](?:[\s,;]*\[R\d+\])*\s*$`,
+  String.raw`^\s*(?:[-*+]\s+)?${SESSION_ITEM_LABELS.evidence}: \[R\d+\](?:[\s,;]*\[R\d+\])*\s*$`,
   "u",
 );
 
@@ -27,23 +25,23 @@ export function isKnowledgeEvidenceMarker(text: string): boolean {
 }
 
 export function isKnowledgeChangeLogHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.changeLog;
+  return title.trim() === ENTITY_SECTIONS.changeLog;
 }
 
 export function isKnowledgeBasicInfoHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.basicInfo;
+  return title.trim() === ENTITY_SECTIONS.basicInfo;
 }
 
 export function isKnowledgeProjectDirectionsHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.projectDirections;
+  return title.trim() === ENTITY_SECTIONS.projectDirections;
 }
 
 export function isKnowledgeOpenItemsHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.openItems;
+  return title.trim() === ENTITY_SECTIONS.openItems;
 }
 
 export function isKnowledgeClosedItemsHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.closedItems;
+  return title.trim() === ENTITY_SECTIONS.closedItems;
 }
 
 const emptyHideableEntityHeadings = new Set<string>(
@@ -51,7 +49,7 @@ const emptyHideableEntityHeadings = new Set<string>(
 );
 
 export function isKnowledgeEmptyHideableHeading(title: string): boolean {
-  return emptyHideableEntityHeadings.has(wikiSectionKey(title.trim()));
+  return emptyHideableEntityHeadings.has(title.trim());
 }
 
 export function isKnowledgeEmptySectionText(text: string): boolean {
@@ -62,7 +60,7 @@ export function isKnowledgeEmptySectionText(text: string): boolean {
 export const KNOWLEDGE_HISTORY_VISIBLE_ENTRIES = 5;
 
 export function isKnowledgeHistoryHeading(title: string): boolean {
-  return wikiSectionKey(title.trim()) === ENTITY_SECTIONS.interactionHistory;
+  return title.trim() === ENTITY_SECTIONS.interactionHistory;
 }
 
 const citationLabelPart = String.raw`\s*R\d+(?:\s*(?:[-–—~,;，；、]|and|&)\s*R?\d+)*\s*`;
@@ -78,7 +76,7 @@ const roomReference = String.raw`\[[^\]\n]*\]\((?:[^)\s]*sessions\/(?:\d{4}-\d{2
 const roomReferencePattern = new RegExp(roomReference, "u");
 const citationLabel = String.raw`(?:\\?\[${citationLabelPart}\\?\](?![(:])|[(（]${citationLabelPart}[)）]|${roomReference}|${memoryReference})`;
 const citationPattern = new RegExp(
-  String.raw`([ \t\u3000]*)(${wikiFieldPattern(SESSION_ITEM_LABELS.evidence)})?(${citationLabel}(?:\s*[,，、;；]?\s*${citationLabel})*)`,
+  String.raw`([ \t\u3000]*)(${SESSION_ITEM_LABELS.evidence}: )?(${citationLabel}(?:\s*[,，、;；]?\s*${citationLabel})*)`,
   "gu",
 );
 

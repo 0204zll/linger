@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useKnowledgeTranslation } from "@/components/use-knowledge-translation";
 import { ReadOnlyBlockNoteDocumentLoader } from "@/components/read-only-blocknote-document-loader";
 import { Button } from "@/components/ui/button";
 import { ArtifactContentRendererLoader } from "@/features/rooms/files/artifact-content-renderer-loader";
@@ -18,6 +19,7 @@ import { MeetingAudioPlayer } from "./meeting-audio-player";
 import {
   formatDownloadableMeetingSummary,
   parseMeetingSummary,
+  TODO_LIST_TITLE,
 } from "./meeting-overview";
 import {
   MeetingKeywords,
@@ -27,6 +29,7 @@ import {
 } from "./meeting-overview-card";
 import { HideMeetingDialog } from "./hide-meeting-dialog";
 import { formatMeetingWhen, meetingWhen } from "./meetings-calendar";
+import { meetingsExtrasMessages } from "./meetings-extras.messages";
 import { meetingsMessages as m } from "./meetings.messages";
 
 const meetingSummaryHiddenSectionTitles = [
@@ -62,6 +65,7 @@ export function MeetingReader({
 }) {
   const t = useT();
   const meeting = entry.meeting!;
+  const pageT = useKnowledgeTranslation(entry.content);
   const [deleting, setDeleting] = useState(false);
   const tab: MeetingTab =
     file === "summary" || file === "transcript"
@@ -174,6 +178,14 @@ export function MeetingReader({
                   summaryMarkdown,
                   title: heading,
                   whenLabel,
+                  labels: {
+                    nextSteps: pageT(meetingsExtrasMessages.nextSteps),
+                    formatMeta: (meta) =>
+                      pageT(meetingsExtrasMessages.nextStepMeta, { meta }),
+                    metaSeparator: pageT(
+                      meetingsExtrasMessages.nextStepMetaSeparator,
+                    ),
+                  },
                 });
                 triggerArtifactDownload(
                   new Blob([content], {
@@ -225,18 +237,27 @@ export function MeetingReader({
                         title={block.title}
                       />
                     ) : block.kind === "topics" ? (
-                      <MeetingOverviewCard key={index} topics={block.topics} />
+                      <MeetingOverviewCard
+                        pageT={pageT}
+                        key={index}
+                        topics={block.topics}
+                      />
                     ) : block.kind === "nextSteps" ? (
                       <MeetingNextSteps
+                        pageT={pageT}
                         key={block.kind}
-                        title={block.title}
                         steps={block.steps}
                       />
                     ) : (
                       <MeetingOutcomes
-                        key={index}
+                        pageT={pageT}
+                        key={block.title}
                         outcomes={block.outcomes}
-                        title={block.title}
+                        title={
+                          block.title === TODO_LIST_TITLE
+                            ? pageT(meetingsExtrasMessages.todoList)
+                            : block.title
+                        }
                       />
                     ),
                   )}

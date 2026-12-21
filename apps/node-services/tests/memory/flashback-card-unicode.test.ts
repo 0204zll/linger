@@ -55,18 +55,3 @@ it("cuts a long situation in a meeting card the same way", () => {
   expect(hasLoneSurrogate(card.situation)).toBe(false);
   expect([...card.situation]).toHaveLength(360);
 });
-
-it("reads localized meeting sections and prioritizes structured actions", () => {
-  const card = experienceCard(
-    [
-      "## \u4f1a\u8bae\u7eaa\u8981",
-      "Launch review. [R1]",
-      "## \u4e0b\u4e00\u6b65",
-      "- \u884c\u52a8\u9879\uff1aFollow up",
-      "- \u884c\u52a8\u9879\uff1aShip today",
-      "  - \u4f18\u5148\u7ea7\uff1ahigh",
-    ].join("\n"),
-  );
-  expect(card.situation).toBe("Launch review.");
-  expect(card.openItems).toEqual(["Ship today", "Follow up"]);
-});

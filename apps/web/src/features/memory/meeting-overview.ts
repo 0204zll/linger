@@ -1,7 +1,5 @@
 import {
   EMPTY_SECTION_TEXT,
-  canonicalActionLine,
-  wikiSectionKey,
   LEGACY_SESSION_SECTIONS,
   SESSION_ITEM_LABELS,
   SESSION_SECTIONS,
@@ -50,22 +48,21 @@ export type MeetingSummaryBlock =
   | { kind: "keywords"; title: string; keywords: string[] }
   | { kind: "topics"; topics: MeetingTopic[] }
   | { kind: "outcomes"; title: string; outcomes: MeetingOutcome[] }
-  | { kind: "nextSteps"; title?: string; steps: MeetingNextStep[] };
+  | { kind: "nextSteps"; steps: MeetingNextStep[] };
 
-/** English Session pages used these reader titles for the Action Items marker. */
+/** The title the reader gives Action Items; it follows the stored Session language. */
 export const TODO_LIST_TITLE = "To-do list";
-export const NEXT_STEPS_TITLE = "Next steps";
 
-export function meetingStepMeta(step: MeetingNextStep): string {
-  const parts = [step.owner, step.deadline].filter(Boolean);
-  return parts.length ? " (" + parts.join(", ") + ")" : "";
+export interface MeetingDownloadLabels {
+  nextSteps: string;
+  formatMeta: (meta: string) => string;
+  metaSeparator: string;
 }
 
 export function parseMeetingSummary(markdown: string): MeetingSummaryBlock[] {
   const parsed = sections(markdown);
   const meetingNotesSection = parsed.find(
-    (section) =>
-      wikiSectionKey(section.title ?? "") === SESSION_SECTIONS.meetingNotes,
+    (section) => section.title === SESSION_SECTIONS.meetingNotes,
   );
   if (meetingNotesSection) {
     return parseV4MeetingNotes(parsed, meetingNotesSection);
@@ -137,11 +134,11 @@ export function formatDownloadableMeetingSummary(options: {
   summaryMarkdown: string;
   title: string;
   whenLabel?: string;
+  labels: MeetingDownloadLabels;
 }): string {
   const parsed = sections(options.summaryMarkdown);
   const meetingNotesSection = parsed.find(
-    (section) =>
-      wikiSectionKey(section.title ?? "") === SESSION_SECTIONS.meetingNotes,
+    (section) => section.title === SESSION_SECTIONS.meetingNotes,
   );
   if (!meetingNotesSection) return options.rawContent;
   const blocks = parseV4MeetingNotes(parsed, meetingNotesSection);
@@ -158,14 +155,20 @@ export function formatDownloadableMeetingSummary(options: {
       if (cleanBody) parts.push(cleanBody);
     } else if (block.kind === "nextSteps" && block.steps.length > 0) {
       const lines = block.steps.map((step) => {
-        const meta = meetingStepMeta(step);
+        const metaParts = [step.owner, step.deadline].filter(
+          (value): value is string => Boolean(value),
+        );
+        const meta =
+          metaParts.length > 0
+            ? options.labels.formatMeta(
+                metaParts.join(options.labels.metaSeparator),
+              )
+            : "";
         return step.details
           ? `- **${step.title}**${meta}\n  ${step.details}`
           : `- **${step.title}**${meta}`;
       });
-      parts.push(
-        `### ${block.title ?? NEXT_STEPS_TITLE}\n\n${lines.join("\n")}`,
-      );
+      parts.push(`### ${options.labels.nextSteps}\n\n${lines.join("\n")}`);
     }
   }
   return `${parts.join("\n\n")}\n`;
@@ -187,22 +190,16 @@ function parseV4MeetingNotes(
     }
   }
   const actionSection = parsed.find(
-    (section) =>
-      wikiSectionKey(section.title ?? "") === SESSION_SECTIONS.actionItems,
+    (section) => section.title === SESSION_SECTIONS.actionItems,
   );
   if (actionSection) {
     const body = prepareReadOnlyMarkdown(
       actionSection.lines.slice(1).join("\n"),
       "knowledge",
     ).split("\n");
-    const steps = parseNextSteps(body.map(canonicalActionLine));
+    const steps = parseNextSteps(body);
     if (steps.length > 0) {
-      const title = actionSection.title;
-      blocks.push({
-        kind: "nextSteps",
-        steps,
-        ...(title && title !== SESSION_SECTIONS.actionItems ? { title } : {}),
-      });
+      blocks.push({ kind: "nextSteps", steps });
     }
   }
   return blocks;

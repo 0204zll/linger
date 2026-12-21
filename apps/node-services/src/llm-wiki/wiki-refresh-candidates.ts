@@ -423,7 +423,10 @@ function candidateResult(
     .map((file) => {
       const prior = base.get(file.relativePath);
       let content = Buffer.from(file.content);
-      if (!prior || !content.equals(prior)) {
+      if (
+        (!prior || !content.equals(prior)) &&
+        content.includes("\n## Change Log\n")
+      ) {
         const staged = content.toString("utf8");
         const published = finalizeEntityChangeLog(
           file.relativePath,

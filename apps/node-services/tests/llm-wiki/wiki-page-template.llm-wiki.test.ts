@@ -91,7 +91,7 @@ function authoredSections(
 
 describe("registry-owned Wiki page JSON schemas", () => {
   it.each(["client", "contact", "project", "topic", "session"])(
-    "writes localized %s Markdown and reads it again without changing the existing headings",
+    "stores canonical %s markers independently of the page language",
     (kind) => {
       const { path, payload } = fixture(kind);
       const write = (previous: string | undefined, language: "en" | "zh-CN") =>
@@ -106,16 +106,18 @@ describe("registry-owned Wiki page JSON schemas", () => {
       const chinese = write(undefined, "zh-CN");
       const english = write(undefined, "en");
       const headings = (text: string) => text.match(/^## .+$/gmu);
-      expect(headings(chinese)).not.toEqual(headings(english));
+      expect(headings(chinese)).toEqual(headings(english));
+      expect(write(chinese, "en")).toContain('"language": "zh-CN"');
+      expect(write(english, "zh-CN")).toContain('"language": "en"');
       expect(headings(write(chinese, "en"))).toEqual(headings(chinese));
       expect(headings(write(english, "zh-CN"))).toEqual(headings(english));
       expect(chinese).not.toContain("label_language");
       if (kind !== "session") {
         expect(wikiPageForModel(path, chinese, references)).not.toContain(
-          "## \u53d8\u66f4\u8bb0\u5f55",
+          "## Change Log",
         );
         expect(finalizeEntityChangeLog(path, chinese, undefined)).toContain(
-          "## \u53d8\u66f4\u8bb0\u5f55",
+          "## Change Log",
         );
       }
     },
@@ -136,9 +138,7 @@ describe("registry-owned Wiki page JSON schemas", () => {
       new Date(),
       "zh-CN",
     );
-    expect(initial).toContain(
-      "## \u57fa\u672c\u4fe1\u606f\n\n- \u7ec4\u7ec7\uff1aAlpha",
-    );
+    expect(initial).toContain("## Basic Info\n\n- Organization: Alpha");
     payload.sections["Basic Info"] = info(
       "- Organization: Alpha\n- Email: alpha@example.com",
     );
@@ -151,9 +151,84 @@ describe("registry-owned Wiki page JSON schemas", () => {
       "en",
     );
     expect(updated).toContain(
-      "- \u7ec4\u7ec7\uff1aAlpha\n- \u90ae\u7bb1\uff1aalpha@example.com",
+      "- Organization: Alpha\n- Email: alpha@example.com",
     );
   });
+
+  it.each(["English", "Chinese", "unknown", "und", "not-a-tag!", ""])(
+    "rejects invalid page language %j before publication",
+    (language) => {
+      const { path, payload } = fixture();
+      expect(() =>
+        renderWikiPage(path, { ...payload, language }, references),
+      ).toThrow(/language/);
+    },
+  );
+
+  it.each(["zh", "zh-CN", "zh-Hans", "zh-Hans-CN", "ZH-hans"])(
+    "normalizes %s on new pages, legacy updates and comparisons",
+    (language) => {
+      const { path, payload } = fixture();
+      const proposal = { ...payload, language };
+      const first = renderWikiPage(path, proposal, references);
+      expect(first).toContain('"language": "zh-CN"');
+      const prior = first.replace(
+        '"language": "zh-CN"',
+        `"language": "${language}"`,
+      );
+      const after = renderWikiPage(
+        path,
+        { ...payload, language: "zh-CN" },
+        references,
+        prior,
+      );
+      expect(after).toContain('"language": "zh-CN"');
+      expect(
+        renderWikiPage(
+          path,
+          proposal,
+          references,
+          undefined,
+          new Date(),
+          "zh-CN",
+        ),
+      ).toContain('"language": "zh-CN"');
+    },
+  );
+
+  it.each(["zh-Hant", "zh-TW", "ja", "fr-CA"])(
+    "retains a distinct language tag %s",
+    (language) => {
+      const { path, payload } = fixture();
+      expect(
+        renderWikiPage(path, { ...payload, language }, references),
+      ).toContain(`"language": "${language}"`);
+    },
+  );
+
+  it.each([
+    "room_one",
+    "capture_abc",
+    "Recording capture_abc",
+    "recording_123",
+  ])(
+    "replaces the legacy Session placeholder %s but keeps the recovered title",
+    (title) => {
+      const { path, payload } = fixture("session");
+      const before = renderWikiPage(path, { ...payload, title }, references);
+      const after = renderWikiPage(
+        path,
+        { ...payload, title: "Pilot review" },
+        references,
+        before,
+      );
+      expect(after).toContain('"title": "Pilot review"');
+      expect(after).toContain("\n# Pilot review\n");
+      expect(renderWikiPage(path, payload, references, after)).toContain(
+        "\n# Pilot review\n",
+      );
+    },
+  );
 
   it("takes a legacy page's missing language from its prose on the first real update", () => {
     const { path, payload } = fixture("client");
@@ -197,7 +272,7 @@ describe("registry-owned Wiki page JSON schemas", () => {
     expect(sourceLanguage).toContain('"language": "ja"');
   });
 
-  it("registers localized direction names and formats only structured labels", () => {
+  it("keeps direction markers canonical and leaves prose untouched", () => {
     const { path, payload } = fixture("project");
     payload.sections["Project Directions"] = {
       text: "##### Direction: Alpha: Pilot\n\nIn prose Owner: Sam.\n\nOwner: Lin\n\nOutcome: Approved [[source:raw:S2]]",
@@ -212,7 +287,7 @@ describe("registry-owned Wiki page JSON schemas", () => {
       "zh-CN",
     );
     expect(entityParts(page, "Project Directions")).toEqual(["Alpha: Pilot"]);
-    expect(page).toContain("\u8d1f\u8d23\u4eba\uff1aLin");
+    expect(page).toContain("Owner: Lin");
     expect(page).toContain("In prose Owner: Sam.");
   });
 

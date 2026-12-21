@@ -348,14 +348,7 @@ describe("AgentWikiBackend", () => {
         "sessions/2026-11-03/rec1.md",
       ]) {
         const meeting = path.startsWith("sessions/");
-        const heading =
-          outputLanguage === "en"
-            ? meeting
-              ? "Meeting Notes"
-              : "Basic Info"
-            : meeting
-              ? "\u4f1a\u8bae\u7eaa\u8981"
-              : "\u57fa\u672c\u4fe1\u606f";
+        const heading = meeting ? "Meeting Notes" : "Basic Info";
         const stored = await readFile(
           join(request.outputDirectory, path),
           "utf8",
@@ -363,10 +356,7 @@ describe("AgentWikiBackend", () => {
         expect(previews.get(path)).toContain("## " + heading);
         expect(stored).toContain("## " + heading);
         expect(stored).toContain(`"language": "${outputLanguage}"`);
-        if (meeting && outputLanguage === "zh-CN")
-          expect(stored).toContain(
-            "\u884c\u52a8\u9879\uff1aSend the pilot report",
-          );
+        if (meeting) expect(stored).toContain("Action: Send the pilot report");
       }
       for (const step of ["route:", "meeting:", "batch:"]) {
         expect(requests.some((request) => request.step.startsWith(step))).toBe(

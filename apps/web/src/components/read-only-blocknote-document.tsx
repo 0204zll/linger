@@ -12,6 +12,7 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
 import { useMemo } from "react";
+import { useKnowledgeTranslation } from "./use-knowledge-translation";
 import { useTheme } from "@/app/theme";
 import { createKnowledgeReadingExtension } from "./knowledge-reading-extension";
 import { documentEditorMessages } from "@/features/rooms/documents/document-editor.messages";
@@ -48,6 +49,9 @@ export function ReadOnlyBlockNoteDocument({
 }: ReadOnlyBlockNoteDocumentProps) {
   const t = useT();
   const theme = useTheme();
+  const pageT = useKnowledgeTranslation(
+    presentation === "knowledge" ? markdown : "",
+  );
   const mediaOmitted = t(documentEditorMessages.embeddedMediaOmitted);
   const initialContent = useMemo(
     () =>
@@ -75,12 +79,12 @@ export function ReadOnlyBlockNoteDocument({
       initialContent,
       ...(presentation === "knowledge"
         ? {
-            extensions: [createKnowledgeReadingExtension()],
+            extensions: [createKnowledgeReadingExtension({ pageT })],
             schema: knowledgeSchema,
           }
         : {}),
     },
-    [initialContent, presentation],
+    [initialContent, presentation, pageT],
   );
 
   return (

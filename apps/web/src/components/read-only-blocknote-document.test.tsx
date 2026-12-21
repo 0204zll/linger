@@ -331,28 +331,32 @@ describe("ReadOnlyBlockNoteDocument", () => {
     expect(screen.getByRole("tab", { name: "Closed Items (1)" })).toBeVisible();
   });
 
-  it("displays zh-CN Wiki keys even when the interface is in English", async () => {
+  it("renders fixed markers using the stored language across interface changes", async () => {
     const view = render(
       <ReadOnlyBlockNoteDocument
         ariaLabel="Localized page"
         presentation="knowledge"
         markdown={[
-          "## \u57fa\u672c\u4fe1\u606f",
+          "---",
+          '{"type":"Project","language":"zh-CN"}',
+          "---",
           "",
-          "- \u7ec4\u7ec7\uff1aSimplexAI",
-          "- \u90ae\u7bb1\uff1aowner@example.com",
+          "## Basic Info",
           "",
-          "## \u9879\u76ee\u65b9\u5411",
+          "- Organization: SimplexAI",
+          "- Email: owner@example.com",
           "",
-          "##### \u65b9\u5411\uff1aVoice Runtime",
+          "## Project Directions",
           "",
-          "\u8d1f\u8d23\u4eba\uff1aZheng",
+          "##### Direction: Voice Runtime",
           "",
-          "## \u5f85\u5904\u7406",
+          "Owner: Zheng",
+          "",
+          "## Open Items",
           "",
           "- Verify audio reconnect.",
           "",
-          "## \u5df2\u5b8c\u7ed3",
+          "## Closed Items",
           "",
           "- 2026-12-10: Shipped compaction.",
         ].join("\n")}
@@ -366,18 +370,15 @@ describe("ReadOnlyBlockNoteDocument", () => {
     await act(async () => {
       await setLanguage("en");
     });
-
-    // Existing values and body prose stay in the language in which they were written.
     expect(view.container).toHaveTextContent("SimplexAI");
     expect(view.container).toHaveTextContent("Verify audio reconnect.");
+
     // Basic Info -> \u57fa\u672c\u4fe1\u606f, Organization -> \u7ec4\u7ec7, Email -> \u90ae\u7bb1
     expect(screen.getByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
-    expect(screen.getByText("\u7ec4\u7ec7\uff1aSimplexAI")).toBeVisible();
-    expect(
-      screen.getByText("\u90ae\u7bb1\uff1aowner@example.com"),
-    ).toBeVisible();
+    expect(screen.getByText("\u7ec4\u7ec7")).toBeVisible();
+    expect(screen.getByText("\u90ae\u7bb1")).toBeVisible();
     // Owner: -> \u8d1f\u8d23\u4eba\uff1a
-    expect(screen.getByText("\u8d1f\u8d23\u4eba\uff1aZheng")).toBeVisible();
+    expect(screen.getByText("\u8d1f\u8d23\u4eba\uff1a")).toBeVisible();
     // Open Items (1) -> \u5f85\u5904\u7406 (1), Closed Items (1) -> \u5df2\u5b8c\u7ed3 (1)
     expect(
       screen.getByRole("tab", { name: /\u5f85\u5904\u7406 \(1\)/u }),

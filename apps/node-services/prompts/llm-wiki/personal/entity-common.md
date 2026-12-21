@@ -32,9 +32,9 @@ and sections.
   heard from an entity is not one of them; a dated entry in the page's items
   sections shows it.
 - Use the page's language for all new section text and item entries.
-  Keep JSON keys and registered section IDs stable. Use the output language
-  for new Basic Info labels and values. Treat the English labels in templates
-  as field names. Copy existing labels and values verbatim when adding fields.
+  Keep JSON keys, section IDs and template field labels in canonical English.
+  Write field values in the page's language. Keep existing values verbatim
+  when adding fields.
 
 ## Section Update Rules
 

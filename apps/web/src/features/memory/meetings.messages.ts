@@ -72,6 +72,9 @@ export const meetingsMessages = defineMessages("meetings", {
   overview: "Meeting overview",
   topics: "Topics",
   keywords: "Keywords",
+  outcomeDecision: "Decision",
+  outcomeCompleted: "Completed",
+  outcomeAction: "Action",
 
   // The recording player.
   recording: "Meeting recording",

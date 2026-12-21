@@ -7,12 +7,9 @@ import {
   SESSION_ACTION_PRIORITIES,
   SESSION_ITEM_LABELS,
   SESSION_SECTIONS,
-  wikiFieldKey,
-  wikiFieldPrefix,
-  wikiSectionKey,
-  wikiSectionTitle,
-  type WikiOutputLanguage,
 } from "@linger/knowledge-format/sections";
+import { isRecordingIdTitle } from "../meeting-title.js";
+import type { LlmWikiGenerateRequest } from "./backend.js";
 import { validateOkfFrontmatter } from "openwiki/dist/okf/frontmatter.js";
 
 import {
@@ -179,7 +176,6 @@ interface Page {
 }
 /** The current page, with its R-labels mapped back to catalog refs. */
 interface PriorPage {
-  headings: Map<string, string>;
   sections: Record<string, string>;
   items: Record<string, Item[]> | undefined;
   /** Catalog refs the page lists as sources, cited in its text or not. */
@@ -527,14 +523,14 @@ export function strictWikiPageSchema(
     language: {
       type: "string",
       description:
-        "BCP 47 output language of this page. Copy the current page's language if present, otherwise infer it from its existing prose. Only new pages use the new-page language.",
+        "BCP 47 tag with a two- or three-letter language subtag. Copy the current page's language if present, otherwise infer it from its existing prose. Only new pages use the new-page language.",
     },
     title:
       definition.id === "session"
         ? {
             ...strictText,
             description:
-              "Keep an existing title verbatim. For new pages, write a concise meeting title in the output language (brief calendar-event label, at most 6 words in spaced scripts or about 10 characters in unspaced scripts, never a full sentence or a recording/capture ID).",
+              "Keep an existing readable title verbatim. For new pages and titles that contain only a recording or capture ID, write a concise meeting title in the output language (brief calendar-event label, at most 6 words in spaced scripts or about 10 characters in unspaced scripts, never a full sentence or a recording/capture ID).",
           }
         : strictText,
     description: strictText,
@@ -758,7 +754,7 @@ export function renderWikiPage(
   references: ReadonlyMap<string, string>,
   previous?: string,
   now = new Date(),
-  newPageLanguage?: WikiOutputLanguage,
+  newPageLanguage?: LlmWikiGenerateRequest["outputLanguage"],
 ): string {
   const definition = definitionFor(path);
   validate(payload, definition, references);
@@ -776,26 +772,22 @@ export function renderWikiPage(
     throw structureError(
       `Wiki page schema: write this page in ${language} and return that language.`,
     );
-  const outputLanguage = language === "zh-CN" ? "zh-CN" : "en";
-  // A language switch must not rename a published page. A genuine entity
-  // rename changes its canonical name field as well.
   const identity =
     definition.kind === "entity" ? definition.nameField : "session_id";
   const title =
     typeof published?.title === "string" &&
     published.title.trim() &&
-    published[identity] === payload.fields[identity]
+    published[identity] === payload.fields[identity] &&
+    (definition.kind !== "record" ||
+      !isRecordingIdTitle(published.title, published.session_id))
       ? published.title
       : payload.title;
-  const prior = previous
-    ? priorPage(previous, references, published)
-    : undefined;
   const tracked = definition.kind === "entity";
   const update = tracked
     ? reconcileEntitySections(
         definition,
         payload,
-        prior,
+        previous ? priorPage(previous, references, published) : undefined,
         now.toISOString().slice(0, 10),
       )
     : undefined;
@@ -823,14 +815,7 @@ export function renderWikiPage(
     return { id: labels.get(ref)!, resource };
   });
   const sections = definition.sections.map((heading) => {
-    const title =
-      prior?.headings.get(heading) ?? wikiSectionTitle(heading, outputLanguage);
-    let body = renderFieldLabels(
-      heading,
-      bodies[heading]!,
-      prior?.sections[heading],
-      outputLanguage,
-    );
+    let body = bodies[heading]!;
     assertAuthoredText(body);
     body = body.replace(/\[\[source:([^\]]+)\]\]/gu, (_marker, ref: string) => {
       const label = labels.get(ref);
@@ -842,7 +827,7 @@ export function renderWikiPage(
     });
     if (body.includes("[[source:"))
       throw evidenceError("Wiki page schema: malformed source marker");
-    return `## ${title}\n\n${body.trim()}`;
+    return `## ${heading}\n\n${body.trim()}`;
   });
   const slug = path.split("/").at(-1)!.replace(/\.md$/u, "");
   if (
@@ -928,20 +913,16 @@ export function validateWikiPageTemplate(
   const headings = [...body.matchAll(/^##\s+(.+?)\s*$/gmu)];
   for (let i = 0; i < headings.length; i++) {
     const heading = headings[i]!;
-    const key = wikiSectionKey(heading[1]!);
-    if (Object.hasOwn(sections, key))
+    if (Object.hasOwn(sections, heading[1]!))
       throw structureError("Wiki page schema: duplicate H2 section");
-    sections[key] = body
+    sections[heading[1]!] = body
       .slice(
         heading.index + heading[0].length,
         headings[i + 1]?.index ?? body.length,
       )
       .trim();
   }
-  if (
-    headings.map((h) => wikiSectionKey(h[1]!)).join("\n") !==
-    definition.sections.join("\n")
-  ) {
+  if (headings.map((h) => h[1]).join("\n") !== definition.sections.join("\n")) {
     throw structureError(
       `Wiki page schema: required H2 order: ${definition.sections.join("; ")}`,
     );
@@ -1235,11 +1216,9 @@ export function finalizeEntityChangeLog(
   if (definition?.kind !== "entity" || path.endsWith("/index.md"))
     return candidate;
   const heading = ENTITY_SECTIONS.changeLog;
-  const marker = [heading, wikiSectionTitle(heading, "zh-CN")]
-    .map((name) => "\n## " + name + "\n")
-    .find((line) => candidate.includes(line));
-  if (!marker || candidate === baseline) return candidate;
+  const marker = `\n## ${heading}\n`;
   const start = candidate.indexOf(marker);
+  if (start < 0 || candidate === baseline) return candidate;
 
   const fields = parseOkfFrontmatter(candidate).fields ?? {};
   const baseFields = baseline
@@ -1429,14 +1408,28 @@ function listEntries(body: string): string[] {
 
 function pageLanguage(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === "string" && value.length <= 64) {
+  if (
+    typeof value === "string" &&
+    value.length <= 64 &&
+    /^[a-z]{2,3}(?:-|$)/iu.test(value)
+  ) {
     try {
-      return new Intl.Locale(value).baseName;
+      const locale = new Intl.Locale(value);
+      const tag = locale.baseName;
+      if (tag === "zh" || tag === "zh-Hans" || tag === "zh-Hans-CN")
+        return "zh-CN";
+      if (
+        locale.language &&
+        !["und", "mis", "mul", "zxx"].includes(locale.language)
+      )
+        return tag;
     } catch {
-      // Give the writer a repairable schema error for invalid BCP 47 tags.
+      // Give the writer a repairable schema error for malformed tags.
     }
   }
-  throw structureError("Wiki page schema: language must be a BCP 47 tag");
+  throw structureError(
+    "Wiki page schema: language must be a BCP 47 tag with a two- or three-letter language subtag",
+  );
 }
 
 /** Read the replaced page, mapping its R-labels back to catalog refs. */
@@ -1459,11 +1452,8 @@ function priorPage(
   const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u, "");
   const headings = [...body.matchAll(/^##\s+(.+?)\s*$/gmu)];
   const sections: Record<string, string> = {};
-  const titles = new Map<string, string>();
   headings.forEach((heading, index) => {
-    const key = wikiSectionKey(heading[1]!);
-    titles.set(key, heading[1]!);
-    sections[key] = body
+    sections[heading[1]!] = body
       .slice(
         heading.index + heading[0].length,
         headings[index + 1]?.index ?? body.length,
@@ -1478,7 +1468,6 @@ function priorPage(
       });
   });
   return {
-    headings: titles,
     sections,
     items: priorItems(fields.items, sections),
     refs: [...new Set(refByLabel.values())],
@@ -1599,63 +1588,6 @@ function assertAuthoredText(value: string): void {
       "Wiki page schema: section content must not author H2 headings, R-labels or raw URLs; use [[source:raw:S1]]",
     );
   }
-}
-
-/** Only format known fields within their owning sections. Keep a published
- * field's original prefix when adding nearby fields. */
-function renderFieldLabels(
-  heading: string,
-  body: string,
-  previous: string | undefined,
-  language: WikiOutputLanguage,
-): string {
-  if (previous === body) return body;
-  const basic = heading === ENTITY_SECTIONS.basicInfo;
-  const directions = heading === ENTITY_SECTIONS.projectDirections;
-  const summary = heading === ENTITY_SECTIONS.projectSummary;
-  const actions = heading === SESSION_SECTIONS.actionItems;
-  if (!basic && !directions && !summary && !actions) return body;
-
-  const prefixes = new Map<string, string>();
-  function format(text: string, collect: boolean): string {
-    let group = "";
-    return text.replace(
-      /^([ \t]*(?:[-*+] |##### )?)([^:\uFF1A\n]{1,36})([:\uFF1A][ \t]*)(.*)$/gmu,
-      (
-        line,
-        marker: string,
-        label: string,
-        separator: string,
-        value: string,
-      ) => {
-        const key = wikiFieldKey(label);
-        if (!key) return line;
-        if (basic && !/^[-*+]$/u.test(marker.trim())) return line;
-        if (summary && (marker || key !== "Current goal")) return line;
-        if (
-          directions &&
-          !["Direction", "Owner", "Outcome", "Last updated"].includes(key)
-        )
-          return line;
-        if (
-          actions &&
-          !Object.values<string>(SESSION_ITEM_LABELS).includes(key)
-        )
-          return line;
-        if (key === "Direction" || key === "Action")
-          group = value.replace(sourceMarker, "").trim();
-        const id = group + "\n" + key;
-        if (collect) {
-          prefixes.set(id, label + separator);
-          return line;
-        }
-        const prefix = prefixes.get(id) ?? wikiFieldPrefix(key, language);
-        return marker + prefix + value;
-      },
-    );
-  }
-  if (previous) format(previous, true);
-  return format(body, false);
 }
 
 /** Render each record section from its authoring shape. */
