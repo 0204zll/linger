@@ -266,3 +266,65 @@ func TestNotionDatabasePreservesStatusAndTags(t *testing.T) {
 		t.Fatalf("got %q, want %q", snap.Markdown, want)
 	}
 }
+
+func TestNotionDatabaseKeepsPeoplePhoneFormulaAndRecordValues(t *testing.T) {
+	data := json.RawMessage(`{"results":[
+		{"id":"full","properties":{
+			"Task":{"type":"title","title":[{"plain_text":"Send invoice"}]},
+			"Phone":{"type":"phone_number","phone_number":" +1 415 555 0100 "},
+			"Owner":{"type":"people","people":[
+				{"object":"user","id":"u1","name":"Ada"},
+				{"object":"user","id":"u2"},
+				{"object":"group","id":"g1","name":"Engineering"}
+			]},
+			"Attachments":{"type":"files","files":[
+				{"name":"brief.pdf","type":"file","file":{"url":"https://example.org/temporary","expiry_time":"2026-01-01T00:00:00Z"}},
+				{"name":"notes.txt","type":"external","external":{"url":"https://example.org/notes"}}
+			]},
+			"Creator":{"type":"created_by","created_by":{"object":"user","id":"u1","name":"Ada"}},
+			"Editor":{"type":"last_edited_by","last_edited_by":{"object":"user","id":"u3","name":"Grace"}},
+			"Created":{"type":"created_time","created_time":"2026-09-01T09:00:00.000Z"},
+			"Edited":{"type":"last_edited_time","last_edited_time":"2026-09-02T10:30:00.000Z"},
+			"ID":{"type":"unique_id","unique_id":{"prefix":"RL","number":3}},
+			"Margin":{"type":"formula","formula":{"type":"number","number":0.125}},
+			"Paid":{"type":"formula","formula":{"type":"boolean","boolean":true}},
+			"Summary":{"type":"formula","formula":{"type":"string","string":" Net 30 "}}
+		}},
+		{"id":"plain","properties":{
+			"ID":{"type":"unique_id","unique_id":{"prefix":null,"number":7}},
+			"Margin":{"type":"formula","formula":{"type":"number","number":0}},
+			"Paid":{"type":"formula","formula":{"type":"boolean","boolean":false}}
+		}},
+		{"id":"empty","properties":{
+			"Phone":{"type":"phone_number","phone_number":null},
+			"Owner":{"type":"people","people":[{"object":"user","id":"u2"}]},
+			"Attachments":{"type":"files","files":[]},
+			"Creator":{"type":"created_by","created_by":{"object":"user","id":"u2"}},
+			"Editor":{"type":"last_edited_by","last_edited_by":null},
+			"ID":{"type":"unique_id","unique_id":{"prefix":"RL","number":null}},
+			"Margin":{"type":"formula","formula":{"type":"number","number":null}},
+			"Paid":{"type":"formula","formula":{"type":"boolean","boolean":null}},
+			"Summary":{"type":"formula","formula":{"type":"string","string":null}},
+			"Due":{"type":"formula","formula":{"type":"unsupported"}}
+		}}
+	],"has_more":false}`)
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.GetNotionDatabase(t.Context(), "notion-account", NotionResource{ID: "db-1", Kind: "notion_database"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- Attachments: brief.pdf, notes.txt · Created: 2026-09-01T09:00:00.000Z · Creator: Ada · Edited: 2026-09-02T10:30:00.000Z · Editor: Grace" +
+		" · ID: RL-3 · Margin: 0.125 · Owner: Ada, Engineering · Paid: yes · Phone: +1 415 555 0100 · Summary: Net 30 · Task: Send invoice\n" +
+		"- ID: 7 · Margin: 0 · Paid: no\n"
+	if snapshot.Markdown != want {
+		t.Fatalf("database Markdown = %q, want %q", snapshot.Markdown, want)
+	}
+}

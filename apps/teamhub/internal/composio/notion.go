@@ -388,8 +388,24 @@ func notionPropertyValues(properties map[string]json.RawMessage) []string {
 }
 
 func notionPropertyPlain(raw json.RawMessage) string {
-	type option struct {
+	// Options, users, groups and files are all read by their name.
+	type named struct {
 		Name string `json:"name"`
+	}
+	names := func(items []named) string {
+		var list []string
+		for _, item := range items {
+			if name := strings.TrimSpace(item.Name); name != "" {
+				list = append(list, name)
+			}
+		}
+		return strings.Join(list, ", ")
+	}
+	yesNo := func(value bool) string {
+		if value {
+			return "yes"
+		}
+		return "no"
 	}
 	var property struct {
 		Type  string `json:"type"`
@@ -399,13 +415,30 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		RichText []struct {
 			PlainText string `json:"plain_text"`
 		} `json:"rich_text"`
-		Select      *option      `json:"select"`
-		Status      *option      `json:"status"`
-		MultiSelect []option     `json:"multi_select"`
-		URL         string       `json:"url"`
-		Email       string       `json:"email"`
-		Checkbox    bool         `json:"checkbox"`
-		Number      *json.Number `json:"number"`
+		Select         *named       `json:"select"`
+		Status         *named       `json:"status"`
+		MultiSelect    []named      `json:"multi_select"`
+		People         []named      `json:"people"`
+		Files          []named      `json:"files"`
+		CreatedBy      *named       `json:"created_by"`
+		LastEditedBy   *named       `json:"last_edited_by"`
+		CreatedTime    string       `json:"created_time"`
+		LastEditedTime string       `json:"last_edited_time"`
+		URL            string       `json:"url"`
+		Email          string       `json:"email"`
+		PhoneNumber    string       `json:"phone_number"`
+		Checkbox       bool         `json:"checkbox"`
+		Number         *json.Number `json:"number"`
+		UniqueID       *struct {
+			Prefix string       `json:"prefix"`
+			Number *json.Number `json:"number"`
+		} `json:"unique_id"`
+		Formula *struct {
+			Type    string       `json:"type"`
+			String  string       `json:"string"`
+			Number  *json.Number `json:"number"`
+			Boolean *bool        `json:"boolean"`
+		} `json:"formula"`
 	}
 	if json.Unmarshal(raw, &property) != nil {
 		return ""
@@ -424,25 +457,59 @@ func notionPropertyPlain(raw json.RawMessage) string {
 			return strings.TrimSpace(property.Status.Name)
 		}
 	case "multi_select":
-		var names []string
-		for _, item := range property.MultiSelect {
-			if name := strings.TrimSpace(item.Name); name != "" {
-				names = append(names, name)
-			}
+		return names(property.MultiSelect)
+	case "people":
+		return names(property.People)
+	case "files":
+		// Only the names: a hosted file's URL expires within the hour.
+		return names(property.Files)
+	case "created_by":
+		if property.CreatedBy != nil {
+			return strings.TrimSpace(property.CreatedBy.Name)
 		}
-		return strings.Join(names, ", ")
+	case "last_edited_by":
+		if property.LastEditedBy != nil {
+			return strings.TrimSpace(property.LastEditedBy.Name)
+		}
+	case "created_time":
+		return strings.TrimSpace(property.CreatedTime)
+	case "last_edited_time":
+		return strings.TrimSpace(property.LastEditedTime)
 	case "url":
 		return strings.TrimSpace(property.URL)
 	case "email":
 		return strings.TrimSpace(property.Email)
+	case "phone_number":
+		return strings.TrimSpace(property.PhoneNumber)
 	case "checkbox":
-		if property.Checkbox {
-			return "yes"
-		}
-		return "no"
+		return yesNo(property.Checkbox)
 	case "number":
 		if property.Number != nil {
 			return property.Number.String()
+		}
+	case "unique_id":
+		if id := property.UniqueID; id != nil && id.Number != nil {
+			if prefix := strings.TrimSpace(id.Prefix); prefix != "" {
+				return prefix + "-" + id.Number.String()
+			}
+			return id.Number.String()
+		}
+	case "formula":
+		formula := property.Formula
+		if formula == nil {
+			return ""
+		}
+		switch formula.Type {
+		case "string":
+			return strings.TrimSpace(formula.String)
+		case "number":
+			if formula.Number != nil {
+				return formula.Number.String()
+			}
+		case "boolean":
+			if formula.Boolean != nil {
+				return yesNo(*formula.Boolean)
+			}
 		}
 	}
 	return ""
