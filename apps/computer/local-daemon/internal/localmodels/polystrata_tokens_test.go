@@ -30,7 +30,7 @@ func TestPolyStrataPromptExceedsContext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/messages/count_tokens" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer test-key" {
+				if r.URL.Path != "/v1/messages/count_tokens" || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer test-key" {
 					t.Error("unexpected token counter request")
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -47,7 +47,9 @@ func TestPolyStrataPromptExceedsContext(t *testing.T) {
 					w.Header().Set("Location", "/elsewhere")
 				}
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				if _, err := fmt.Fprint(w, tc.body); err != nil {
+					t.Errorf("write fixture response: %v", err)
+				}
 			}))
 			defer server.Close()
 			spec := DirectPiModelSpec{Model: "fixture", ContextTokens: 32768, BaseURL: server.URL + "/v1/", APIKeyFile: key}

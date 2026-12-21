@@ -36,10 +36,14 @@ func TestPolyStrataOversizedPromptSkipsSchemaFallback(t *testing.T) {
 		case "/v1/chat/completions":
 			calls.Add(1)
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"fixture"}}`)
+			if _, err := fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"fixture"}}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case "/v1/messages/count_tokens":
 			counts.Add(1)
-			fmt.Fprint(w, `{"input_tokens":38749}`)
+			if _, err := fmt.Fprint(w, `{"input_tokens":38749}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		default:
 			t.Errorf("unexpected request %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
