@@ -2820,6 +2820,50 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/me/library/documents/move": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Move selected Documents within one personal or private shared tree atomically.
+     * @description All Documents must still be in the expected source folder. Choose exactly one destination folder or move_to_root.
+     */
+    post: operations["moveLibraryDocuments"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/me/library/documents/trash": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trash all selected Documents across Rooms and shared locations atomically.
+     * @description Requires delete permission on every Document and an unchanged source folder. A stale selection changes nothing.
+     */
+    post: operations["trashLibraryDocuments"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/me/document-tree": {
     parameters: {
       query?: never;
@@ -9538,6 +9582,22 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     ContextDocumentCreateRequest: Record<string, never>;
+    LibraryDocumentSelection: {
+      /** @enum {string} */
+      view: "owned" | "shared";
+      /** @description Expected parent in the selected tree. Omit for the root. */
+      source_folder_id?: components["schemas"]["Id"];
+      document_ids: components["schemas"]["Id"][];
+    };
+    SharedDocumentMoveRequest: {
+      parent_id?: components["schemas"]["Id"];
+      /** @constant */
+      move_to_root?: true;
+    };
+    LibraryDocumentMoveRequest: {
+      selection: components["schemas"]["LibraryDocumentSelection"];
+      destination: components["schemas"]["SharedDocumentMoveRequest"];
+    };
     DocumentPlacementFolder: {
       id: components["schemas"]["Id"];
       /**
@@ -9596,11 +9656,6 @@ export interface components {
     };
     SharedDocumentTree: {
       items: components["schemas"]["DocumentPlacementNode"][];
-    };
-    SharedDocumentMoveRequest: {
-      parent_id?: components["schemas"]["Id"];
-      /** @constant */
-      move_to_root?: true;
     };
     DocumentCreateRequest: {
       parent_id?: components["schemas"]["Id"];
@@ -15685,6 +15740,62 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+    };
+  };
+  moveLibraryDocuments: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LibraryDocumentMoveRequest"];
+      };
+    };
+    responses: {
+      /** @description All selected Documents moved. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  trashLibraryDocuments: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LibraryDocumentSelection"];
+      };
+    };
+    responses: {
+      /** @description All selected Documents trashed. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
     };
   };
   getTenantMyDocumentTree: {

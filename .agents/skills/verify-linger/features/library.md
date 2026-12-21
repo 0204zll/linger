@@ -11,7 +11,9 @@ The real Document baseline proves direct-link editing and reopening, not every L
 
 **Journey:** Open **Library** and create a Markdown page in `My pages`.
 Import a known file, open it, rename it, and reopen it through the tree and its existing link.
-On Library home, `Create in My pages` exposes `New file` (creates an editable native Markdown page directly), `New folder`, `Import` (uploads a versioned file, including Markdown, rather than creating an editable native page), and `Upload folder`. In the Document sidebar (`LibrarySidebar`), choose `Create in Owned by Me` → `New file` → `md`. Folder rename, move, and delete actions live in `LibrarySidebar` (`Actions for <folder>`), not on Library home rows (`Open folder <name>`).
+On Library home, `Create in My pages` exposes `New file` (creates an editable native Markdown page directly), `New folder`, `Import` (uploads a versioned file, including Markdown, rather than creating an editable native page), and `Upload folder`. In the Document sidebar (`LibrarySidebar`), choose `Create in Owned by Me` → `New file` → `md`. Use `Actions for <folder>` on Library home or in the sidebar to rename, move, or delete an empty folder. Opening a folder uses the separate `Open folder <name>` control.
+
+On both file tabs, use Select or a file checkbox, Shift-select a range, and select all files in the current folder. Verify that the floating bar counts only direct Documents. Move them together, then use disposable files to check the single deletion confirmation. A shared file without delete access remains movable and blocks deletion of the selection until deselected.
 HTML import is supported as a file with an isolated preview, not as a BlockNote body.
 When folder or deletion behavior changes, exercise the current supported action and its owning contract.
 Do not infer a storage deletion from removing a placement or Room binding.
@@ -101,7 +103,7 @@ Seeded archived media proves browsing and hiding, not real recording or transcri
 
 ## Organization and representative formats
 
-Use a disposable folder tree and uniquely marked files to create, rename, move, copy (`Copy to My Documents`), and delete through available UI controls (folder rename/move/delete via `LibrarySidebar`; Document sharing was removed).
+Use a disposable folder tree and uniquely marked files to create, rename, move, copy (`Copy to My Documents`), and delete through available UI controls (folder rename/move/delete on Home or via `LibrarySidebar`; Document sharing was removed).
 Check the same Document from `My pages` (`Owned by Me`), `Shared with me`, Room and Task bindings.
 Distinguish a new copy from another binding to the same Document; compare IDs and fresh content.
 Test a denied destination and a deleted source; failed operations must not leave an apparent success or an orphaned visible entry.

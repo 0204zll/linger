@@ -27,6 +27,8 @@ import { formatDateTime, formatUpdatedAt } from "@/lib/date-format";
 
 import { documentFileName } from "./document-display-name";
 import { documentSourceLabels } from "./document-source-label";
+import { LibraryFolderMenu, type FolderAction } from "./library-folder-actions";
+import type { LibrarySelection } from "./use-library-selection";
 import { type LibraryFolder, LibraryFolderRow } from "./library-folder-browser";
 import type { LibrarySection } from "./library-sidebar";
 import type { PendingDocumentUpload } from "./library-upload-queue";
@@ -236,6 +238,8 @@ export function LibraryDocumentResults({
   documentActions,
   pending,
   pendingUploads,
+  selection,
+  onFolderAction,
   section,
   tenantId,
 }: {
@@ -245,6 +249,8 @@ export function LibraryDocumentResults({
   /** Shown in place of the empty message when there is nothing at all. */
   examples?: ReactNode;
   folders: readonly LibraryFolder[];
+  selection: LibrarySelection;
+  onFolderAction: (action: FolderAction) => void;
   onCopy: (document: LibraryRowDocument) => void;
   onOpenFolder: (folderId: string) => void;
   documentActions: (
@@ -295,6 +301,9 @@ export function LibraryDocumentResults({
         <LibraryFolderRow
           editedInline={own}
           folder={folder}
+          actions={
+            <LibraryFolderMenu folder={folder} onAction={onFolderAction} />
+          }
           key={folder.id}
           onOpen={onOpenFolder}
         />
@@ -345,6 +354,7 @@ export function LibraryDocumentResults({
           document={document}
           key={document.id}
           actions={documentActions(document)}
+          selection={selection}
           onCopyToMyDocuments={
             section === "shared-with-me" && document.capabilities.duplicate
               ? () => onCopy(document)
@@ -367,6 +377,7 @@ function exactTime(iso: string, translation: Translation) {
 
 function DocumentRow({
   context,
+  selection,
   document,
   editedInline,
   actions,
@@ -374,6 +385,7 @@ function DocumentRow({
   tenantId,
 }: {
   context: string;
+  selection: LibrarySelection;
   editedInline: boolean;
   document: LibraryRowDocument;
   actions: RoomDocumentMenuActions;
@@ -383,7 +395,24 @@ function DocumentRow({
   const t = useT();
   const fileName = documentFileName(document);
   return (
-    <div className="workspace-file-row">
+    <div
+      className="workspace-file-row library-selectable"
+      data-selecting={selection.active || undefined}
+      data-selected={selection.ids.has(document.id) || undefined}
+    >
+      <label className="library-file-check">
+        <input
+          type="checkbox"
+          aria-label={t(m.selectFile, { name: fileName })}
+          checked={selection.ids.has(document.id)}
+          onChange={(event) =>
+            selection.toggle(
+              document.id,
+              (event.nativeEvent as MouseEvent).shiftKey,
+            )
+          }
+        />
+      </label>
       <Link
         aria-label={fileName}
         className="workspace-file-name"

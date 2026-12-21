@@ -25,6 +25,14 @@
   `?folder=<placement id>` opens one Folder: a breadcrumb, then only its direct
   child Folders and Documents from that tab's tree. On My pages the New menu
   and file drops target the open Folder.
+- On Home, Select and the checkboxes beside filenames operate on direct
+  Documents of the current folder. Shift uses the displayed sort order.
+  Changing Tenant, tab or folder clears the selection. Guides, Recent,
+  pending uploads, Meetings and folders are never batch targets.
+  Send one move or trash request for at most 500 Documents. Moving shared
+  Documents organizes private mappings. Trash requires delete permission
+  on every original and a single confirmation for the exact selection.
+  Folder menus on Home support rename, move and empty-folder deletion.
 - Uploads (Import, Upload folder, file or folder drops) recreate dropped folder
   structure as personal Folders, then upload files sequentially. The pending
   queue lives in `library-upload-queue.ts` outside React state so it survives
@@ -46,8 +54,8 @@
   import/export, trash/restore, ancestor expansion, active reveal, scroll
   restoration, keyboard, and menu behavior behind the shared tree module.
 - Shared with me is a Binding-derived smart view of accessible Documents not
-  owned by the current Human. It never creates a Placement or masquerades as a
-  Folder. Copy to My Documents creates an independent Document through the
+  owned by the current Human. Its optional folder mappings are private to
+  that Human and never change ownership or access. Copy to My Documents creates an independent Document through the
   canonical Duplicate command and then opens the new identity.
 - Do not expose Favorite controls or views; TeamHub keeps no Favorite records
   or events.
