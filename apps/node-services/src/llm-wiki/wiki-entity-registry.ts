@@ -1,3 +1,7 @@
+import {
+  wikiFieldPattern,
+  wikiSectionTitle,
+} from "@linger/knowledge-format/sections";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { parseOkfFrontmatter } from "@linger/knowledge-format";
@@ -109,23 +113,31 @@ async function markdownPages(directory: string): Promise<string[]> {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
-/** Subheadings inside one H2 section: the entity's recorded parts. */
-export function entityParts(content: string, section: string): string[] {
-  const body = new RegExp(
-    `^## ${escapeRegExp(section)}\\s*$([\\s\\S]*?)(?=^## |(?![\\s\\S]))`,
+function sectionBody(content: string, section: string) {
+  const names = [section, wikiSectionTitle(section, "zh-CN")].map(escapeRegExp);
+  return new RegExp(
+    "^## (?:" + names.join("|") + ")\\s*$([\\s\\S]*?)(?=^## |(?![\\s\\S]))",
     "mu",
   ).exec(content)?.[1];
+}
+
+const partPrefix = new RegExp(
+  "^(?:" + wikiFieldPattern("Direction") + "|[A-Z][A-Za-z ]{0,30}:\\s+)",
+  "u",
+);
+
+/** Subheadings inside one H2 section: the entity's recorded parts. */
+export function entityParts(content: string, section: string): string[] {
+  const body = sectionBody(content, section);
   if (!body) return [];
   return [...body.matchAll(/^#{3,6} (.+)$/gmu)].map((match) =>
-    match[1]!.replace(/^[A-Z][A-Za-z ]{0,30}:\s+/u, "").trim(),
+    match[1]!.replace(partPrefix, "").trim(),
   );
 }
 
 /** The newest dated entry in the page's Change Log. */
 function latestChangeDate(content: string): string | undefined {
-  const log = /^## Change Log\s*$([\s\S]*?)(?=^## |(?![\s\S]))/mu.exec(
-    content,
-  )?.[1];
+  const log = sectionBody(content, "Change Log");
   const dates = [...(log ?? "").matchAll(/^\s*-\s*(\d{4}-\d{2}-\d{2})/gmu)].map(
     (match) => match[1]!,
   );

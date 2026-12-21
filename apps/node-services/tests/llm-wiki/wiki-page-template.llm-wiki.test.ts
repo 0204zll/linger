@@ -90,6 +90,183 @@ function authoredSections(
 }
 
 describe("registry-owned Wiki page JSON schemas", () => {
+  it.each(["client", "contact", "project", "topic", "session"])(
+    "writes localized %s Markdown and reads it again without changing the existing headings",
+    (kind) => {
+      const { path, payload } = fixture(kind);
+      const write = (previous: string | undefined, language: "en" | "zh-CN") =>
+        renderWikiPage(
+          path,
+          payload,
+          references,
+          previous,
+          new Date(),
+          language,
+        );
+      const chinese = write(undefined, "zh-CN");
+      const english = write(undefined, "en");
+      const headings = (text: string) => text.match(/^## .+$/gmu);
+      expect(headings(chinese)).not.toEqual(headings(english));
+      expect(headings(write(chinese, "en"))).toEqual(headings(chinese));
+      expect(headings(write(english, "zh-CN"))).toEqual(headings(english));
+      expect(chinese).not.toContain("label_language");
+      if (kind !== "session") {
+        expect(wikiPageForModel(path, chinese, references)).not.toContain(
+          "## \u53d8\u66f4\u8bb0\u5f55",
+        );
+        expect(finalizeEntityChangeLog(path, chinese, undefined)).toContain(
+          "## \u53d8\u66f4\u8bb0\u5f55",
+        );
+      }
+    },
+  );
+
+  it("keeps the page language for added fields after a preference change", () => {
+    const { path, payload } = fixture("client");
+    const info = (text: string) => ({
+      text: text + " [[source:raw:S2]]",
+      reason: "Evidence",
+    });
+    payload.sections["Basic Info"] = info("- Organization: Alpha");
+    const initial = renderWikiPage(
+      path,
+      payload,
+      references,
+      undefined,
+      new Date(),
+      "zh-CN",
+    );
+    expect(initial).toContain(
+      "## \u57fa\u672c\u4fe1\u606f\n\n- \u7ec4\u7ec7\uff1aAlpha",
+    );
+    payload.sections["Basic Info"] = info(
+      "- Organization: Alpha\n- Email: alpha@example.com",
+    );
+    const updated = renderWikiPage(
+      path,
+      payload,
+      references,
+      initial,
+      new Date(),
+      "en",
+    );
+    expect(updated).toContain(
+      "- \u7ec4\u7ec7\uff1aAlpha\n- \u90ae\u7bb1\uff1aalpha@example.com",
+    );
+  });
+
+  it("takes a legacy page's missing language from its prose on the first real update", () => {
+    const { path, payload } = fixture("client");
+    const legacy = renderWikiPage(path, payload, references);
+    const updated = renderWikiPage(
+      path,
+      { ...payload, language: "en" },
+      references,
+      legacy,
+      new Date(),
+      "zh-CN",
+    );
+    expect(wikiPageForModel(path, updated, references)).toContain(
+      '"language": "en"',
+    );
+    expect(() =>
+      renderWikiPage(
+        path,
+        { ...payload, language: "zh-CN" },
+        references,
+        updated,
+        new Date(),
+        "zh-CN",
+      ),
+    ).toThrow("write this page in en");
+    expect(() =>
+      renderWikiPage(
+        path,
+        { ...payload, language: "en" },
+        references,
+        undefined,
+        new Date(),
+        "zh-CN",
+      ),
+    ).toThrow("write this page in zh-CN");
+    const sourceLanguage = renderWikiPage(
+      path,
+      { ...payload, language: "ja" },
+      references,
+    );
+    expect(sourceLanguage).toContain('"language": "ja"');
+  });
+
+  it("registers localized direction names and formats only structured labels", () => {
+    const { path, payload } = fixture("project");
+    payload.sections["Project Directions"] = {
+      text: "##### Direction: Alpha: Pilot\n\nIn prose Owner: Sam.\n\nOwner: Lin\n\nOutcome: Approved [[source:raw:S2]]",
+      reason: "Evidence",
+    };
+    const page = renderWikiPage(
+      path,
+      payload,
+      references,
+      undefined,
+      new Date(),
+      "zh-CN",
+    );
+    expect(entityParts(page, "Project Directions")).toEqual(["Alpha: Pilot"]);
+    expect(page).toContain("\u8d1f\u8d23\u4eba\uff1aLin");
+    expect(page).toContain("In prose Owner: Sam.");
+  });
+
+  it("keeps the title, prose and field labels when updating an old page after a switch", () => {
+    const { path, payload } = fixture("client");
+    payload.sections["Basic Info"] = {
+      text: "- Organization: Alpha [[source:raw:S2]]",
+      reason: "Initial evidence",
+    };
+    const before = renderWikiPage(path, payload, references);
+    const addition = "Confirm date";
+    const update = {
+      ...payload,
+      title: "\u65b0\u6807\u9898",
+      sections: {
+        "Basic Info": { keep: true },
+        "Collaboration Style": { keep: true },
+        "Needs And Constraints": { keep: true },
+        Related: [],
+        "Open Items": [{ text: `${addition} [[source:raw:S1]]` }],
+        "Closed Items": [],
+      },
+      source_refs: ["raw:S2", "raw:S1"],
+    };
+    const after = renderWikiPage(
+      path,
+      update,
+      references,
+      before,
+      new Date(),
+      "zh-CN",
+    );
+    expect(after).toContain('"title": "Alpha"');
+    expect(after).toContain(
+      "# Alpha\n\n## Basic Info\n\n- Organization: Alpha [R1]",
+    );
+    expect(after).toContain(
+      `## Open Items\n\n- Supported finding. [R1]\n- ${addition} [R2]`,
+    );
+    expect(after).not.toContain(update.title);
+    expect(
+      renderWikiPage(
+        path,
+        {
+          ...update,
+          title: "Beta",
+          fields: { ...payload.fields, client_name: "Beta" },
+        },
+        references,
+        before,
+      ),
+    ).toContain("# Beta\n");
+  });
+
   it("requires a bound citation inside every Meeting Notes block and allows degraded short notes", () => {
     const { definition, path, payload } = fixture("session");
     const valid =
@@ -536,7 +713,7 @@ describe("structured entity authoring", () => {
         text: "Alpha sends results; the Human confirms the next review. [[source:raw:S2]]",
       },
     };
-    const authored = { ...payload, sections, relations: [] };
+    const authored = { ...payload, language: "en", sections, relations: [] };
     const strict = new Ajv();
     expect(strict.validate(strictWikiPageSchema(definition), authored)).toBe(
       true,
@@ -620,6 +797,7 @@ describe("structured entity authoring", () => {
     ];
     const authored = (entries: unknown) => ({
       ...payload,
+      language: "en",
       relations: [],
       sections: {
         ...payload.sections,
@@ -810,6 +988,19 @@ describe("entity section update rules", () => {
       ["raw:S2", "raw:S1"],
     );
     expect(finalizeEntityChangeLog(path, reverted, base)).toBe(base);
+  });
+
+  it("leaves a legacy page untouched when only its language was identified", () => {
+    const base = first();
+    const tagged = renderWikiPage(
+      path,
+      { ...page(kept), language: "en" },
+      references,
+      base,
+      updated,
+      "zh-CN",
+    );
+    expect(finalizeEntityChangeLog(path, tagged, base)).toBe(base);
   });
 
   it("logs no entry when only the selected sources change", () => {

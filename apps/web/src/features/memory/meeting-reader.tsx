@@ -18,7 +18,6 @@ import { MeetingAudioPlayer } from "./meeting-audio-player";
 import {
   formatDownloadableMeetingSummary,
   parseMeetingSummary,
-  TODO_LIST_TITLE,
 } from "./meeting-overview";
 import {
   MeetingKeywords,
@@ -28,7 +27,6 @@ import {
 } from "./meeting-overview-card";
 import { HideMeetingDialog } from "./hide-meeting-dialog";
 import { formatMeetingWhen, meetingWhen } from "./meetings-calendar";
-import { meetingsExtrasMessages } from "./meetings-extras.messages";
 import { meetingsMessages as m } from "./meetings.messages";
 
 const meetingSummaryHiddenSectionTitles = [
@@ -82,7 +80,7 @@ export function MeetingReader({
   const displayName =
     generatedTitle ??
     (whenLabel ? t(m.meetingNamed, { when: whenLabel }) : entry.title);
-  // The Session page's H1 is a generated recording ID, not a reader title.
+  // The reader already shows the resolved title. Legacy H1s may be recording IDs.
   const summaryMarkdown = useMemo(
     () => entry.content.replace(/^#[ \t]+[^\n]*\n?/mu, ""),
     [entry.content],
@@ -176,14 +174,6 @@ export function MeetingReader({
                   summaryMarkdown,
                   title: heading,
                   whenLabel,
-                  labels: {
-                    nextSteps: t(meetingsExtrasMessages.nextSteps),
-                    formatMeta: (meta) =>
-                      t(meetingsExtrasMessages.nextStepMeta, { meta }),
-                    metaSeparator: t(
-                      meetingsExtrasMessages.nextStepMetaSeparator,
-                    ),
-                  },
                 });
                 triggerArtifactDownload(
                   new Blob([content], {
@@ -237,16 +227,16 @@ export function MeetingReader({
                     ) : block.kind === "topics" ? (
                       <MeetingOverviewCard key={index} topics={block.topics} />
                     ) : block.kind === "nextSteps" ? (
-                      <MeetingNextSteps key={index} steps={block.steps} />
+                      <MeetingNextSteps
+                        key={block.kind}
+                        title={block.title}
+                        steps={block.steps}
+                      />
                     ) : (
                       <MeetingOutcomes
                         key={index}
                         outcomes={block.outcomes}
-                        title={
-                          block.title === TODO_LIST_TITLE
-                            ? t(meetingsExtrasMessages.todoList)
-                            : block.title
-                        }
+                        title={block.title}
                       />
                     ),
                   )}

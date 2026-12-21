@@ -456,7 +456,7 @@ Readable body.`;
       const markdown = [
         "# Northstar",
         "",
-        "## Project Summary",
+        "## \u9879\u76ee\u6982\u8981",
         "",
         "Active project summary.",
         "",
@@ -498,6 +498,9 @@ Readable body.`;
       try {
         expect(
           await screen.findByText(visibleText, { exact: false }),
+        ).toBeVisible();
+        expect(
+          await screen.findByText("\u9879\u76ee\u6982\u8981"),
         ).toBeVisible();
         expect(screen.queryByRole("tablist")).toBeNull();
       } finally {

@@ -7,6 +7,7 @@ import {
   setOkfRootIndexVersion,
   validateOkfDocument,
 } from "@linger/knowledge-format";
+import { wikiSectionKey } from "@linger/knowledge-format/sections";
 import {
   canonicalRawSourceUrl,
   isRawSourceUrl,
@@ -587,11 +588,14 @@ function inspectRegisteredNodeStructure(
       });
     }
   }
+  const headings = changed
+    ? [...content.matchAll(/^##[ \t]+(.+?)\s*$/gmu)].map((match) =>
+        wikiSectionKey(match[1]!),
+      )
+    : [];
   let previousIndex = -1;
   for (const section of changed ? definition.sections : []) {
-    const index = content.search(
-      new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, "mu"),
-    );
+    const index = headings.indexOf(section);
     if (index < 0 || index < previousIndex) {
       errors.push({
         code: "invalid_node_structure",
@@ -651,10 +655,6 @@ function inspectRegisteredNodeStructure(
     }
   }
   return errors;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 function isNonEmptyString(value: unknown): boolean {

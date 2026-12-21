@@ -10,13 +10,16 @@ const GENERATED_RECORDING_ID_TITLE =
   /^(?:recording\s+)?(?:capture|recording)_[A-Za-z0-9_-]+$/iu;
 
 /**
- * Returns a published Session page's title when it is human-readable, ignoring
- * legacy titles that only carry a recording or capture ID.
+ * New Sessions have a personal language and title. Untagged Sessions keep
+ * their historical Quick Notes title, including in timeline filenames.
  */
 export function readableMeetingSummaryTitle(
-  rawTitle: unknown,
+  fields: Readonly<Record<string, unknown>>,
   captureId: string,
+  quickNotesTitle?: string | null,
 ): string | undefined {
+  if (!fields.language && quickNotesTitle?.trim()) return undefined;
+  const rawTitle = fields.title;
   if (typeof rawTitle !== "string") return undefined;
   const normalized = rawTitle.replace(/\s+/gu, " ").trim();
   if (!normalized) return undefined;

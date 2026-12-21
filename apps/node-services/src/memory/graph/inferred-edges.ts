@@ -1,5 +1,6 @@
 import {
   ENTITY_SECTIONS,
+  wikiSectionKey,
   LEGACY_SESSION_SECTIONS,
   SESSION_SECTIONS,
 } from "@linger/knowledge-format/sections";
@@ -171,7 +172,9 @@ function splitSections(body: string) {
       // A name in the heading itself is the section's subject.
       sections.push({ key: true, text: heading[1]! });
       current = {
-        key: line.startsWith("## ") && keySections.has(heading[1]!.trim()),
+        key:
+          line.startsWith("## ") &&
+          keySections.has(wikiSectionKey(heading[1]!.trim())),
         text: "",
       };
     } else current.text += `${line}\n`;

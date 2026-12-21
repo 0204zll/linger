@@ -1,7 +1,7 @@
 import { createExtension } from "@blocknote/core";
 import {
-  ENTITY_EMPTY_HIDEABLE_SECTIONS,
-  ENTITY_SECTIONS,
+  wikiFieldPattern,
+  wikiSectionKey,
 } from "@linger/knowledge-format/sections";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -9,7 +9,6 @@ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 import { documentEditorMessages } from "@/features/rooms/documents/document-editor.messages";
 import { subscribeToLanguage, translate } from "@/i18n/language";
-import type { Message } from "@/i18n/messages";
 
 import { headingAnchorSlug } from "./document-headings";
 import { knowledgeReadingMessages as km } from "./knowledge-reading.messages";
@@ -29,7 +28,6 @@ import {
 
 type ItemsTab = "open" | "closed";
 type ExpandableSectionKey = "history" | "open" | "closed";
-type EntityHeading = (typeof ENTITY_EMPTY_HIDEABLE_SECTIONS)[number];
 
 type PendingFocus =
   | { kind: "tab"; tab: ItemsTab }
@@ -73,63 +71,18 @@ const hiddenHeadingInline = {
 const datedEntryPattern =
   /^(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?)(?:\s*[:：—–-]\s*|\s+)/u;
 const kvEntryPattern = /^([^:：\n]{1,36})([:：]\s*)(.+)$/u;
-const directionPrefixPattern = /^Direction:\s*/iu;
-const directionLastUpdatedPattern = /^Last updated:\s*(.+)$/iu;
-const directionMetaPattern = /^(Owner|Outcome)(:\s*)/iu;
-const currentGoalPrefixPattern = /^(Current goal)(:\s*)/iu;
-
-const entityHeadingMessages: Readonly<Record<EntityHeading, Message<string>>> =
-  {
-    [ENTITY_SECTIONS.basicInfo]: km.sectionBasicInfo,
-    [ENTITY_SECTIONS.projectSummary]: km.sectionProjectSummary,
-    [ENTITY_SECTIONS.projectDirections]: km.sectionProjectDirections,
-    "Relationship Context": km.sectionRelationshipContext,
-    "Collaboration Style": km.sectionCollaborationStyle,
-    "Needs And Interests": km.sectionNeedsAndInterests,
-    "Needs And Constraints": km.sectionNeedsAndConstraints,
-    Overview: km.sectionOverview,
-    "Current Understanding": km.sectionCurrentUnderstanding,
-    [ENTITY_SECTIONS.related]: km.sectionRelated,
-    [ENTITY_SECTIONS.openItems]: km.sectionOpenItems,
-    [ENTITY_SECTIONS.closedItems]: km.sectionClosedItems,
-    [ENTITY_SECTIONS.interactionHistory]: km.sectionInteractionHistory,
-  };
-
-const basicInfoFieldMessages: Readonly<Record<string, Message<string>>> = {
-  organization: km.fieldOrganization,
-  role: km.fieldRole,
-  aliases: km.fieldAliases,
-  email: km.fieldEmail,
-  "work email": km.fieldWorkEmail,
-  phone: km.fieldPhone,
-  mobile: km.fieldMobile,
-  office: km.fieldOffice,
-  address: km.fieldAddress,
-  company: km.fieldCompany,
-  department: km.fieldDepartment,
-  location: km.fieldLocation,
-  "relationship type": km.fieldRelationshipType,
-  background: km.fieldBackground,
-  lifecycle: km.fieldLifecycle,
-  "current phase": km.fieldCurrentPhase,
-  "relationship health": km.fieldRelationshipHealth,
-};
-
-function isEntityHeading(value: string): value is EntityHeading {
-  return Object.hasOwn(entityHeadingMessages, value);
-}
-
-function localizeEntityHeading(title: string): string {
-  const trimmed = title.trim();
-  return isEntityHeading(trimmed)
-    ? translate(entityHeadingMessages[trimmed])
-    : trimmed;
-}
-
-function localizeBasicInfoField(label: string): string {
-  const message = basicInfoFieldMessages[label.trim().toLowerCase()];
-  return message ? translate(message) : label;
-}
+const directionPrefixPattern = new RegExp(
+  "^" + wikiFieldPattern("Direction"),
+  "iu",
+);
+const directionLastUpdatedPattern = new RegExp(
+  "^" + wikiFieldPattern("Last updated") + "(.+)$",
+  "iu",
+);
+const directionMetaPattern = new RegExp(
+  "^(?:" + wikiFieldPattern("Owner") + "|" + wikiFieldPattern("Outcome") + ")",
+  "iu",
+);
 
 const initialExpanded: Readonly<Record<ExpandableSectionKey, boolean>> = {
   history: false,
@@ -268,8 +221,8 @@ function sectionDecorations(
   const decorations: Decoration[] = [];
   if (combinedItems && openSection && closedSection) {
     const tabPos = Math.min(openSection.heading.pos, closedSection.heading.pos);
-    const openLabel = localizeEntityHeading(openSection.title);
-    const closedLabel = localizeEntityHeading(closedSection.title);
+    const openLabel = openSection.title.trim();
+    const closedLabel = closedSection.title.trim();
     const tabListLabel = translate(km.itemsTabListLabel);
     decorations.push(
       Decoration.widget(
@@ -302,17 +255,15 @@ function sectionDecorations(
       continue;
     }
 
-    const skipHeadingLocalization =
-      combinedItems &&
-      (isKnowledgeOpenItemsHeading(section.title) ||
-        isKnowledgeClosedItemsHeading(section.title));
-    if (!skipHeadingLocalization) {
-      decorations.push(...localizeHeadingBlock(section.heading, section.title));
-    }
-
-    if (section.title.trim() === ENTITY_SECTIONS.projectSummary) {
-      decorations.push(...decorateProjectSummary(section.entries));
-      continue;
+    // Keep existing links to stable section IDs while displaying the stored heading.
+    const key = wikiSectionKey(section.title.trim());
+    if (key !== section.title.trim()) {
+      const { pos, node } = section.heading;
+      decorations.push(
+        Decoration.node(pos, pos + node.nodeSize, {
+          "data-anchor-slug": headingAnchorSlug(key),
+        }),
+      );
     }
 
     if (isKnowledgeBasicInfoHeading(section.title)) {
@@ -383,90 +334,9 @@ function sectionDecorations(
 }
 
 function isDecoratedSectionHeading(title: string): boolean {
-  return isKnowledgeChangeLogHeading(title) || isEntityHeading(title.trim());
-}
-
-function localizeHeadingBlock(
-  heading: BlockEntry,
-  title: string,
-): Decoration[] {
-  const trimmed = title.trim();
-  const localized = localizeEntityHeading(trimmed);
-  if (localized === trimmed) return [];
-  const content = heading.node.firstChild;
-  if (!content?.isTextblock || content.content.size === 0) return [];
-  const start = heading.pos + 2;
-  return [
-    Decoration.node(heading.pos, heading.pos + heading.node.nodeSize, {
-      "data-anchor-slug": headingAnchorSlug(trimmed),
-    }),
-    Decoration.inline(start, start + content.content.size, hiddenHeadingInline),
-    Decoration.widget(
-      start,
-      () => {
-        const span = document.createElement("span");
-        span.textContent = localized;
-        return span;
-      },
-      {
-        ignoreSelection: true,
-        key: `heading-${heading.pos}-${localized}`,
-        side: -1,
-      },
-    ),
-  ];
-}
-
-function localizeInlinePrefix(
-  entry: BlockEntry,
-  match: RegExpExecArray,
-  localized: string,
-  keyPrefix: string,
-): Decoration[] {
-  const matchedLabel = match[1]!;
-  if (localized.toLowerCase() === `${matchedLabel.toLowerCase()}:`) return [];
-  // Full-width colons absorb the following ASCII space; ASCII colons keep the
-  // original whitespace in the document so spacing stays intact.
-  const replaceLength = localized.endsWith("\uFF1A")
-    ? match[0].length
-    : matchedLabel.length + 1;
-  const start = entry.pos + 2;
-  return [
-    Decoration.inline(start, start + replaceLength, hidden),
-    Decoration.widget(
-      start,
-      () => {
-        const span = document.createElement("span");
-        span.textContent = localized;
-        return span;
-      },
-      {
-        ignoreSelection: true,
-        key: `${keyPrefix}-${entry.pos}-${localized}`,
-        side: -1,
-      },
-    ),
-  ];
-}
-
-function decorateProjectSummary(entries: readonly BlockEntry[]): Decoration[] {
-  const decorations: Decoration[] = [];
-  for (const entry of entries) {
-    const content = entry.node.firstChild;
-    if (!content?.isTextblock || content.type.name !== "paragraph") continue;
-    const text = inlineText(content);
-    const match = currentGoalPrefixPattern.exec(text);
-    if (!match) continue;
-    decorations.push(
-      ...localizeInlinePrefix(
-        entry,
-        match,
-        translate(km.metaCurrentGoal),
-        "goal",
-      ),
-    );
-  }
-  return decorations;
+  return (
+    isKnowledgeChangeLogHeading(title) || isKnowledgeEmptyHideableHeading(title)
+  );
 }
 
 function parseTopLevelSections(blocks: readonly BlockEntry[]): ParsedSection[] {
@@ -497,30 +367,8 @@ function decorateBasicInfo(entries: readonly BlockEntry[]): Decoration[] {
     if (!content?.isTextblock || content.type.name !== "bulletListItem")
       continue;
     const text = inlineText(content);
-    const match = kvEntryPattern.exec(text);
-    if (!match) continue;
-    const label = match[1]!;
-    const textStart = entry.pos + 2;
-    const localized = localizeBasicInfoField(label);
-    decorations.push(addBlockClass(entry, "knowledge-kv-item"));
-    if (localized.toLowerCase() !== label.trim().toLowerCase()) {
-      decorations.push(
-        Decoration.inline(textStart, textStart + label.length, hidden),
-        Decoration.widget(
-          textStart,
-          () => {
-            const span = document.createElement("span");
-            span.textContent = localized;
-            return span;
-          },
-          {
-            ignoreSelection: true,
-            key: `kv-${entry.pos}-${localized}`,
-            side: -1,
-          },
-        ),
-      );
-    }
+    if (kvEntryPattern.test(text))
+      decorations.push(addBlockClass(entry, "knowledge-kv-item"));
   }
   return decorations;
 }
@@ -558,19 +406,8 @@ function decorateProjectDirections(
         decorations.push(hideBlock(item));
         continue;
       }
-      const metaMatch = directionMetaPattern.exec(inlineText(content));
-      if (metaMatch) {
+      if (directionMetaPattern.test(inlineText(content))) {
         decorations.push(addBlockClass(item, "knowledge-direction-meta"));
-        const rawKey = metaMatch[1]!.toLowerCase();
-        const message = rawKey === "owner" ? km.metaOwner : km.metaOutcome;
-        decorations.push(
-          ...localizeInlinePrefix(
-            item,
-            metaMatch,
-            translate(message),
-            "dir-meta",
-          ),
-        );
       }
     }
 
@@ -586,7 +423,9 @@ function decorateProjectDirections(
         headingContent.textContent,
       ).trim();
       if (cleanSourceTitle) {
-        headingAttrs["data-anchor-slug"] = headingAnchorSlug(cleanSourceTitle);
+        headingAttrs["data-anchor-slug"] = headingAnchorSlug(
+          cleanSourceTitle.replace(directionPrefixPattern, "Direction: "),
+        );
       }
     }
     decorations.push(

@@ -104,11 +104,20 @@ export function storedLanguage(): Language | undefined {
 }
 
 /** Shows `language`; false when a newer choice took over while it loaded. */
-async function showLanguage(language: Language): Promise<boolean> {
+async function showLanguage(
+  language: Language,
+  save?: () => Promise<void>,
+): Promise<boolean> {
   const request = ++latestRequest;
   const catalog =
     language === SOURCE_LANGUAGE ? undefined : await catalogLoaders[language]();
   if (request !== latestRequest) return false;
+  // Save only after the catalog is ready. A failed save leaves both the
+  // interface and the remembered choice on the previous language.
+  if (save) {
+    await save();
+    if (request !== latestRequest) return false;
+  }
   translation = createTranslation(language, catalog);
   if (typeof document !== "undefined") {
     document.documentElement.lang = language;
@@ -124,8 +133,11 @@ async function showLanguage(language: Language): Promise<boolean> {
  * A newer choice made while the catalog loads, here or in another tab, wins:
  * this one is then neither shown nor remembered.
  */
-export async function setLanguage(language: Language) {
-  if (!(await showLanguage(language))) return;
+export async function setLanguage(
+  language: Language,
+  save?: () => Promise<void>,
+) {
+  if (!(await showLanguage(language, save))) return;
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
   } catch {

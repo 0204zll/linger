@@ -2,7 +2,10 @@ import { cn } from "@/lib/cn";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { Fragment } from "react";
 import { Icon } from "@/components/ui/icon";
-import type { Message } from "@/i18n/messages";
+import {
+  LEGACY_SESSION_SECTIONS,
+  EMPTY_SECTION_TEXT,
+} from "@linger/knowledge-format/sections";
 import { useT } from "@/i18n/use-translation";
 
 import type {
@@ -10,7 +13,7 @@ import type {
   MeetingOutcome,
   MeetingTopic,
 } from "./meeting-overview";
-import { meetingsExtrasMessages } from "./meetings-extras.messages";
+import { meetingStepMeta, NEXT_STEPS_TITLE } from "./meeting-overview";
 import { meetingsMessages as m } from "./meetings.messages";
 
 /**
@@ -54,7 +57,7 @@ export function MeetingOverviewCard({ topics }: { topics: MeetingTopic[] }) {
       className={cn("@container", sectionFrame)}
     >
       <h2 className={sectionHeading}>
-        {t(meetingsExtrasMessages.meetingSummary)}
+        {LEGACY_SESSION_SECTIONS.meetingSummary}
       </h2>
       <ol
         aria-label={t(m.topics)}
@@ -154,17 +157,6 @@ const outcomeTints: Record<NonNullable<MeetingOutcome["label"]>, string> = {
     "border-(--app-status-warning-border) bg-(--app-status-warning-surface) text-(--app-status-warning-text)",
 };
 
-// The stored page marks each entry in English; the tag names its kind in
-// the language on screen.
-const outcomeNames: Record<
-  NonNullable<MeetingOutcome["label"]>,
-  Message<string>
-> = {
-  Decision: m.outcomeDecision,
-  Completed: m.outcomeCompleted,
-  Action: m.outcomeAction,
-};
-
 /**
  * Decisions And Outcomes or Action Items, each entry led by its kind as a
  * tag instead of the `Decision:` / `Completed:` / `Action:` prefix.
@@ -176,13 +168,12 @@ export function MeetingOutcomes({
   outcomes: MeetingOutcome[];
   title: string;
 }) {
-  const t = useT();
   return (
     <section aria-label={title} className={sectionFrame}>
       <h2 className={sectionHeading}>{title}</h2>
       {outcomes.length === 0 ? (
         <p className="text-[14px] leading-[1.65] text-app-body">
-          {t(meetingsExtrasMessages.noneObserved)}
+          {EMPTY_SECTION_TEXT}
         </p>
       ) : null}
       <ul className="space-y-2 text-[14px] leading-[1.65] text-app-body">
@@ -195,7 +186,7 @@ export function MeetingOutcomes({
                   outcomeTints[item.label],
                 )}
               >
-                {t(outcomeNames[item.label])}
+                {item.label}
               </span>
             ) : null}
             <div className="min-w-0">
@@ -222,10 +213,13 @@ export function MeetingOutcomes({
  * heading and bold action titles with lightweight parenthetical ownership or
  * deadline only when explicit, plus an indented scope line.
  */
-export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
-  const t = useT();
-  const title = t(meetingsExtrasMessages.nextSteps);
-  const separator = t(meetingsExtrasMessages.nextStepMetaSeparator);
+export function MeetingNextSteps({
+  steps,
+  title = NEXT_STEPS_TITLE,
+}: {
+  steps: MeetingNextStep[];
+  title?: string;
+}) {
   return (
     <section aria-label={title} className={sectionFrame}>
       <h3 className="mb-2 mt-[22px] text-[16px] font-semibold leading-[1.45] tracking-[-0.01em] text-app-ink">
@@ -233,15 +227,7 @@ export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
       </h3>
       <ul className="space-y-2 text-[14px] leading-[1.65] text-app-body">
         {steps.map((step, index) => {
-          const metaParts = [step.owner, step.deadline].filter(
-            (value): value is string => Boolean(value),
-          );
-          const meta =
-            metaParts.length > 0
-              ? t(meetingsExtrasMessages.nextStepMeta, {
-                  meta: metaParts.join(separator),
-                })
-              : "";
+          const meta = meetingStepMeta(step);
           return (
             <li
               className="relative pl-[18px] before:absolute before:left-[3px] before:top-[calc(0.825em-2px)] before:block before:size-1 before:rounded-full before:bg-app-ink before:content-['']"

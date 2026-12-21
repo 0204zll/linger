@@ -298,48 +298,86 @@ describe("ReadOnlyBlockNoteDocument", () => {
     ).not.toBeVisible();
   });
 
-  it("localizes fixed English entity headings, Basic Info keys, and metadata labels when switching to zh-CN", async () => {
+  it("preserves the stored Wiki headings across language switches and reopening", async () => {
+    const page = (
+      <ReadOnlyBlockNoteDocument
+        ariaLabel="English page"
+        presentation="knowledge"
+        markdown={[
+          "## Basic Info",
+          "",
+          "- Organization: Alpha",
+          "",
+          "## Open Items",
+          "",
+          "- Follow up.",
+          "",
+          "## Closed Items",
+          "",
+          "- Done.",
+        ].join("\n")}
+      />
+    );
+    const mounted = render(page);
+    await act(async () => {
+      await setLanguage("zh-CN");
+    });
+    expect(screen.getByText("Basic Info")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Open Items (1)" })).toBeVisible();
+    mounted.unmount();
+    render(page);
+    expect(screen.getByText("Basic Info")).toBeVisible();
+    expect(screen.getByText("Organization: Alpha")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Closed Items (1)" })).toBeVisible();
+  });
+
+  it("displays zh-CN Wiki keys even when the interface is in English", async () => {
     const view = render(
       <ReadOnlyBlockNoteDocument
         ariaLabel="Localized page"
         presentation="knowledge"
         markdown={[
-          "## Basic Info",
+          "## \u57fa\u672c\u4fe1\u606f",
           "",
-          "- Organization: SimplexAI",
-          "- Email: owner@example.com",
+          "- \u7ec4\u7ec7\uff1aSimplexAI",
+          "- \u90ae\u7bb1\uff1aowner@example.com",
           "",
-          "## Project Directions",
+          "## \u9879\u76ee\u65b9\u5411",
           "",
-          "##### Direction: Voice Runtime",
+          "##### \u65b9\u5411\uff1aVoice Runtime",
           "",
-          "Owner: Zheng",
+          "\u8d1f\u8d23\u4eba\uff1aZheng",
           "",
-          "## Open Items",
+          "## \u5f85\u5904\u7406",
           "",
           "- Verify audio reconnect.",
           "",
-          "## Closed Items",
+          "## \u5df2\u5b8c\u7ed3",
           "",
           "- 2026-12-10: Shipped compaction.",
         ].join("\n")}
       />,
     );
 
-    expect(
-      screen.getByRole("tab", { name: /Open Items \(1\)/u }),
-    ).toBeVisible();
-
+    expect(await screen.findByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
     await act(async () => {
       await setLanguage("zh-CN");
     });
+    await act(async () => {
+      await setLanguage("en");
+    });
 
+    // Existing values and body prose stay in the language in which they were written.
+    expect(view.container).toHaveTextContent("SimplexAI");
+    expect(view.container).toHaveTextContent("Verify audio reconnect.");
     // Basic Info -> \u57fa\u672c\u4fe1\u606f, Organization -> \u7ec4\u7ec7, Email -> \u90ae\u7bb1
     expect(screen.getByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
-    expect(screen.getByText("\u7ec4\u7ec7")).toBeVisible();
-    expect(screen.getByText("\u90ae\u7bb1")).toBeVisible();
+    expect(screen.getByText("\u7ec4\u7ec7\uff1aSimplexAI")).toBeVisible();
+    expect(
+      screen.getByText("\u90ae\u7bb1\uff1aowner@example.com"),
+    ).toBeVisible();
     // Owner: -> \u8d1f\u8d23\u4eba\uff1a
-    expect(screen.getByText("\u8d1f\u8d23\u4eba\uff1a")).toBeVisible();
+    expect(screen.getByText("\u8d1f\u8d23\u4eba\uff1aZheng")).toBeVisible();
     // Open Items (1) -> \u5f85\u5904\u7406 (1), Closed Items (1) -> \u5df2\u5b8c\u7ed3 (1)
     expect(
       screen.getByRole("tab", { name: /\u5f85\u5904\u7406 \(1\)/u }),

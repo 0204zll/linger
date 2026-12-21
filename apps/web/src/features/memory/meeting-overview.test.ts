@@ -419,11 +419,6 @@ describe("parseMeetingSummary", () => {
       summaryMarkdown: v4Markdown,
       title: "Pilot sync",
       whenLabel: "Dec 10, 2026 · 20:00",
-      labels: {
-        nextSteps: "Next steps",
-        formatMeta: (meta) => ` (${meta})`,
-        metaSeparator: ", ",
-      },
     });
 
     expect(downloaded).toBe(
@@ -448,11 +443,6 @@ describe("parseMeetingSummary", () => {
         rawContent: legacyRaw,
         summaryMarkdown: "## Meeting Summary\n\n### Topic\n\n- Point [R1].\n",
         title: "Old",
-        labels: {
-          nextSteps: "Next steps",
-          formatMeta: (meta) => ` (${meta})`,
-          metaSeparator: ", ",
-        },
       }),
     ).toBe(legacyRaw);
   });
@@ -514,4 +504,28 @@ describe("parseMeetingSummary", () => {
       },
     ]);
   });
+});
+
+it("exports stored meeting headings and reads mixed-language action fields", () => {
+  const page = [
+    "## \u4f1a\u8bae\u7eaa\u8981",
+    "",
+    "Launch review. [R1]",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "",
+    "- \u884c\u52a8\u9879\uff1aReview launch",
+    "  - \u8d1f\u8d23\u4eba\uff1aLin",
+    "  - Deadline: Friday",
+    "  - \u4f9d\u636e\uff1aRecording [R1]",
+  ].join("\n");
+  const rendered = formatDownloadableMeetingSummary({
+    title: "Launch",
+    rawContent: page,
+    summaryMarkdown: page,
+  });
+  expect(rendered).toContain(
+    "### \u4e0b\u4e00\u6b65\n\n- **Review launch** (Lin, Friday)",
+  );
+  expect(rendered).not.toMatch(/Recording|Next steps|\[R1\]/u);
 });

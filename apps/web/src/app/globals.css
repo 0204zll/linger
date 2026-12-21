@@ -4134,7 +4134,10 @@ input:focus-visible + .select-pill {
   }
 }
 
-.route-loading-surface {
+/* The Wiki route stays mounted across the open and preview requests, so
+   the delay runs once even when the placeholder changes parents. */
+.route-loading-surface,
+.wiki-document-route:has(.document-body-skeleton) {
   animation: app-route-loading-enter 0.2s ease-out 0.12s both;
 }
 
@@ -5055,6 +5058,7 @@ button.question-choice:focus-visible {
   .app-floating-enter,
   .runtime-activity-panel,
   .route-loading-surface,
+  .wiki-document-route:has(.document-body-skeleton),
   .workspace-route-enter,
   .dropdown-options {
     animation: none;

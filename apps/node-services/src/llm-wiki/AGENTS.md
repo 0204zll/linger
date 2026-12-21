@@ -19,6 +19,15 @@
   knowledge through TeamHub and Memory.
 - Run bounded Wiki model tasks on the owner’s Agent Runtime. Route candidate entities, write meeting and entity pages, and validate the complete candidate locally before returning it. Never spawn a model CLI or call a model API from the service.
 - Render structured page proposals with the registered schema and generate directory indexes deterministically.
+- `X-Linger-Output-Language` selects the language of new pages, including
+  meeting titles, notes and action items. Without it, follow the source.
+  Persist `language` in page frontmatter. Use it for all future prose and
+  labels on that page, even in a batch containing other languages. When a
+  legacy page next needs a write, the model infers its language from the
+  existing prose in the same proposal. Keep existing wording and headings,
+  canonical names, paths, JSON keys and item IDs stable. Match stored headings
+  through `@linger/knowledge-format/sections`. Switching languages never
+  schedules a backfill or a read-time translation.
 - Contact identity introductions and relationship narratives, and Project
   direction arrays, are authored as structured fields or kept as they are on an
   existing page. Render them to
