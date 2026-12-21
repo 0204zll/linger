@@ -93,12 +93,12 @@ export function LibrarySelectionBar({
       dialog.documents.some((doc) => !ids.has(doc.id)) ||
       (dialog.kind === "trash" && locked > 0));
   const mutation = useMutation({
-    mutationFn: (action: BatchAction) => {
+    mutationFn: (action: BatchAction & { documentIds: string[] }) => {
       const params = { path: { tenantId } };
       const body = {
         view,
         source_folder_id: folderId,
-        document_ids: selected.map((doc) => doc.id),
+        document_ids: action.documentIds,
       };
       return action.kind === "move"
         ? teamHubDone(
@@ -123,10 +123,11 @@ export function LibrarySelectionBar({
     onSettled: async (_result, _error, action) => {
       const refresh = refreshLibrary(queryClient, tenantId);
       if (action.kind === "trash") {
+        const submitted = new Set(action.documentIds);
         await queryClient.invalidateQueries({
           queryKey: ["teamhub", tenantId, "document"],
           predicate: ({ queryKey }) =>
-            typeof queryKey[3] === "string" && ids.has(queryKey[3]),
+            typeof queryKey[3] === "string" && submitted.has(queryKey[3]),
         });
       }
       await refresh;
@@ -134,78 +135,93 @@ export function LibrarySelectionBar({
   });
   function submit(action: BatchAction) {
     if (!dialog || changed || disabled || mutation.isPending) return;
-    mutation.mutate(action, { onSuccess: selection.clear });
+    mutation.mutate(
+      { ...action, documentIds: dialog.documents.map((doc) => doc.id) },
+      {
+        onSuccess: () => {
+          setDialog(null);
+          selection.clear();
+        },
+      },
+    );
   }
   function cancel() {
     setDialog(null);
     mutation.reset();
   }
-  const error = changed ? t(m.selectionChanged) : mutation.error?.message;
+  // Refreshing an empty folder ends selection mode, but a failed or stale
+  // confirmation still needs to explain what happened until dismissed.
+  const error =
+    changed && !mutation.isPending
+      ? t(m.selectionChanged)
+      : mutation.error?.message;
   return (
     <>
-      <div className="library-selection-dock absolute inset-x-2 bottom-5 z-20 flex flex-col items-center gap-2 pointer-events-none">
-        {count > selectionLimit || locked ? (
+      {selection.active ? (
+        <div className="library-selection-dock absolute inset-x-2 bottom-5 z-20 flex flex-col items-center gap-2 pointer-events-none">
+          {count > selectionLimit || locked ? (
+            <div
+              className="pointer-events-auto rounded-xl border border-app-border bg-app-surface px-3 py-2 text-center text-xs text-app-body shadow-lg"
+              role="status"
+            >
+              {count > selectionLimit ? (
+                t(m.selectionLimit, { limit: selectionLimit })
+              ) : (
+                <>
+                  {t(m.cannotDeleteFiles, { count: locked })}
+                  <button
+                    className="ml-2 font-medium underline underline-offset-2"
+                    onClick={selection.keepDeletable}
+                    type="button"
+                  >
+                    {t(m.deselectLocked)}
+                  </button>
+                </>
+              )}
+            </div>
+          ) : null}
           <div
-            className="pointer-events-auto rounded-xl border border-app-border bg-app-surface px-3 py-2 text-center text-xs text-app-body shadow-lg"
-            role="status"
+            aria-label={t(m.batchActions)}
+            role="group"
+            className="library-selection-bar pointer-events-auto flex items-center gap-1 rounded-full bg-foreground p-1.5 text-sm font-medium text-background shadow-xl"
           >
-            {count > selectionLimit ? (
-              t(m.selectionLimit, { limit: selectionLimit })
-            ) : (
-              <>
-                {t(m.cannotDeleteFiles, { count: locked })}
-                <button
-                  className="ml-2 font-medium underline underline-offset-2"
-                  onClick={selection.keepDeletable}
-                  type="button"
-                >
-                  {t(m.deselectLocked)}
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={selection.clear}
+              data-voice-risk="confirm"
+              aria-label={t(m.exitSelection)}
+            >
+              <Icon icon={Cancel01Icon} size={16} />
+            </button>
+            <strong
+              className="whitespace-nowrap pr-2 font-medium tabular-nums"
+              aria-live="polite"
+            >
+              {t(m.selectedFiles, { count })}
+            </strong>
+            <span className="h-4 w-px bg-background/25" />
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setDialog({ kind: "move", documents: selected })}
+              aria-label={t(m.move)}
+            >
+              <Icon icon={FolderExportIcon} size={17} />
+              <span>{t(m.move)}</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || locked > 0}
+              data-voice-risk="never"
+              onClick={() => setDialog({ kind: "trash", documents: selected })}
+              aria-label={t(commonMessages.delete)}
+            >
+              <Icon icon={Delete02Icon} size={17} />
+              <span>{t(commonMessages.delete)}</span>
+            </button>
           </div>
-        ) : null}
-        <div
-          aria-label={t(m.batchActions)}
-          role="group"
-          className="library-selection-bar pointer-events-auto flex items-center gap-1 rounded-full bg-foreground p-1.5 text-sm font-medium text-background shadow-xl"
-        >
-          <button
-            type="button"
-            onClick={selection.clear}
-            data-voice-risk="confirm"
-            aria-label={t(m.exitSelection)}
-          >
-            <Icon icon={Cancel01Icon} size={16} />
-          </button>
-          <strong
-            className="whitespace-nowrap pr-2 font-medium tabular-nums"
-            aria-live="polite"
-          >
-            {t(m.selectedFiles, { count })}
-          </strong>
-          <span className="h-4 w-px bg-background/25" />
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => setDialog({ kind: "move", documents: selected })}
-            aria-label={t(m.move)}
-          >
-            <Icon icon={FolderExportIcon} size={17} />
-            <span>{t(m.move)}</span>
-          </button>
-          <button
-            type="button"
-            disabled={disabled || locked > 0}
-            data-voice-risk="never"
-            onClick={() => setDialog({ kind: "trash", documents: selected })}
-            aria-label={t(commonMessages.delete)}
-          >
-            <Icon icon={Delete02Icon} size={17} />
-            <span>{t(commonMessages.delete)}</span>
-          </button>
         </div>
-      </div>
+      ) : null}
       {dialog?.kind === "move" ? (
         <MoveFolderPickerDialog
           currentParentId={folderId}

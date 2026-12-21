@@ -319,7 +319,7 @@ export function LibraryDocumentsPage() {
             <div aria-hidden="true" className="h-36" />
           ) : null}
         </main>
-        {tab !== "meetings" && selection?.active ? (
+        {tab !== "meetings" && selection ? (
           <LibrarySelectionBar
             key={selection.scope}
             selection={selection}

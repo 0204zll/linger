@@ -142,6 +142,11 @@ func (s LibrarySelection) apply(ctx context.Context, tx pgx.Tx, destination *str
 		}
 		return nil
 	}
+	// UPDATE RETURNING has no stable order. Take the complete event lock set
+	// in the same order as Room writers before emitting placement events.
+	if err := Lock(ctx, tx, s.DocumentIDs); err != nil {
+		return err
+	}
 	moved, err := q.MovePersonalLibraryDocuments(ctx, store.MovePersonalLibraryDocumentsParams{
 		TenantID: s.TenantID, ActorID: actorID, DocumentIds: s.DocumentIDs, Destination: *destination,
 	})

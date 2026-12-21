@@ -35,6 +35,8 @@
   Send one move or trash request for at most 500 Documents. Moving shared
   Documents organizes private mappings. Trash requires delete permission
   on every original and a single confirmation for the exact selection.
+  Keep stale confirmations visible and disabled even if a refresh empties
+  the folder. Refresh document caches using the IDs submitted for deletion.
   Folder menus on Home support rename, move and empty-folder deletion.
 - Uploads (Import, Upload folder, file or folder drops) recreate dropped folder
   structure as personal Folders, then upload files sequentially. The pending

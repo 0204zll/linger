@@ -2565,6 +2565,116 @@ describe("Library Documents", () => {
     expect(await screen.findByText("This folder is empty")).toBeVisible();
   });
 
+  it("keeps a failed deletion visible when the refreshed folder is empty", async () => {
+    const runtime = await signedInRuntime();
+    const folder = seedFolder(runtime, "drafts", { name: "Drafts" });
+    const file = (await listOwnedDocuments(runtime)).items[0]!;
+    const tree = documentSeeds(runtime).tree;
+    tree.items = [folder, treeDocumentNode(file, folder.id)];
+    const path = "/v0/tenants/{tenantId}/me/library/documents/trash";
+    runtime.server.on("POST", path, () => {
+      tree.items = [folder];
+      return teamHubErrorResponse(
+        409,
+        "DOCUMENT_TREE_CONFLICT",
+        "Concurrent change",
+      );
+    });
+    renderPage(runtime);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open folder Drafts" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all files in this folder" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Delete" });
+    fireEvent.click(confirm);
+    expect(await screen.findByText("This folder is empty")).toBeVisible();
+    expect(await within(dialog).findByRole("alert")).toBeVisible();
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByRole("group", { name: "File actions" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(runtime.server.requestsTo("POST", path)).toHaveLength(1);
+  });
+
+  it("blocks a pending move confirmation if a refresh removes every file", async () => {
+    const runtime = await signedInRuntime();
+    const folder = seedFolder(runtime, "archive", { name: "Archive" });
+    const file = (await listOwnedDocuments(runtime)).items[0]!;
+    const tree = documentSeeds(runtime).tree;
+    tree.items = [folder, treeDocumentNode(file)];
+    const { queryClient } = renderPage(runtime);
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all files in this folder" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Select Archive" }),
+    );
+    const move = screen.getByRole("button", { name: "Move here" });
+    expect(move).toBeEnabled();
+    tree.items = [folder];
+    await queryClient.invalidateQueries({
+      queryKey: ["teamhub", "tenant-northstar", "document-tree"],
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "selection or your access has changed",
+    );
+    expect(move).toBeDisabled();
+    fireEvent.click(move);
+    expect(
+      runtime.server.requestsTo(
+        "POST",
+        "/v0/tenants/{tenantId}/me/library/documents/move",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("invalidates every submitted document even if a refresh prunes the selection during trash", async () => {
+    const runtime = await signedInRuntime();
+    const file = (await listOwnedDocuments(runtime)).items[0]!;
+    const tree = documentSeeds(runtime).tree;
+    const files = ["first", "second"].map((id) => ({ ...file, id }));
+    tree.items = files.map((doc) => treeDocumentNode(doc));
+    const path = "/v0/tenants/{tenantId}/me/library/documents/trash";
+    let complete!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    runtime.server.on("POST", path, () => gate);
+    const { queryClient } = renderPage(runtime);
+    const key = (id: string) => ["teamhub", "tenant-northstar", "document", id];
+    for (const doc of files) queryClient.setQueryData(key(doc.id), doc);
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all files in this folder" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    await waitFor(() =>
+      expect(runtime.server.requestsTo("POST", path)).toHaveLength(1),
+    );
+    tree.items = tree.items.slice(0, 1);
+    await queryClient.invalidateQueries({
+      queryKey: ["teamhub", "tenant-northstar", "document-tree"],
+    });
+    await screen.findByText("1 file selected");
+    complete();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    for (const doc of files)
+      expect(queryClient.getQueryState(key(doc.id))?.isInvalidated).toBe(true);
+    expect(screen.queryByRole("group", { name: "File actions" })).toBeNull();
+  });
+
   it("keeps folder moves acyclic and only deletes empty folders from the home menu", async () => {
     const runtime = await signedInRuntime();
     const folder = seedFolder(runtime, "specs", { name: "Specs" });

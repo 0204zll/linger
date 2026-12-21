@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 func TestLibraryBatchPublicHTTP(t *testing.T) {
@@ -22,6 +23,21 @@ func TestLibraryBatchPublicHTTP(t *testing.T) {
  SELECT 'placement_'||id,tenant_id,'personal','actor_acme_alice','document',id,id FROM documents WHERE id IN ('batch_one','batch_two');
  INSERT INTO document_placements(id,tenant_id,scope_kind,owner_human_actor_id,node_kind,name,sort_key)
  VALUES ('batch_folder','tenant_acme','personal','actor_acme_alice','folder','Batch','Batch');
+ -- The very first placement event must already hold the full lock set,
+ -- independent of the order in which UPDATE returns the rows.
+ CREATE FUNCTION check_batch_event_locks() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+   IF (SELECT count(*) FROM pg_locks
+       WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+         AND pid=pg_backend_pid() AND locktype='advisory' AND granted AND objsubid=1
+         AND ((classid::bigint << 32) | objid::bigint) IN
+           (hashtextextended('batch_one',0), hashtextextended('batch_two',0))) <> 2 THEN
+     RAISE EXCEPTION 'missing batch document event locks';
+   END IF;
+   RETURN NEW;
+ END $$;
+ CREATE TRIGGER check_batch_event_locks BEFORE INSERT ON document_events
+ FOR EACH ROW WHEN (NEW.event_type='document.placement_updated') EXECUTE FUNCTION check_batch_event_locks();
  `); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +66,76 @@ func TestLibraryBatchPublicHTTP(t *testing.T) {
 		if err != nil || status != "trashed" || parent != "batch_folder" || jobs != 1 || events != 1 {
 			t.Fatalf("%s status=%s parent=%s jobs=%d events=%d err=%v", id, status, parent, jobs, events, err)
 		}
+	}
+}
+
+func TestLibraryBatchSharedVisibilityAndDeleteAccess(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	_, pool := newUnifiedDocumentFixture(t, `
+		INSERT INTO documents(id,tenant_id,title,format,owner_actor_id,owner_actor_kind,creator_actor_id,creator_actor_kind,status)
+		SELECT id,'tenant_document_a',id,'markdown','actor_agent_a','agent','actor_agent_a','agent','active'
+		FROM (VALUES ('source'),('audio'),('transcript'),('wiki'),('readonly'),('ordinary')) d(id);
+		INSERT INTO document_versions(id,tenant_id,document_id,version_number,filename,representation_format,media_type,
+			size_bytes,sha256,content_object_id,source,created_by_actor_id)
+		SELECT 'v_'||id,tenant_id,id,1,id||'.md','markdown','text/markdown',1,repeat('a',64),'object_'||id,
+			'ordinary_upload','actor_agent_a' FROM documents WHERE id IN ('source','audio','transcript');
+		INSERT INTO voice_sessions(id,tenant_id,room_id,created_by_actor_id,status,purpose,provider_room_name,participant_identity,closed_at)
+		VALUES ('voice_batch','tenant_document_a','room_document_a','actor_human_a','closed','hardware_control','batch','batch',now());
+		INSERT INTO capture_sessions(id,tenant_id,room_id,created_by_actor_id,status,voice_session_id,
+			source_audio_document_id,source_audio_document_version_id,document_id,document_version_id,
+			transcript_document_id,transcript_document_version_id,transcript_start_offset_ms,transcript_end_offset_ms,requested_transcript_start_offset_ms)
+		VALUES ('capture_batch','tenant_document_a','room_document_a','actor_human_a','finalized','voice_batch',
+			'source','v_source','audio','v_audio','transcript','v_transcript',0,1000,0);
+		-- A suspended Wiki binding keeps its Document read-only but no longer hides it from Shared.
+		INSERT INTO document_context_bindings(id,tenant_id,document_id,binding_kind,wiki_id,status,role) VALUES
+			('page_live','tenant_document_a','wiki','wiki_page','wiki_document_a','active','viewer'),
+			('page_paused','tenant_document_a','readonly','wiki_page','wiki_document_a','suspended','viewer');
+	`)
+	svc := document.New(pool)
+	input := document.LibrarySelection{AccountID: "account_document_a", TenantID: "tenant_document_a", View: document.ViewShared}
+	tree, err := svc.GetSharedTree(ctx, input.AccountID, input.TenantID)
+	if err != nil || len(tree) != 2 {
+		t.Fatalf("shared tree=%+v err=%v", tree, err)
+	}
+	for _, item := range tree {
+		if item.Document == nil || (item.DocumentID != "ordinary" && item.DocumentID != "readonly") ||
+			!item.Document.Capabilities.Read || item.Document.Capabilities.Delete != (item.DocumentID == "ordinary") {
+			t.Fatalf("unexpected visible document: %+v", item.Document)
+		}
+	}
+	folder, err := svc.CreateSharedFolder(ctx, document.SharedFolderInput{AccountID: input.AccountID, TenantID: input.TenantID, Name: "Archive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"source", "audio", "transcript", "wiki"} {
+		input.DocumentIDs = []string{"ordinary", id}
+		if err := svc.MoveLibraryDocuments(ctx, input, &folder.ID, false); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("move hidden %s: %v", id, err)
+		}
+		if err := svc.TrashLibraryDocuments(ctx, input); !errors.Is(err, document.ErrNotFound) {
+			t.Fatalf("trash hidden %s: %v", id, err)
+		}
+	}
+	input.DocumentIDs = []string{"ordinary", "readonly"}
+	// Check the batch guard independently of the single-file lifecycle's second permission check.
+	deletable, err := store.New(pool).LockLibraryDocuments(ctx, store.LockLibraryDocumentsParams{
+		TenantID: input.TenantID, AccountID: input.AccountID, ActorID: "actor_human_a",
+		DocumentIds: input.DocumentIDs, ScopeKind: "shared", RequireDelete: true,
+	})
+	if err != nil || len(deletable) != 1 || deletable[0].ID != "ordinary" {
+		t.Fatalf("deletable=%+v err=%v", deletable, err)
+	}
+	if err := svc.TrashLibraryDocuments(ctx, input); !errors.Is(err, document.ErrNotFound) {
+		t.Fatalf("trash with a read-only document: %v", err)
+	}
+	// Moving both from the root also proves no earlier rejection moved or trashed the ordinary file.
+	if err := svc.MoveLibraryDocuments(ctx, input, &folder.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	input.SourceFolderID = &folder.ID
+	if err := svc.MoveLibraryDocuments(ctx, input, nil, true); err != nil {
+		t.Fatal(err)
 	}
 }
 
