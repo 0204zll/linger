@@ -45,6 +45,21 @@ type pollCursor struct {
 	Slack     *slackPollCursor  `json:"slack,omitempty"`
 	Channels  map[string]string `json:"channels,omitempty"`
 	Pending   []ListenerEvent   `json:"pending,omitempty"`
+
+	// Persist the replay limit across workers until the last page, even if the checkpoint stays unchanged.
+	GooglePageReplayed bool `json:"google_page_replayed,omitempty"`
+}
+
+// A stalled continuation gets one fast replay per pagination round.
+// On another stall, pollBinding backs off without discarding the continuation
+// or fetching and hydrating the first page again.
+func (c pollCursor) replayStalledGooglePage() (pollRead, error) {
+	if c.GooglePageReplayed {
+		return pollRead{}, composio.ErrGooglePageTokenStalled
+	}
+	c.GooglePageReplayed = true
+	c.PageToken, c.Newest = "", ""
+	return pollRead{cursor: c, nextPoll: time.Minute}, nil
 }
 
 // Slack commits one channel page per poll so a later rate limit cannot discard
@@ -508,6 +523,9 @@ func fetchGmail(ctx context.Context, provider *composio.Client, ca string, spec 
 		return pollRead{cursor: cursor}, nil
 	}
 	page, err := provider.ListGmailNewMessagesPage(ctx, ca, cursor.V, cursor.PageToken)
+	if errors.Is(err, composio.ErrGooglePageTokenStalled) {
+		return cursor.replayStalledGooglePage()
+	}
 	if errors.Is(err, composio.ErrGmailPageTokenInvalid) {
 		// Replay from the committed history checkpoint; event receipts deduplicate it.
 		cursor.PageToken = ""
@@ -522,6 +540,7 @@ func fetchGmail(ctx context.Context, provider *composio.Client, ca string, spec 
 		}
 		cursor.V = historyID
 		cursor.PageToken = ""
+		cursor.GooglePageReplayed = false
 		return pollRead{cursor: cursor}, nil
 	}
 	if err != nil {
@@ -537,6 +556,7 @@ func fetchGmail(ctx context.Context, provider *composio.Client, ca string, spec 
 	}
 	cursor.PageToken = page.NextPageToken
 	if page.NextPageToken == "" {
+		cursor.GooglePageReplayed = false
 		cursor.V = page.HistoryID
 	} else {
 		read.nextPoll = time.Minute
@@ -625,6 +645,9 @@ func fetchGCal(ctx context.Context, provider *composio.Client, ca string, spec L
 		return pollRead{}, err
 	}
 	changes, next, err := provider.ListGoogleCalendarChanges(ctx, ca, calendarID, updatedMin, cursor.PageToken)
+	if errors.Is(err, composio.ErrGooglePageTokenStalled) {
+		return cursor.replayStalledGooglePage()
+	}
 	if errors.Is(err, composio.ErrCalendarPageTokenInvalid) {
 		cursor.PageToken, cursor.Newest = "", ""
 		return pollRead{cursor: cursor, nextPoll: time.Minute}, nil
@@ -666,6 +689,7 @@ func fetchGCal(ctx context.Context, provider *composio.Client, ca string, spec L
 	}
 	cursor.PageToken = next
 	if next == "" {
+		cursor.GooglePageReplayed = false
 		cursor.V = newest.UTC().Format(time.RFC3339Nano)
 		cursor.Newest = ""
 	} else {
