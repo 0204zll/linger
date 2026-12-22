@@ -95,27 +95,36 @@ func (q *Queries) GetLatestProactiveGuideline(ctx context.Context, arg GetLatest
 }
 
 const getRunProactiveWakeSource = `-- name: GetRunProactiveWakeSource :one
-SELECT wake.source FROM agent_local_run_inputs relation
-JOIN agent_runtime_inputs input
-  ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+WITH run_inputs AS MATERIALIZED (
+  SELECT relation.relation, input.source_message_id, input.payload->'invocationMessageIds' AS invocation_ids
+  FROM agent_local_run_inputs relation
+  JOIN agent_runtime_inputs input
+    ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+  WHERE relation.run_id=$2::text
+),
+message_refs AS MATERIALIZED (
+  SELECT relation, source_message_id AS message_id
+  FROM run_inputs
+  WHERE source_message_id IS NOT NULL
+  UNION
+  SELECT relation, invocation.value #>> '{}' AS message_id
+  FROM run_inputs
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
+  ) AS invocation(value)
+  -- Message IDs are JSON string elements even when they contain only digits.
+  WHERE jsonb_typeof(invocation.value)='string'
+)
+SELECT wake.source
+FROM message_refs ref
 JOIN proactive_pending_wakes wake
-  ON wake.room_id=$1::text AND wake.message_id IS NOT NULL
- AND (input.source_message_id=wake.message_id
-      OR jsonb_typeof(input.payload->'invocationMessageIds')='array'
-         AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
-WHERE relation.run_id=$2::text AND relation.relation='initial'
-  AND wake.delivered_at IS NOT NULL
+  ON wake.room_id=$1::text AND wake.message_id=ref.message_id
+WHERE ref.relation='initial' AND wake.delivered_at IS NOT NULL
   AND NOT EXISTS (
-    SELECT 1 FROM agent_local_run_inputs human_relation
-    JOIN agent_runtime_inputs human_input
-      ON human_input.context_key=human_relation.context_key
-     AND human_input.input_id=human_relation.input_id
-    JOIN messages human_message ON human_message.room_id=wake.room_id
-     AND (human_input.source_message_id=human_message.id
-          OR jsonb_typeof(human_input.payload->'invocationMessageIds')='array'
-             AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
+    SELECT 1 FROM message_refs human_ref
+    JOIN messages human_message ON human_message.id=human_ref.message_id
     JOIN actors human_author ON human_author.id=human_message.author_actor_id
-    WHERE human_relation.run_id=relation.run_id
+    WHERE human_message.room_id=$1::text
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
 ORDER BY wake.delivered_at, wake.id
@@ -132,6 +141,8 @@ type GetRunProactiveWakeSourceParams struct {
 // in payload invocationMessageIds. A wake steered into a Run already answering
 // the Human does not make that Run proactive. Mixed initial inputs and any
 // Human input already attached when this Message is sent keep it ordinary.
+// Resolve the Run's message IDs once so the Human check can use messages.id
+// instead of evaluating JSON containment across the Room's message history.
 func (q *Queries) GetRunProactiveWakeSource(ctx context.Context, arg GetRunProactiveWakeSourceParams) (string, error) {
 	row := q.db.QueryRow(ctx, getRunProactiveWakeSource, arg.RoomID, arg.RunID)
 	var source string

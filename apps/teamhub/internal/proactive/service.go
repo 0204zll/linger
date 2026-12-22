@@ -98,7 +98,8 @@ func record(ctx context.Context, queries *store.Queries, owner Owner, candidate 
 // proactive wake started, its first Message there answers that wake and is
 // recorded, with the wake's source, for the Human's nightly learning. Messages
 // of other Runs, such as a late result of something the Human asked for, are
-// never outputs, however soon after a wake they come.
+// never outputs, however soon after a wake they come. The lookup starts from
+// the Run's input Message IDs to keep Room history scans out of the transaction.
 func RecordWakeAnswer(ctx context.Context, queries *store.Queries, tenantID, roomID, messageID, localRunID string, author store.Actor) error {
 	if author.Kind != "agent" || localRunID == "" {
 		return nil
