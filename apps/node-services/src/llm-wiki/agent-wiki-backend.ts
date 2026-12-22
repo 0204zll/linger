@@ -122,7 +122,7 @@ const LIMITS = {
   batch: { steps: 4, actions: 16, output: 3_000, result: 4_000 },
 } as const;
 /** Entity pages one task writes at most. */
-const MAX_BATCH_PAGES = 5;
+const MAX_BATCH_PAGES = 3;
 /** Existing entities a routing task sees when the Wiki has more. */
 const MAX_CANDIDATES = 40;
 /** Existing entities the consolidation step sees. */
@@ -1925,13 +1925,19 @@ function batchTask(pages: readonly PagePlan[]): AgentTask {
 ${personalWikiEntityRules()}`,
     objects: [...objects.values()],
     tools: [READ_SOURCE, READ_PAGE, SKIP_PAGE],
-    maxSteps: LIMITS.batch.steps,
+    maxSteps: batchMaxSteps(pages.length),
     maxActions: LIMITS.batch.actions,
     maxResultChars: LIMITS.batch.result * CHARS_PER_TOKEN,
     effort: "low",
     timeoutMs: STEP_TIMEOUT_MS,
     maxOutputChars: outputCapChars(pages.length * LIMITS.batch.output),
   };
+}
+
+/** Steps allowed for a batch task so multi-page batches can read evidence and
+ * repair a rejected draft without spilling into another refresh round. */
+function batchMaxSteps(pageCount: number): number {
+  return Math.max(LIMITS.batch.steps, pageCount + 2);
 }
 
 /** Existing and new pages of a type are separate objects: a new page cannot keep text. */
@@ -1941,7 +1947,9 @@ function pageObjectType(page: PagePlan): string {
 
 /** Room a batch's loop keeps for one reply proposing every page and each step's results. */
 function batchReserveTokens(pages: number): number {
-  return pages * LIMITS.batch.output + LIMITS.batch.steps * LIMITS.batch.result;
+  return (
+    pages * LIMITS.batch.output + batchMaxSteps(pages) * LIMITS.batch.result
+  );
 }
 
 function pageObject(

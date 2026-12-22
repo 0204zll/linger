@@ -25,6 +25,7 @@ import {
   wikiPageFromStrictPayload,
 } from "../../src/llm-wiki/wiki-page-template.js";
 import { renderSessionSource } from "../../src/llm-wiki/wiki-session-source.js";
+import { estimateTokens } from "../../src/memory-agent.js";
 import {
   COMPUTER_OFFLINE_MESSAGE,
   ModelCallError,
@@ -735,6 +736,295 @@ describe("AgentWikiBackend", () => {
       code: "WIKI_COMPUTER_OFFLINE",
       disposition: "retryable",
     });
+  });
+
+  it("caps shared-evidence batches at 3 pages and allows 5 steps for a 3-page batch to finish cleanly", async () => {
+    const entities = [
+      { name: "Acme One", slug: "acme-1", path: "clients/acme-1.md" },
+      { name: "Acme Two", slug: "acme-2", path: "clients/acme-2.md" },
+      { name: "Acme Three", slug: "acme-3", path: "clients/acme-3.md" },
+      { name: "Acme Four", slug: "acme-4", path: "clients/acme-4.md" },
+    ] as const;
+    const namedClientPayload = (name: string, ref: string) => ({
+      ...clientPayload(ref),
+      title: name,
+      fields: { client_name: name, organization: name, aliases: [] },
+      relations: [],
+    });
+    const requests: ModelChainCallRequest[] = [];
+    const tasks: ModelChainSpec[] = [];
+    let batch1Steps = 0;
+    const call = vi.fn(async (request: ModelChainCallRequest) => {
+      requests.push(request);
+      const ref = request.input.match(/\[\[source:(raw:S[0-9a-f]+)\]\]/u)?.[1];
+      if (request.instructions!.includes("Settle the new entities"))
+        return {
+          model: "test",
+          output: { actions: [{ tool: "finish", summary: "distinct" }] },
+        };
+      if (request.step.startsWith("route:"))
+        return {
+          model: "test",
+          output: {
+            actions: [
+              ...entities.map((entity) => ({
+                tool: "add_todo",
+                arguments: {
+                  type: "client",
+                  page: null,
+                  name: entity.name,
+                  slug: entity.slug,
+                  refs: [ref!],
+                  note: `${entity.name} mentioned in chat.`,
+                },
+              })),
+              { tool: "finish", summary: "routed" },
+            ],
+          },
+        };
+      if (request.step.startsWith("batch:1:")) {
+        batch1Steps += 1;
+        if (batch1Steps === 1)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "read_source",
+                  arguments: { source: "chat", part: 1 },
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 2)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[0].path,
+                  payload: namedClientPayload(entities[0].name, ref!),
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 3)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[1].path,
+                  payload: namedClientPayload(entities[1].name, ref!),
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 4)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[2].path,
+                  payload: {
+                    ...namedClientPayload(entities[2].name, ref!),
+                    source_refs: ["raw:S00000000"],
+                  },
+                },
+                { tool: "finish", summary: "attempting finish" },
+              ],
+            },
+          };
+        return {
+          model: "test",
+          output: {
+            actions: [
+              {
+                tool: "propose",
+                object: "wiki.client.new",
+                target: entities[2].path,
+                payload: namedClientPayload(entities[2].name, ref!),
+              },
+              { tool: "finish", summary: "written" },
+            ],
+          },
+        };
+      }
+      return {
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "wiki.client.new",
+              target: entities[3].path,
+              payload: namedClientPayload(entities[3].name, ref!),
+            },
+            { tool: "finish", summary: "written" },
+          ],
+        },
+      };
+    });
+    const modelCall = stubModelCall({
+      chain: (spec, body) => {
+        tasks.push(spec);
+        return body({
+          signal: new AbortController().signal,
+          call,
+          text: () => Promise.reject(new Error("unused")),
+          workspace: () => Promise.reject(new Error("unused")),
+        });
+      },
+    });
+    const { result, files } = await generate(
+      async (directory) => [await chatInput(directory)],
+      { modelCall, requests, tasks },
+    );
+    const batch1Requests = requests.filter((entry) =>
+      entry.step.startsWith("batch:1:"),
+    );
+    const batch2Requests = requests.filter((entry) =>
+      entry.step.startsWith("batch:2:"),
+    );
+    expect(batch1Requests).toHaveLength(5);
+    expect(batch2Requests).toHaveLength(1);
+    expect([
+      ...batch1Requests[0]!.input.matchAll(/^## \d+\. /gmu),
+    ]).toHaveLength(3);
+    expect([
+      ...batch2Requests[0]!.input.matchAll(/^## \d+\. /gmu),
+    ]).toHaveLength(1);
+    expect(batch1Requests[0]!.instructions).toContain("at most 5 steps");
+    expect(batch2Requests[0]!.instructions).toContain("at most 4 steps");
+    expect(batch1Requests[4]!.input).toContain("Your rejected draft");
+    expect(batch1Requests[4]!.input).toContain(
+      "This is the last step (5 of 5)",
+    );
+    expect(result.unsettled).toEqual([]);
+    expect(result.deferred).toEqual([]);
+    for (const entity of entities) expect(files).toContain(entity.path);
+  });
+
+  it("accounts for scaled batchMaxSteps in batchReserveTokens under a tight contextWindow", async () => {
+    const entities = [
+      { name: "Acme One", slug: "acme-1", path: "clients/acme-1.md" },
+      { name: "Acme Two", slug: "acme-2", path: "clients/acme-2.md" },
+      { name: "Acme Three", slug: "acme-3", path: "clients/acme-3.md" },
+    ] as const;
+    const buildModel = (contextWindow?: number) => {
+      const requests: ModelChainCallRequest[] = [];
+      const tasks: ModelChainSpec[] = [];
+      const call = vi.fn(async (request: ModelChainCallRequest) => {
+        requests.push(request);
+        const ref = request.input.match(
+          /\[\[source:(raw:S[0-9a-f]+)\]\]/u,
+        )?.[1];
+        if (request.instructions!.includes("Settle the new entities"))
+          return {
+            model: "test",
+            output: { actions: [{ tool: "finish", summary: "distinct" }] },
+          };
+        if (request.step.startsWith("route:"))
+          return {
+            model: "test",
+            output: {
+              actions: [
+                ...entities.map((entity) => ({
+                  tool: "add_todo",
+                  arguments: {
+                    type: "client",
+                    page: null,
+                    name: entity.name,
+                    slug: entity.slug,
+                    refs: [ref!],
+                    note: `${entity.name} mentioned in chat.`,
+                  },
+                })),
+                { tool: "finish", summary: "routed" },
+              ],
+            },
+          };
+        const pages = [
+          ...request.input.matchAll(
+            /^## \d+\. (.+)\n\nType: client\nPath: (\S+) /gmu,
+          ),
+        ];
+        return {
+          model: "test",
+          output: {
+            actions: [
+              ...pages.map(([, name, path]) => ({
+                tool: "propose",
+                object: "wiki.client.new",
+                target: path!,
+                payload: {
+                  ...clientPayload(ref!),
+                  title: name!,
+                  fields: {
+                    client_name: name!,
+                    organization: name!,
+                    aliases: [],
+                  },
+                  relations: [],
+                },
+              })),
+              { tool: "finish", summary: "written" },
+            ],
+          },
+        };
+      });
+      const base = stubModelCall({
+        chain: (spec, body) => {
+          tasks.push(spec);
+          return body({
+            signal: new AbortController().signal,
+            call,
+            text: () => Promise.reject(new Error("unused")),
+            workspace: () => Promise.reject(new Error("unused")),
+          });
+        },
+      });
+      const modelCall =
+        contextWindow === undefined
+          ? base
+          : { ...base, contextWindow: async () => contextWindow };
+      return { modelCall, requests, tasks };
+    };
+
+    // Baseline with default contextWindow packs all 3 shared-evidence pages in 1 batch.
+    const baseline = await generate(
+      async (directory) => [await chatInput(directory)],
+      buildModel(),
+    );
+    const baselineBatches = baseline.requests.filter((entry) =>
+      entry.step.startsWith("batch:"),
+    );
+    expect(baselineBatches).toHaveLength(1);
+    const instructionTokens = estimateTokens(baselineBatches[0]!.instructions!);
+
+    // loopTokens sits between an unscaled 4-step 3-page reserve (inst + 33K)
+    // and the scaled 5-step 3-page reserve (inst + 37K), while still fitting
+    // 2 pages (inst + 30K): the 3 pages must split into 2 + 1 batches.
+    const tightLoopTokens = instructionTokens + 35_000;
+    const tight = await generate(
+      async (directory) => [await chatInput(directory)],
+      buildModel(tightLoopTokens * 2),
+    );
+    const tightBatches = tight.requests
+      .filter((entry) => entry.step.startsWith("batch:"))
+      .map((entry) => [...entry.input.matchAll(/^## \d+\. /gmu)].length)
+      .sort((left, right) => right - left);
+    expect(tightBatches).toEqual([2, 1]);
+    expect(tight.result.unsettled).toEqual([]);
+    expect(tight.result.deferred).toEqual([]);
+    for (const entity of entities) expect(tight.files).toContain(entity.path);
   });
 });
 

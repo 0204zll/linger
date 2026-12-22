@@ -79,7 +79,12 @@
   `wiki-server.ts` mounts the routes.
 - `wiki-refresh-candidates.ts` materializes a request (`wiki-session-source.ts`
   renders a Session's input and citations), `wiki-initialization.ts`
-  bisects a rejected generation within its run and time budget and reports
+  isolates blamed routed Session sources once per accepted progress point
+  (falling back to binary halving if the healthy retry still fails) or bisects
+  a rejected generation within its run and time budget, skips bisection on
+  fatal page-less validation failures, aborts early on systemic consecutive
+  skips (failing closed when no run succeeded, and failing closed with
+  `WIKI_OPERATION_RETRYABLE` on zero-progress budget exhaustion), and reports
   the sources it never ran as deferred,
   `agent-wiki-backend.ts` generates with the memory Agent (`src/memory-agent.ts`):
   routing over candidate entities, meeting Session pages, one consolidation
