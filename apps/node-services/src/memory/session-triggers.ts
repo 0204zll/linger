@@ -13,6 +13,7 @@ import {
 import {
   compareSessionlyMessages,
   readSessionlyCheckpoint,
+  sourceVersionCoversTranscript,
 } from "./sessionly-checkpoint.js";
 import {
   recordingTitle,
@@ -28,6 +29,7 @@ import type { AnotherMeSubject } from "./types.js";
 
 export const ROOM_IDLE_MS = 10 * 60_000;
 const MAX_QUEUED_TARGETS = 4;
+const MAX_INFLIGHT_TARGETS = 16;
 /** A version that fails this many runs is skipped until new activity. */
 export const MAX_SESSION_TRIGGER_ATTEMPTS = 5;
 
@@ -130,8 +132,19 @@ export class SessionTriggerMonitor {
 
       if (existing && (existing.attempts > 0 || existing.started)) {
         if (existing.target.version === target.version) continue;
-        if (existing.target.version === processedVersion) {
-          // Migrate a title-bearing claim without resetting its retry budget.
+        // A crash can leave the checkpoint upgraded but the durable retry
+        // on the old title-bearing version. Only carry it over after the
+        // checkpoint also matches the current private context.
+        if (
+          existing.target.version === processedVersion ||
+          (recording &&
+            processedVersion === target.version &&
+            sourceVersionCoversTranscript(
+              existing.target.version,
+              recording.candidate.documentVersionId,
+              recording.candidate.sha256,
+            ))
+        ) {
           const migrated = { ...existing, target };
           await this.store.savePending(key, migrated);
           this.#pending.set(key, migrated);
@@ -187,9 +200,24 @@ export class SessionTriggerMonitor {
         Date.parse(pending.nextAttemptAt) > now.getTime()
       )
         continue;
-      if (collecting >= MAX_QUEUED_TARGETS) break;
+      if (
+        collecting >= MAX_QUEUED_TARGETS ||
+        this.#running.size >= MAX_INFLIGHT_TARGETS
+      )
+        break;
+      // Reserve the last collection slots for summaries. Once those commit,
+      // only the durable claims wait for capacity, without live Wiki pollers.
+      const stageOnly =
+        this.#running.size >= MAX_INFLIGHT_TARGETS - MAX_QUEUED_TARGETS;
+      if (
+        stageOnly &&
+        (!pending.target.recordingId ||
+          (pending.started &&
+            (await isSessionTargetProcessed(this.dataRoot, pending.target))))
+      )
+        continue;
       collecting++;
-      const execution = this.#execute(key, pending)
+      const execution = this.#execute(key, pending, stageOnly)
         .catch(() => {
           writeMemoryLog(
             "memory_session_trigger_state_write_failed",
@@ -237,7 +265,11 @@ export class SessionTriggerMonitor {
     return synced ? checkpoint.sourceVersion : undefined;
   }
 
-  async #execute(key: string, pending: PendingSessionTrigger): Promise<void> {
+  async #execute(
+    key: string,
+    pending: PendingSessionTrigger,
+    stageOnly: boolean,
+  ): Promise<void> {
     const target = pending.target;
     const resume = Boolean(pending.started || pending.attempts > 0);
     const dispatched = { ...pending, started: true };
@@ -253,6 +285,7 @@ export class SessionTriggerMonitor {
           concurrency: 1,
           memorySubjectKey: target.memorySubjectKey,
           resumeDownstream: true,
+          ...(stageOnly ? { stageOnly: true } : {}),
           roomId: target.roomId,
           ...(target.recordingId ? { recordingId: target.recordingId } : {}),
         },
@@ -289,7 +322,7 @@ export class SessionTriggerMonitor {
           );
         },
       );
-      await this.#remove(key);
+      if (!stageOnly) await this.#remove(key);
     } catch {
       const attempts = pending.attempts + 1;
       const next = {

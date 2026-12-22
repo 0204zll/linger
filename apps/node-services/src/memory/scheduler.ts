@@ -20,6 +20,8 @@ export type MemoryScheduledTask =
       readonly roomId?: string;
       readonly recordingId?: string;
       readonly resumeDownstream?: boolean;
+      /** Publish the recording summary and leave follow-ups on its durable trigger. */
+      readonly stageOnly?: boolean;
     }
   | {
       readonly task: "daily";

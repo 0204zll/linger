@@ -617,7 +617,10 @@ on each pass, and it does not block the hourly tasks from being queued.
 Each person's local writes, calendar tasks and rebuilds share a serial lane. The scheduler admits up to four
 source collections at once. After the Session checkpoint is committed, a recording releases its collection slot
 and subject lane. Wiki indexing and admission (including waiting for another refresh) and Tracking Items run
-independently. The recording's durable trigger remains until both finish, and any late Daily takes the lane again.
+independently. The monitor limits active triggers to 16 and reserves the last four slots for recording
+summaries. When 12 triggers are busy, new recordings can still publish summaries. Their Wiki and Tracking
+Items work stays in the durable queue until a later scan finds capacity, including after a restart.
+The recording's trigger remains until both finish, and any late Daily takes the lane again.
 The `memory.meeting_summary_ready` event records when the saved summary becomes readable. The two entries below
 run with the in-process Scheduler. An explicit replay plan does not enable them.
 
@@ -647,11 +650,15 @@ run with the in-process Scheduler. An explicit replay plan does not enable them.
   appended only when that context exists. Changed questions, answers and task requests restage the Session.
   Quick Notes titles sync separately to the Session Evidence header and Raw Search metadata. A rename preserves
   the transcript, summary, completed Tracking Items receipt and any pending retry. It never starts a Wiki refresh.
-  For older checkpoints, Memory verifies the saved title and current private context before migrating the version.
+  The receipt advances only after the renamed evidence and Raw manifest are saved. An interrupted rename can
+  recover the prior evidence hash from the last checkpoint title. For older checkpoints, Memory verifies the
+  saved title and current private context before migrating the version. A restart between that migration and
+  the pending trigger update preserves the attempt count and retry time for the same transcript.
   New question creation times also count for discovery. The meeting reader checks the checkpoint against the
   current transcript version and hash and requires the Session to cite that exact Document Version. The reader still checks access to both Documents. A failed summary leaves
   the checkpoint unadvanced for the recording trigger to retry. With no local LLM Wiki role or an older checkpoint,
-  the reader uses the indexed published Session. Wiki generation reuses a saved Session only for the same owner,
+  the reader fetches only the missing summaries from the published Wiki in one batch. It skips the query when
+  all matching checkpoints have summaries. Wiki generation reuses a saved Session only for the same owner,
   recording, transcript version and full evidence hash, which includes any private context.
 
 One UTF-8 transcript is capped at 4,000,000 bytes and keeps the full original text and timecodes. The version

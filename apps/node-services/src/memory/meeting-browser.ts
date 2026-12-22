@@ -86,13 +86,16 @@ function summaryFields(content: string, documentId: string, versionId: string) {
     : undefined;
 }
 
-export async function readMeetingSummary(
+interface SummarySource {
+  path: string;
+  markdown?: string;
+}
+
+async function readSummarySource(
   dataRoot: string,
   subjectKey: string,
   row: MeetingRow,
-  wikiPages: ReadonlyMap<string, string>,
-  includeContent = true,
-): Promise<{ content: string; path: string; title?: string } | undefined> {
+): Promise<SummarySource | undefined> {
   const date = localDate(row.transcript_created_at);
   const input = {
     date,
@@ -111,10 +114,18 @@ export async function readMeetingSummary(
     return undefined;
   if (!SESSION_ID_PATTERN.test(row.id))
     throw new TypeError("Invalid capture ID");
-  const relativePath = `sessions/${date}/${row.id}.md`;
-  // Only validated Markdown is saved with the checkpoint. Older recordings
-  // and separate-role deployments still have the published Wiki page.
-  const content = checkpoint?.summary?.markdown ?? wikiPages.get(relativePath);
+  return {
+    path: `sessions/${date}/${row.id}.md`,
+    markdown: checkpoint?.summary?.markdown,
+  };
+}
+
+function meetingSummary(
+  row: MeetingRow,
+  source: SummarySource,
+  wikiPages: ReadonlyMap<string, string>,
+) {
+  const content = source.markdown ?? wikiPages.get(source.path);
   if (content === undefined) return undefined;
   const fields = summaryFields(
     content,
@@ -124,8 +135,8 @@ export async function readMeetingSummary(
   if (!fields) return undefined;
   const title = readableMeetingSummaryTitle(fields, row.id, row.title);
   return {
-    content: includeContent ? content : "",
-    path: relativePath,
+    content,
+    path: source.path,
     ...(title ? { title } : {}),
   };
 }
@@ -150,22 +161,32 @@ export async function browseMeetings(
         (row) => idForMeeting(input.tenantId, row.id) === input.entryId,
       )
     : rows.slice(offset, offset + (input.limit ?? 50));
-  const wikiPages = new Map(
-    subject && selected.length
-      ? (
-          await readIndexedWiki(
-            input.tenantId,
-            input.ownerActorId,
-            selected.map(
-              (row) =>
-                `sessions/${localDate(row.transcript_created_at)}/${row.id}.md`,
-            ),
+  const meetings = await Promise.all(
+    selected.map(async (row) => ({
+      row,
+      source: subject
+        ? await readSummarySource(
+            input.dataRoot,
+            subject.agentManagementId,
+            row,
           )
+        : undefined,
+    })),
+  );
+  // Only older checkpoints and separate-role deployments need the Wiki.
+  // A missing or stale checkpoint cannot authorize a published page.
+  const missing = meetings.flatMap(({ source }) =>
+    source && source.markdown === undefined ? [source.path] : [],
+  );
+  const wikiPages = new Map(
+    missing.length
+      ? (
+          await readIndexedWiki(input.tenantId, input.ownerActorId, missing)
         ).pages.map((page) => [page.key, page.content])
       : [],
   );
   const filenames: Record<string, string> =
-    subject && wikiPages.size
+    subject && meetings.some(({ source }) => source)
       ? JSON.parse(
           await fs
             .readFile(
@@ -182,21 +203,13 @@ export async function browseMeetings(
         )
       : {};
   const items: Entry[] = [];
-  for (const row of selected) {
+  for (const { row, source } of meetings) {
     const basePath = meetingDisplayPath(row.started_at);
     const displayPath =
       names.get(basePath)! > 1
         ? `${basePath} (${rows.some((other) => other.id !== row.id && meetingDisplayPath(other.started_at) === basePath && other.id.slice(-8) === row.id.slice(-8)) ? row.id : row.id.slice(-8)})`
         : basePath;
-    const summary = subject
-      ? await readMeetingSummary(
-          input.dataRoot,
-          subject.agentManagementId,
-          row,
-          wikiPages,
-          Boolean(input.entryId),
-        )
-      : undefined;
+    const summary = source ? meetingSummary(row, source, wikiPages) : undefined;
     // The shared Quick Notes may be in a different participant's language.
     const rawTitle = summary?.title || row.title?.trim();
     const generatedTitle = rawTitle

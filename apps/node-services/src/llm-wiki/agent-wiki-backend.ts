@@ -1351,12 +1351,28 @@ ${renderExcerpts(
     });
     await normalizeChangedMemoryNodeMetadata(this.directory, this.baseline);
     await synchronizeWikiIndexes(this.directory);
+    const meetings = this.#settledMeetings();
+    const targetSourceUrls = new Map<string, readonly string[]>();
+    const allowUnchangedTargetPaths = new Set<string>();
+    for (const meeting of meetings) {
+      const { targetPath, citations, summary } = meeting.input.session!;
+      targetSourceUrls.set(targetPath, citations);
+      // A private question can leave the answer unchanged. A later Wiki
+      // refresh can also reuse exactly the page that is already published.
+      const existing = this.existingUrls.get(targetPath);
+      if (
+        (this.request.summaryOnly || summary) &&
+        existing?.some((url) => citations.includes(url))
+      )
+        allowUnchangedTargetPaths.add(targetPath);
+    }
     const issues: WikiCandidateIssue[] = [];
     for (const [path, digest] of await checkpointTree(this.directory)) {
       if (
         !path.endsWith(".md") ||
         isIndexPage(path) ||
-        this.baseline.get(path) === digest
+        (this.baseline.get(path) === digest &&
+          !allowUnchangedTargetPaths.has(path))
       )
         continue;
       try {
@@ -1373,18 +1389,11 @@ ${renderExcerpts(
         });
       }
     }
-    const meetings = this.#settledMeetings();
     const inspection = await inspectWikiCandidate(this.directory, {
       contentBaseline: this.baseline,
-      expectedTargetPaths: meetings.map(
-        (meeting) => meeting.input.session!.targetPath,
-      ),
-      targetSourceUrls: new Map(
-        meetings.map((meeting) => [
-          meeting.input.session!.targetPath,
-          meeting.input.session!.citations,
-        ]),
-      ),
+      expectedTargetPaths: [...targetSourceUrls.keys()],
+      targetSourceUrls,
+      allowUnchangedTargetPaths,
       enforceRegisteredNodes: true,
       allowedSourceUrls: [...this.references.values()],
       newSourceUrls: [

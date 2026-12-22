@@ -22,7 +22,9 @@
   writer, including validation and correction of the assembled page, at
   `meeting_notes` priority. Entity work keeps background Wiki priority. A later
   refresh can reuse that page through the host's `readMeetingSummary` for the
-  exact frozen evidence. Route entities separately from the original transcript.
+  exact frozen evidence. A regenerated or reused summary can match the published
+  page byte for byte if it still passes template validation and cites the current
+  transcript version. Route entities separately from the original transcript.
 - Render structured page proposals with the registered schema and generate directory indexes deterministically.
 - `X-Linger-Output-Language` selects the language of new pages, including
   meeting titles, notes and action items. Without it, follow the source.

@@ -78,6 +78,8 @@ interface WikiCandidateInspectionOptions {
   newSourceUrls?: readonly string[];
   sourceNodeTypes?: readonly string[];
   requireContentChange?: boolean;
+  /** Revalidated targets that may still be byte-identical to the baseline. */
+  allowUnchangedTargetPaths?: ReadonlySet<string>;
   requireContentPage?: boolean;
   preserveBaselineContentPages?: boolean;
 }
@@ -181,7 +183,10 @@ function inspectRoutedTargets(
       });
     } else if (options.requireContentChange) {
       const content = contents.get(targetPath) ?? "";
-      if (!changedContentPaths.includes(targetPath)) {
+      if (
+        !changedContentPaths.includes(targetPath) &&
+        !options.allowUnchangedTargetPaths?.has(targetPath)
+      ) {
         issues.push({
           code: "no_content_changes",
           page: targetPath,
@@ -323,7 +328,16 @@ function inspectCandidateCoverage(
       }
     }
   }
-  if (options.requireContentChange && changedContentPaths.length === 0) {
+  if (
+    options.requireContentChange &&
+    changedContentPaths.length === 0 &&
+    !(
+      options.expectedTargetPaths?.length &&
+      options.expectedTargetPaths.every((path) =>
+        options.allowUnchangedTargetPaths?.has(path),
+      )
+    )
+  ) {
     issues.push({
       code: "no_content_changes",
       detail:

@@ -142,6 +142,7 @@ export async function runMemoryTask(
         result.updatedSessionCount > 0
       )
         runtime.onMeetingReady?.(subject, input.recordingId);
+      if (input.recordingId && input.stageOnly) return;
       if (runtime.nightly || wikiPending || result.updatedSessionCount > 0) {
         // Raw is staged and indexed on every run; only a meeting and the run
         // that closes a day ask for a Wiki refresh. The Wiki reads Sessions

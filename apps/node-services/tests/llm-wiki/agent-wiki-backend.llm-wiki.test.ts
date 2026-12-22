@@ -687,6 +687,68 @@ describe("AgentWikiBackend", () => {
     expect(page).not.toContain("room_old.md");
   });
 
+  it("accepts an unchanged summary after a private question and reuses it without a correction", async () => {
+    const model = fakeModel();
+    const service = new WikiRefreshCandidateService({
+      dataDirectory: await temporary(),
+      runtime: new AgentWikiBackend({ modelCall: () => model.modelCall }),
+    });
+    const input = {
+      generator,
+      date: "2026-11-03",
+      sessionId: "rec1",
+      roomId: "room1",
+      transcriptDocumentId: "doc9",
+      transcriptDocumentVersionId: "v9",
+      representedHumanActorId: "human_1",
+      representedHumanDisplayName: "Zheng",
+      title: "Weekly sync",
+      transcript: "Speaker 1: Acme Robotics wants the pilot report by Friday.",
+      outputLanguage: "en" as const,
+    };
+    // Freeze generated_at so a timestamp alone cannot make the page differ.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const previous = await service.generateMeetingSummary(input);
+      model.requests.length = 0;
+      const summary = await service.generateMeetingSummary({
+        ...input,
+        previous,
+        transcript:
+          input.transcript +
+          "\n\n## Questions asked during the meeting\n\n- Q: By Friday?\n  A: Yes.",
+      });
+      expect(summary).toBe(previous);
+      expect(model.requests).toHaveLength(1);
+      model.requests.length = 0;
+      const path = "sessions/2026-11-03/rec1.md";
+      const { previews } = await generate(
+        async (directory) => {
+          const meeting = await meetingInput(directory);
+          meeting.session!.summary = summary;
+          return [meeting];
+        },
+        model,
+        { [path]: previous },
+        { outputLanguage: "en" },
+      );
+      expect(previews.get(path)).toBe(previous);
+      expect(
+        model.requests.some(({ step }) => step.startsWith("meeting:")),
+      ).toBe(false);
+
+      const revised = await service.generateMeetingSummary({
+        ...input,
+        previous,
+        transcriptDocumentVersionId: "v10",
+      });
+      expect(revised).toContain("teamhub://documents/doc9/versions/v10");
+      expect(revised).not.toContain("teamhub://documents/doc9/versions/v9");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("validates the summary alone and reuses it while routing the original transcript", async () => {
     const model = fakeModel();
     const transcript =

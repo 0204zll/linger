@@ -305,33 +305,24 @@ export async function syncRecordingTitle(
   }
 
   let content = file.content;
-  if (storedTitle !== title) {
+  const previousTitle = checkpoint.recordingTitle ?? storedTitle;
+  if (storedTitle !== title || previousTitle !== title) {
     const heading = (text: string) =>
       `\n---\n\n# ${text.replace(/[\r\n]/gu, " ")}\n\n## Authoritative Raw Evidence\n`;
-    const boundary = content.indexOf("\n---\n");
-    if (boundary < 0 || !content.startsWith(heading(storedTitle), boundary))
+    const boundary = file.content.indexOf("\n---\n");
+    if (
+      boundary < 0 ||
+      !file.content.startsWith(heading(storedTitle), boundary)
+    )
       throw new Error("Invalid recording evidence heading");
-    content =
-      `---\ntype: Session Evidence\ntitle: ${JSON.stringify(title)}\n` +
-      content.slice(header[0].length, boundary) +
-      heading(title) +
-      content.slice(boundary + heading(storedTitle).length);
+    const withTitle = (text: string) =>
+      `---\ntype: Session Evidence\ntitle: ${JSON.stringify(text)}\n` +
+      file.content.slice(header[0].length, boundary) +
+      heading(text) +
+      file.content.slice(boundary + heading(storedTitle).length);
+    content = withTitle(title);
     const { memorySubjectKey } = subject;
     const { date, roomId, captureId } = candidate;
-    // Carry forward only a completed reconciliation, including hash-only
-    // receipts. Missing receipts still need a downstream retry.
-    if (
-      await isSessionTrackingCompleted(memoryRoot, memorySubjectKey, date, {
-        ...file,
-        evidenceVersion: sourceVersion,
-      })
-    )
-      await recordSessionTrackingCompleted(memoryRoot, date, {
-        memorySubjectKey,
-        path: file.path,
-        content,
-        evidenceVersion: sourceVersion,
-      });
     const renamed = await updateRecordingSourceTitle(
       memoryRoot,
       subject,
@@ -341,6 +332,24 @@ export async function syncRecordingTitle(
       file.content,
       content,
     );
+    // Advance the receipt only after publishing the evidence. Until the
+    // checkpoint advances, its title also recovers a pre-rename hash on retry.
+    if (
+      await isSessionTrackingCompleted(memoryRoot, memorySubjectKey, date, {
+        path: file.path,
+        content:
+          previousTitle === storedTitle
+            ? file.content
+            : withTitle(previousTitle),
+        evidenceVersion: sourceVersion,
+      })
+    )
+      await recordSessionTrackingCompleted(memoryRoot, date, {
+        memorySubjectKey,
+        path: file.path,
+        content,
+        evidenceVersion: sourceVersion,
+      });
     options.onTitleChanged?.(renamed);
   }
   await writeSessionlyCheckpoint(memoryRoot, {
