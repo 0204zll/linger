@@ -199,7 +199,8 @@ Core configuration:
   step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,
   Memory splits the batch in two. Split calls skip invalid-output retries and retain the usual retries for
   transient failures. If the first half fails outright with invalid output, the second half does not split
-  again for invalid output. This limits a 16-window batch with invalid answers throughout to 11 model attempts
+  again for invalid output, even after it splits for context overflow. With no overflow, this limits
+  a 16-window batch with invalid answers throughout to 11 model attempts
   across nine chain calls. Memory deduplicates windows by content hash before splitting. A Runtime
   `context_too_long` result always splits a multi-window request immediately, even after a failed sibling.
   An oversized single window stays pending. Memory stores

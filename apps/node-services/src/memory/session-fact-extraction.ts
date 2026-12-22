@@ -356,7 +356,7 @@ async function extractInChain(
           part,
           chain,
           `${prefix}-${index}`,
-          failure?.kind !== "invalid_output",
+          splitInvalidOutput && failure?.kind !== "invalid_output",
         );
         for (const entry of extracted) halves.set(...entry);
       } catch (cause) {

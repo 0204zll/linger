@@ -752,7 +752,9 @@ library status`.
   the prompt is too long. Before falling back to a different schema format,
   the Daemon asks that model's loopback `/v1/messages/count_tokens` endpoint
   to count the system and user input without running inference. Only a count
-  at or above the configured context window confirms `context_too_long`.
+  at or above the context window confirms `context_too_long`. The Daemon
+  uses the loaded model's effective window first, then the Pi model spec,
+  then the catalog limit.
   An unavailable counter or unknown window preserves the original failure.
 
 The BYOK summary carries `path` and `endpoint` only after a `runner.welcome`

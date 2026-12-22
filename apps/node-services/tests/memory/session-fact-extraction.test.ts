@@ -543,6 +543,30 @@ describe("Session fact extraction", () => {
     expect(new Set(attempts).size).toBe(9);
   });
 
+  it.each([
+    { capacity: 4, attempts: 11 },
+    { capacity: 2, attempts: 17 },
+  ])(
+    "keeps invalid-output splits bounded across overflows at capacity $capacity",
+    async ({ capacity, attempts }) => {
+      const batch = batchOf(...Array.from({ length: 16 }, (_, i) => String(i)));
+      let calls = 0;
+      const model = runtime(async (_, { input }) => {
+        calls++;
+        const items = batch.filter(({ window }) =>
+          input.includes(window.sha256),
+        );
+        if (items.length > capacity)
+          return { outcome: "context_too_long", duration_ms: 1 };
+        return { outcome: "completed", text: "bad response", duration_ms: 1 };
+      });
+      await expect(
+        extractWindowBatch(batch, owner, model.chain),
+      ).rejects.toMatchObject({ kind: "invalid_output" });
+      expect(calls).toBe(attempts);
+    },
+  );
+
   it.each(["invalid_output", "context_too_long"])(
     "splits oversized inputs immediately after the first half fails with %s",
     async (failure) => {

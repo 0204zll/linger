@@ -18,6 +18,24 @@ import (
 )
 
 func TestPolyStrataOversizedPromptSkipsSchemaFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		spec      uint64
+		effective int
+		nominal   int
+	}{
+		{"loaded limit overrides spec", 131072, 16384, 131072},
+		{"spec overrides catalog", 32768, 0, 131072},
+		{"catalog without spec limit", 0, 0, 32768},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPolyStrataOverflow(t, tc.spec, tc.effective, tc.nominal)
+		})
+	}
+}
+
+func checkPolyStrataOverflow(t *testing.T, specLimit uint64, effective, nominal int) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture launches the POSIX pnpm Pi shim")
 	}
@@ -53,7 +71,7 @@ func TestPolyStrataOversizedPromptSkipsSchemaFallback(t *testing.T) {
 	root := t.TempDir()
 	spec := localmodels.DirectPiModelSpec{
 		Provider: "localmodels-lib-fixture", Model: "fixture", PiModel: model,
-		API: "openai-completions", BaseURL: server.URL + "/v1", ContextTokens: 32768, Engine: "polystrata",
+		API: "openai-completions", BaseURL: server.URL + "/v1", ContextTokens: specLimit, Engine: "polystrata",
 	}
 	dir, _, err := localmodels.SyncLocalPiProfile(root, []localmodels.DirectPiModelSpec{spec}, model)
 	if err != nil {
@@ -62,6 +80,8 @@ func TestPolyStrataOversizedPromptSkipsSchemaFallback(t *testing.T) {
 	d := &Daemon{
 		localModels: &fakeLocalModels{
 			managedPiDir:     dir,
+			effectiveWindow:  effective,
+			nominalWindow:    nominal,
 			piSpecs:          map[string]localmodels.DirectPiModelSpec{model: spec},
 			engines:          map[string]string{model: spec.Engine},
 			nativeJSONSchema: map[string]bool{model: true},

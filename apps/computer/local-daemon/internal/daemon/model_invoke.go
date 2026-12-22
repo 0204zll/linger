@@ -286,6 +286,9 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		localmodels.IsLocalRuntimeModel(model) && request.Mode == provider.ModelInvokeStructured &&
 		!request.StreamDeltas && request.SessionKey == "" {
 		if spec, found := specs.PiSpecForModel(model); found {
+			if limit := d.resolveLocalModelContextWindow(command.RuntimeType, model, int(spec.ContextTokens)); limit > 0 {
+				spec.ContextTokens = uint64(limit)
+			}
 			invokeReq.PiPromptExceedsContext = spec.PolyStrataPromptExceedsContext
 		}
 	}
