@@ -6,12 +6,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { sha256Hex } from "@linger/service-kit/node";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ActorAssetError } from "../../src/llm-wiki/actor-wiki/actor-asset-client.js";
+import { WikiRefreshCandidateService } from "../../src/llm-wiki/wiki-refresh-candidates.js";
 import { AgentWikiBackend } from "../../src/llm-wiki/agent-wiki-backend.js";
 import type {
   LlmWikiGenerateRequest,
@@ -188,17 +190,6 @@ function fakeModel(topic = false) {
               object: "wiki.session",
               target: "sessions/2026-11-03/rec1.md",
               payload: sessionPayload(refs[0]!),
-            },
-            {
-              tool: "add_todo",
-              arguments: {
-                type: "client",
-                page: null,
-                name: "Acme Robotics",
-                slug: "acme-robotics",
-                refs: [refs[0]!],
-                note: "Wants the pilot report by Friday.",
-              },
             },
             { tool: "finish", summary: "done" },
           ],
@@ -696,6 +687,96 @@ describe("AgentWikiBackend", () => {
     expect(page).not.toContain("room_old.md");
   });
 
+  it("validates the summary alone and reuses it while routing the original transcript", async () => {
+    const model = fakeModel();
+    const transcript =
+      "Speaker 1: Acme Robotics wants the pilot report by Friday.";
+    const hash = sha256Hex(transcript);
+    const readMeetingSummary = vi.fn();
+    const service = new WikiRefreshCandidateService({
+      dataDirectory: await temporary(),
+      readMeetingSummary,
+      runtime: new AgentWikiBackend({ modelCall: () => model.modelCall }),
+    });
+    const summary = await service.generateMeetingSummary({
+      generator,
+      date: "2026-11-03",
+      sessionId: "rec1",
+      roomId: "room1",
+      transcriptDocumentId: "doc9",
+      transcriptDocumentVersionId: "v9",
+      representedHumanActorId: "human_1",
+      representedHumanDisplayName: "Zheng",
+      title: "Weekly sync",
+      transcript,
+      outputLanguage: "en",
+    });
+    expect(model.tasks[0]?.kind).toBe("meeting_notes");
+    expect(summary).toContain("Action: Send the pilot report");
+    expect(summary).toContain("teamhub://documents/doc9/versions/v9");
+    expect(model.requests.map(({ step }) => step)).toEqual([
+      expect.stringMatching(/^meeting:/u),
+    ]);
+    model.requests.length = 0;
+    readMeetingSummary.mockResolvedValue(summary);
+    const { pages } = await service.generate("refresh-1", {
+      wiki_refresh_id: "refresh-1",
+      tenant_id: generator.tenantId,
+      generator_agent_actor_id: generator.agentActorId,
+      base_pages: [],
+      mode: "initialize",
+      changes: {
+        added: [
+          {
+            content: Buffer.from(transcript).toString("base64"),
+            document_id: "mis_1",
+            document_version_id: hash,
+            sha256: hash,
+            size_bytes: Buffer.byteLength(transcript),
+            filename: "Weekly sync.md",
+            session: {
+              date: "2026-11-03",
+              kind: "recording",
+              session_id: "rec1",
+              room_id: "room1",
+              represented_human_actor_id: "human_1",
+              represented_human_display_name: "Zheng",
+              transcript_document_id: "doc9",
+              transcript_document_version_id: "v9",
+            },
+          },
+        ],
+        modified: [],
+        removed: [],
+      },
+    });
+    expect(readMeetingSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        generator,
+        sessionId: "rec1",
+        transcriptDocumentVersionId: "v9",
+      }),
+      hash,
+    );
+    expect(model.requests.some(({ step }) => step.startsWith("meeting:"))).toBe(
+      false,
+    );
+    expect(model.requests[0]!.step).toMatch(/^route:/u);
+    expect(model.requests[0]!.input).toContain(
+      "Speaker 1: Acme Robotics wants the pilot report by Friday.",
+    );
+    expect(pages.map((page) => page.page_key)).toContain(
+      "clients/acme-robotics.md",
+    );
+    const page = pages.find(
+      (page) => page.page_key === "sessions/2026-11-03/rec1.md",
+    );
+    expect(Buffer.from(page!.markdown_content, "base64").toString("utf8")).toBe(
+      summary,
+    );
+    await service.stop();
+  });
+
   it("writes a meeting's Session page and the entities it routes", async () => {
     const { files, request, requests } = await generate(async (directory) => [
       await meetingInput(directory),
@@ -1097,9 +1178,8 @@ describe("AgentWikiBackend long meetings", () => {
   });
 
   it("halves the parts when one is still too large for the model", async () => {
-    // Room for the full assembled meeting instructions (~23K), reserves (38K),
-    // and more than the minimum evidence so a part can shrink when halved.
-    const loopTokens = 68_000;
+    // Leave enough room to shrink the evidence when a part is rejected.
+    const loopTokens = 56_000;
     const whole = (await generateLong(fakeModel(), loopTokens)).length;
     const model = fakeModel();
     const answer = model.modelCall;
@@ -1650,7 +1730,7 @@ ${filler}
     expect(files).toEqual(["clients/amazon-web-services.md"]);
   });
 
-  it("shares the routing prefix between wiki.route and wiki.meeting and orders batch objects canonically", async () => {
+  it("separates meeting notes from routing and orders batch objects canonically", async () => {
     const { requests } = await generate(async (directory) => [
       await chatInput(directory),
       await meetingInput(directory),
@@ -1661,13 +1741,12 @@ ${filler}
     )!;
     expect(route.instructions).toBeDefined();
     expect(meeting.instructions).toBeDefined();
-    const sharedPrefix = route.instructions!.slice(
-      0,
-      route.instructions!.indexOf("\n\n## Objects you may write"),
+    expect(requests.indexOf(meeting)).toBeLessThan(requests.indexOf(route));
+    expect(meeting.instructions).not.toContain("add_todo");
+    expect(route.instructions).toContain("add_todo");
+    expect(route.input).toContain(
+      "Acme Robotics wants the pilot report by Friday.",
     );
-    expect(Buffer.byteLength(sharedPrefix, "utf8")).toBeGreaterThan(25_000);
-    expect(meeting.instructions!.startsWith(sharedPrefix)).toBe(true);
-    expect(meeting.instructions).toContain("using the routing rules above");
 
     // Route project + contact + existing/new client in reverse canonical order.
     const reverse = fakeModel();

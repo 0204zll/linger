@@ -326,6 +326,52 @@ describe("source-triggered Sessionly", () => {
     ]);
   });
 
+  it("keeps pending claims but frees slots once recordings have been staged", async () => {
+    const captures = Array.from({ length: 5 }, (_, i) => ({
+      ...target("10:00"),
+      recordingId: `capture_${i}`,
+      version: `version_${i}:hash`,
+    }));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const staged: string[] = [];
+    const monitor = new SessionTriggerMonitor(
+      root,
+      store,
+      async (input) => {
+        const capture = captures.find(
+          (entry) => entry.recordingId === input.recordingId,
+        )!;
+        await complete(capture);
+        staged.push(capture.recordingId);
+        await blocked;
+      },
+      async () => captures,
+    );
+    try {
+      await monitor.poll(at("10:00:00"));
+      await vi.waitFor(() => expect(staged).toHaveLength(4));
+      await filesystemMemoryTaskState.markWikiPending(
+        root,
+        "2026-09-15",
+        "agent_1",
+      );
+      await monitor.poll(at("10:00:01"));
+      await vi.waitFor(() => expect(staged).toHaveLength(5));
+      expect(new Set(staged).size).toBe(5);
+      expect(store.pending.size).toBe(5);
+    } finally {
+      release();
+      await monitor.idle();
+    }
+    expect(store.pending.size).toBe(0);
+    await monitor.poll(at("10:00:02"));
+    await monitor.idle();
+    expect(staged).toHaveLength(5);
+  });
+
   it("shares the subject lane with hourly tasks and uses the resulting checkpoint", async () => {
     const current = target("09:40");
     let generations = 0;

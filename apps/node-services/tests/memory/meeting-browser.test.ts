@@ -6,6 +6,7 @@ import {
   browseMeetings,
   meetingDisplayPath,
   readMeetingSummary,
+  readStagedMeetingSummary,
 } from "../../src/memory/meeting-browser.js";
 import type { MeetingRow } from "../../src/memory/ready-meetings.js";
 import { writeSessionlyCheckpoint } from "../../src/memory/sessionly-checkpoint.js";
@@ -159,6 +160,66 @@ describe("Meetings virtual browser", () => {
       summaryPath,
     ]);
   });
+  it("opens the saved Session before Wiki publication and verifies frozen evidence on reuse", async () => {
+    const markdown =
+      "---\ntype: Session\nsources:\n  - resource: teamhub://documents/text/versions/text_v1\n---\n\nDecisions.";
+    const source = {
+      generator: { tenantId: "tenant_a", agentActorId: "another_me_a" },
+      representedHumanActorId: "human_a",
+      sessionId: row.id,
+      date: "2026-09-24",
+      roomId: row.room_id,
+      transcriptDocumentId: "text",
+      transcriptDocumentVersionId: "text_v1",
+    };
+    await writeSessionlyCheckpoint(root, {
+      date: source.date,
+      memorySubjectKey: "agent_a",
+      roomId: row.room_id,
+      recordingId: row.id,
+      sourceVersion: "text_v1:hash",
+      summary: { markdown, rawSha256: "hash" },
+      lastMessage: {
+        messageId: "text_v1",
+        createdAt: row.updated_at.toISOString(),
+      },
+    });
+    const input = {
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    };
+    const page = await browseMeetings(input);
+    expect(page.items[0]?.meeting?.summary_ready).toBe(true);
+    const detail = await browseMeetings({
+      ...input,
+      entryId: page.items[0]!.id,
+    });
+    expect(detail.items[0]?.content).toBe(markdown);
+    expect(await readStagedMeetingSummary(root, source, "hash")).toBe(markdown);
+    expect(
+      await readStagedMeetingSummary(root, source, "different"),
+    ).toBeUndefined();
+    expect(
+      await readStagedMeetingSummary(
+        root,
+        { ...source, transcriptDocumentId: "other" },
+        "hash",
+      ),
+    ).toBeUndefined();
+    expect(
+      await readMeetingSummary(
+        root,
+        "agent_a",
+        { ...row, transcript_version_id: "new" },
+        published,
+      ),
+    ).toBeUndefined();
+    expect(
+      await readMeetingSummary(root, "agent_b", row, published),
+    ).toBeUndefined();
+  });
+
   it("does not expose stale summaries or summaries from another subject", async () => {
     await publishSummary("text_old:old");
     expect(

@@ -235,6 +235,14 @@ export class MemoryScheduler {
     );
   }
 
+  /** Coalesce commit notifications, including those arriving during a scan. */
+  requestPeriodic(name: string): void {
+    const entry = this.#periodic.find((item) => item.work.name === name);
+    if (!entry) return;
+    entry.lastRunAt = undefined;
+    if (!entry.running) this.wake();
+  }
+
   #arm(delayMs: number): void {
     if (!this.#started || this.#stopped) return;
     if (this.#timer && this.#timerAt <= Date.now() + delayMs) return;
@@ -531,6 +539,7 @@ export class MemoryScheduler {
         })
         .finally(() => {
           entry.running = false;
+          if (entry.lastRunAt === undefined) this.wake();
         });
     }
     const local = zonedDate(now, this.#config.timeZone);
@@ -718,19 +727,22 @@ export class MemoryScheduler {
     );
   }
 
-  /** Targeted work runs on its subject's lane beside other subjects. Durable
-   * retries for source-triggered work belong to SessionTriggerMonitor. */
+  /** Recordings take the subject lane only for staging and local writes.
+   * The durable trigger stays pending while their independent follow-ups run. */
   runTarget(
     input: Extract<MemoryScheduledTask, { task: "wiki" }>,
     period: string,
     reason: "idle" | "recording",
     isReady?: () => Promise<boolean>,
   ): Promise<void> {
-    return this.enqueue(async () => {
+    const run = async () => {
       if (isReady && !(await isReady())) return;
       if (!(await this.#run({ input, period, reason })))
         throw new Error("Targeted Wiki Session update failed");
-    }, input.memorySubjectKey);
+    };
+    return reason === "recording" && input.recordingId
+      ? this.#track(run())
+      : this.enqueue(run, input.memorySubjectKey);
   }
 
   async #run(due: DueTask): Promise<boolean> {

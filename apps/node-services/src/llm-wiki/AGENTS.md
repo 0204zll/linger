@@ -18,6 +18,11 @@
 - Do not add an MCP transport or a query API to this role. Agents query
   knowledge through TeamHub and Memory.
 - Run bounded Wiki model tasks on the owner’s Agent Runtime. Route candidate entities, write meeting and entity pages, and validate the complete candidate locally before returning it. Never spawn a model CLI or call a model API from the service.
+- The host exposes `generateMeetingSummary` to Memory. It runs only the Session
+  writer, including validation and correction of the assembled page, at
+  `meeting_notes` priority. Entity work keeps background Wiki priority. A later
+  refresh can reuse that page through the host's `readMeetingSummary` for the
+  exact frozen evidence. Route entities separately from the original transcript.
 - Render structured page proposals with the registered schema and generate directory indexes deterministically.
 - `X-Linger-Output-Language` selects the language of new pages, including
   meeting titles, notes and action items. Without it, follow the source.
@@ -87,7 +92,7 @@
   `WIKI_OPERATION_RETRYABLE` on zero-progress budget exhaustion), and reports
   the sources it never ran as deferred,
   `agent-wiki-backend.ts` generates with the memory Agent (`src/memory-agent.ts`):
-  routing over candidate entities, meeting Session pages, one consolidation
+  meeting Session pages, routing over candidate entities, one consolidation
   call per entity type, run in parallel and retried once on a failure that
   may not repeat (not a stall or a prompt that does not fit), that
   merges the new entities parallel routing named more than once,

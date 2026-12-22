@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { MeetingSource } from "../meeting-summary.js";
 import { agentWorkspaceRoot } from "./paths.js";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -37,11 +38,54 @@ export function meetingDisplayPath(start: Date): string {
   return `Meetings/${localDate(start).replaceAll("-", "/")}/Meeting ${time}`;
 }
 
-/**
- * The meeting's summary is the published Session page of its Recording.
- * `wikiPages` maps each page path of the indexed published Wiki to its
- * Markdown.
- */
+/** The Wiki may reuse only a complete page for the same owner's frozen evidence. */
+export async function readStagedMeetingSummary(
+  dataRoot: string,
+  source: MeetingSource,
+  rawSha256: string,
+): Promise<string | undefined> {
+  const subject = (
+    await loadWikiGraphSubjectsForActor(source.representedHumanActorId)
+  ).find((item) => item.tenantId === source.generator.tenantId);
+  if (!subject) return undefined;
+  const checkpoint = await readSessionlyCheckpoint(dataRoot, {
+    date: source.date,
+    memorySubjectKey: subject.agentManagementId,
+    roomId: source.roomId,
+    recordingId: source.sessionId,
+  });
+  const summary = checkpoint?.summary;
+  if (
+    !summary ||
+    summary.rawSha256 !== rawSha256 ||
+    checkpoint.lastMessage.messageId !== source.transcriptDocumentVersionId
+  )
+    return undefined;
+  return summaryFields(
+    summary.markdown,
+    source.transcriptDocumentId,
+    source.transcriptDocumentVersionId,
+  )
+    ? summary.markdown
+    : undefined;
+}
+
+function summaryFields(content: string, documentId: string, versionId: string) {
+  const { fields } = parseOkfFrontmatter(content);
+  const resource = `teamhub://documents/${documentId}/versions/${versionId}`;
+  return fields?.type === "Session" &&
+    Array.isArray(fields.sources) &&
+    fields.sources.some(
+      (source: unknown) =>
+        typeof source === "object" &&
+        source !== null &&
+        "resource" in source &&
+        source.resource === resource,
+    )
+    ? fields
+    : undefined;
+}
+
 export async function readMeetingSummary(
   dataRoot: string,
   subjectKey: string,
@@ -68,25 +112,16 @@ export async function readMeetingSummary(
   if (!SESSION_ID_PATTERN.test(row.id))
     throw new TypeError("Invalid capture ID");
   const relativePath = `sessions/${date}/${row.id}.md`;
-  // Raw collection commits its checkpoint before the Wiki publishes a Session.
-  // It is evidence, never a human summary. Read only the published page and
-  // require this exact transcript version to be among its raw references.
-  const content = wikiPages.get(relativePath);
+  // Only validated Markdown is saved with the checkpoint. Older recordings
+  // and separate-role deployments still have the published Wiki page.
+  const content = checkpoint?.summary?.markdown ?? wikiPages.get(relativePath);
   if (content === undefined) return undefined;
-  const { fields } = parseOkfFrontmatter(content);
-  const resource = `teamhub://documents/${row.transcript_document_id}/versions/${row.transcript_version_id}`;
-  if (
-    fields?.type !== "Session" ||
-    !Array.isArray(fields.sources) ||
-    !fields.sources.some(
-      (source: unknown) =>
-        typeof source === "object" &&
-        source !== null &&
-        "resource" in source &&
-        source.resource === resource,
-    )
-  )
-    return undefined;
+  const fields = summaryFields(
+    content,
+    row.transcript_document_id,
+    row.transcript_version_id,
+  );
+  if (!fields) return undefined;
   const title = readableMeetingSummaryTitle(fields, row.id, row.title);
   return {
     content: includeContent ? content : "",

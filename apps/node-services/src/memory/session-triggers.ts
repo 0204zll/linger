@@ -7,12 +7,19 @@ import { localDate, localTimeZone } from "./date.js";
 import {
   loadRecordingCandidates,
   recordingSourceVersion,
+  syncRecordingTitle,
+  type RecordingCandidate,
 } from "./recording-collector.js";
 import {
   compareSessionlyMessages,
   readSessionlyCheckpoint,
 } from "./sessionly-checkpoint.js";
-import { SESSION_ID_PATTERN, sessionPath } from "./session-source.js";
+import {
+  recordingTitle,
+  SESSION_ID_PATTERN,
+  sessionPath,
+} from "./session-source.js";
+import type { RawSource } from "./search/source-store.js";
 import { memoryFilePath } from "./paths.js";
 import { filesystemMemoryTaskState } from "./task-state.js";
 import type { MemoryScheduledTask } from "./scheduler.js";
@@ -35,6 +42,12 @@ export interface SessionTriggerTarget {
   messageCreatedAt: string;
   /** Latest activity in the entire Room, not just this business date. */
   lastActivityAt: string;
+}
+
+/** The authorized candidate, including private questions, stays in memory.
+ * Only the identifiers and evidence version belong in a durable trigger. */
+interface DiscoveredTarget extends SessionTriggerTarget {
+  recording?: { subject: AnotherMeSubject; candidate: RecordingCandidate };
 }
 
 export interface PendingSessionTrigger {
@@ -62,6 +75,7 @@ export interface SessionTriggerStore {
 export class SessionTriggerMonitor {
   readonly #pending = new Map<string, PendingSessionTrigger>();
   readonly #running = new Map<string, Promise<void>>();
+  onRecordingTitleChanged?: (source: RawSource) => void;
   #loaded = false;
   #activatedAt: string | undefined;
   #scannedAt: string | undefined;
@@ -78,7 +92,7 @@ export class SessionTriggerMonitor {
     readonly loadTargets: (
       now: Date,
       activatedAt: string,
-    ) => Promise<SessionTriggerTarget[]> = loadSessionTriggerTargets,
+    ) => Promise<DiscoveredTarget[]> = loadSessionTriggerTargets,
     readonly clock: () => Date = () => new Date(),
   ) {}
 
@@ -94,17 +108,37 @@ export class SessionTriggerMonitor {
       ),
     ).toISOString();
     const candidates = await this.loadTargets(now, since);
-    for (const target of candidates) {
+    for (const { recording, ...target } of candidates) {
       validateTarget(target);
       const key = targetKey(target);
       if (this.#running.has(key)) continue;
       const existing = this.#pending.get(key);
-      if (
-        existing?.target.version === target.version &&
-        (existing.attempts > 0 || existing.started)
-      )
+      let processedVersion: string | undefined;
+      try {
+        if (recording)
+          processedVersion = await this.#processedRecording(target, recording);
+        else if (await isSessionTargetProcessed(this.dataRoot, target))
+          processedVersion = target.version;
+      } catch (error) {
+        writeMemoryLog(
+          "memory.session_trigger_check_failed",
+          { source: key, error },
+          "ERROR",
+        );
         continue;
-      if (await isSessionTargetProcessed(this.dataRoot, target)) {
+      }
+
+      if (existing && (existing.attempts > 0 || existing.started)) {
+        if (existing.target.version === target.version) continue;
+        if (existing.target.version === processedVersion) {
+          // Migrate a title-bearing claim without resetting its retry budget.
+          const migrated = { ...existing, target };
+          await this.store.savePending(key, migrated);
+          this.#pending.set(key, migrated);
+          continue;
+        }
+      }
+      if (processedVersion !== undefined) {
         if (existing) await this.#remove(key);
         continue;
       }
@@ -126,6 +160,20 @@ export class SessionTriggerMonitor {
         this.#pending.set(key, pending);
       }
     }
+    // A committed recording can remain in flight for the whole duration of
+    // an older Wiki refresh. Keep its durable claim, but free the collection
+    // slot for new work even when all four slots had been occupied.
+    let collecting = this.#running.size;
+    if (this.#pending.size > MAX_QUEUED_TARGETS) {
+      for (const key of [...this.#running.keys()]) {
+        const target = this.#pending.get(key)?.target;
+        if (
+          target?.recordingId &&
+          (await isSessionTargetProcessed(this.dataRoot, target))
+        )
+          collecting--;
+      }
+    }
     for (const [key, pending] of this.#pending) {
       if (pending.attempts >= MAX_SESSION_TRIGGER_ATTEMPTS) {
         // Skipped: discovery no longer returns this version, so only new
@@ -139,7 +187,8 @@ export class SessionTriggerMonitor {
         Date.parse(pending.nextAttemptAt) > now.getTime()
       )
         continue;
-      if (this.#running.size >= MAX_QUEUED_TARGETS) break;
+      if (collecting >= MAX_QUEUED_TARGETS) break;
+      collecting++;
       const execution = this.#execute(key, pending)
         .catch(() => {
           writeMemoryLog(
@@ -162,6 +211,30 @@ export class SessionTriggerMonitor {
 
   async idle(): Promise<void> {
     await Promise.all(this.#running.values());
+  }
+
+  /** Return the matched checkpoint version, including a legacy version on
+   * its first title sync, so a pending retry can follow the migration. */
+  async #processedRecording(
+    target: SessionTriggerTarget,
+    recording: NonNullable<DiscoveredTarget["recording"]>,
+  ): Promise<string | undefined> {
+    const checkpoint = await readSessionlyCheckpoint(this.dataRoot, target);
+    if (!checkpoint) return undefined;
+    if (checkpoint.recordingTitle === recordingTitle(recording.candidate))
+      return checkpoint.sourceVersion === target.version &&
+        (await sessionFileExists(this.dataRoot, target))
+        ? target.version
+        : undefined;
+
+    const synced = await syncRecordingTitle(
+      this.dataRoot,
+      recording.subject,
+      recording.candidate,
+      checkpoint,
+      { onTitleChanged: this.onRecordingTitleChanged },
+    );
+    return synced ? checkpoint.sourceVersion : undefined;
   }
 
   async #execute(key: string, pending: PendingSessionTrigger): Promise<void> {
@@ -299,12 +372,15 @@ export async function isSessionTargetProcessed(
   dataRoot: string,
   target: SessionTriggerTarget,
 ): Promise<boolean> {
+  // A recording has its own persistent trigger until both follow-ups
+  // finish. Another capture's day-wide marker must not replay this one.
   if (
-    await filesystemMemoryTaskState.hasWikiPending(
+    !target.recordingId &&
+    (await filesystemMemoryTaskState.hasWikiPending(
       dataRoot,
       target.date,
       target.memorySubjectKey,
-    )
+    ))
   )
     return false;
   const checkpoint = await readSessionlyCheckpoint(dataRoot, target);
@@ -318,7 +394,13 @@ export async function isSessionTargetProcessed(
         },
         { id: target.messageId, createdAt: target.messageCreatedAt },
       ) >= 0;
-  if (!processed) return false;
+  return processed && sessionFileExists(dataRoot, target);
+}
+
+async function sessionFileExists(
+  dataRoot: string,
+  target: SessionTriggerTarget,
+): Promise<boolean> {
   try {
     return (
       await fs.stat(
@@ -338,13 +420,14 @@ export async function isSessionTargetProcessed(
 export async function loadSessionTriggerTargets(
   _now: Date,
   since: string,
-): Promise<SessionTriggerTarget[]> {
+): Promise<DiscoveredTarget[]> {
   const subjects = await loadAnotherMeSubjects();
-  const targets: SessionTriggerTarget[] = [];
+  const targets: DiscoveredTarget[] = [];
   for (const subject of subjects) {
     targets.push(...(await loadRoomActivity(subject, since)));
     for (const recording of await loadRecordingCandidates(subject, since)) {
       targets.push({
+        recording: { subject, candidate: recording },
         tenantId: subject.tenantId,
         memorySubjectKey: subject.memorySubjectKey,
         roomId: recording.roomId,

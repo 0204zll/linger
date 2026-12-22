@@ -1,3 +1,4 @@
+import type { GenerateMeetingSummary } from "../meeting-summary.js";
 import { loadAnotherMeSubjects } from "./collector.js";
 import { concurrencyLimit } from "./concurrency.js";
 import { runDailyCli } from "./daily-cli.js";
@@ -9,7 +10,12 @@ import {
   type MemorySubjectFailure,
 } from "./run-telemetry.js";
 import type { MemoryScheduledTask, SubjectLane } from "./scheduler.js";
-import { runWikiSessionSources, runWeeklyCli } from "./sync-runners.js";
+import {
+  followMeetingInTrackingItems,
+  runWikiSessionSources,
+  runWeeklyCli,
+  type StagedMeeting,
+} from "./sync-runners.js";
 import {
   filesystemMemoryTaskState,
   type MemoryTaskState,
@@ -25,6 +31,8 @@ const taskSteps = {
 
 export interface MemoryTaskRuntime {
   listSubjects?: () => Promise<string[]>;
+  generateMeetingSummary?: GenerateMeetingSummary;
+  onMeetingReady?: (subject: string, captureId: string) => void;
   /** Indexes a subject's Session Raw before its Wiki refresh; the Wiki reads
    * Sessions from the index. */
   indexSessionRaw?: (agentId: string) => Promise<unknown>;
@@ -109,14 +117,31 @@ export async function runMemoryTask(
         ...(input.roomId ? ["--room-id", input.roomId] : []),
         ...(input.recordingId ? ["--recording-id", input.recordingId] : []),
       ];
-      const result = await steps.wiki(args);
-      if (result.updatedSessionCount > 0) {
-        await taskState.markWikiPending(
-          memoryRoot,
-          input.date,
-          input.memorySubjectKey,
+      const subject = input.memorySubjectKey;
+      // The trigger retains its durable claim until both follow-ups settle.
+      // Only local writes need the subject lane. Never hold it while waiting
+      // for an older publication, indexing, or reconciling personal items.
+      const serialized = <T>(work: () => Promise<T>) =>
+        input.recordingId && runtime.subjectLane
+          ? runtime.subjectLane(subject, work)
+          : work();
+      const meetings: StagedMeeting[] = [];
+      const result = await serialized(async () => {
+        const staged = await steps.wiki(
+          args,
+          runtime.generateMeetingSummary,
+          input.recordingId ? (meeting) => meetings.push(meeting) : undefined,
         );
-      }
+        if (staged.updatedSessionCount > 0)
+          await taskState.markWikiPending(memoryRoot, input.date, subject);
+        return staged;
+      });
+      if (
+        input.recordingId &&
+        runtime.generateMeetingSummary &&
+        result.updatedSessionCount > 0
+      )
+        runtime.onMeetingReady?.(subject, input.recordingId);
       if (runtime.nightly || wikiPending || result.updatedSessionCount > 0) {
         // Raw is staged and indexed on every run; only a meeting and the run
         // that closes a day ask for a Wiki refresh. The Wiki reads Sessions
@@ -124,7 +149,7 @@ export async function runMemoryTask(
         // awaited: the Daily reads the raw conversations, not the Wiki.
         const closesDay =
           runtime.nightly || (runtime.rebuild && input.date < localDate());
-        await runWikiSyncStep(steps, runtime, [
+        const sync = runWikiSyncStep(steps, runtime, [
           "--date",
           input.date,
           ...rootArgs,
@@ -135,28 +160,34 @@ export async function runMemoryTask(
               ? []
               : ["--index-only"]),
         ]);
-        // A Session that arrives for a closed date brings that date's Daily
-        // up to date. Calendar hourly work does not re-run Daily here.
-        if (
-          input.date < localDate() &&
-          (input.roomId || input.recordingId || input.resumeDownstream)
-        ) {
-          const daily = await steps.daily([
-            "run",
-            "--date",
-            input.date,
-            ...rootArgs,
-            ...scopeArgs,
-          ]);
-          if (daily.processedSubjectCount > 0) {
-            await runtime.indexPeriodReports?.(input.memorySubjectKey, "daily");
+        const settled = await Promise.allSettled([
+          sync,
+          ...meetings.map((meeting) =>
+            followMeetingInTrackingItems(memoryRoot, input.date, meeting),
+          ),
+        ]);
+        for (const outcome of settled)
+          if (outcome.status === "rejected") throw outcome.reason;
+        await serialized(async () => {
+          // A Session that arrives for a closed date brings that date's Daily
+          // up to date. Calendar hourly work does not re-run Daily here.
+          if (
+            input.date < localDate() &&
+            (input.roomId || input.recordingId || input.resumeDownstream)
+          ) {
+            const daily = await steps.daily([
+              "run",
+              "--date",
+              input.date,
+              ...rootArgs,
+              ...scopeArgs,
+            ]);
+            if (daily.processedSubjectCount > 0) {
+              await runtime.indexPeriodReports?.(subject, "daily");
+            }
           }
-        }
-        await taskState.clearWikiPending(
-          memoryRoot,
-          input.date,
-          input.memorySubjectKey,
-        );
+          await taskState.clearWikiPending(memoryRoot, input.date, subject);
+        });
       }
       return;
     }

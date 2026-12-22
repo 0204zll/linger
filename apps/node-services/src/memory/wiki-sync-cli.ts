@@ -6,7 +6,7 @@ import { isMainModule } from "../paths.js";
 import { loadAnotherMeSubjects } from "./collector.js";
 import { closeMemoryDatabase, memoryDatabaseConfigured } from "./database.js";
 import { assertDateString } from "./date.js";
-import { readJsonFile, walkFiles, writeJsonFile } from "./fs-utils.js";
+import { readJsonFile, walkFiles, writeAtomicJsonFile } from "./fs-utils.js";
 import { parseOptions, type CliOptions } from "./options.js";
 import { writeMemoryLog } from "./run-telemetry.js";
 import {
@@ -143,7 +143,7 @@ export async function runWikiSyncCli(
       : []),
     "result.json",
   );
-  await writeJsonFile(resultPath, {
+  await writeAtomicJsonFile(resultPath, {
     date: options.date,
     generated_at: new Date().toISOString(),
     source_dates: dates,
