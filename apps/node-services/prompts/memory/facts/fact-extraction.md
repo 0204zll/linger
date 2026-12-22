@@ -40,6 +40,11 @@ For conversations, transcripts and quoted messages, identify the speaker in "wha
 Respect explicit names and roles in the Context and message headers. In Room messages,
 author_kind "agent" identifies the assistant and "human" identifies a human.
 
+In Room messages, "### Attachment:" starts a separate document. Its contents continue
+through internal headings until the next attachment or Room message. The uploader is not necessarily the author.
+Attribute first-person statements to the document's speaker only when the document
+identifies them. Otherwise keep the speaker unknown, even if the uploader is named.
+
 If a name is missing, even at the start of a chunk, infer the speaker from nearby turns
 in that chunk. Use matching author IDs, direct replies or a first-person continuation
 of the same event when they identify only one speaker consistent with any known role.

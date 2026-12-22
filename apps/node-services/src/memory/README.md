@@ -195,8 +195,12 @@ Core configuration:
   windows of at most 3,000 characters, extracted with `apps/node-services/prompts/memory/facts/fact-extraction.md`
   (adapted from Hindsight's concise prompt) at low reasoning effort. When a window starts partway through a
   Room message, Memory prepends the missing timestamp, author and message metadata only to the extraction
-  input. It skips attachment headers and omits a prefix if identical pending windows have conflicting
-  headers. Chunk boundaries, window content hashes and cached extractions stay unchanged.
+  input. Within an attachment, only the attachment heading is restored, including after internal Markdown
+  headings. Attachment chunks keep the upload time and have no stored speaker. The document can identify
+  its own speaker in the fact text. Both extraction and storage use the first non-whitespace character
+  of the relevant chunk to locate the enclosing header. Room Raw escapes literal attachment markers in
+  message and document bodies. Identical pending windows with conflicting headers get no prefix.
+  Restored headers do not affect chunk boundaries, window content hashes or cached extractions.
   For speech, the extractor names the speaker
   in the fact text and preserves questions, guesses, confirmations and corrections. An assistant's guess can
   match a keyword search and remains attributed to the assistant until the user confirms it. The speaker can

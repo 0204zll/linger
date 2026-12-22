@@ -497,11 +497,11 @@ export function sessionSourceText(collection: SessionlyCollection): string {
 }
 
 /**
- * Only Session Raw's own message headings start a line with `## `, so a
- * message body cannot pose as another message and name its metadata.
+ * Reserve the Room message and attachment markers for the serializer. A
+ * literal heading in either body must not change the source of later text.
  */
 function escapeMessageHeadings(text: string): string {
-  return text.replace(/^## /gmu, "\\## ");
+  return text.replace(/^(?:## |### Attachment: )/gmu, "\\$&");
 }
 
 async function writeSessionSource(

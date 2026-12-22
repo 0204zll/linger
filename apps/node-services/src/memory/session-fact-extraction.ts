@@ -208,7 +208,7 @@ export interface FactBatchWindow {
   readonly total: number;
   readonly eventDate: Date | undefined;
   readonly context: string;
-  /** Missing Room header lines for the model only, outside the hashed window. */
+  /** Missing Room message or attachment header for the model only, outside the hashed window. */
   readonly messageHeader?: string;
 }
 

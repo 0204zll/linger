@@ -51,9 +51,10 @@ const FACT_MAIL_CLASSES = [
 /** The header lines TeamHub writes into imported mail Markdown. */
 const MAIL_CLASS_LINE = "\n- Class: ([a-z_]+)\n";
 const MAIL_THREAD_LINE = "\n- Thread ID: `([^`\n]+)`\n";
-// Only the metadata paragraph immediately following the generated Room heading belongs to its header.
-const MESSAGE_HEADER =
-  /^## (\d{4}-\d{2}-\d{2}T\S+) · (.+)$(?:\r?\n\r?\nMessage metadata: \{[^\r\n]*\}$)?/gmu;
+// Room Raw escapes these markers in both message bodies and attached documents.
+// Markdown headings within an attachment can reset the chunk's heading path.
+const ROOM_HEADER =
+  /^## (\d{4}-\d{2}-\d{2}T\S+) · (.+)$(?:\r?\n\r?\nMessage metadata: \{[^\r\n]*\}$)?|^### Attachment: .*$/gmu;
 
 /** The contract's model-visible Session fact with its Raw read handle. */
 export type SessionFactHit = NonNullable<
@@ -184,24 +185,36 @@ function eventMatch(sql: postgres.Sql, bounds: { from: string; to: string }) {
       AND version.manifest->>'date' BETWEEN ${bounds.from} AND ${bounds.to}))`;
 }
 
-/** The Room message heading (`## <ISO time> · <author>`) that contains an offset. */
+/** The enclosing Room message supplies the upload time, never an attachment's author. */
 export function messageAt(
   content: string,
   offset: number,
-): { mentionedAt: string; speaker: string } | undefined {
-  const match = messageHeaderAt(content, offset);
-  return match
-    ? { mentionedAt: match[1]!, speaker: match[2]!.trim() }
-    : undefined;
+): { mentionedAt: string; speaker: string | null } | undefined {
+  const section = roomSectionAt(content, offset);
+  if (!section) return undefined;
+  return { mentionedAt: section.mentionedAt, speaker: section.speaker };
 }
 
-function messageHeaderAt(content: string, offset: number) {
-  let found: RegExpExecArray | undefined;
-  for (const match of content.matchAll(MESSAGE_HEADER)) {
+function roomSectionAt(content: string, offset: number) {
+  let mentionedAt: string | undefined;
+  let header: RegExpExecArray | undefined;
+  for (const match of content.matchAll(ROOM_HEADER)) {
     if (match.index > offset) break;
-    if (Number.isFinite(Date.parse(match[1]!))) found = match;
+    if (match[1]) {
+      if (!Number.isFinite(Date.parse(match[1]))) continue;
+      mentionedAt = match[1];
+    }
+    header = match;
   }
-  return found;
+  if (!header || !mentionedAt) return undefined;
+  return { header, mentionedAt, speaker: header[2]?.trim() ?? null };
+}
+
+// A chunk can begin with blank lines before the next message heading.
+function contentStart(chunk: SourceChunk): number {
+  return (
+    chunk.start + (chunk.content.length - chunk.content.trimStart().length)
+  );
 }
 
 /**
@@ -500,7 +513,7 @@ export class SessionFactIndex {
     await this.#sql.begin(async (sql) => {
       for (const [ordinal, fact] of facts.entries()) {
         const chunk = factChunk(fact, window.chunks);
-        const message = roomMessageAt(source, chunk.start);
+        const message = roomMessageAt(source, contentStart(chunk));
         const id = `msf_${createHash("sha256")
           .update(`${source.id}:${window.sha256}:${ordinal}`)
           .digest("hex")
@@ -706,25 +719,20 @@ function roomMessageAt(
     : undefined;
 }
 
-/** Keep the first message's time and restore only header lines left in the preceding window. */
+/** Restore only the missing part of the enclosing message or attachment header. */
 function windowMetadata(
   source: Pick<FactSource, "origin_kind" | "content" | "date">,
   window: FactWindow,
 ): Pick<FactBatchWindow, "eventDate" | "messageHeader"> {
   const first = window.chunks[0]!;
-  const header =
+  const section =
     source.origin_kind === "room"
-      ? messageHeaderAt(source.content, first.start + 1)
+      ? roomSectionAt(source.content, contentStart(first))
       : undefined;
-  if (header) {
-    const eventDate = new Date(header[1]!);
-    // An attachment's uploader need not be its author.
-    if (
-      header.index >= first.start ||
-      window.text.trimStart().startsWith("## ") ||
-      first.headingPath.some((heading) => heading.startsWith("Attachment: "))
-    )
-      return { eventDate };
+  if (section) {
+    const { header, mentionedAt } = section;
+    const eventDate = new Date(mentionedAt);
+    if (header.index >= first.start) return { eventDate };
     const messageHeader = header[0]
       .slice(0, first.start - header.index)
       .trimEnd();

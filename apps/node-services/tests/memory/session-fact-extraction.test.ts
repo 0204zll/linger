@@ -266,6 +266,9 @@ describe("Session fact extraction", () => {
     const { instructions, input } = requests[0]!;
     expect(instructions).toContain('identify the speaker in "what"');
     expect(instructions).toContain("unless the user confirms it");
+    expect(instructions).toContain(
+      "The uploader is not necessarily the author",
+    );
     expect(instructions).toContain("infer the speaker from nearby turns");
     expect(instructions).toContain("only one speaker");
     expect(instructions).toContain('unknown speaker in both "what" and "who"');
