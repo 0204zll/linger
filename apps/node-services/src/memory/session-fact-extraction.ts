@@ -117,6 +117,7 @@ export function factUserMessage(
   total: number,
   eventDate: Date | undefined,
   context: string,
+  messageHeader?: string,
 ): string {
   const date =
     eventDate && Number.isFinite(eventDate.getTime())
@@ -137,7 +138,7 @@ Event Date: ${date}
 Context: ${context || "none"}
 
 Content:
-${window.text}`;
+${messageHeader ? messageHeader + "\n\n" : ""}${window.text}`;
 }
 
 /** The calendar day a model's date starts with. A model also writes days that
@@ -207,6 +208,8 @@ export interface FactBatchWindow {
   readonly total: number;
   readonly eventDate: Date | undefined;
   readonly context: string;
+  /** Missing Room header lines for the model only, outside the hashed window. */
+  readonly messageHeader?: string;
 }
 
 /** Windows one extraction call carries. The Runtime's fixed cost per call is
@@ -243,7 +246,7 @@ export function factBatchMessage(batch: readonly FactBatchWindow[]): string {
 ${batch
   .map(
     (item) =>
-      `=== window_sha256: ${item.window.sha256} ===\n${factUserMessage(item.window, item.index, item.total, item.eventDate, item.context)}`,
+      `=== window_sha256: ${item.window.sha256} ===\n${factUserMessage(item.window, item.index, item.total, item.eventDate, item.context, item.messageHeader)}`,
   )
   .join("\n\n")}`;
 }

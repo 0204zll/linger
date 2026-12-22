@@ -159,6 +159,49 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
   const dogText =
     "Max (user's dog) is a Golden Retriever | Involving: Max (user's dog)";
 
+  it("recalls attributed guesses without shifting the source message time per fact", async () => {
+    await publishRaw(
+      "## 2026-05-24T07:00:00.000Z · Assistant\n\n" +
+        'Message metadata: {"author_kind":"agent"}\n\n' +
+        "I guessed you like coffee and suggested a latte.",
+    );
+    const statements = [
+      "Assistant guessed the user likes coffee",
+      "Assistant suggested a coffee drink with milk",
+    ];
+    const index = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            statements.map((what) => ({
+              ...dog,
+              what,
+              who: "user",
+              entities: ["user", "coffee"],
+              fact_type: "assistant" as const,
+            })),
+          ]),
+        ),
+    });
+    chunks.factIndex = index;
+    expect(await index.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 2,
+      failed: 0,
+    });
+    const hits = await chunks.searchFacts({ ...identity, query: "coffee" });
+    expect(hits).toHaveLength(2);
+    for (const statement of statements)
+      expect(hits).toContainEqual(
+        expect.objectContaining({
+          text: `${statement} | Involving: user`,
+          factType: "assistant",
+          mentionedAt: "2026-05-24T07:00:00.000Z",
+        }),
+      );
+  });
+
   it("extracts facts from Raw windows with message time and recalls them by keywords in the event window", async () => {
     await publishRaw(morning);
     expect(await facts.syncAgent(identity.agent_id)).toMatchObject({

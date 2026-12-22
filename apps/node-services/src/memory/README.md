@@ -193,7 +193,19 @@ Core configuration:
   process time zone, so a message sent just after midnight belongs to the Human's own day rather than the UTC one.
   Consecutive Chunks form
   windows of at most 3,000 characters, extracted with `apps/node-services/prompts/memory/facts/fact-extraction.md`
-  (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
+  (adapted from Hindsight's concise prompt) at low reasoning effort. When a window starts partway through a
+  Room message, Memory prepends the missing timestamp, author and message metadata only to the extraction
+  input. It skips attachment headers and omits a prefix if identical pending windows have conflicting
+  headers. Chunk boundaries, window content hashes and cached extractions stay unchanged.
+  For speech, the extractor names the speaker
+  in the fact text and preserves questions, guesses, confirmations and corrections. An assistant's guess can
+  match a keyword search and remains attributed to the assistant until the user confirms it. The speaker can
+  differ from the people listed in `who`. When a message lacks a name, the extractor can infer it from matching
+  author IDs or nearby dialogue in the same window if the evidence identifies a single speaker consistent with
+  the message's role. Otherwise it keeps the known role or leaves the speaker unknown.
+  This instruction applies when a window is extracted. It adds no time
+  offsets and leaves existing facts in unchanged windows alone.
+  Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
   step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,

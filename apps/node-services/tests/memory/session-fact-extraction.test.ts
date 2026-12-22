@@ -247,6 +247,32 @@ describe("Session fact extraction", () => {
       });
     };
 
+  it("sends speaker and uncertainty rules with the Room evidence", async () => {
+    const batch = batchOf(
+      'Message metadata: {"author_kind":"agent"}\n\nI suspect you prefer dark mode.',
+    );
+    const requests: RequestArgs[] = [];
+    await extractWindowBatch(
+      batch,
+      owner,
+      chainOf(async (request) => {
+        requests.push(request);
+        return {
+          windows: [{ window_sha256: batch[0]!.window.sha256, facts: [] }],
+        };
+      }),
+    );
+    expect(requests).toHaveLength(1);
+    const { instructions, input } = requests[0]!;
+    expect(instructions).toContain('identify the speaker in "what"');
+    expect(instructions).toContain("unless the user confirms it");
+    expect(instructions).toContain("infer the speaker from nearby turns");
+    expect(instructions).toContain("only one speaker");
+    expect(instructions).toContain('unknown speaker in both "what" and "who"');
+    expect(input).toContain('"author_kind":"agent"');
+    expect(input).toContain("I suspect you prefer dark mode.");
+  });
+
   it("asks once for a window that repeats within a batch", async () => {
     const [window] = batchOf(
       "Ann volunteers at the youth center every weekend.",
