@@ -5,12 +5,13 @@ import { readIndexedWiki } from "./wiki-index.js";
 import path from "node:path";
 import { applyMemoryUpdate, validateMemoryUpdate } from "./apply.js";
 import { collectDaily, loadAnotherMeSubjects } from "./collector.js";
-import { concurrencyLimit } from "./concurrency.js";
+import { concurrencyLimit, createSubjectLane } from "./concurrency.js";
 import { assertDateString, localTimeZone } from "./date.js";
 import {
   ensureDir,
   markMemoryChanged,
   readJsonFile,
+  writeAtomicJsonFile,
   writeJsonFile,
 } from "./fs-utils.js";
 import { runValidatedMemoryModelUpdate } from "./llm.js";
@@ -130,7 +131,7 @@ export async function runWikiSessionSources(
 
 // Overlapping recordings must reconcile against the previous write for this
 // Human. Another Human's work, Wiki refreshes and summaries never wait here.
-const trackingTails = new Map<string, Promise<void>>();
+const trackingLane = createSubjectLane();
 
 export async function followMeetingInTrackingItems(
   memoryRoot: string,
@@ -138,8 +139,7 @@ export async function followMeetingInTrackingItems(
   staged: StagedMeeting,
 ): Promise<void> {
   const key = path.join(memoryRoot, staged.memorySubjectKey);
-  const previous = trackingTails.get(key) ?? Promise.resolve();
-  const work = previous.then(async () => {
+  await trackingLane(key, async () => {
     if (
       !(await isSessionTrackingCompleted(
         memoryRoot,
@@ -171,8 +171,7 @@ export async function followMeetingInTrackingItems(
     }
     // A title-only change still needs the exact file hash for nightly dedup.
     await recordSessionTrackingCompleted(memoryRoot, date, staged);
-  });
-  const tail = work.catch((error: unknown) =>
+  }).catch((error: unknown) => {
     writeMemoryLog(
       "memory_meeting_tracking_failed",
       {
@@ -182,14 +181,9 @@ export async function followMeetingInTrackingItems(
         error,
       },
       "ERROR",
-    ),
-  );
-  trackingTails.set(key, tail);
-  try {
-    await work;
-  } finally {
-    if (trackingTails.get(key) === tail) trackingTails.delete(key);
-  }
+    );
+    throw error;
+  });
 }
 
 export async function stageSessionRawForWiki(
@@ -496,7 +490,7 @@ async function collectSessionlyCommand(
             }),
         );
         if (collection) {
-          await writeJsonFile(
+          await writeAtomicJsonFile(
             sessionlyCollectionPath(options, collection),
             collection,
           );
@@ -512,7 +506,7 @@ async function collectSessionlyCommand(
   );
   const collections = await toSessionlyCollections(dayCollection, options);
   for (const collection of collections) {
-    await writeJsonFile(
+    await writeAtomicJsonFile(
       sessionlyCollectionPath(options, collection),
       collection,
     );

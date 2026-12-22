@@ -117,6 +117,16 @@ export class WikiRefreshCandidateError extends Error {
   }
 }
 
+function serviceStopping(cause?: unknown): WikiRefreshCandidateError {
+  return new WikiRefreshCandidateError(
+    "WIKI_SERVICE_STOPPING",
+    "retryable",
+    503,
+    "The LLM Wiki service is stopping",
+    { cause },
+  );
+}
+
 interface WikiRefreshCandidateServiceOptions {
   dataDirectory: string;
   runtime: LlmWikiBackend;
@@ -248,7 +258,7 @@ export class WikiRefreshCandidateService {
     work: (signal: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    if (this.#stopping) throw new Error("Wiki service is stopping");
+    if (this.#stopping) throw serviceStopping();
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -335,14 +345,7 @@ export class WikiRefreshCandidateService {
       } catch (error) {
         // A restart stopped this generation, not a fault of its own: TeamHub
         // runs it again later without spending an attempt.
-        if (this.#stopping)
-          throw new WikiRefreshCandidateError(
-            "WIKI_SERVICE_STOPPING",
-            "retryable",
-            503,
-            "The LLM Wiki service is stopping",
-            { cause: error },
-          );
+        if (this.#stopping) throw serviceStopping(error);
         writeWikiLog(
           "llm_wiki_refresh_failed",
           {

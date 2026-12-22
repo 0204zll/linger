@@ -296,13 +296,15 @@ export async function syncRecordingTitle(
       `${candidate.documentVersionId}:${candidate.sha256}:${suffix}`
     )
       return undefined;
-    if (storedTitle !== title)
-      await writeSessionlyCheckpoint(memoryRoot, {
-        ...checkpoint,
-        sourceVersion,
-        recordingTitle: storedTitle,
-      });
   }
+  // An untitled legacy checkpoint already has the canonical source version.
+  // Save its old header before a rename so a restart can recover the receipt.
+  if (legacy && storedTitle !== title)
+    await writeSessionlyCheckpoint(memoryRoot, {
+      ...checkpoint,
+      sourceVersion,
+      recordingTitle: storedTitle,
+    });
 
   let content = file.content;
   const previousTitle = checkpoint.recordingTitle ?? storedTitle;

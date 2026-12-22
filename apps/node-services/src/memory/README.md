@@ -617,7 +617,10 @@ on each pass, and it does not block the hourly tasks from being queued.
 Each person's local writes, calendar tasks and rebuilds share a serial lane. The scheduler admits up to four
 source collections at once. After the Session checkpoint is committed, a recording releases its collection slot
 and subject lane. Wiki indexing and admission (including waiting for another refresh) and Tracking Items run
-independently. The monitor limits active triggers to 16 and reserves the last four slots for recording
+independently. Each person has separate serial queues for Wiki submissions and Tracking Items. Waiting for
+Wiki admission holds no model slot. A single-slot model runs one request at a time. On a Computer that
+supports cancellation, background calls can yield to a new summary and requeue without spending an attempt.
+The monitor limits active triggers to 16 and reserves the last four slots for recording
 summaries. When 12 triggers are busy, new recordings can still publish summaries. Their Wiki and Tracking
 Items work stays in the durable queue until a later scan finds capacity, including after a restart.
 The recording's trigger remains until both finish, and any late Daily takes the lane again.
@@ -651,7 +654,8 @@ run with the in-process Scheduler. An explicit replay plan does not enable them.
   Quick Notes titles sync separately to the Session Evidence header and Raw Search metadata. A rename preserves
   the transcript, summary, completed Tracking Items receipt and any pending retry. It never starts a Wiki refresh.
   The receipt advances only after the renamed evidence and Raw manifest are saved. An interrupted rename can
-  recover the prior evidence hash from the last checkpoint title. For older checkpoints, Memory verifies the
+  recover the prior evidence hash from the last checkpoint title. Memory saves the old header title before
+  the first rename even when a legacy recording had no Quick Notes title. For older checkpoints, Memory verifies the
   saved title and current private context before migrating the version. A restart between that migration and
   the pending trigger update preserves the attempt count and retry time for the same transcript.
   New question creation times also count for discovery. The meeting reader checks the checkpoint against the
@@ -755,14 +759,17 @@ the lock is renewed continuously and a lock left by a crash can be recovered aft
 ownership fails closed and never keeps writing alongside the new holder. Atomic JSON and directory replacement still
 bound each individual write.
 
+Recording and Room collection writers publish `collection.json` by atomic rename. A Wiki scan can
+read the last complete collection while another recording is staged.
+
 The Wiki sync sends TeamHub no Session content: after it indexes the subject's Session Raw it calls
 `POST /v0/personal-wikis/{actorId}/memory-refresh` with the date, and for a meeting (a recording run,
 `--capture-id`) the recording's `capture_id`. TeamHub reads the Sessions from `memory_index` and keys the refresh
 intent by the Session set it saw, so a retry of the same Sessions replays the same refresh. A meeting is not
 admitted while another refresh runs (`in_progress`): the sync waits until the Wiki is no longer refreshing and
-sends it again, at most three times, then logs `memory_meeting_wiki_refresh_skipped` (ERROR) and leaves the
-meeting to the night's refresh. No run waits for a publication: Daily, memory.md and Tracking Items read the raw
-conversations.
+sends it again up to three times. If admission is still busy it logs `memory_meeting_wiki_refresh_busy`
+and fails the attempt. The durable trigger retries with backoff. A completed Tracking Items receipt
+prevents another extraction during replay. After admission the caller returns without waiting for publication.
 
 The Daily and Weekly file scope is enforced by
 `apps/node-services/src/memory/sync-policy.ts`, and the prompt shows the same

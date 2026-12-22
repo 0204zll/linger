@@ -191,6 +191,29 @@ describe("independent Recording Wiki sources", () => {
       await readRawSource(agentWorkspaceRoot(root, "agent_1"), sources[0]!),
     ).toBe(text);
   });
+  it("keeps the previous collection readable until its replacement is complete", async () => {
+    await runWikiSessionSources(argv());
+    mocks.recordings.mockResolvedValue([
+      { ...candidate(), privateContext: "Question B" },
+    ]);
+    const rename = fs.rename.bind(fs);
+    let observed = false;
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === "collection.json") {
+        const before = await fs.readFile(to, "utf8");
+        const after = await fs.readFile(from, "utf8");
+        expect(JSON.parse(before).rooms).toHaveLength(1);
+        expect(before).not.toContain("Question B");
+        expect(JSON.parse(after).rooms).toHaveLength(1);
+        expect(after).toContain("Question B");
+        observed = true;
+      }
+      return rename(from, to);
+    });
+    await runWikiSessionSources(argv());
+    expect(observed).toBe(true);
+  });
+
   it("commits a complete personal summary before extracting Tracking Items and skips unchanged evidence", async () => {
     const recording = { ...candidate(), title: "Budget", outputLanguage: "en" };
     mocks.recordings.mockResolvedValue([recording]);
@@ -777,6 +800,72 @@ describe("recorder's private questions and requests", () => {
     expect(await tracked()).toBe(false);
     await runWikiSessionSources(argv());
     expect(await tracked()).toBe(true);
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+  });
+
+  it("recovers the first rename of an untitled legacy recording after the evidence write", async () => {
+    const original = { ...candidate(), title: undefined };
+    mocks.recordings.mockResolvedValue([original]);
+    await runWikiSessionSources(argv());
+    const relative = "evidence/2026-09-15/sessions/recordings/capture_1.md";
+    const receipt = memoryFilePath(
+      root,
+      "agent_1",
+      "evidence/2026-09-15/sessions/.tracking/recordings/capture_1.json",
+    );
+    const legacyReceipt = JSON.parse(await fs.readFile(receipt, "utf8"));
+    delete legacyReceipt.evidenceVersion;
+    await fs.writeFile(receipt, JSON.stringify(legacyReceipt));
+    const saved = (await readSessionlyCheckpoint(
+      root,
+      recordingTarget(original),
+    ))!;
+    await writeSessionlyCheckpoint(root, {
+      ...saved,
+      recordingTitle: undefined,
+    });
+    const current = { ...original, title: "First real title" };
+    const monitor = () =>
+      new SessionTriggerMonitor(
+        root,
+        new SessionTriggerFixture(),
+        vi.fn(),
+        async () => [recordingTarget(current)],
+      );
+    const now = new Date(original.readyAt);
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (to === receipt) throw new Error("Interrupted receipt write");
+      return rename(from, to);
+    });
+    try {
+      await monitor().poll(now);
+    } finally {
+      spy.mockRestore();
+    }
+    const content = await fs.readFile(
+      memoryFilePath(root, "agent_1", relative),
+      "utf8",
+    );
+    expect(content).toContain("# First real title");
+    expect(
+      (await readSessionlyCheckpoint(root, recordingTarget(current)))
+        ?.recordingTitle,
+    ).toBe("Recording capture_1");
+    const restarted = monitor();
+    const index = vi.fn();
+    restarted.onRecordingTitleChanged = index;
+    await restarted.poll(now);
+    await restarted.poll(now);
+    await restarted.idle();
+    expect(
+      await isSessionTrackingCompleted(root, "agent_1", original.date, {
+        path: `agent_1/${relative}`,
+        content,
+      }),
+    ).toBe(true);
+    expect(index).toHaveBeenCalledOnce();
+    expect(restarted.run).not.toHaveBeenCalled();
     expect(mocks.tracking).toHaveBeenCalledOnce();
   });
 

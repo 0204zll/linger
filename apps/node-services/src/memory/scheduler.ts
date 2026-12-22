@@ -1,4 +1,8 @@
-import { concurrencyLimit } from "./concurrency.js";
+import {
+  concurrencyLimit,
+  createSubjectLane,
+  type SubjectLane,
+} from "./concurrency.js";
 import type { MemoryScheduleConfig } from "./config.js";
 import {
   describeSubjectFailure,
@@ -45,12 +49,6 @@ export type MemoryScheduledTask =
       readonly concurrency: number;
       readonly memorySubjectKey?: string;
     };
-
-/** Runs one subject's share of a calendar run on that subject's serial lane. */
-export type SubjectLane = <T>(
-  subject: string,
-  work: () => Promise<T>,
-) => Promise<T>;
 
 export type MemoryRebuildStep = "init" | "index-initial" | "index-final";
 const REBUILD_STEPS: readonly string[] = [
@@ -162,7 +160,7 @@ export class MemoryScheduler {
   /** Tail of each subject's serial lane. A subject's writes never overlap,
    * while different subjects run in parallel, so one slow or failing subject
    * cannot hold everyone else's Memory work. */
-  readonly #lanes = new Map<string, Promise<void>>();
+  readonly #subjectLane = createSubjectLane();
   readonly #inflight = new Set<Promise<void>>();
   #persisting = Promise.resolve();
   #timer: NodeJS.Timeout | undefined;
@@ -497,16 +495,7 @@ export class MemoryScheduler {
   }
 
   #inLane<T>(subject: string, work: () => Promise<T>): Promise<T> {
-    const result = (this.#lanes.get(subject) ?? Promise.resolve()).then(work);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.#lanes.set(subject, tail);
-    void tail.then(() => {
-      if (this.#lanes.get(subject) === tail) this.#lanes.delete(subject);
-    });
-    return this.#track(result);
+    return this.#track(this.#subjectLane(subject, work));
   }
 
   #track<T>(work: Promise<T>): Promise<T> {

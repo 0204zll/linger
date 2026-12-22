@@ -1,6 +1,11 @@
+import path from "node:path";
 import type { GenerateMeetingSummary } from "../meeting-summary.js";
 import { loadAnotherMeSubjects } from "./collector.js";
-import { concurrencyLimit } from "./concurrency.js";
+import {
+  concurrencyLimit,
+  createSubjectLane,
+  type SubjectLane,
+} from "./concurrency.js";
 import { runDailyCli } from "./daily-cli.js";
 import { localDate } from "./date.js";
 import {
@@ -9,7 +14,7 @@ import {
   recordWikiRefresh,
   type MemorySubjectFailure,
 } from "./run-telemetry.js";
-import type { MemoryScheduledTask, SubjectLane } from "./scheduler.js";
+import type { MemoryScheduledTask } from "./scheduler.js";
 import {
   followMeetingInTrackingItems,
   runWikiSessionSources,
@@ -21,6 +26,10 @@ import {
   type MemoryTaskState,
 } from "./task-state.js";
 import { runWikiSyncCli, type WikiSyncResult } from "./wiki-sync-cli.js";
+
+// TeamHub admits one refresh per owner. Only the owner's next recording
+// may poll for admission. Summary staging and Tracking Items stay independent.
+const recordingWikiLane = createSubjectLane();
 
 const taskSteps = {
   daily: runDailyCli,
@@ -150,19 +159,22 @@ export async function runMemoryTask(
         // awaited: the Daily reads the raw conversations, not the Wiki.
         const closesDay =
           runtime.nightly || (runtime.rebuild && input.date < localDate());
-        const sync = runWikiSyncStep(steps, runtime, [
-          "--date",
-          input.date,
-          ...rootArgs,
-          ...scopeArgs,
-          ...(input.recordingId
-            ? ["--capture-id", input.recordingId]
-            : closesDay
-              ? []
-              : ["--index-only"]),
-        ]);
+        const sync = () =>
+          runWikiSyncStep(steps, runtime, [
+            "--date",
+            input.date,
+            ...rootArgs,
+            ...scopeArgs,
+            ...(input.recordingId
+              ? ["--capture-id", input.recordingId]
+              : closesDay
+                ? []
+                : ["--index-only"]),
+          ]);
         const settled = await Promise.allSettled([
-          sync,
+          input.recordingId
+            ? recordingWikiLane(path.join(memoryRoot, subject), sync)
+            : sync(),
           ...meetings.map((meeting) =>
             followMeetingInTrackingItems(memoryRoot, input.date, meeting),
           ),

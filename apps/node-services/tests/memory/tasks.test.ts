@@ -174,27 +174,32 @@ describe("runMemoryTask", () => {
     expect(taskSteps.daily).toHaveBeenCalledTimes(2);
   });
 
-  it("stages the next recording while the previous Wiki refresh is blocked", async () => {
+  it("serializes Wiki admission per owner while all summaries and other owners proceed", async () => {
     const taskSteps = steps();
     const state = taskState();
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const ready = vi.fn();
     taskSteps.wikiSync.mockImplementationOnce(async () => {
       await blocked;
-      return [];
+      throw new Error("Wiki busy");
     });
     const scheduler = new MemoryScheduler(
       { concurrency: 1, timeZone: "Asia/Shanghai", weeklyDay: 1 },
       (input, _reason, subjectLane) =>
-        runMemoryTask(memoryRoot, input, taskSteps, state, { subjectLane }),
+        runMemoryTask(memoryRoot, input, taskSteps, state, {
+          subjectLane,
+          generateMeetingSummary: async () => "Summary",
+          onMeetingReady: ready,
+        }),
     );
-    const record = (recordingId: string) =>
+    const record = (recordingId: string, memorySubjectKey = "agent_1") =>
       scheduler.runTarget(
         {
           task: "wiki",
-          memorySubjectKey: "agent_1",
+          memorySubjectKey,
           recordingId,
           roomId: "room_1",
           date: localDate(),
@@ -204,13 +209,22 @@ describe("runMemoryTask", () => {
         recordingId,
         "recording",
       );
-    const first = record("capture_1");
+    const first = expect(record("capture_1")).rejects.toThrow(
+      "Targeted Wiki Session update failed",
+    );
+    const captures = ["capture_2", "capture_3", "capture_4", "capture_5"];
+    const synced = () =>
+      taskSteps.wikiSync.mock.calls.map(([args]) => args.at(-1));
     try {
-      await vi.waitFor(() => expect(taskSteps.wikiSync).toHaveBeenCalledOnce());
-      const next = record("capture_2");
-      await vi.waitFor(() => expect(taskSteps.wiki).toHaveBeenCalledTimes(2));
-      expect(taskSteps.wiki.mock.calls[1]![0]).toContain("capture_2");
-      await next;
+      await vi.waitFor(() => expect(synced()).toEqual(["capture_1"]));
+      const later = captures.map((id) => record(id));
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(5));
+      expect(synced()).toEqual(["capture_1"]);
+      await record("other", "agent_2");
+      expect(synced()).toEqual(["capture_1", "other"]);
+      release();
+      await Promise.all(later);
+      expect(synced()).toEqual(["capture_1", "other", ...captures]);
     } finally {
       release();
       await first;

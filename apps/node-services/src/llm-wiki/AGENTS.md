@@ -20,7 +20,10 @@
 - Run bounded Wiki model tasks on the owner’s Agent Runtime. Route candidate entities, write meeting and entity pages, and validate the complete candidate locally before returning it. Never spawn a model CLI or call a model API from the service.
 - The host exposes `generateMeetingSummary` to Memory. It runs only the Session
   writer, including validation and correction of the assembled page, at
-  `meeting_notes` priority. Entity work keeps background Wiki priority. A later
+  `meeting_notes` priority. A malformed structured summary step gets one
+  correction in the same chain. Each attempt queues separately on the owner's
+  model, including a single-slot local model. One-shot Quick Notes keep their
+  own retry policy. Entity work keeps background Wiki priority. A later
   refresh can reuse that page through the host's `readMeetingSummary` for the
   exact frozen evidence. A regenerated or reused summary can match the published
   page byte for byte if it still passes template validation and cites the current
@@ -63,7 +66,8 @@
   (`WIKI_RUNTIME_AUTH_REQUIRED`) is terminal; an offline Computer, an unready or
   unavailable Runtime (`WIKI_RUNTIME_UNAVAILABLE`), a timeout, or a
   normalization or infrastructure failure is retryable, and a generation stopped
-  by this process's own shutdown answers `WIKI_SERVICE_STOPPING`.
+  by this process's own shutdown answers `WIKI_SERVICE_STOPPING`. The same
+  code applies when a valid request finishes uploading after shutdown begins.
 - A model task that stalls twice, stays too large after its halvings, or does
   not start before the generation deadline is skipped with an ERROR log, never
   fails the refresh. Report the sources a failed task left unwritten, and
