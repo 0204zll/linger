@@ -4,7 +4,7 @@
 .PHONY: check-computer check-computer-go check-computer-release check-node-services check-node-services-static check-node-services-tests check-node-services-postgres check-voice-runtime
 .PHONY: check-teamhub check-teamhub-tooling check-teamhub-integration
 .PHONY: check-teamhub-integration-process check-teamhub-integration-migrations
-.PHONY: check-contracts check-packages check-scripts check-scripts-fast check-scripts-heavy check-docs check-repository check-repository-gate
+.PHONY: check-contracts check-packages check-scripts check-scripts-fast check-windows-console-spawns check-scripts-heavy check-docs check-repository check-repository-gate
 .PHONY: check-web-build check-node-services-build check-build check-voice-runtime-build
 .PHONY: check-release-cache-core check-release-cache
 .PHONY: check-container-web check-container-node-services check-container-other check-containers
@@ -16,17 +16,23 @@ SCRIPT_PROCESS_TEST_FILTER ?= $(SCRIPT_TEST_FILTER)
 SCRIPT_INSTALLER_TEST := scripts/local-computer-installer.test.ts
 SCRIPT_COMPUTER_RELEASE_TEST := scripts/prepare-local-computer-release.test.ts
 COMPUTER_TEST_RUNNER := bash "$(CURDIR)/apps/computer/run-test.sh"
+# Serial process suites that mutate shared fixtures or hold heavier multi-step harnesses.
+SCRIPT_FAST_PROCESS_TESTS := \
+	scripts/ci/check-localmodels-kit-downloads.test.ts \
+	scripts/ci/desktop-release.test.ts \
+	scripts/ci/desktop-smoke.test.ts \
+	scripts/development-workflow.test.ts
 # Reviewed readers/private mkdtemp fixtures, no shared ports or process state.
-SCRIPT_ISOLATED_PROCESS_TESTS := scripts/local-runner-smoke-entrypoints.test.ts
-# New scripts/ci tests join the process group and must use private temp dirs
+# New scripts/ci tests join this parallel group and must use private temp dirs
 # and listen(0) ports.
-SCRIPT_FAST_PROCESS_TESTS := $(filter-out $(SCRIPT_ISOLATED_PROCESS_TESTS),$(wildcard scripts/ci/*.test.ts)) \
+SCRIPT_ISOLATED_PROCESS_TESTS := \
+	scripts/local-runner-smoke-entrypoints.test.ts \
+	$(filter-out $(SCRIPT_FAST_PROCESS_TESTS),$(wildcard scripts/ci/*.test.ts)) \
 	scripts/managed-tools-install.test.ts \
 	scripts/managed-tools-runtime.test.ts \
 	scripts/local-env.test.ts \
 	scripts/computer-test-isolation.test.ts \
-	scripts/check-web.test.ts \
-	scripts/development-workflow.test.ts
+	scripts/check-web.test.ts
 SCRIPT_HEAVY_OTHER_TESTS := \
 	scripts/local-computer-windows-installer.test.ts \
 	scripts/local-computer-windows-native.test.ts \
@@ -48,7 +54,7 @@ SCRIPT_FAST_PURE_TESTS = $(filter-out $(SCRIPT_FAST_SPAWN_TESTS),$(SCRIPT_FAST_P
 # immutability check inside check-teamhub.
 FAST_CHECKS := check-repository check-docs check-contracts check-packages \
 	check-voice-runtime check-teamhub-cli check-chrome-extension check-installer check-desktop \
-	check-teamhub check-teamhub-tooling check-scripts-fast check-relay
+	check-teamhub check-teamhub-tooling check-scripts-fast check-windows-console-spawns check-relay
 HEAVY_CHECKS := check-web check-node-services check-computer
 CHECK_JOBS ?= 4
 # The planned targets; `make check` sets them for its sub-make.
@@ -170,16 +176,14 @@ check-desktop:
 	pnpm --filter @linger/desktop lint
 	pnpm --filter @linger/desktop test
 	python3 -m unittest discover -s apps/desktop/packaging -p '*_test.py'
-	# The Go daemon that packaging bundles, for every platform the app ships on.
-	cd apps/desktop && node scripts/build-daemon.mjs --all
 
-# The Go and Python unit tests of check-computer, which CI runs on its own.
+# The Go and Python unit tests of check-computer plus the shipped daemon cross-builds, which CI runs on its own.
 check-computer-go:
 	cd apps/computer/local-daemon && go test ./... -run '^$$'
-	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./internal/platform/...
-	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/linger/webaccess ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/permission ./internal/localmodels ./internal/runtimesetup
-	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./internal/provider/native ./internal/uiruntime
+	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test -p "$${COMPUTER_GO_TEST_P:-4}" ./internal/platform/... ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/linger/webaccess ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/provider/native ./internal/permission ./internal/localmodels ./internal/runtimesetup ./internal/uiruntime
 	python3 -m unittest discover -s apps/computer/local-daemon/internal/linger/localtools -p '*_test.py'
+	cd apps/desktop && node scripts/build-daemon.mjs --all
+	cd apps/desktop && node scripts/build-daemon.mjs --verify-teamhub-launcher
 
 check-computer-release:
 	pnpm vitest run --no-file-parallelism $(SCRIPT_COMPUTER_RELEASE_TEST)
@@ -229,11 +233,14 @@ ifneq ($(strip $(filter $(SCRIPT_TEST_FILTER),$(SCRIPT_FAST_SPAWN_TESTS))),)
 	pnpm vitest run --maxWorkers="$${SCRIPT_TEST_FAST_WORKERS:-4}" --testTimeout="$${SCRIPT_TEST_PROCESS_TIMEOUT_MS:-30000}" $(filter $(SCRIPT_TEST_FILTER),$(SCRIPT_FAST_SPAWN_TESTS))
 endif
 ifneq ($(strip $(filter $(SCRIPT_PROCESS_TEST_FILTER),$(SCRIPT_ISOLATED_PROCESS_TESTS))),)
-	pnpm vitest run --maxWorkers="$${SCRIPT_TEST_ISOLATED_WORKERS:-2}" --testTimeout="$${SCRIPT_TEST_PROCESS_TIMEOUT_MS:-30000}" $(filter $(SCRIPT_PROCESS_TEST_FILTER),$(SCRIPT_ISOLATED_PROCESS_TESTS))
+	pnpm vitest run --maxWorkers="$${SCRIPT_TEST_ISOLATED_WORKERS:-4}" --testTimeout="$${SCRIPT_TEST_PROCESS_TIMEOUT_MS:-30000}" $(filter $(SCRIPT_PROCESS_TEST_FILTER),$(SCRIPT_ISOLATED_PROCESS_TESTS))
 endif
 ifneq ($(strip $(filter $(SCRIPT_PROCESS_TEST_FILTER),$(SCRIPT_FAST_PROCESS_TESTS))),)
 	pnpm vitest run --maxWorkers="$${SCRIPT_TEST_PROCESS_WORKERS:-1}" --testTimeout="$${SCRIPT_TEST_PROCESS_TIMEOUT_MS:-30000}" $(filter $(SCRIPT_PROCESS_TEST_FILTER),$(SCRIPT_FAST_PROCESS_TESTS))
 endif
+
+check-windows-console-spawns:
+	pnpm vitest run scripts/windows-console-spawns.test.ts
 
 check-scripts-heavy:
 	pnpm vitest run --no-file-parallelism --maxConcurrency="$${SCRIPT_TEST_INSTALLER_CONCURRENCY:-2}" $(SCRIPT_INSTALLER_TEST)

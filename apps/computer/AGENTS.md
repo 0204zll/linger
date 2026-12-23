@@ -875,7 +875,9 @@ To bump a pinned runtime version (e.g., Codex, Claude Code, or Antigravity):
   uninstaller, release generator, publish, or image paths;
   ordinary Computer tests, fixtures, documentation, and example configuration
   do not require the full installer lifecycle gate. CI runs
-  `make check-computer-go` (the daemon's Go unit tests) when `local-daemon/`
+  `make check-computer-go` (the daemon's Go unit tests plus
+  `apps/desktop/scripts/build-daemon.mjs --all` and `--verify-teamhub-launcher`)
+  when `local-daemon/`
   changes, and `check (computer-go-windows)` builds every daemon package for
   Windows and tests only `cmd/linger-computer-launcher`, `cmd/linger-pi-launcher`, `cmd/linger-teamhub-launcher`, `internal/computercli`,
   `internal/computerconfig`, `internal/localmodels`, and `internal/process`

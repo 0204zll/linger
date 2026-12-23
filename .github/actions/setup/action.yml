@@ -11,9 +11,18 @@ inputs:
   go:
     description: Set up Go. Checks that build or run no Go pass false.
     default: "true"
+  cache-node-modules:
+    description: Restore and save the full workspace node_modules cache. Set false for filtered installs or runners (such as Windows) where caching pnpm junctions is unsafe and setup-node's flat pnpm store cache is preferred.
+    default: "true"
   save-node-modules:
     description: Save the installed node_modules when no entry matched. Only one job passes true, so the other jobs never upload the same tree.
     default: "false"
+  save-pnpm-verified:
+    description: Save pnpm's supply-chain lockfile verification cache when no entry matched (useful when save-node-modules is false).
+    default: "false"
+  pnpm-filters:
+    description: Optional newline-separated pnpm workspace filter patterns passed to pnpm install.
+    default: ""
 
 runs:
   using: composite
@@ -39,7 +48,11 @@ runs:
     # only the pinned release, so their keys are the versions.
     - id: versions
       shell: bash
+      env:
+        CACHE_NODE_MODULES: ${{ inputs.cache-node-modules }}
+        PNPM_FILTERS: ${{ inputs.pnpm-filters }}
       run: |
+        set -euo pipefail
         echo "node=$(tr -d '[:space:]' <.node-version)" >>"$GITHUB_OUTPUT"
         # setup-go@v7 installs the go.mod `toolchain` directive first (falling
         # back to `go` when absent) and sets GOTOOLCHAIN=local. Match that here
@@ -61,6 +74,11 @@ runs:
           pnpm_cache_dir="$HOME/.cache/pnpm"
         fi
         echo "pnpm-verified=$pnpm_cache_dir/lockfile-verified.jsonl" >>"$GITHUB_OUTPUT"
+        cleaned_filters=$(printf '%s' "${PNPM_FILTERS:-}" | tr -d '\r' | sed '/^[[:space:]]*$/d')
+        if [ -n "$cleaned_filters" ] && [ "${CACHE_NODE_MODULES:-true}" = true ]; then
+          echo "::error::pnpm-filters requires cache-node-modules: false to avoid mixing a filtered install with the full node_modules cache."
+          exit 1
+        fi
     - uses: actions/cache@v6
       if: inputs.node == 'true'
       with:
@@ -81,7 +99,7 @@ runs:
     # the cache version hashes them.
     - id: node-modules
       uses: actions/cache/restore@v6
-      if: inputs.install == 'true'
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true'
       with:
         path: |
           node_modules
@@ -126,8 +144,19 @@ runs:
       if: inputs.install == 'true'
       env:
         PNPM_VERIFIED: ${{ steps.versions.outputs.pnpm-verified }}
+        PNPM_FILTERS: ${{ inputs.pnpm-filters }}
       run: |
-        pnpm install --frozen-lockfile --ignore-scripts \
+        set -euo pipefail
+        filter_args=()
+        while IFS= read -r spec; do
+          spec="${spec%$'\r'}"
+          spec="${spec#"${spec%%[![:space:]]*}"}"
+          spec="${spec%"${spec##*[![:space:]]}"}"
+          if [ -n "$spec" ]; then
+            filter_args+=(--filter "$spec")
+          fi
+        done <<<"${PNPM_FILTERS:-}"
+        pnpm install ${filter_args[@]+"${filter_args[@]}"} --frozen-lockfile --ignore-scripts \
           --fetch-retries=5 \
           --fetch-timeout=120000 \
           --fetch-retry-mintimeout=5000 \
@@ -138,7 +167,7 @@ runs:
     # Saved before any check runs, so tool caches such as node_modules/.vite
     # never enter the entry.
     - uses: actions/cache/save@v6
-      if: inputs.install == 'true' && inputs.save-node-modules == 'true' && steps.node-modules.outputs.cache-hit != 'true'
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true' && inputs.save-node-modules == 'true' && steps.node-modules.outputs.cache-hit != 'true'
       with:
         path: |
           node_modules
@@ -147,7 +176,7 @@ runs:
           contracts/generated/typescript/node_modules
         key: ${{ steps.node-modules.outputs.cache-primary-key }}
     - uses: actions/cache/save@v6
-      if: inputs.install == 'true' && inputs.save-node-modules == 'true' && steps.pnpm-verified.outputs.cache-hit != 'true' && steps.pnpm-install.outputs.has-pnpm-verified == 'true'
+      if: inputs.install == 'true' && (inputs.save-node-modules == 'true' || inputs.save-pnpm-verified == 'true') && steps.pnpm-verified.outputs.cache-hit != 'true' && steps.pnpm-install.outputs.has-pnpm-verified == 'true'
       with:
         path: ${{ steps.versions.outputs.pnpm-verified }}
         key: ${{ steps.pnpm-verified.outputs.cache-primary-key }}

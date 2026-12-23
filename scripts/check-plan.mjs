@@ -61,6 +61,7 @@ const COMPUTER_GO_PATHS = [
   // The Daemon's Runtime minimums are checked against the Runtime versions
   // the pinned localmodels kit installs.
   "apps/desktop/distribution/",
+  "apps/desktop/scripts/build-daemon.mjs",
   "apps/computer/package.json",
   "apps/computer/local-daemon/",
   "apps/computer/run-test.sh",
@@ -139,9 +140,7 @@ export const TARGETS = [
     packages: ["apps/desktop"],
     wireContracts: ["teamhub-public"],
     paths: [
-      "apps/computer/local-daemon/",
-      "apps/computer/package.json",
-      "contracts/generated/go/runnergateway/",
+      "apps/computer/local-daemon/internal/linger/localtools/mac_cg_query_darwin.swift",
     ],
   },
   {
@@ -185,10 +184,22 @@ export const TARGETS = [
       "apps/node-services/Dockerfile",
       "apps/node-services/package.json",
       "apps/node-services/release-lockfiles/",
+      "apps/node-services/scripts/dev-supervisor.ts",
+      "apps/node-services/scripts/generate-feature-catalog.ts",
+      "apps/node-services/src/teamhub-health.ts",
+      "apps/node-services/src/teamhub-base-url.ts",
       "apps/computer/package.json",
       "apps/teamhub/Dockerfile",
       "apps/teamhub/Makefile",
       "apps/teamhub/deployments/compose/",
+      "packages/local-installation/src/localmodels-active.ts",
+    ],
+  },
+  {
+    // Verifies every Windows background child_process spawn hides its console.
+    target: "check-windows-console-spawns",
+    lane: "fast",
+    paths: [
       "apps/desktop/src/",
       "apps/linger-installer/src/",
       "apps/node-services/src/",
@@ -256,6 +267,21 @@ export const TARGETS = [
     ci: "computer-go",
     local: false,
     paths: COMPUTER_GO_PATHS,
+  },
+  {
+    // CI-only filter for the Windows teamhub.exe native launcher compiled in
+    // check (teamhub-cli-windows).
+    target: "teamhub-launcher-go",
+    lane: "fast",
+    ci: "teamhub-launcher-go",
+    local: false,
+    paths: [
+      "apps/computer/local-daemon/cmd/linger-teamhub-launcher/",
+      "apps/computer/local-daemon/internal/platform/privatefs/",
+      "apps/computer/local-daemon/internal/platform/winprocess/",
+      "apps/computer/local-daemon/go.mod",
+      "apps/computer/local-daemon/go.sum",
+    ],
   },
   {
     // CI-only job with no Make target: applies every TeamHub migration to an

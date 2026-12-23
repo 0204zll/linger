@@ -1420,6 +1420,8 @@ Gateway and runs Agents. The daemon exits with the app.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
   `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
   CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
+  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
+  `make check-desktop` requires no Go toolchain.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their

@@ -50,11 +50,11 @@ Scripts support existing build, generation, and verification entrypoints.
   `SCRIPT_TEST_INSTALLER_CONCURRENCY=1` when diagnosing a concurrency-sensitive
   failure. Do not add automatic retries.
 - Verify dependency-scope changes from a checkout without existing node_modules.
-- `SCRIPT_ISOLATED_PROCESS_TESTS` uses two workers and `SCRIPT_FAST_PROCESS_TESTS`
+- `SCRIPT_ISOLATED_PROCESS_TESTS` uses four workers and `SCRIPT_FAST_PROCESS_TESTS`
   one by default. New process tests must use private temp directories and
   `listen(0)` ports, never shared paths, fixed ports or global Git config.
   Audit private filesystem/process/port ownership before adding a process
-  suite, and compare the new suite with one and two workers.
+  suite, and compare the new suite with one and four workers.
 - `SCRIPT_TEST_PROCESS_TIMEOUT_MS` controls only the Vitest harness budget for
   process tests that create real Git, pnpm, apt, or process-tree fixtures. It is
   not a product deadline and must not replace their internal timeout and

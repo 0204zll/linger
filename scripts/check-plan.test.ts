@@ -82,8 +82,7 @@ describe("CI outputs", () => {
     ],
     desktop: [
       "apps/desktop/src/main/index.ts",
-      "apps/computer/local-daemon/go.mod",
-      "apps/computer/package.json",
+      "apps/computer/local-daemon/internal/linger/localtools/mac_cg_query_darwin.swift",
       "packages/local-installation/src/index.ts",
       "contracts/generated/typescript/src/index.ts",
     ],
@@ -98,6 +97,7 @@ describe("CI outputs", () => {
       ".github/workflows/ci.yml",
     ],
     "computer-go": [
+      "apps/desktop/scripts/build-daemon.mjs",
       "apps/computer/package.json",
       "pnpm-lock.yaml",
       "apps/computer/local-daemon/internal/daemon/daemon.go",
@@ -108,6 +108,14 @@ describe("CI outputs", () => {
       "scripts/local-computer-node-distributions.mjs",
       "scripts/test-fixtures/managed-tools-fixture.mjs",
       "Makefile",
+      ".github/workflows/ci.yml",
+    ],
+    "teamhub-launcher-go": [
+      "apps/computer/local-daemon/cmd/linger-teamhub-launcher/main.go",
+      "apps/computer/local-daemon/internal/platform/privatefs/privatefs.go",
+      "apps/computer/local-daemon/internal/platform/winprocess/process_windows.go",
+      "apps/computer/local-daemon/go.mod",
+      "apps/computer/local-daemon/go.sum",
       ".github/workflows/ci.yml",
     ],
     "teamhub-migrations": [
@@ -148,7 +156,13 @@ describe("CI outputs", () => {
 
   it("lists the CI output keys", () => {
     expect([...CI_KEYS].sort()).toEqual(
-      [...nodeKeys, "teamhub", "computer-go", "teamhub-migrations"].sort(),
+      [
+        ...nodeKeys,
+        "teamhub",
+        "computer-go",
+        "teamhub-launcher-go",
+        "teamhub-migrations",
+      ].sort(),
     );
   });
 
@@ -185,6 +199,28 @@ describe("CI outputs", () => {
     expect(outputs.teamhub).toBe("true");
     expect(outputs.web).toBe("false");
   });
+
+  it("decouples desktop from general local-daemon changes while keeping Swift and build-daemon coverage", () => {
+    expect(
+      ci(["apps/computer/local-daemon/internal/daemon/daemon.go"]),
+    ).toMatchObject({
+      "computer-go": "true",
+      desktop: "false",
+      "teamhub-launcher-go": "false",
+    });
+    expect(
+      ci([
+        "apps/computer/local-daemon/internal/linger/localtools/mac_cg_query_darwin.swift",
+      ]),
+    ).toMatchObject({
+      "computer-go": "true",
+      desktop: "true",
+    });
+    expect(ci(["apps/desktop/scripts/build-daemon.mjs"])).toMatchObject({
+      "computer-go": "true",
+      desktop: "true",
+    });
+  });
 });
 
 describe("local plan", () => {
@@ -205,7 +241,7 @@ describe("local plan", () => {
       "check-teamhub-cli",
       "check-installer",
       "check-desktop",
-      "check-scripts-fast",
+      "check-windows-console-spawns",
       "check-web",
       "check-node-services",
       "check-computer",
@@ -218,7 +254,7 @@ describe("local plan", () => {
     ).toEqual([
       "check-repository",
       "check-docs",
-      "check-scripts-fast",
+      "check-windows-console-spawns",
       "check-node-services",
       "check-computer",
     ]);
@@ -231,7 +267,7 @@ describe("local plan", () => {
       "check-packages",
       "check-installer",
       "check-desktop",
-      "check-scripts-fast",
+      "check-windows-console-spawns",
     ]);
     expect(ci(["packages/local-installation/src/index.ts"])).toMatchObject({
       packages: "true",
@@ -299,7 +335,7 @@ describe("local plan", () => {
       "check-packages",
       "check-installer",
       "check-desktop",
-      "check-scripts-fast",
+      "check-windows-console-spawns",
       "check-web",
       "check-node-services",
       "check-computer",
@@ -332,6 +368,23 @@ describe("local plan", () => {
       "check-scripts-fast",
     ]);
     expect(Object.values(ci([file]))).toEqual(CI_KEYS.map(() => "false"));
+  });
+
+  it("keeps script-tested app and package files on check-scripts-fast while routing other app sources to check-windows-console-spawns", () => {
+    for (const file of [
+      "apps/node-services/scripts/dev-supervisor.ts",
+      "apps/node-services/scripts/generate-feature-catalog.ts",
+      "apps/node-services/src/teamhub-health.ts",
+      "apps/node-services/src/teamhub-base-url.ts",
+      "packages/local-installation/src/localmodels-active.ts",
+    ]) {
+      expect(local([file]), file).toContain("check-scripts-fast");
+    }
+
+    const otherAppFile =
+      "apps/node-services/src/agent/agent-features/compose.ts";
+    expect(local([otherAppFile])).toContain("check-windows-console-spawns");
+    expect(local([otherAppFile])).not.toContain("check-scripts-fast");
   });
 });
 
@@ -527,7 +580,7 @@ describe("contract-domain routing", () => {
     ).toEqual(["contracts", "installer"]);
   });
 
-  it("routes pure runner-gateway changes to contracts, node-services, computer-go, desktop, and teamhub", () => {
+  it("routes pure runner-gateway changes to contracts, node-services, computer-go, and teamhub", () => {
     const files = [
       "contracts/runner-gateway/envelope.schema.json",
       "contracts/generated/typescript/src/generated/runner-gateway/types.ts",
@@ -536,11 +589,11 @@ describe("contract-domain routing", () => {
     expect(selectedCiKeys(files)).toEqual([
       "computer-go",
       "contracts",
-      "desktop",
       "node-services",
       "teamhub",
     ]);
     expect(ci(files)).toMatchObject({
+      desktop: "false",
       web: "false",
       "teamhub-cli": "false",
       installer: "false",
@@ -590,7 +643,7 @@ describe("contract-domain routing", () => {
     ).toMatchObject({
       teamhub: "true",
       "computer-go": "true",
-      desktop: "true",
+      desktop: "false",
       contracts: "true",
       web: "false",
       "teamhub-cli": "false",
@@ -823,8 +876,8 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
       ).toContain("check-computer-go");
       expect(
         selectedTargets,
-        `apps/computer/local-daemon imports contracts-go/${pkg}`,
-      ).toContain("check-desktop");
+        `check-desktop no longer compiles local-daemon for contracts-go/${pkg}`,
+      ).not.toContain("check-desktop");
     }
   });
 
@@ -999,13 +1052,230 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     }
   });
 
+  function stripGoComments(source: string): string {
+    return source.replace(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+      (token) => (token.startsWith("/") ? "" : token),
+    );
+  }
+
+  function extractGoImportPaths(source: string): string[] {
+    const withoutComments = stripGoComments(source);
+    const imports: string[] = [];
+    for (const match of withoutComments.matchAll(
+      /(?:^|\n)\s*import\s+(?:[A-Za-z_.]\w*\s+)?"([^"]+)"/g,
+    )) {
+      if (match[1]) imports.push(match[1]);
+    }
+    for (const match of withoutComments.matchAll(
+      /(?:^|\n)\s*import\s*\(([\s\S]*?)\)/g,
+    )) {
+      for (const spec of (match[1] ?? "").matchAll(/"([^"]+)"/g)) {
+        if (spec[1]) imports.push(spec[1]);
+      }
+    }
+    return imports;
+  }
+
+  function traceLocalGoPackages(
+    startPackageDir: string,
+    modulePath: string,
+    moduleRootDir: string,
+  ): { packages: Set<string>; externalRepoImports: Set<string> } {
+    const repoModulePrefix = "github.com/simplexai-labs/linger/";
+    const visited = new Set<string>();
+    const externalRepoImports = new Set<string>();
+    const pending = [startPackageDir];
+
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const absoluteDir = path.join(repositoryRoot, current);
+      for (const entry of readdirSync(absoluteDir, { withFileTypes: true })) {
+        if (
+          !entry.isFile() ||
+          !entry.name.endsWith(".go") ||
+          entry.name.endsWith("_test.go")
+        ) {
+          continue;
+        }
+        const text = readFileSync(path.join(absoluteDir, entry.name), "utf8");
+        for (const importPath of extractGoImportPaths(text)) {
+          if (!importPath.startsWith(repoModulePrefix)) continue;
+          if (importPath === modulePath) {
+            pending.push(moduleRootDir);
+          } else if (importPath.startsWith(`${modulePath}/`)) {
+            const sub = importPath.slice(modulePath.length + 1);
+            pending.push(path.posix.join(moduleRootDir, sub));
+          } else {
+            externalRepoImports.add(importPath);
+          }
+        }
+      }
+    }
+    return { packages: visited, externalRepoImports };
+  }
+
+  function extractHashFilesPatterns(keyExpression: string): string[] {
+    const match = /hashFiles\(([^)]+)\)/.exec(keyExpression);
+    expect(match, `expected hashFiles(...) in ${keyExpression}`).not.toBeNull();
+    return Array.from(
+      match![1]!.matchAll(/'([^']+)'|"([^"]+)"/g),
+      (item) => item[1] ?? item[2] ?? "",
+    ).filter(Boolean);
+  }
+
+  function hashFilesPatternsCoverPackage(
+    pkgDir: string,
+    patterns: string[],
+  ): boolean {
+    return patterns.some((pattern) => {
+      if (pattern.endsWith("/**")) {
+        const prefix = pattern.slice(0, -3);
+        return pkgDir === prefix || pkgDir.startsWith(`${prefix}/`);
+      }
+      if (pattern.endsWith("/*")) {
+        return pkgDir === pattern.slice(0, -2);
+      }
+      return false;
+    });
+  }
+
+  it("extracts Go imports even when comments inside import blocks contain parentheses", () => {
+    const sample = `
+      package demo
+      import (
+        "fmt" // close paren ) in comment
+        /* another ) in block comment */
+        "github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+      )
+    `;
+    expect(extractGoImportPaths(sample)).toEqual([
+      "fmt",
+      "github.com/simplexai-labs/linger/apps/teamhub/internal/config",
+    ]);
+  });
+
+  it("covers every transitive Go package imported by cmd/linger-teamhub-launcher in teamhub-launcher-go", () => {
+    const traced = traceLocalGoPackages(
+      "apps/computer/local-daemon/cmd/linger-teamhub-launcher",
+      "github.com/simplexai-labs/linger/apps/computer/local-daemon",
+      "apps/computer/local-daemon",
+    );
+    expect([...traced.externalRepoImports]).toEqual([]);
+    expect(traced.packages.size).toBeGreaterThanOrEqual(3);
+    for (const pkgDir of traced.packages) {
+      expect(
+        ci([`${pkgDir}/source.go`])["teamhub-launcher-go"],
+        `${pkgDir} is imported by cmd/linger-teamhub-launcher`,
+      ).toBe("true");
+    }
+  });
+
+  it("keeps every transitive Go package imported by apps/teamhub/cmd/migrate inside the migrate-bin cache scope", () => {
+    interface MigrateCacheStep {
+      id?: string;
+      with?: { key?: string };
+    }
+    const ciWorkflow = parse(
+      readFileSync(
+        path.join(repositoryRoot, ".github/workflows/ci.yml"),
+        "utf8",
+      ),
+    ) as { jobs: { node_services: { steps?: MigrateCacheStep[] } } };
+    const checkAction = parse(
+      readFileSync(
+        path.join(repositoryRoot, ".github/actions/check/action.yml"),
+        "utf8",
+      ),
+    ) as { runs: { steps: MigrateCacheStep[] } };
+
+    const ciKey =
+      ciWorkflow.jobs.node_services.steps?.find(
+        (step) => step.id === "migrate-bin",
+      )?.with?.key ?? "";
+    const checkKey =
+      checkAction.runs.steps.find((step) => step.id === "migrate-bin")?.with
+        ?.key ?? "";
+    expect(ciKey).not.toBe("");
+    expect(checkKey).toBe(ciKey);
+
+    const patterns = extractHashFilesPatterns(ciKey);
+    expect(patterns).toContain("apps/teamhub/go.mod");
+    expect(patterns).toContain("apps/teamhub/go.sum");
+
+    const traced = traceLocalGoPackages(
+      "apps/teamhub/cmd/migrate",
+      "github.com/simplexai-labs/linger/apps/teamhub",
+      "apps/teamhub",
+    );
+    expect([...traced.externalRepoImports]).toEqual([]);
+    expect(traced.packages.size).toBeGreaterThan(1);
+    for (const pkgDir of traced.packages) {
+      expect(
+        hashFilesPatternsCoverPackage(pkgDir, patterns),
+        `${pkgDir} is imported by apps/teamhub/cmd/migrate and must match migrate-bin hashFiles(${patterns.join(", ")})`,
+      ).toBe(true);
+    }
+  });
+
+  it("keeps check-windows-console-spawns paths aligned with scripts/windows-console-spawns.test.ts", () => {
+    const testSource = readFileSync(
+      path.join(repositoryRoot, "scripts/windows-console-spawns.test.ts"),
+      "utf8",
+    );
+    const extractArray = (name: string): string[] => {
+      const match = new RegExp(
+        `const\\s+${name}\\s*=\\s*\\[([\\s\\S]*?)\\];`,
+      ).exec(testSource);
+      expect(match, `expected ${name} array`).not.toBeNull();
+      return Array.from(
+        match![1]!.matchAll(/["']([^"']+)["']/g),
+        (item) => item[1]!,
+      );
+    };
+    const roots = extractArray("roots");
+    const scriptEntries = extractArray("scripts");
+    expect(roots.length).toBeGreaterThan(0);
+    expect(scriptEntries).toContain(
+      "apps/node-services/scripts/dev-supervisor.ts",
+    );
+
+    for (const root of roots) {
+      const selectedTargets = planChecks(
+        [`${root}/example.ts`],
+        workspace,
+      ).selected.map((target) => target.target);
+      expect(selectedTargets, `root ${root}`).toContain(
+        "check-windows-console-spawns",
+      );
+    }
+    for (const entry of scriptEntries) {
+      const selectedTargets = planChecks([entry], workspace).selected.map(
+        (target) => target.target,
+      );
+      if (entry.startsWith("scripts/")) {
+        expect(selectedTargets, `script ${entry}`).toContain(
+          "check-scripts-fast",
+        );
+      } else {
+        expect(selectedTargets, `script ${entry}`).toContain(
+          "check-windows-console-spawns",
+        );
+      }
+    }
+  });
+
   it("keeps the CI changes job fail-closed, cumulative on main pushes, and free of rename detection", () => {
     interface CiStep {
       env?: Record<string, string>;
       id?: string;
       if?: string;
+      name?: string;
       run?: string;
       uses?: string;
+      with?: Record<string, string | boolean>;
     }
     interface CiJob {
       if?: string;
@@ -1031,7 +1301,13 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
         node_services: CiJob;
         "repository-gate": CiJob;
         teamhub: CiJob;
+        teamhub_cli_windows: CiJob;
         web: CiJob;
+      };
+    }
+    interface CompositeAction {
+      runs: {
+        steps: CiStep[];
       };
     }
     const workflow = parse(
@@ -1040,6 +1316,18 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
         "utf8",
       ),
     ) as CiWorkflow;
+    const checkAction = parse(
+      readFileSync(
+        path.join(repositoryRoot, ".github/actions/check/action.yml"),
+        "utf8",
+      ),
+    ) as CompositeAction;
+    const desktopBuildAction = parse(
+      readFileSync(
+        path.join(repositoryRoot, ".github/actions/desktop-build/action.yml"),
+        "utf8",
+      ),
+    ) as CompositeAction;
 
     expect(workflow.on.workflow_dispatch?.inputs?.base).toMatchObject({
       required: false,
@@ -1055,6 +1343,9 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     );
     expect(workflow.jobs.changes.outputs?.["force-scripts-fast"]).toBe(
       "${{ steps.filter.outputs['force-scripts-fast'] }}",
+    );
+    expect(workflow.jobs.changes.outputs?.["teamhub-launcher-go"]).toBe(
+      "${{ steps.filter.outputs['teamhub-launcher-go'] }}",
     );
 
     const filterStep = workflow.jobs.changes.steps?.find(
@@ -1129,5 +1420,179 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(
       workflow.jobs.node_services["timeout-minutes"],
     ).toBeGreaterThanOrEqual(35);
+
+    // Desktop check no longer requires the Go toolchain, and desktop-build
+    // falls back to computer-go's Go build cache instead of an orphaned
+    // go-desktop-* prefix.
+    const checkPlanStep = checkAction.runs.steps.find(
+      (step) => step.id === "plan",
+    );
+    expect(checkPlanStep?.run).toMatch(
+      /desktop[^;\n]*is_go=false node=true install=true/,
+    );
+    expect(checkPlanStep?.run).not.toMatch(/desktop[^;\n]*is_go=true/);
+    const desktopBuildGoCache = desktopBuildAction.runs.steps.find(
+      (step) => step.id === "gobuild",
+    );
+    expect(String(desktopBuildGoCache?.with?.["restore-keys"] ?? "")).toContain(
+      "go-computer-go-${{ runner.os }}-",
+    );
+    expect(
+      String(desktopBuildGoCache?.with?.["restore-keys"] ?? ""),
+    ).not.toContain("go-desktop-");
+
+    // teamhub_cli_windows is scoped to teamhub-launcher-go, skips Windows
+    // node_modules caching in favor of setup-node's flat pnpm store +
+    // pnpm-verified cache + filtered install, and restores Windows Go caches.
+    const teamhubCliWindows = workflow.jobs.teamhub_cli_windows;
+    expect(teamhubCliWindows.if).toContain(
+      "needs.changes.outputs['teamhub-launcher-go'] == 'true'",
+    );
+    expect(teamhubCliWindows.if).not.toContain(
+      "needs.changes.outputs['computer-go']",
+    );
+    const cliWindowsSetup = teamhubCliWindows.steps?.find(
+      (step) => step.uses === "./.github/actions/setup",
+    );
+    expect(cliWindowsSetup?.with).toMatchObject({
+      go: false,
+      "cache-node-modules": false,
+      "save-pnpm-verified": "${{ github.event_name == 'push' }}",
+    });
+    expect(
+      String(cliWindowsSetup?.with?.["pnpm-filters"] ?? "")
+        .trim()
+        .split(/\s+/),
+    ).toEqual([".", "@linger/teamhub-cli..."]);
+    expect(
+      teamhubCliWindows.steps?.some(
+        (step) =>
+          step.run?.includes("GOCACHE=$RUNNER_TEMP/go-build") &&
+          step.run?.includes("GOMODCACHE=$RUNNER_TEMP/go-mod"),
+      ),
+    ).toBe(true);
+    expect(
+      teamhubCliWindows.steps?.some(
+        (step) =>
+          step.uses === "actions/cache/restore@v6" &&
+          String(step.with?.key ?? "").startsWith("gomod-Windows-"),
+      ),
+    ).toBe(true);
+    expect(
+      teamhubCliWindows.steps?.some(
+        (step) =>
+          step.uses === "actions/cache/restore@v6" &&
+          String(step.with?.key ?? "").startsWith("go-computer-go-windows-"),
+      ),
+    ).toBe(true);
+
+    // Prebuilt cmd/migrate binary cache uses the exact same key (with zero
+    // restore-keys) and static CGO_ENABLED=0 builds in node_services and
+    // check (teamhub).
+    const nodeServicesMigrateRestore = workflow.jobs.node_services.steps?.find(
+      (step) => step.id === "migrate-bin",
+    );
+    const checkMigrateLookup = checkAction.runs.steps.find(
+      (step) => step.id === "migrate-bin",
+    );
+    expect(nodeServicesMigrateRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(nodeServicesMigrateRestore?.with?.path).toBe(
+      "~/.cache/linger-teamhub-migrate",
+    );
+    expect(nodeServicesMigrateRestore?.with?.["restore-keys"]).toBeUndefined();
+    expect(String(nodeServicesMigrateRestore?.with?.key ?? "")).toMatch(
+      /^teamhub-migrate-/,
+    );
+    expect(checkMigrateLookup?.uses).toBe("actions/cache/restore@v6");
+    expect(checkMigrateLookup?.with?.["lookup-only"]).toBe(true);
+    expect(checkMigrateLookup?.with?.path).toBe(
+      nodeServicesMigrateRestore?.with?.path,
+    );
+    expect(checkMigrateLookup?.with?.key).toBe(
+      nodeServicesMigrateRestore?.with?.key,
+    );
+    expect(checkMigrateLookup?.with?.["restore-keys"]).toBeUndefined();
+    const nodeServicesSetup = workflow.jobs.node_services.steps?.find(
+      (step) => step.uses === "./.github/actions/setup",
+    );
+    expect(nodeServicesSetup?.with?.go).toBe(
+      "${{ steps.migrate-bin.outputs.cache-hit != 'true' }}",
+    );
+    expect(
+      workflow.jobs.node_services.steps?.some((step) =>
+        step.run?.includes(
+          "CGO_ENABLED=0 go build -o ~/.cache/linger-teamhub-migrate/migrate ./cmd/migrate",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      checkAction.runs.steps.some((step) =>
+        step.run?.includes(
+          "CGO_ENABLED=0 go build -o ~/.cache/linger-teamhub-migrate/migrate ./cmd/migrate",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      workflow.jobs.node_services.steps?.some(
+        (step) =>
+          step.uses === "actions/cache/save@v6" &&
+          step.with?.path === "~/.cache/linger-teamhub-migrate" &&
+          step.if?.includes("github.event_name == 'push'") &&
+          step.if?.includes("needs.changes.outputs.teamhub != 'true'"),
+      ),
+    ).toBe(true);
+    expect(
+      checkAction.runs.steps.some(
+        (step) =>
+          step.uses === "actions/cache/save@v6" &&
+          step.with?.path === "~/.cache/linger-teamhub-migrate" &&
+          step.if?.includes("github.event_name == 'push'") &&
+          step.if?.includes("inputs.app == 'teamhub'"),
+      ),
+    ).toBe(true);
+
+    // Incremental TypeScript caches for web and node-services.
+    const tscWebRestore = workflow.jobs.web.steps?.find(
+      (step) => step.id === "tsc-web",
+    );
+    expect(tscWebRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(tscWebRestore?.with?.path).toBe("apps/web/tsconfig.tsbuildinfo");
+    expect(String(tscWebRestore?.with?.key ?? "")).toMatch(/^tsc-web-/);
+    expect(String(tscWebRestore?.with?.["restore-keys"] ?? "")).toContain(
+      "tsc-web-",
+    );
+    expect(
+      workflow.jobs.web.steps?.some(
+        (step) =>
+          step.uses === "actions/cache/save@v6" &&
+          step.with?.path === "apps/web/tsconfig.tsbuildinfo" &&
+          step.if?.includes("success()") &&
+          step.if?.includes("github.event_name == 'push'"),
+      ),
+    ).toBe(true);
+
+    const tscNodeServicesRestore = workflow.jobs.node_services.steps?.find(
+      (step) => step.id === "tsc-node-services",
+    );
+    expect(tscNodeServicesRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(tscNodeServicesRestore?.with?.path).toBe(
+      "apps/node-services/tsconfig.tsbuildinfo",
+    );
+    expect(String(tscNodeServicesRestore?.with?.key ?? "")).toMatch(
+      /^tsc-node-services-/,
+    );
+    expect(
+      String(tscNodeServicesRestore?.with?.["restore-keys"] ?? ""),
+    ).toContain("tsc-node-services-");
+    expect(
+      workflow.jobs.node_services.steps?.some(
+        (step) =>
+          step.uses === "actions/cache/save@v6" &&
+          step.with?.path === "apps/node-services/tsconfig.tsbuildinfo" &&
+          step.if?.includes("success()") &&
+          step.if?.includes("github.event_name == 'push'") &&
+          step.if?.includes("needs.changes.outputs['node-services'] == 'true'"),
+      ),
+    ).toBe(true);
   });
 });

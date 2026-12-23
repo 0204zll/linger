@@ -2,7 +2,7 @@
 // dist/computer/<platform>-<arch>/ (Node's names). It reports the Computer
 // release of apps/computer, which the Runner Gateway checks.
 //
-//   node scripts/build-daemon.mjs [--target darwin-arm64 ...] [--all]
+//   node scripts/build-daemon.mjs [--target darwin-arm64 ...] [--all] [--verify-teamhub-launcher]
 //
 // Without a target it builds for this machine.
 import { spawn } from "node:child_process";
@@ -10,10 +10,13 @@ import {
   chmod,
   copyFile,
   mkdir,
+  mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -220,14 +223,42 @@ export async function buildTeamhubLauncher(target, outputPath) {
   });
 }
 
+export async function verifyTeamhubLauncher() {
+  const dir = await mkdtemp(path.join(tmpdir(), "build-daemon-launcher-"));
+  const outputPath = path.join(dir, "teamhub.exe");
+  try {
+    await buildTeamhubLauncher("win32-x64", outputPath);
+    const info = await stat(outputPath);
+    if (!info.isFile() || info.size <= 0) {
+      throw new Error(`teamhub.exe launcher is empty (${outputPath})`);
+    }
+    const header = (await readFile(outputPath))
+      .subarray(0, 2)
+      .toString("ascii");
+    if (header !== "MZ") {
+      throw new Error(
+        `teamhub.exe launcher has unexpected header ${JSON.stringify(header)}`,
+      );
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const targets = args.includes("--all")
-    ? ALL_TARGETS
-    : args.flatMap((arg, index) =>
-        args[index - 1] === "--target" ? [arg] : [],
-      );
-  await buildDaemon(
-    targets.length > 0 ? targets : [`${process.platform}-${process.arch}`],
+  const verifyLauncher = args.includes("--verify-teamhub-launcher");
+  const buildAll = args.includes("--all");
+  const explicitTargets = args.flatMap((arg, index) =>
+    args[index - 1] === "--target" ? [arg] : [],
   );
+  const targets = buildAll ? ALL_TARGETS : explicitTargets;
+  if (!verifyLauncher || buildAll || explicitTargets.length > 0) {
+    await buildDaemon(
+      targets.length > 0 ? targets : [`${process.platform}-${process.arch}`],
+    );
+  }
+  if (verifyLauncher) {
+    await verifyTeamhubLauncher();
+  }
 }

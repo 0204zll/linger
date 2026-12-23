@@ -57,19 +57,25 @@ bash "$script_root/check-changed-files.sh" "$base" "$head_sha" \
 
 # Run the script test suite when forced (bootstrap push or manual dispatch),
 # when the range is empty (brand-new branch or force push), or when check-plan
-# selects check-scripts-fast for the changed files; any planning error fails
-# closed and runs it.
-run_scripts_fast=true
+# selects check-scripts-fast for the changed files; run only
+# check-windows-console-spawns when check-plan selects it without
+# check-scripts-fast. Any planning error fails closed and runs
+# check-scripts-fast.
+script_check_target=check-scripts-fast
 if [[ "$force_scripts_fast" != true && "$base" != "$head_sha" ]]; then
   if planned="$(git diff -z --name-only --no-renames "$base" "$head_sha" | node "$script_root/../check-plan.mjs" --files-from - -z --format make 2>/dev/null)"; then
-    if [[ " $planned " != *" check-scripts-fast "* ]]; then
-      run_scripts_fast=false
+    if [[ " $planned " == *" check-scripts-fast "* ]]; then
+      script_check_target=check-scripts-fast
+    elif [[ " $planned " == *" check-windows-console-spawns "* ]]; then
+      script_check_target=check-windows-console-spawns
+    else
+      script_check_target=""
     fi
   fi
 fi
 
-if [[ "$run_scripts_fast" == true ]]; then
-  make check-scripts-fast check-docs
+if [[ -n "$script_check_target" ]]; then
+  make "$script_check_target" check-docs
 else
   make check-docs
 fi

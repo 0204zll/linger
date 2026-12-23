@@ -110,7 +110,7 @@ runs:
         restore-keys: |
           desktop-gobuild-${{ inputs.target }}-${{ steps.versions.outputs.go }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-
           desktop-gobuild-${{ inputs.target }}-${{ steps.versions.outputs.go }}-
-          go-desktop-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-
+          go-computer-go-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-
     - name: Backdate Go build cache for post-build pruning
       shell: bash
       run: |

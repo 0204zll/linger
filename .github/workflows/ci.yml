@@ -75,6 +75,7 @@ jobs:
       contracts: ${{ steps.filter.outputs.contracts }}
       teamhub: ${{ steps.filter.outputs.teamhub }}
       computer-go: ${{ steps.filter.outputs.computer-go }}
+      teamhub-launcher-go: ${{ steps.filter.outputs['teamhub-launcher-go'] }}
       teamhub-migrations: ${{ steps.filter.outputs.teamhub-migrations }}
     steps:
       - uses: actions/checkout@v7
@@ -205,7 +206,19 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           go: false
+      - id: tsc-web
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/web/tsconfig.tsbuildinfo
+          key: tsc-web-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/web/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-web-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/web/tsconfig.json') }}-
       - run: make check-web-static BASE="$BASE"
+      - uses: actions/cache/save@v6
+        if: success() && github.event_name == 'push' && steps.tsc-web.outputs.cache-hit != 'true'
+        with:
+          path: apps/web/tsconfig.tsbuildinfo
+          key: ${{ steps.tsc-web.outputs.cache-primary-key }}
       - run: make check-web-tests
 
   node_services:
@@ -241,20 +254,44 @@ jobs:
           echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
           exit 1
       - uses: actions/checkout@v7
+      # Prebuilt TeamHub migrate binary keyed strictly on exact Go/migration
+      # inputs (no restore-keys) so a stale binary can never run.
+      - id: migrate-bin
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/linger-teamhub-migrate
+          key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/internal/**') }}
       - uses: ./.github/actions/setup
+        with:
+          go: ${{ steps.migrate-bin.outputs.cache-hit != 'true' }}
+      - id: tsc-node-services
+        uses: actions/cache/restore@v6
+        if: needs.changes.outputs['node-services'] == 'true'
+        with:
+          path: apps/node-services/tsconfig.tsbuildinfo
+          key: tsc-node-services-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/node-services/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-node-services-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/node-services/tsconfig.json') }}-
       - name: Node Services static checks
         if: needs.changes.outputs['node-services'] == 'true'
         run: make check-node-services-static
+      - uses: actions/cache/save@v6
+        if: success() && github.event_name == 'push' && needs.changes.outputs['node-services'] == 'true' && steps.tsc-node-services.outputs.cache-hit != 'true'
+        with:
+          path: apps/node-services/tsconfig.tsbuildinfo
+          key: ${{ steps.tsc-node-services.outputs.cache-primary-key }}
       - name: Node Services unit tests
         if: needs.changes.outputs['node-services'] == 'true'
         run: make check-node-services-tests
       # Restore only, from the entries the main push Go check saves.
       - uses: actions/cache/restore@v6
+        if: steps.migrate-bin.outputs.cache-hit != 'true'
         with:
           path: ~/go/pkg/mod
           key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
           restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
+        if: steps.migrate-bin.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: go-teamhub-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-${{ github.sha }}
@@ -272,8 +309,17 @@ jobs:
           create database memory_chunk_test;
           create database memory_source_test;
           SQL
-          (cd apps/teamhub && TEAMHUB_DATABASE_URL="$MEMORY_CHUNK_TEST_DATABASE_URL" go run ./cmd/migrate)
-          (cd apps/teamhub && TEAMHUB_DATABASE_URL="$MEMORY_SOURCE_TEST_DATABASE_URL" go run ./cmd/migrate)
+          if [ ! -x ~/.cache/linger-teamhub-migrate/migrate ]; then
+            mkdir -p ~/.cache/linger-teamhub-migrate
+            (cd apps/teamhub && CGO_ENABLED=0 go build -o ~/.cache/linger-teamhub-migrate/migrate ./cmd/migrate)
+          fi
+          TEAMHUB_DATABASE_URL="$MEMORY_CHUNK_TEST_DATABASE_URL" ~/.cache/linger-teamhub-migrate/migrate
+          TEAMHUB_DATABASE_URL="$MEMORY_SOURCE_TEST_DATABASE_URL" ~/.cache/linger-teamhub-migrate/migrate
+      - uses: actions/cache/save@v6
+        if: success() && github.event_name == 'push' && needs.changes.outputs.teamhub != 'true' && steps.migrate-bin.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/linger-teamhub-migrate
+          key: ${{ steps.migrate-bin.outputs.cache-primary-key }}
       - name: Node Services PostgreSQL tests
         env:
           MEMORY_CHUNK_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_chunk_test?sslmode=disable
@@ -565,7 +611,7 @@ jobs:
   teamhub_cli_windows:
     name: check (teamhub-cli-windows)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-cli'] == 'true' || needs.changes.outputs['computer-go'] == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-cli'] == 'true' || needs.changes.outputs['teamhub-launcher-go'] == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -581,10 +627,32 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           go: false
+          cache-node-modules: false
+          save-pnpm-verified: ${{ github.event_name == 'push' }}
+          pnpm-filters: |
+            .
+            @linger/teamhub-cli...
       - uses: actions/setup-go@v7
         with:
           go-version-file: apps/computer/local-daemon/go.mod
           cache: false
+      - name: Point the Go caches at the runner temp directory
+        shell: bash
+        run: |
+          echo "GOCACHE=$RUNNER_TEMP/go-build" >>"$GITHUB_ENV"
+          echo "GOMODCACHE=$RUNNER_TEMP/go-mod" >>"$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-mod
+          key: gomod-Windows-${{ runner.arch }}-${{ hashFiles('apps/computer/local-daemon/go.sum') }}
+          restore-keys: gomod-Windows-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-build
+          key: go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-
+            go-computer-go-windows-
       - name: Run Windows private-directory and teamhub-cli tests
         shell: bash
         run: |

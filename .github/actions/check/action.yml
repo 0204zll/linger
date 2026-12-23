@@ -44,8 +44,8 @@ runs:
         set -euo pipefail
         case "$APP" in
           teamhub) is_go=true node=false install=false ;;
-          computer-go | desktop | contracts) is_go=true node=true install=true ;;
-          packages | teamhub-cli | chrome-extension | installer) is_go=false node=true install=true ;;
+          computer-go | contracts) is_go=true node=true install=true ;;
+          desktop | packages | teamhub-cli | chrome-extension | installer) is_go=false node=true install=true ;;
           *)
             echo "::error::Unknown app: $APP"
             exit 1
@@ -115,11 +115,35 @@ runs:
         key: golangci-lint-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', '.golangci.yml') }}-${{ github.sha }}
         restore-keys: |
           golangci-lint-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', '.golangci.yml') }}-
+    # Probe whether the exact prebuilt TeamHub migrate binary cache already
+    # exists so main pushes build and save it only when Go/migration inputs
+    # changed.
+    - id: migrate-bin
+      uses: actions/cache/restore@v6
+      if: github.event_name == 'push' && inputs.app == 'teamhub'
+      with:
+        path: ~/.cache/linger-teamhub-migrate
+        key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/internal/**') }}
+        lookup-only: true
     # BASE comes from the workflow env.
     - shell: bash
       env:
         APP: ${{ inputs.app }}
       run: make "check-$APP" BASE="$BASE"
+    # Build the prebuilt cmd/migrate binary before pruning ~/.cache/go-build so
+    # its compiled packages stay warm and check (node-services) can skip Go setup.
+    - name: Build TeamHub migrate binary for cache
+      if: success() && github.event_name == 'push' && inputs.app == 'teamhub' && steps.migrate-bin.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ~/.cache/linger-teamhub-migrate
+        (cd apps/teamhub && CGO_ENABLED=0 go build -o ~/.cache/linger-teamhub-migrate/migrate ./cmd/migrate)
+    - uses: actions/cache/save@v6
+      if: success() && github.event_name == 'push' && inputs.app == 'teamhub' && steps.migrate-bin.outputs.cache-hit != 'true'
+      with:
+        path: ~/.cache/linger-teamhub-migrate
+        key: ${{ steps.migrate-bin.outputs.cache-primary-key }}
     # A failed run saves unpruned; the next successful push prunes.
     - if: success() && github.event_name == 'push' && steps.plan.outputs.is_go == 'true'
       shell: bash
@@ -128,8 +152,8 @@ runs:
           find ~/.cache/go-build -type f -mmin +60 -delete
         fi
     # Populate the shared GOMODCACHE once per go.sum change from a main push
-    # Go check after downloading every Go module root so teamhub, desktop,
-    # computer-go, contracts and desktop-release share it.
+    # Go check after downloading every Go module root so teamhub, computer-go,
+    # contracts and desktop-release share it.
     - name: Populate shared Go module cache
       if: success() && github.event_name == 'push' && inputs.save-gomod == 'true' && steps.gomod.outputs.cache-hit != 'true'
       shell: bash

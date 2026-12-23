@@ -206,15 +206,41 @@ describe("local repository gate", { timeout: 60_000 }, () => {
   });
 
   it("runs check-scripts-fast when a script or script-tested path changes", () => {
-    const result = runGate({ changedPath: "scripts/new.mjs" });
+    const result = runGate({ changedPath: "scripts/foo.mjs" });
     expect(result.status).toBe(0);
     expect(result.commands).toEqual([
       expect.stringMatching(/^pnpm exec commitlint --from \S+ --to \S+/),
       "pnpm env:inventory:check",
-      "pnpm exec prettier --check scripts/new.mjs",
-      "pnpm exec eslint scripts/new.mjs",
+      "pnpm exec prettier --check scripts/foo.mjs",
+      "pnpm exec eslint scripts/foo.mjs",
       "make check-scripts-fast check-docs",
     ]);
+  });
+
+  it("runs only check-windows-console-spawns when an app source changes without script paths", () => {
+    const result = runGate({ changedPath: "apps/node-services/src/foo.ts" });
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual([
+      expect.stringMatching(/^pnpm exec commitlint --from \S+ --to \S+/),
+      "pnpm env:inventory:check",
+      "pnpm exec prettier --check apps/node-services/src/foo.ts",
+      "make check-windows-console-spawns check-docs",
+    ]);
+  });
+
+  it("forces check-scripts-fast on an app source change when REPOSITORY_GATE_FORCE_SCRIPTS_FAST=true", () => {
+    const result = runGate({
+      changedPath: "apps/node-services/src/foo.ts",
+      forceScriptsFast: true,
+    });
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual([
+      expect.stringMatching(/^pnpm exec commitlint --from \S+ --to \S+/),
+      "pnpm env:inventory:check",
+      "pnpm exec prettier --check apps/node-services/src/foo.ts",
+      "make check-scripts-fast check-docs",
+    ]);
+    expect(result.makeForceEnvironment).toEqual(["unset"]);
   });
 
   it("rejects changed files with CJK ideographs and allows kana", () => {
@@ -396,13 +422,14 @@ describe("local repository gate", { timeout: 60_000 }, () => {
       git("commit", "-q", "--allow-empty", "-m", "base");
       const base = git("rev-parse", "HEAD").trim();
       const accentedWebFile = "apps/web/src/caf\u00e9.ts";
+      writeFileSync(join(root, "README.md"), "# note\n");
       mkdirSync(join(root, "apps/web/src"), { recursive: true });
       writeFileSync(join(root, accentedWebFile), "export const ok = true;\n");
       git("add", ".");
       git("commit", "-q", "-m", "head");
       const head = git("rev-parse", "HEAD").trim();
 
-      const quotedDiff = git(
+      const quotedDiffLines = git(
         "-c",
         "core.quotePath=true",
         "diff",
@@ -410,8 +437,13 @@ describe("local repository gate", { timeout: 60_000 }, () => {
         "--no-renames",
         base,
         head,
-      ).trim();
-      expect(quotedDiff.startsWith('"')).toBe(true);
+      )
+        .trim()
+        .split("\n");
+      expect(quotedDiffLines[0]).toBe("README.md");
+      expect(
+        quotedDiffLines.some((line) => line.startsWith('"apps/web/src/caf')),
+      ).toBe(true);
 
       const nullDiff = execFileSync(
         "git",
