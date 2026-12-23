@@ -42,6 +42,11 @@ func GUIReuseKey(tool, input string) (string, bool) {
 		return "", false
 	}
 	if tool == "mcp__computer__run_actions" {
+		for key := range arguments {
+			if (strings.EqualFold(key, "actions") && key != "actions") || (strings.EqualFold(key, "read") && key != "read") {
+				return "", false
+			}
+		}
 		steps, _ := arguments["actions"].([]any)
 		if len(steps) == 0 {
 			return "", false

@@ -3543,6 +3543,7 @@ const bridgeBytecode =
     let direction = 'down';
     let amount = 5;
     let element_token;
+    let delivery_mode;
     if (typeof dirOrOpts === 'number' && Number.isFinite(dirOrOpts)) {
       direction = dirOrOpts < 0 ? 'up' : 'down';
       amount = Math.max(1, Math.min(20, Math.round(Math.abs(dirOrOpts) / 100) || 1));
@@ -3554,11 +3555,18 @@ const bridgeBytecode =
       if (typeof dirOrOpts.element_token === 'string' && dirOrOpts.element_token.trim()) {
         element_token = dirOrOpts.element_token.trim();
       }
+      if (dirOrOpts.delivery_mode !== undefined) {
+        const mode = typeof dirOrOpts.delivery_mode === 'string' ? dirOrOpts.delivery_mode.trim().toLowerCase() : '';
+        if (mode !== 'background' && mode !== 'foreground') {
+          throw new Error('Unsupported scroll delivery_mode "' + String(dirOrOpts.delivery_mode) + '"; use "background" or "foreground".');
+        }
+        delivery_mode = mode;
+      }
     } else {
       direction = typeof dirOrOpts === 'string' && dirOrOpts.trim() ? dirOrOpts.trim().toLowerCase() : 'down';
       amount = Math.max(1, Math.min(20, Math.round(Number(amt) || 5)));
     }
-    return { direction, amount, element_token };
+    return { direction, amount, element_token, delivery_mode };
   };
   const extractAllModalWindowIds = res => {
     const out = [];
@@ -7866,15 +7874,16 @@ const bridgeBytecode =
           if (candidates.length === 1) return snap + ':' + candidates[0];
         };
         const scroll = async (d = 'down', amt = 5) => {
-          const { direction, amount, element_token } = parseScrollArgs(d, amt);
+          const { direction, amount, element_token, delivery_mode } = parseScrollArgs(d, amt);
           if (sess.linuxActive) return wrapLinuxOrObs(await c.scroll({direction, steps: amount}));
           let nextWin;
-          if (!background && platform === 'windows' && !element_token) {
+          if (!background && platform === 'windows' && !element_token && !delivery_mode) {
             nextWin = await baseView.press(direction === 'up' ? 'PageUp' : 'PageDown');
           } else {
             const sArgs = {direction, amount};
             const token = element_token || (background && platform === 'windows' ? primaryScrollToken() : undefined);
             if (token) sArgs.element_token = token;
+            if (delivery_mode) sArgs.delivery_mode = delivery_mode;
             nextWin = await baseView.scroll(sArgs);
           }
           return wrapHydratedOrObs(nextWin);
@@ -10070,12 +10079,13 @@ const bridgeBytecode =
           })),
           scroll: (dirOrOpts = 'down', amt = 5) => dispatchWindowCall('scroll', () => {
             if (dirOrOpts && typeof dirOrOpts === 'object') assertBoundWindowTarget(dirOrOpts);
-            const { direction, amount, element_token } = parseScrollArgs(dirOrOpts, amt);
+            const { direction, amount, element_token, delivery_mode } = parseScrollArgs(dirOrOpts, amt);
             if (parsed.linuxNative) {
               return {direction, steps: amount};
             }
             const args = {pid, window_id, direction, amount};
             if (element_token) args.element_token = element_token;
+            if (delivery_mode) args.delivery_mode = delivery_mode;
             return args;
           }, wantCompact),
           waitFor: (target, opts) => runWaitFor(viewObj, viewObserve, target, opts, 'desktop', ui, () => {

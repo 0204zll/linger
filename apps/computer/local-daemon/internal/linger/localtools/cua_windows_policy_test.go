@@ -322,6 +322,27 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 		}
 	}
 
+	// 2c. Lease is in process A (pid 27608, wid 198788), user switches to window
+	//     B2 (pid 33333, wid 55552), and next fallback targets window B1 (pid
+	//     33333, wid 55551): must refuse with COMPUTER_USER_TOOK_OVER and zero
+	//     bring_to_front calls rather than letting PID==targetPID bypass HWND.
+	front.Store(33333)
+	frontWID.Store(55552)
+	callsBeforeCrossPIDSwitch := len(*calls)
+	_, crossPIDSwitchAct, _, crossPIDSwitchErr := sess.sendWindowsInputDetailed(t.Context(), "scroll", map[string]any{
+		"pid":       33333.0,
+		"window_id": 55551.0,
+		"direction": "up",
+	}, false, false)
+	if uiruntime.ErrorCode(crossPIDSwitchErr) != "COMPUTER_USER_TOOK_OVER" || crossPIDSwitchAct {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER when user switched to B2 and fallback targets B1, act=%v err=%v", crossPIDSwitchAct, crossPIDSwitchErr)
+	}
+	for _, call := range (*calls)[callsBeforeCrossPIDSwitch:] {
+		if call.name == "bring_to_front" {
+			t.Fatalf("bring_to_front must not be called after switch to B2 targeting B1: %+v", (*calls)[callsBeforeCrossPIDSwitch:])
+		}
+	}
+
 	// 3. UIPI block must NOT escalate to foreground.
 	front.Store(999)
 	frontWID.Store(9990)

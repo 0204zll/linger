@@ -29,6 +29,7 @@ func TestGUIReuseKeyNamesNavigationShapesOnly(t *testing.T) {
 		{"no pid", "mcp__computer__click", `{"x":1,"y":2}`, ""},
 		{"foreground scroll", "mcp__computer__scroll", `{"pid":719,"window_id":433,"direction":"down","delivery_mode":"foreground"}`, ""},
 		{"batch with a foreground scroll", "mcp__computer__run_actions", `{"actions":[{"tool":"scroll","pid":719,"window_id":433,"direction":"down"},{"tool":"scroll","pid":719,"window_id":433,"direction":"down","delivery_mode":"foreground"}]}`, ""},
+		{"batch with mixed-case ACTIONS alias", "mcp__computer__run_actions", `{"actions":[{"tool":"press_key","pid":719,"window_id":433,"key":"pagedown"}],"ACTIONS":[{"tool":"click","pid":719,"window_id":433,"delivery_mode":"foreground"}]}`, ""},
 		{"background scroll", "mcp__computer__scroll", `{"pid":719,"window_id":433,"direction":"down","delivery_mode":"background"}`, "scroll@719/433"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -3806,18 +3806,59 @@ func isImagePart(item json.RawMessage) bool {
 	return json.Unmarshal(item, &part) == nil && part.Type == "image"
 }
 
+type canonicalRunActions struct {
+	Actions []map[string]any
+	Read    map[string]any
+}
+
+// decodeCanonicalRunActions parses run_actions strictly by exact lowercase JSON
+// keys (matching permission.GUIReuseKey) and rejects ambiguous mixed-case
+// aliases before review or execution.
+func decodeCanonicalRunActions(args json.RawMessage) (canonicalRunActions, error) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(args, &raw) != nil || raw == nil {
+		return canonicalRunActions{}, fmt.Errorf("actions must list 1 to %d steps: %w", maxBatchActions, errNotSent)
+	}
+	for key := range raw {
+		if (strings.EqualFold(key, "actions") && key != "actions") || (strings.EqualFold(key, "read") && key != "read") {
+			return canonicalRunActions{}, codedErrorf("COMPUTER_INPUT_NOT_SENT", "unsupported batch field spelling %q; use lowercase actions and read: %w", key, errNotSent)
+		}
+	}
+	var out canonicalRunActions
+	actionsRaw, ok := raw["actions"]
+	if !ok || json.Unmarshal(actionsRaw, &out.Actions) != nil || len(out.Actions) == 0 || len(out.Actions) > maxBatchActions {
+		return canonicalRunActions{}, fmt.Errorf("actions must list 1 to %d steps: %w", maxBatchActions, errNotSent)
+	}
+	for i, step := range out.Actions {
+		if step == nil {
+			return canonicalRunActions{}, fmt.Errorf("step %d: must be an object: %w", i+1, errNotSent)
+		}
+		for key := range step {
+			if strings.EqualFold(key, "tool") && key != "tool" {
+				return canonicalRunActions{}, codedErrorf("COMPUTER_INPUT_NOT_SENT", "step %d: unsupported tool field spelling %q; use lowercase tool: %w", i+1, key, errNotSent)
+			}
+			if strings.EqualFold(key, "delivery_mode") && key != "delivery_mode" {
+				return canonicalRunActions{}, codedErrorf("COMPUTER_INPUT_NOT_SENT", "step %d: unsupported delivery_mode spelling %q; use lowercase delivery_mode: %w", i+1, key, errNotSent)
+			}
+		}
+	}
+	if readRaw, ok := raw["read"]; ok && len(readRaw) > 0 && string(readRaw) != "null" {
+		if json.Unmarshal(readRaw, &out.Read) != nil {
+			return canonicalRunActions{}, fmt.Errorf("read must be a JSON object: %w", errNotSent)
+		}
+	}
+	return out, nil
+}
+
 // runActions sends inputs planned on one snapshot in order and reads the last
 // window once. Each step is its own driver call: an input does not replace the
 // snapshot, so later steps keep their tokens, and a token from an older read
 // is refused instead of rebound to another element with the same label, as
 // Cua run_steps would.
 func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-	var params struct {
-		Actions []map[string]any `json:"actions"`
-		Read    map[string]any   `json:"read"`
-	}
-	if json.Unmarshal(args, &params) != nil || len(params.Actions) == 0 || len(params.Actions) > maxBatchActions {
-		return nil, fmt.Errorf("actions must list 1 to %d steps", maxBatchActions)
+	params, err := decodeCanonicalRunActions(args)
+	if err != nil {
+		return nil, err
 	}
 	names := make([]string, len(params.Actions))
 	allBackground := runtime.GOOS == "darwin"

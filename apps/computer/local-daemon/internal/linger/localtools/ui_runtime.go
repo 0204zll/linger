@@ -2267,6 +2267,12 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 		}
 	}
+	if call.Namespace == "computer" && name == "run_actions" {
+		if _, err = decodeCanonicalRunActions(call.Arguments); err != nil {
+			structuredCode = uiruntime.ErrorCode(err)
+			return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}
+		}
+	}
 	fullName := "mcp__" + endpoint.Name + "__" + name
 	write := !permission.ReadOnlyLocalTool(fullName, string(call.Arguments)) || isBlockedOnUnknownDesktopTool(endpoint.Name, name)
 	if write && u.blocked[endpoint.Name] {

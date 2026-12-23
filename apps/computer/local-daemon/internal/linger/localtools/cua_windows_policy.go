@@ -190,12 +190,11 @@ func (c *cuaSession) reviewWindowsForegroundUpgrade(ctx context.Context, name st
 }
 
 // checkWindowsFront enforces user-takeover detection across both PID and HWND
-// on Windows so switching to another window in the same process is never
-// overridden by an automatic foreground fallback.
+// on Windows using one foreground observation: once the session holds a
+// foreground lease, automatic activation is refused whenever the active window
+// is neither the exact target window, the exact leased window, Linger itself,
+// nor this Operation's managed browser.
 func (c *cuaSession) checkWindowsFront(ctx context.Context, targetPID int, targetWID int64) error {
-	if _, err := c.checkFront(ctx, targetPID); err != nil {
-		return err
-	}
 	frontPID, frontWID, err := windowsForegroundWindow(ctx)
 	if err != nil {
 		return err
@@ -203,12 +202,19 @@ func (c *cuaSession) checkWindowsFront(ctx context.Context, targetPID int, targe
 	c.mu.Lock()
 	leased, leasedWID := c.leased, c.leasedWindow
 	c.mu.Unlock()
-	if leased != 0 && leased == frontPID && leasedWID > 0 && frontWID > 0 && frontWID != leasedWID &&
-		!(frontPID == targetPID && frontWID == targetWID) &&
-		!isLingerHostApp(ctx, frontPID) && !c.isOwnedBrowserPID(ctx, frontPID) {
-		return codedErrorf("COMPUTER_USER_TOOK_OVER", "the user switched to window %d of pid %d, so the Computer does not reclaim focus by itself: %w. Ask the user, or if continuing an approved task call ui.computer.bring_to_front({pid, window_id})", frontWID, frontPID, errNotSent)
+	if leased == 0 {
+		return nil
 	}
-	return nil
+	if frontPID == targetPID && (targetWID <= 0 || frontWID == targetWID) {
+		return nil
+	}
+	if frontPID == leased && (leasedWID <= 0 || frontWID == leasedWID) {
+		return nil
+	}
+	if isLingerHostApp(ctx, frontPID) || c.isOwnedBrowserPID(ctx, frontPID) {
+		return nil
+	}
+	return codedErrorf("COMPUTER_USER_TOOK_OVER", "the user brought window %d of pid %d to the front, so the Computer does not reclaim focus by itself: %w. Ask the user, or if continuing an approved task call ui.computer.bring_to_front({pid, window_id})", frontWID, frontPID, errNotSent)
 }
 
 // windowsEnsureForeground verifies user takeover via checkWindowsFront, brings

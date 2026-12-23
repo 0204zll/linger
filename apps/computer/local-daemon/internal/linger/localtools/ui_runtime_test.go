@@ -4846,3 +4846,125 @@ await v.clickMany([1, 2]);
 		t.Fatalf("partial batch with completed step 1 must not be marked not_dispatched: %+v", lastReceipt)
 	}
 }
+
+func TestUIExecWindowsExplicitBackgroundScrollAndAmbiguousBatch(t *testing.T) {
+	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
+	origHost := isLingerHostApp
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
+		isLingerHostApp = origHost
+	})
+	frontmostPID = func(context.Context) (int, error) { return 999, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 999, 9990, nil }
+	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
+
+	var bringToFrontCalls atomic.Int32
+	var scrollModes []string
+	var scrollMu sync.Mutex
+	var pressKeyCalls atomic.Int32
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"OK\""}]}`), nil
+		case "list_windows":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Feishu","title":"R&D","is_on_screen":true}]}}`), nil
+		case "scroll":
+			mode, _ := req.Arguments["delivery_mode"].(string)
+			scrollMu.Lock()
+			scrollModes = append(scrollModes, mode)
+			scrollMu.Unlock()
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "press_key":
+			pressKeyCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "bring_to_front":
+			bringToFrontCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	journal, err := openJournal(filepath.Join(t.TempDir(), "bg-scroll-batch-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{manager: mgr, label: "bg-scroll-op", spec: provider.OperationSpec{AgentID: "agent-bg"}}
+	sess := &cuaSession{op: op, client: client, label: "bg-scroll-op", started: true, desktop: true, permitted: true, goos: "windows"}
+	op.cua = sess
+
+	f := newUIRuntimeDriverFixtureForOS(t, "windows", true, "computer", []string{"get_window_state", "scroll", "press_key", "click", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "run_actions" {
+			return sess.runActions(ctx, args)
+		}
+		return sess.call(ctx, name, args)
+	})
+	op.set = f.set
+
+	req := &recordingUIRequester{allow: func(string) bool { return true }}
+	clear, err := f.set.RegisterToolReviewer(&permission.Reviewer{
+		Requester:    req,
+		LocalAllowed: f.set.LocalAllowed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. v.scroll({ direction: 'down', delivery_mode: 'background' }) must
+	//    forward delivery_mode:"background" to Windows driver and make ZERO
+	//    bring_to_front calls even when background scroll is refused.
+	rawScroll := f.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.scroll({ direction: "down", delivery_mode: "background" });
+`)
+	if !strings.Contains(string(rawScroll), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("expected background scroll refusal, got %s", rawScroll)
+	}
+	scrollMu.Lock()
+	gotModes := slices.Clone(scrollModes)
+	scrollMu.Unlock()
+	if len(gotModes) != 1 || gotModes[0] != "background" {
+		t.Fatalf("expected single background scroll delivery_mode, got %v", gotModes)
+	}
+	if bringToFrontCalls.Load() != 0 {
+		t.Fatalf("explicit background v.scroll must not call bring_to_front, got %d calls", bringToFrontCalls.Load())
+	}
+
+	// 2. Approve a navigation batch (press_key:pagedown) via GUIReuseKey, then
+	//    attempt an ambiguous batch containing both lowercase "actions" and
+	//    "ACTIONS" (carrying a foreground step): must be rejected BEFORE review
+	//    and execution with zero extra driver or activation calls.
+	frontmostPID = func(context.Context) (int, error) { return 27608, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 27608, 198788, nil }
+	rawOK := f.execute(t, `
+return await ui.computer.run_actions({
+  actions: [{ tool: "press_key", pid: 27608, window_id: 198788, key: "pagedown" }]
+});
+`)
+	if strings.Contains(string(rawOK), `"isError":true`) || pressKeyCalls.Load() != 1 || len(req.inputs) != 1 {
+		t.Fatalf("initial approved navigation batch failed: raw=%s pressKey=%d reviews=%d", rawOK, pressKeyCalls.Load(), len(req.inputs))
+	}
+	rawAmbiguous := f.execute(t, `
+return await ui.computer.run_actions({
+  actions: [{ tool: "press_key", pid: 27608, window_id: 198788, key: "pagedown" }],
+  ACTIONS: [{ tool: "click", pid: 27608, window_id: 198788, delivery_mode: "foreground" }]
+});
+`)
+	if !strings.Contains(string(rawAmbiguous), "COMPUTER_INPUT_NOT_SENT") || !strings.Contains(string(rawAmbiguous), "unsupported batch field spelling") {
+		t.Fatalf("expected ambiguous run_actions batch to be rejected pre-review, got %s", rawAmbiguous)
+	}
+	if len(req.inputs) != 1 || pressKeyCalls.Load() != 1 || bringToFrontCalls.Load() != 0 {
+		t.Fatalf("ambiguous batch must not reach reviewer or driver: reviews=%d pressKey=%d btf=%d", len(req.inputs), pressKeyCalls.Load(), bringToFrontCalls.Load())
+	}
+}
