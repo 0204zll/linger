@@ -4968,3 +4968,162 @@ return await ui.computer.run_actions({
 		t.Fatalf("ambiguous batch must not reach reviewer or driver: reviews=%d pressKey=%d btf=%d", len(req.inputs), pressKeyCalls.Load(), bringToFrontCalls.Load())
 	}
 }
+
+func TestUIExecWindowsExplicitBackgroundKeyHelpersAndPartialBatchNoReplay(t *testing.T) {
+	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
+	origHost := isLingerHostApp
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
+		isLingerHostApp = origHost
+	})
+	frontmostPID = func(context.Context) (int, error) { return 27608, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 27608, 198788, nil }
+	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
+
+	var bringToFrontCalls atomic.Int32
+	var modesMu sync.Mutex
+	var keyModes []string
+
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"OK\""}]}`), nil
+		case "list_windows":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Feishu","title":"R&D","is_on_screen":true}]}}`), nil
+		case "press_key", "hotkey":
+			mode, _ := req.Arguments["delivery_mode"].(string)
+			modesMu.Lock()
+			keyModes = append(keyModes, req.Name+":"+mode)
+			modesMu.Unlock()
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "bring_to_front":
+			bringToFrontCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	journal, err := openJournal(filepath.Join(t.TempDir(), "bg-key-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{manager: mgr, label: "bg-key-op", spec: provider.OperationSpec{AgentID: "agent-bg-key"}}
+	sess := &cuaSession{op: op, client: client, label: "bg-key-op", started: true, desktop: true, permitted: true, goos: "windows"}
+	op.cua = sess
+
+	f := newUIRuntimeDriverFixtureForOS(t, "windows", false, "computer", []string{"get_window_state", "press_key", "hotkey", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "run_actions" {
+			return sess.runActions(ctx, args)
+		}
+		return sess.call(ctx, name, args)
+	})
+	op.set = f.set
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. v.press / repeated v.press / v.hotkey with delivery_mode:"background"
+	//    forward the mode to Windows driver and make ZERO bring_to_front calls.
+	for _, script := range []string{
+		`const v = await ui.window(27608, 198788).observe(); await v.press("PageDown", { delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.press("PageDown", { repeat: 2, delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.hotkey({ keys: ["ctrl", "c"], delivery_mode: "background" });`,
+	} {
+		raw := f.execute(t, script)
+		if !strings.Contains(string(raw), "COMPUTER_INPUT_NOT_SENT") {
+			t.Fatalf("expected refused background key for %s, got %s", script, raw)
+		}
+	}
+	modesMu.Lock()
+	gotKeyModes := slices.Clone(keyModes)
+	modesMu.Unlock()
+	wantModes := []string{"press_key:background", "press_key:background", "hotkey:background"}
+	if !slices.Equal(gotKeyModes, wantModes) {
+		t.Fatalf("key delivery modes = %v, want %v", gotKeyModes, wantModes)
+	}
+	if bringToFrontCalls.Load() != 0 {
+		t.Fatalf("explicit background key helpers must not call bring_to_front, got %d", bringToFrontCalls.Load())
+	}
+
+	// 2. Partial macOS key batch (repeat: 2) where step 1 completes and step 2
+	//    hits ErrFrontWindowBlocked through real runActions' stopped() handler:
+	//    stopped() must omit front_window_blocked so runtime.mjs never replays
+	//    step 1 individually.
+	if runtime.GOOS == "darwin" {
+		var stepIdx atomic.Int32
+		blockStep2Client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+			if method != "tools/call" {
+				return json.RawMessage(`{}`), nil
+			}
+			var req struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(params, &req)
+			switch req.Name {
+			case "list_windows":
+				if stepIdx.Load() >= 1 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"Listed 2 windows."}],"structuredContent":{"windows":[{"pid":27608,"window_id":999999,"app_name":"Notes","title":"Other","is_on_screen":true,"z_index":10},{"pid":27608,"window_id":198788,"app_name":"Notes","title":"Doc","is_on_screen":true,"z_index":20}]}}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Notes","title":"Doc","is_on_screen":true,"z_index":10}]}}`), nil
+			case "press_key":
+				stepIdx.Add(1)
+				return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+			}
+		})
+		journal2, err := openJournal(filepath.Join(t.TempDir(), "partial-key-journal.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr2 := &Manager{journal: journal2, goos: "darwin"}
+		op2 := &operation{manager: mgr2, label: "partial-key-op", spec: provider.OperationSpec{AgentID: "agent-partial"}}
+		sess2 := &cuaSession{op: op2, client: blockStep2Client, label: "partial-key-op", started: true, desktop: true, permitted: true, goos: "darwin"}
+		op2.cua = sess2
+
+		var batchCallCount atomic.Int32
+		f3 := newUIRuntimeDriverFixtureForOS(t, "darwin", false, "computer", []string{"get_window_state", "press_key", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+			switch name {
+			case "get_window_state":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"OK\""}]}`), nil
+			case "run_actions":
+				batchCallCount.Add(1)
+				return sess2.runActions(ctx, args)
+			case "press_key":
+				batchCallCount.Add(100)
+				return json.RawMessage(`{"content":[{"type":"text","text":"replayed"}]}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+			}
+		})
+		clear3, err := f3.set.RegisterToolReviewer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear3()
+
+		rawPartial := f3.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.press("down", { repeat: 2 });
+`)
+		if !strings.Contains(string(rawPartial), "Step 1 completed") {
+			t.Fatalf("expected partial batch failure after step 1 completed, got %s", rawPartial)
+		}
+		if batchCallCount.Load() != 1 || stepIdx.Load() != 1 {
+			t.Fatalf("partial key batch must not replay step 1 individually: batchCalls=%d driverPresses=%d", batchCallCount.Load(), stepIdx.Load())
+		}
+	}
+}

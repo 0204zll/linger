@@ -1075,7 +1075,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			bgAXHandled = true
 		}
 	}
-	if !bgAXHandled && (appKeys || runtime.GOOS == "darwin" && foregroundInput(name, arguments)) {
+	if !bgAXHandled && (appKeys || c.targetOS() == "darwin" && foregroundInput(name, arguments)) {
 		focusStarted := time.Now()
 		targetPanel, err := c.focusAppWithPanel(ctx, name, arguments)
 		focusMs = time.Since(focusStarted).Milliseconds()
@@ -1476,7 +1476,7 @@ func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments ma
 	// focused field through Cua's desktop session, as a person's keys do.
 	// The Computer's own browser is never brought forward: its keys go to its
 	// window in the background, which works while it is hidden.
-	appKeys = runtime.GOOS == "darwin" && keyboardInput(name, arguments)
+	appKeys = c.targetOS() == "darwin" && keyboardInput(name, arguments)
 	if appKeys && agentChrome {
 		if err := c.agentChromeKeys(ctx, arguments); err != nil {
 			return false, false, err
@@ -3985,9 +3985,10 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		if code := uiruntime.ErrorCode(cause); code != "" {
 			sc["code"] = code
 		}
-		if errors.Is(cause, uiruntime.ErrFrontWindowBlocked) {
-			sc["error_reason"] = "front_window_blocked"
-		} else if errors.Is(cause, errUIReviewDenied) {
+		// stopped is only used after at least one step completed (first > 0).
+		// Do not emit front_window_blocked here, or runtime.mjs would retry
+		// the entire run_actions call individually and replay completed steps.
+		if errors.Is(cause, errUIReviewDenied) {
 			sc["error_reason"] = "review_denied"
 		}
 		return json.Marshal(map[string]any{

@@ -3539,6 +3539,14 @@ const bridgeBytecode =
   };
   const isNonRootPath = (url, origin) => { const rest = url.slice(origin.length); return rest !== '' && rest !== '/'; };
   const humanPageDirectPathNote = 'Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.';
+  const parseDeliveryMode = raw => {
+    if (raw === undefined) return undefined;
+    const mode = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (mode !== 'background' && mode !== 'foreground') {
+      throw new Error('Unsupported delivery_mode "' + String(raw) + '"; use "background" or "foreground".');
+    }
+    return mode;
+  };
   const parseScrollArgs = (dirOrOpts = 'down', amt = 5) => {
     let direction = 'down';
     let amount = 5;
@@ -3555,13 +3563,7 @@ const bridgeBytecode =
       if (typeof dirOrOpts.element_token === 'string' && dirOrOpts.element_token.trim()) {
         element_token = dirOrOpts.element_token.trim();
       }
-      if (dirOrOpts.delivery_mode !== undefined) {
-        const mode = typeof dirOrOpts.delivery_mode === 'string' ? dirOrOpts.delivery_mode.trim().toLowerCase() : '';
-        if (mode !== 'background' && mode !== 'foreground') {
-          throw new Error('Unsupported scroll delivery_mode "' + String(dirOrOpts.delivery_mode) + '"; use "background" or "foreground".');
-        }
-        delivery_mode = mode;
-      }
+      delivery_mode = parseDeliveryMode(dirOrOpts.delivery_mode);
     } else {
       direction = typeof dirOrOpts === 'string' && dirOrOpts.trim() ? dirOrOpts.trim().toLowerCase() : 'down';
       amount = Math.max(1, Math.min(20, Math.round(Number(amt) || 5)));
@@ -10022,10 +10024,12 @@ const bridgeBytecode =
             if (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj)) {
               assertBoundWindowTarget(keyOrObj);
               const repeatCount = parseRepeatCount(keyOrObj.n !== undefined ? keyOrObj.n : keyOrObj.repeat);
+              const delivery_mode = parseDeliveryMode(keyOrObj.delivery_mode);
+              const withMode = base => (delivery_mode ? {...base, delivery_mode} : base);
               if (Array.isArray(keyOrObj.keys)) {
                 const keys = normalizeDesktopChord(keyOrObj.keys);
                 if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
-                return runRepeatedKey('hotkey', {pid, window_id, keys}, repeatCount);
+                return runRepeatedKey('hotkey', withMode({pid, window_id, keys}), repeatCount);
               }
               if (typeof keyOrObj.key !== 'string' || (keyOrObj.key !== ' ' && !keyOrObj.key.trim())) {
                 throw invalidKeyErr();
@@ -10035,17 +10039,17 @@ const bridgeBytecode =
               if (parts.length >= 2) {
                 const keys = normalizeDesktopChord([...mods, ...parts]);
                 if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
-                return runRepeatedKey('hotkey', {pid, window_id, keys}, repeatCount);
+                return runRepeatedKey('hotkey', withMode({pid, window_id, keys}), repeatCount);
               }
               if (mods.length > 0) {
                 const normMods = normalizeDesktopChord(mods);
                 const normKey = normalizeDesktopKey(parts[0], true);
                 if (!normKey || normMods.some(m => !m)) throw invalidKeyErr();
-                return runRepeatedKey('press_key', {pid, window_id, key: normKey, modifiers: normMods}, repeatCount);
+                return runRepeatedKey('press_key', withMode({pid, window_id, key: normKey, modifiers: normMods}), repeatCount);
               }
               const normKey = normalizeDesktopKey(parts[0], false);
               if (!normKey) throw invalidKeyErr();
-              return runRepeatedKey('press_key', {pid, window_id, key: normKey}, repeatCount);
+              return runRepeatedKey('press_key', withMode({pid, window_id, key: normKey}), repeatCount);
             }
             if (rest.length === 1 && Array.isArray(rest[0])) {
               if (typeof keyOrObj !== 'string') throw invalidKeyErr();
@@ -10072,11 +10076,24 @@ const bridgeBytecode =
             if (!normKey) throw invalidKeyErr();
             return sendKey('press_key', () => ({pid, window_id, key: normKey}));
           },
-          hotkey: (...args) => sendKey('hotkey', () => ({
-            pid,
-            window_id,
-            keys: parseDesktopHotkeyKeys(args, assertBoundWindowTarget),
-          })),
+          hotkey: (...args) => sendKey('hotkey', () => {
+            let delivery_mode;
+            let keyArgs = args;
+            if (args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+              delivery_mode = parseDeliveryMode(args[0].delivery_mode);
+            } else if (args.length >= 2 && args[args.length - 1] && typeof args[args.length - 1] === 'object' && !Array.isArray(args[args.length - 1])) {
+              assertBoundWindowTarget(args[args.length - 1]);
+              delivery_mode = parseDeliveryMode(args[args.length - 1].delivery_mode);
+              keyArgs = args.slice(0, -1);
+            }
+            const out = {
+              pid,
+              window_id,
+              keys: parseDesktopHotkeyKeys(keyArgs, assertBoundWindowTarget),
+            };
+            if (delivery_mode) out.delivery_mode = delivery_mode;
+            return out;
+          }),
           scroll: (dirOrOpts = 'down', amt = 5) => dispatchWindowCall('scroll', () => {
             if (dirOrOpts && typeof dirOrOpts === 'object') assertBoundWindowTarget(dirOrOpts);
             const { direction, amount, element_token, delivery_mode } = parseScrollArgs(dirOrOpts, amt);
