@@ -226,7 +226,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   while its confirmation binds the whole instruction.
 
 - Tracking Item lists, proactive previews and plan lookups select open items
-  regardless of age or due date. Only enabled Routines count as active checks.
+  regardless of age or due date. Lists and idle review count only enabled
+  Routines in active Rooms.
   A change to kind, content, due time or due text on an open item, or a status
   change, advances `updated_at`. A citation change alone leaves it unchanged.
   Treat `revision` as an opaque version. Use the value returned by TeamHub
@@ -242,7 +243,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Closed IDs reject further edits and scheduling. Quiet plans carry their
   IDs and reload open items before delivery. A legacy plan without IDs
   rebuilds the owner's current open set once per delivery batch. Memory
-  requests planning after each write batch. Idle closures use `close_if_idle`
+  requests planning after all writes succeed. Idle closures use `close_if_idle`
   to recheck the revision, deadline and enabled Routines under lock.
   Notification sends lock the named items before allocating a Room sequence.
   Quiet delivery locks items in ID order and publishes in queue order.

@@ -42,6 +42,8 @@ no further prompt. A requested result stays open through partial progress.
 For an important deadline, check while action is possible and again at the
 promised time. Keep an overdue date until a new date is confirmed. Use a
 separate Routine for a retry, and explain a consequential delay once.
+Schedule Routines outside 22:00–08:00 in the Human's local time unless
+the matter is urgent or the Human requested that time.
 
 The open-item preview stays short. The full list includes `notified_message_ids`
 in send order. Another Me checks relevant earlier messages when a repeated
@@ -71,8 +73,8 @@ cleanup header that old servers ignore. New TeamHub uses the closed-only
 policy for either request. A rollback to both old services restores the old
 cleanup behavior.
 
-Memory saves each batch before requesting a plan for its open items.
-If the planning request fails, the saved changes remain. A pending plan
+Memory saves all batches before requesting plans for changed open items.
+A failed planning request leaves all cancellations in effect. A pending plan
 without IDs is rebuilt from the owner's current open items at delivery.
 If none remain, TeamHub drops the plan.
 

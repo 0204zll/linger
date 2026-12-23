@@ -32,13 +32,14 @@ func TestPlainRoutineWakeGetsNothingAdded(t *testing.T) {
 	}
 }
 
-func TestTrackingWakeUsesItemScopedSends(t *testing.T) {
+func TestTrackingWakeUsesTheProactiveSkill(t *testing.T) {
 	note := trackingNote(store.RoomReminder{TrackingItemID: pgtype.Text{String: "ti_review", Valid: true}})
 	skill, err := builtinskills.FS.ReadFile(path.Join(proactiveSkillPackage(t), "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"notified_message_ids", "message read --message-ids", "--notify-item <id>@<revision>", "tracking_item_conflict",
+		"22:00–08:00 unless it is urgent or the Human asked",
 		"--schema --json", "input_schema.properties", "tracking_items", "without the optional flag"} {
 		if !strings.Contains(string(skill), want) {
 			t.Errorf("proactive-response lacks %q", want)

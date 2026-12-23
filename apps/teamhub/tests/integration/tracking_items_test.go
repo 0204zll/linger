@@ -232,6 +232,11 @@ func TestTrackingItemsLongPlansKeepEveryOpenID(t *testing.T) {
 
 func TestTrackingItemsCloseAfterRoomDeletion(t *testing.T) {
 	allowParallelIntegrationTest(t)
+	t.Run("live check remains", func(t *testing.T) { checkTrackingRoomDeletion(t, true) })
+	t.Run("only deleted Room", func(t *testing.T) { checkTrackingRoomDeletion(t, false) })
+}
+
+func checkTrackingRoomDeletion(t *testing.T, keepLive bool) {
 	env, pool := newConnectedAnotherMeEnv(t, nil)
 	ctx := t.Context()
 	alice := env.login("alice", alicePassword)
@@ -251,7 +256,11 @@ func TestTrackingItemsCloseAfterRoomDeletion(t *testing.T) {
 	}
 	item := result.Items[0]
 	next := time.Now().Add(time.Hour)
-	for _, id := range []string{room, live} {
+	rooms := []string{room}
+	if keepLive {
+		rooms = append(rooms, live)
+	}
+	for _, id := range rooms {
 		caller := reminder.AgentCaller(reminder.Authority{TenantID: acmeTenant, RoomID: id, ActorID: agent})
 		if _, err := reminder.New(pool).Create(ctx, caller, id, "link-"+id, make([]byte, 32), reminder.CreateInput{
 			Name: "Status", Instruction: "Check progress", MentionActorID: &agent,
@@ -263,13 +272,33 @@ func TestTrackingItemsCloseAfterRoomDeletion(t *testing.T) {
 	if code, _, body := env.request(alice, http.MethodDelete, "/v0/rooms/"+room, nil, ""); code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", code, body)
 	}
-	if closed, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}); err != nil || closed.Status != "done" {
-		t.Fatalf("close after deletion: %s %v", closed.Status, err)
+	page, err := svc.List(ctx, owner, "", 100, false)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list after deletion: %+v %v", page, err)
+	}
+	wantLive := len(rooms) - 1
+	if got := len(page.Items[0].Routines); got != wantLive {
+		t.Errorf("active Routines after deletion: got %d want %d", got, wantLive)
+	}
+	version := reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}
+	review, err := svc.Apply(ctx, owner, reminder.TrackingChanges{CloseIfIdle: []reminder.TrackingVersion{version}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keepLive {
+		if len(review.Items) != 0 {
+			t.Fatal("idle review ignored a live Routine")
+		}
+		if closed, err := svc.Done(ctx, owner, version); err != nil || closed.Status != "done" {
+			t.Fatalf("close after deletion: %s %v", closed.Status, err)
+		}
+	} else if len(review.Items) != 1 || review.Items[0].Status != "done" {
+		t.Fatalf("deleted Room blocked idle closure: %+v", review)
 	}
 	if countRows(t, env, "SELECT count(*) FROM room_reminders WHERE tracking_item_id=$1", item.ID) != 0 {
 		t.Fatal("linked Routines survived")
 	}
-	for id, want := range map[string]int{live: 1, room: 0} {
+	for id, want := range map[string]int{live: wantLive, room: 0} {
 		if got := countRows(t, env, `SELECT count(*) FROM room_events WHERE room_id=$1 AND event_type='routine.changed' AND payload->>'change_kind'='deleted'`, id); got != want {
 			t.Fatalf("Room %s deletion events: got %d want %d", id, got, want)
 		}

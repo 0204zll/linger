@@ -733,9 +733,10 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   Outcome tracking continues through partial progress, missed dates and unavailable evidence.
   A confirmed change updates the business date. Explicit cancellation closes the obligation.
   Reconciliation skips unchanged facts and uses retained completions to avoid duplicate
-  creations. TeamHub commits up to 200 changes per batch. After each successful
-  batch, Memory separately requests planning for the changed open items.
-  If planning fails, the items remain saved and the request reports an error.
+  creations. TeamHub commits up to 200 changes per batch, including withdrawals.
+  Memory finishes all writes before requesting plans for the changed open items.
+  A planning failure leaves all writes in place, including cancellations, and
+  the request reports an error.
   Daily also runs maintenance on days without Sessions. On each local monthly anniversary
   from month three after the last substantive update (clamped to month end), Memory reviews
   open items with no future deadline or active Routine. The model can close only IDs from that

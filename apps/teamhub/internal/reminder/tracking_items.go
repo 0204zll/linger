@@ -131,10 +131,15 @@ func trackingStableID(owner TrackingOwner, key string) string {
 	return "ti_" + hex.EncodeToString(sum[:16])
 }
 
+// Lists and idle review must agree on which Rooms can still fire a Routine.
+const trackingRoutineSource = ` FROM room_reminders r
+ JOIN rooms room ON room.id=r.room_id AND room.tenant_id=r.tenant_id
+ WHERE room.deletion_started_at IS NULL AND room.deleted_at IS NULL`
+
 const trackingColumns = `i.id,i.kind,i.content,i.due_at,i.due_text,i.source_ref,
  i.source_date::text,i.source_timezone,i.status,i.created_at,i.updated_at,i.revision,i.notified_message_ids,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('routine_id',r.id,'purpose',r.tracking_purpose) ORDER BY r.id)
- FROM room_reminders r WHERE r.tracking_item_id=i.id AND r.enabled), '[]'::jsonb)`
+` + trackingRoutineSource + ` AND r.tracking_item_id=i.id AND r.enabled), '[]'::jsonb)`
 
 func scanTrackingItem(row pgx.Row) (TrackingItem, error) {
 	var item TrackingItem
@@ -277,8 +282,9 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
  SET status='done', updated_at=now(), revision=revision+1
  WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'
  AND (due_at IS NULL OR due_at <= now()) AND NOT EXISTS (
-  SELECT 1 FROM (SELECT enabled FROM room_reminders WHERE tenant_id=$1
-   AND tracking_item_id=$3 ORDER BY id FOR UPDATE) r WHERE r.enabled
+  SELECT 1 FROM (SELECT r.enabled`+trackingRoutineSource+`
+   AND r.tenant_id=$1 AND r.tracking_item_id=$3 ORDER BY r.id FOR UPDATE OF r) checks
+  WHERE checks.enabled
  )`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision)
 		if err != nil {
 			return TrackingResult{}, err

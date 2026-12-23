@@ -397,7 +397,11 @@ export async function updateTrackingItems(
     create?: TrackingItemCreate;
     update?: S["TrackingItemUpdate"];
     review?: S["TrackingItemVersion"];
+    retract?: S["TrackingItemVersion"];
   }> = [
+    ...(input.retract ?? []).map(({ id, revision }) => ({
+      retract: { id, expected_revision: revision },
+    })),
     ...[...creates.values()].map((create) => ({ create })),
     ...[...updates.values()].map((update) => ({ update })),
     ...idle.map((review) => ({ review })),
@@ -405,10 +409,6 @@ export async function updateTrackingItems(
   let deleted = 0;
   const changed = new Set<string>();
   let closedByReview = 0;
-  const retractions = (input.retract ?? []).map((item) => ({
-    id: item.id,
-    expected_revision: item.revision,
-  }));
   // Even an empty day performs cleanup, after retaining done evidence above.
   for (let offset = 0; offset < Math.max(1, commands.length); offset += 200) {
     const batch = commands.slice(offset, offset + 200);
@@ -417,27 +417,29 @@ export async function updateTrackingItems(
       ...(review.length ? { close_if_idle: review } : {}),
       create: batch.flatMap((c) => (c.create ? [c.create] : [])),
       update: batch.flatMap((c) => (c.update ? [c.update] : [])),
-      delete: offset === 0 ? retractions : [],
+      delete: batch.flatMap((c) => (c.retract ? [c.retract] : [])),
       prune: (input.prune ?? true) && offset + 200 >= commands.length,
     });
     deleted += result.deleted.length;
-    const toPlan: string[] = [];
     for (const item of result.items) {
-      if (item.status === "open" && !result.deleted.includes(item.id)) {
-        changed.add(item.id);
-        toPlan.push(item.id);
-      } else if (review.some((candidate) => candidate.id === item.id)) {
-        closedByReview++;
+      if (item.status === "open") changed.add(item.id);
+      else {
+        changed.delete(item.id);
+        if (review.some((candidate) => candidate.id === item.id))
+          closedByReview++;
       }
     }
-    if (toPlan.length) await store.plan(input.owner, toPlan);
     for (const id of result.deleted) changed.delete(id);
   }
+  // A failed planning request must not prevent a later cancellation from being saved.
+  const planned = [...changed];
+  for (let offset = 0; offset < planned.length; offset += 200)
+    await store.plan(input.owner, planned.slice(offset, offset + 200));
   return {
     created: creates.size,
     updated: updates.size + closedByReview,
     deleted,
-    planned: changed.size,
+    planned: planned.length,
   };
 }
 /**

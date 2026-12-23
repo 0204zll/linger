@@ -311,6 +311,51 @@ describe("nightly tracking reconciliation", () => {
     expect(plan).toHaveBeenCalledWith(owner, [item(1).id]);
   });
 
+  it("saves a later cancellation before requesting a plan that fails", async () => {
+    const current = item(1);
+    const { store, apply, plan } = setup([current]);
+    const created = Array.from({ length: 200 }, (_, i) => item(i + 2));
+    apply
+      .mockResolvedValueOnce({ items: created, deleted: [] })
+      .mockResolvedValueOnce({ items: [item(1, "done")], deleted: [] });
+    plan.mockRejectedValueOnce(new Error("planning unavailable"));
+    await expect(
+      updateTrackingItems(input, store, async ({ user }) =>
+        JSON.parse(user).phase === "extract"
+          ? { create: created.map(({ id }) => ({ ...fields, content: id })) }
+          : {
+              matched: [],
+              update: [{ ...fields, id: current.id, status: "done" }],
+            },
+      ),
+    ).rejects.toThrow("planning unavailable");
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[0]![1].create).toHaveLength(200);
+    expect(apply.mock.calls[1]![1]).toMatchObject({
+      update: [
+        { id: current.id, status: "done", expected_revision: current.revision },
+      ],
+      prune: true,
+    });
+    expect(plan).toHaveBeenCalledWith(
+      owner,
+      created.map(({ id }) => id),
+    );
+  });
+
+  it("counts Pocket Note withdrawals in the write batch limit", async () => {
+    const retract = Array.from({ length: 201 }, (_, i) => item(i + 1));
+    const { store, apply, plan } = setup(retract);
+    await updateTrackingItems(
+      { ...input, sessions: [], prune: false, retract },
+      store,
+    );
+    expect(apply.mock.calls.map(([, batch]) => batch.delete.length)).toEqual([
+      200, 1,
+    ]);
+    expect(plan).not.toHaveBeenCalled();
+  });
+
   it("plans nothing when nothing changed", async () => {
     const { store, plan } = setup();
     await updateTrackingItems({ ...input, sessions: [] }, store);
