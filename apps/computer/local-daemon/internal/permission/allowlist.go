@@ -108,13 +108,25 @@ func ReadOnlyLocalTool(tool, input string) bool {
 		// Background scroll only moves a viewport without taking focus.
 		// Foreground scroll activates a window and moves the pointer, so it
 		// must go through review (and GUIReuseKey excludes it from reuse).
-		var arguments struct {
-			DeliveryMode string `json:"delivery_mode"`
-		}
-		if json.Unmarshal([]byte(input), &arguments) != nil {
+		// Decode into a map (not a Go struct) so mixed-case keys like
+		// "DELIVERY_MODE" cannot override lowercase "delivery_mode".
+		var arguments map[string]any
+		if json.Unmarshal([]byte(input), &arguments) != nil || arguments == nil {
 			return false
 		}
-		return arguments.DeliveryMode == "" || arguments.DeliveryMode == "background"
+		for key, raw := range arguments {
+			if !strings.EqualFold(key, "delivery_mode") {
+				continue
+			}
+			if key != "delivery_mode" {
+				return false
+			}
+			mode, ok := raw.(string)
+			if !ok || (mode != "" && mode != "background") {
+				return false
+			}
+		}
+		return true
 	}
 	if tool == "mcp__computer__get_desktop_state" {
 		return runtime.GOOS != "darwin"

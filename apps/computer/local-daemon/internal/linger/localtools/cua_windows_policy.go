@@ -55,6 +55,11 @@ func windowsInputRefusal(name string, arguments map[string]any) error {
 	if !inputTools[name] {
 		return nil
 	}
+	for key := range arguments {
+		if strings.EqualFold(key, "delivery_mode") && key != "delivery_mode" {
+			return codedErrorf("COMPUTER_INPUT_NOT_SENT", "unsupported delivery_mode spelling %q on Windows; use lowercase delivery_mode: %w", key, errNotSent)
+		}
+	}
 	if mode, ok := arguments["delivery_mode"]; ok && mode != "background" && mode != "foreground" {
 		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "unsupported delivery_mode %v on Windows; use background or foreground (or omit delivery_mode to prefer background with automatic foreground fallback): %w", mode, errNotSent)
 	}
@@ -184,9 +189,31 @@ func (c *cuaSession) reviewWindowsForegroundUpgrade(ctx context.Context, name st
 	return runReview()
 }
 
-// windowsEnsureForeground verifies user takeover via checkFront, brings the
-// target window forward on Windows, verifies both PID and HWND are in front,
-// and records the session foreground lease.
+// checkWindowsFront enforces user-takeover detection across both PID and HWND
+// on Windows so switching to another window in the same process is never
+// overridden by an automatic foreground fallback.
+func (c *cuaSession) checkWindowsFront(ctx context.Context, targetPID int, targetWID int64) error {
+	if _, err := c.checkFront(ctx, targetPID); err != nil {
+		return err
+	}
+	frontPID, frontWID, err := windowsForegroundWindow(ctx)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	leased, leasedWID := c.leased, c.leasedWindow
+	c.mu.Unlock()
+	if leased != 0 && leased == frontPID && leasedWID > 0 && frontWID > 0 && frontWID != leasedWID &&
+		!(frontPID == targetPID && frontWID == targetWID) &&
+		!isLingerHostApp(ctx, frontPID) && !c.isOwnedBrowserPID(ctx, frontPID) {
+		return codedErrorf("COMPUTER_USER_TOOK_OVER", "the user switched to window %d of pid %d, so the Computer does not reclaim focus by itself: %w. Ask the user, or if continuing an approved task call ui.computer.bring_to_front({pid, window_id})", frontWID, frontPID, errNotSent)
+	}
+	return nil
+}
+
+// windowsEnsureForeground verifies user takeover via checkWindowsFront, brings
+// the target window forward on Windows, verifies both PID and HWND are in
+// front, and records the session foreground lease (PID + HWND).
 func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, arguments map[string]any, agentChrome bool) (int64, error) {
 	pid, wid := c.targetWindow(arguments)
 	if _, _, _, _, shared := c.sharedBrowserWindowMeta(float64(pid), float64(wid)); agentChrome || shared {
@@ -195,7 +222,7 @@ func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, a
 	if pid <= 0 || wid <= 0 {
 		return 0, codedErrorf("COMPUTER_TARGET_REQUIRED", "foreground %s on Windows requires pid and window_id: %w", name, errNotSent)
 	}
-	if _, err := c.checkFront(ctx, int(pid)); err != nil {
+	if err := c.checkWindowsFront(ctx, int(pid), wid); err != nil {
 		return 0, err
 	}
 	started := time.Now()
@@ -225,6 +252,7 @@ func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, a
 	}
 	c.mu.Lock()
 	c.leased = int(pid)
+	c.leasedWindow = wid
 	c.mu.Unlock()
 	return focusMs, nil
 }
@@ -241,7 +269,7 @@ func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, 
 			return nil, false, 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "bring_to_front is disabled on shared everyday browser windows on Windows: %w", errNotSent)
 		}
 		if respectUserFocus && pid > 0 {
-			if _, frontErr := c.checkFront(ctx, int(pid)); frontErr != nil {
+			if frontErr := c.checkWindowsFront(ctx, int(pid), wid); frontErr != nil {
 				return nil, false, 0, frontErr
 			}
 		}
@@ -251,6 +279,7 @@ func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, 
 		if err == nil && !failed(result) && pid > 0 {
 			c.mu.Lock()
 			c.leased = int(pid)
+			c.leasedWindow = wid
 			c.mu.Unlock()
 			activatedForeground = true
 		}

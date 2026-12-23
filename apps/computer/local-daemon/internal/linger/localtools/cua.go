@@ -58,8 +58,10 @@ type cuaSession struct {
 	// lost marks a session whose service has exited; the Operation opens a
 	// new one on its next call.
 	lost bool
-	// leased is the macOS app the Computer last brought to the front, or 0.
-	leased int
+	// leased is the app the Computer last brought to the front, or 0;
+	// leasedWindow is the specific window_id leased on Windows, or 0.
+	leased       int
+	leasedWindow int64
 	// focus is, per macOS app, the window the Computer last saw become the
 	// app's key window. Cua's z_index does not follow a window raised inside
 	// an app, so this record decides which window holds the keys.

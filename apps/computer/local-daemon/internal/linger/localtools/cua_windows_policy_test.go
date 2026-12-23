@@ -40,6 +40,7 @@ func TestWindowsInputRefusal(t *testing.T) {
 		{"foreground scroll allowed", "scroll", map[string]any{"pid": 1.0, "window_id": 2.0, "delivery_mode": "foreground"}, native, false, nil},
 		{"foreground keys allowed", "type_text", map[string]any{"pid": 1.0, "window_id": 2.0, "delivery_mode": "foreground"}, native, false, nil},
 		{"invalid delivery_mode refused", "scroll", map[string]any{"pid": 1.0, "delivery_mode": "magic"}, native, true, []string{"unsupported delivery_mode"}},
+		{"conflicting delivery_mode casing refused", "scroll", map[string]any{"pid": 1.0, "delivery_mode": "foreground", "DELIVERY_MODE": "background"}, native, true, []string{"unsupported delivery_mode spelling"}},
 		{"desktop point", "scroll", map[string]any{"x": 1.0, "y": 1.0, "scope": "desktop"}, native, true, []string{"Omit scope and target a window with pid and window_id from list_windows, or tell the user what you could not do"}},
 		{"window scope", "click", map[string]any{"pid": 1.0, "scope": "window"}, native, false, nil},
 		{"chromium double click allowed via controlled foreground", "double_click", map[string]any{"pid": 1.0, "window_id": 2.0}, chromium, false, nil},
@@ -299,6 +300,26 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 	}, false, false)
 	if uiruntime.ErrorCode(takeoverErr) != "COMPUTER_USER_TOOK_OVER" {
 		t.Fatalf("expected COMPUTER_USER_TOOK_OVER when user switched apps, got %v", takeoverErr)
+	}
+
+	// 2b. When user switched to a different window (198799) of the SAME leased
+	//     process (27608), automatic fallback targeting window A (198788) must
+	//     refuse with COMPUTER_USER_TOOK_OVER and make ZERO bring_to_front calls.
+	front.Store(27608)
+	frontWID.Store(198799)
+	callsBeforeSamePIDSwitch := len(*calls)
+	_, samePIDSwitchAct, _, samePIDSwitchErr := sess.sendWindowsInputDetailed(t.Context(), "scroll", map[string]any{
+		"pid":       27608.0,
+		"window_id": 198788.0,
+		"direction": "up",
+	}, false, false)
+	if uiruntime.ErrorCode(samePIDSwitchErr) != "COMPUTER_USER_TOOK_OVER" || samePIDSwitchAct {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER when user switched windows in same PID, act=%v err=%v", samePIDSwitchAct, samePIDSwitchErr)
+	}
+	for _, call := range (*calls)[callsBeforeSamePIDSwitch:] {
+		if call.name == "bring_to_front" {
+			t.Fatalf("bring_to_front must not be called after same-PID window switch: %+v", (*calls)[callsBeforeSamePIDSwitch:])
+		}
 	}
 
 	// 3. UIPI block must NOT escalate to foreground.
