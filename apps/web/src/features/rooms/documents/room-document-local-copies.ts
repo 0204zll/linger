@@ -44,17 +44,19 @@ interface OpenDocumentSession {
   readOnly?: boolean;
 }
 
+interface PendingCopyRecovery {
+  actorId: string;
+  documentId: string;
+  copyName?: string;
+  copyId?: string;
+  update?: Uint8Array;
+}
+
 interface DocumentPersistenceRecord {
   snapshot: DocumentPersistenceSnapshot;
   probe?: Promise<boolean>;
   lastDurableSequence?: number;
   recoveringEditor?: OpenDocumentSession;
-  // A clean disk read cannot acknowledge an edit that failed to reach disk.
-  recovery?: {
-    copyName?: string;
-    copyId?: string;
-    update?: Uint8Array;
-  };
 }
 
 const initialSnapshot: DocumentPersistenceSnapshot = {
@@ -94,7 +96,71 @@ export function matchesDocumentCopyScope(
 
 const openSessions = new Set<OpenDocumentSession>();
 const persistenceRecords = new Map<string, DocumentPersistenceRecord>();
+// A clean disk read cannot acknowledge an edit that failed to reach disk.
+// Scope pending recovery by document, actor, and copy so another account
+// checking or editing the same Document cannot read or erase these edits.
+const pendingRecoveries = new Map<string, Map<string, PendingCopyRecovery>>();
 const persistenceListeners = new Map<string, Set<() => void>>();
+
+function recoveryKey(actorId: string, copyName?: string): string {
+  return copyName ? `copy:${copyName}` : `actor:${actorId}`;
+}
+
+function getPendingRecovery(
+  documentId: string,
+  actorId: string,
+  copyName?: string,
+): PendingCopyRecovery | undefined {
+  return pendingRecoveries.get(documentId)?.get(recoveryKey(actorId, copyName));
+}
+
+function setPendingRecovery(recovery: PendingCopyRecovery): void {
+  let entries = pendingRecoveries.get(recovery.documentId);
+  if (!entries) {
+    entries = new Map();
+    pendingRecoveries.set(recovery.documentId, entries);
+  }
+  entries.set(recoveryKey(recovery.actorId, recovery.copyName), recovery);
+}
+
+function deletePendingRecovery(
+  documentId: string,
+  actorId: string,
+  copyName?: string,
+): void {
+  const entries = pendingRecoveries.get(documentId);
+  if (!entries) return;
+  entries.delete(recoveryKey(actorId, copyName));
+  if (entries.size === 0) pendingRecoveries.delete(documentId);
+}
+
+function hasPendingRecoveryForActors(
+  documentId: string,
+  actors: ReadonlySet<string>,
+): boolean {
+  const entries = pendingRecoveries.get(documentId);
+  if (!entries) return false;
+  for (const recovery of entries.values()) {
+    if (actors.has(recovery.actorId)) return true;
+  }
+  return false;
+}
+
+function deletePendingRecoveriesForActors(
+  actors: ReadonlySet<string>,
+  documentId?: string,
+): void {
+  const ids =
+    documentId !== undefined ? [documentId] : [...pendingRecoveries.keys()];
+  for (const id of ids) {
+    const entries = pendingRecoveries.get(id);
+    if (!entries) continue;
+    for (const [key, recovery] of [...entries]) {
+      if (actors.has(recovery.actorId)) entries.delete(key);
+    }
+    if (entries.size === 0) pendingRecoveries.delete(id);
+  }
+}
 
 function recordFor(documentId: string): DocumentPersistenceRecord {
   let record = persistenceRecords.get(documentId);
@@ -178,11 +244,16 @@ function copyDeletions() {
   deletions.onmessage = ({ data }: MessageEvent<unknown>) => {
     if (typeof data !== "string") return;
     const copy = parseLocalCopyName(data);
+    if (!copy || !getPendingRecovery(copy.documentId, copy.actorId, data))
+      return;
+    const snapshot = persistenceRecords.get(copy.documentId)?.snapshot;
     if (
-      copy &&
-      persistenceRecords.get(copy.documentId)?.recovery?.copyName === data
-    )
+      snapshot &&
+      (snapshot.sessionActorId === copy.actorId ||
+        snapshot.checkedActors?.has(copy.actorId))
+    ) {
       invalidateCopyCheck(copy.documentId);
+    }
   };
   return deletions;
 }
@@ -237,23 +308,27 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
   const { documentId, actorId } = session;
   openSessions.add(session);
   if (!session.readOnly) {
-    const { snapshot, recovery } = recordFor(documentId);
+    const { snapshot } = recordFor(documentId);
     const { checkedActors, sessionActorId } = snapshot;
+    let recovery = getPendingRecovery(documentId, actorId, session.copyName);
+    const copyIdMismatch =
+      recovery?.copyId !== undefined &&
+      recovery.copyName === session.copyName &&
+      recovery.copyId !== session.copyId;
+    if (copyIdMismatch) {
+      deletePendingRecovery(documentId, actorId, session.copyName);
+      recovery = undefined;
+    }
     if (
       (checkedActors && !checkedActors.has(actorId)) ||
       (sessionActorId && sessionActorId !== actorId) ||
-      (recovery?.copyId &&
-        recovery.copyName === session.copyName &&
-        recovery.copyId !== session.copyId)
+      copyIdMismatch
     )
       resetDocumentPersistence(documentId);
     const record = recordFor(documentId);
     record.probe = undefined;
     // Only an editor opened after an unsaved close can attest to those edits.
-    if (
-      record.snapshot.closedWithUnsavedChanges &&
-      (!recovery || recovery.copyName === session.copyName)
-    ) {
+    if (recovery !== undefined || record.snapshot.closedWithUnsavedChanges) {
       if (recovery?.update) session.restoreEdits?.(recovery.update);
       record.recoveringEditor = session;
     }
@@ -262,20 +337,20 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       checkedActors: undefined,
       persistedCopyChecked: true,
       checkFailed: false,
-      ...(session.hasUnsavedChanges()
+      ...(recovery !== undefined ? { closedWithUnsavedChanges: true } : {}),
+      ...(session.hasUnsavedChanges() || recovery !== undefined
         ? { dirtyGeneration: nextGeneration(record.snapshot) }
         : {}),
     });
   }
   function unregister({ deleting = false } = {}) {
     if (!openSessions.delete(session)) return;
+    if (session.readOnly) return;
+    if (deleting) {
+      deletePendingRecovery(documentId, actorId, session.copyName);
+    }
     const record = persistenceRecords.get(documentId);
-    if (
-      !record ||
-      session.readOnly ||
-      record.snapshot.sessionActorId !== actorId
-    )
-      return;
+    if (!record || record.snapshot.sessionActorId !== actorId) return;
     if (deleting) {
       resetDocumentPersistence(documentId);
       return;
@@ -285,21 +360,33 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
     if (recovering || dirty) record.recoveringEditor = undefined;
     if (dirty) {
       if (session.copyName) copyDeletions();
-      const previous = record.recovery;
-      record.recovery = {
+      const previous = getPendingRecovery(
+        documentId,
+        actorId,
+        session.copyName,
+      );
+      const sameCopyInstance =
+        previous?.copyName === session.copyName &&
+        (!previous?.copyId ||
+          !session.copyId ||
+          previous.copyId === session.copyId);
+      setPendingRecovery({
+        actorId,
+        documentId,
         copyName: session.copyName,
         copyId: session.copyId,
         update: session.captureEdits?.(
-          previous?.copyName === session.copyName
-            ? previous?.update
-            : undefined,
+          sameCopyInstance ? previous?.update : undefined,
         ),
-      };
+      });
       publish(documentId, {
         closedWithUnsavedChanges: true,
         dirtyGeneration: nextGeneration(record.snapshot),
       });
-    } else if (recovering && !record.recovery) {
+    } else if (
+      recovering &&
+      !getPendingRecovery(documentId, actorId, session.copyName)
+    ) {
       invalidateCopyCheck(documentId);
     } else {
       publish(documentId);
@@ -345,7 +432,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       advanced
     ) {
       record.recoveringEditor = undefined;
-      record.recovery = undefined;
+      deletePendingRecovery(documentId, actorId, session.copyName);
       publish(documentId, {
         closedWithUnsavedChanges: false,
         savedGeneration: nextGeneration(previous),
@@ -370,9 +457,13 @@ async function hasUnconfirmedCopies(
   const names = new Set((await indexedDB.databases()).map(({ name }) => name));
   // Verify absence through open(), which also handles deletion racing a scan.
   // A missing broadcast or a stale database list cannot decide recovery.
-  for (const [id, { recovery }] of persistenceRecords) {
+  for (const [id, entries] of pendingRecoveries) {
     if (documentId !== undefined && documentId !== id) continue;
-    if (recovery?.copyName) names.add(recovery.copyName);
+    for (const recovery of entries.values()) {
+      if (recovery.copyName && actors.has(recovery.actorId)) {
+        names.add(recovery.copyName);
+      }
+    }
   }
   for (const name of names) {
     if (!name) continue;
@@ -383,19 +474,18 @@ async function hasUnconfirmedCopies(
       !actors.has(copy.actorId)
     )
       continue;
-    const record = persistenceRecords.get(copy.documentId);
-    const recovery =
-      record?.recovery?.copyName === name ? record.recovery : undefined;
+    const recovery = getPendingRecovery(copy.documentId, copy.actorId, name);
     if (await readUnconfirmedCopy(name, recovery)) return true;
-    // A peer can finish saving the exact edit we closed. Never retire a
-    // different edit captured while this read was in flight.
+    // A peer can finish saving the exact edit we closed, or another tab can
+    // delete or recreate the copy. Never retire a different edit captured
+    // while this read was in flight, or one an open editor is recovering.
     if (
-      recovery?.update &&
-      record &&
-      record.recovery === recovery &&
-      !record.recoveringEditor
+      recovery &&
+      getPendingRecovery(copy.documentId, copy.actorId, name) === recovery &&
+      persistenceRecords.get(copy.documentId)?.recoveringEditor?.actorId !==
+        copy.actorId
     ) {
-      record.recovery = undefined;
+      deletePendingRecovery(copy.documentId, copy.actorId, name);
     }
   }
   return false;
@@ -438,7 +528,8 @@ export async function probePersistedDocumentUnsavedChanges(input: {
     persistedCopyChecked: !scopeChanged && before.persistedCopyChecked,
   });
   try {
-    const dirty = (await probe) || record.recovery !== undefined;
+    const dirty =
+      (await probe) || hasPendingRecoveryForActors(documentId, actors);
     if (record !== persistenceRecords.get(documentId) || record.probe !== probe)
       return true;
     const current = record.snapshot;
@@ -510,13 +601,10 @@ export async function hasUnsavedAccountDocuments(actorIds: readonly string[]) {
   // An editor may change or close while we read the persisted copies.
   if (await hasUnconfirmedCopies(actors)) return true;
   if (hasUnsavedRoomDocumentChanges(actors)) return true;
-  for (const { snapshot, recovery } of persistenceRecords.values()) {
-    if (
-      recovery &&
-      snapshot.sessionActorId &&
-      actors.has(snapshot.sessionActorId)
-    )
-      return true;
+  for (const entries of pendingRecoveries.values()) {
+    for (const recovery of entries.values()) {
+      if (actors.has(recovery.actorId)) return true;
+    }
   }
   return false;
 }
@@ -542,6 +630,7 @@ export async function deleteRoomDocumentLocalCopies(input: {
       }),
     );
   }
+  deletePendingRecoveriesForActors(actors, input.documentId);
   for (const [documentId, { snapshot }] of [...persistenceRecords]) {
     if (input.documentId !== undefined && documentId !== input.documentId)
       continue;
@@ -590,7 +679,7 @@ function deleteDatabase(name: string): Promise<void> {
 
 function readUnconfirmedCopy(
   name: string,
-  recovery?: DocumentPersistenceRecord["recovery"],
+  recovery?: PendingCopyRecovery,
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name);

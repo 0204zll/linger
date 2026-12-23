@@ -39,9 +39,11 @@
   database instance ID in the existing custom store. Commit this ID before
   attaching a writable editor, leaving the draft intact on failure. A successful deletion
   broadcasts the copy name to prompt a recheck. Verify the instance on scan
-  and reopen, since a broadcast can arrive late or never arrive. Authentication
-  and membership changes invalidate checks, including failures, without
-  dropping a still-authorized editor's recovery data.
+  and reopen, since a broadcast can arrive late or never arrive. Pending
+  in-memory recovery is keyed by actor and copy so switching accounts in the
+  same tab cannot read or erase another actor's unconfirmed edits.
+  Authentication and membership changes invalidate checks, including failures,
+  without dropping recovery data.
   Load the Yjs check lazily so importing logout does not pull the editor into
   the initial bundle.
 - Test state invariants through the collaboration-session interface and test
