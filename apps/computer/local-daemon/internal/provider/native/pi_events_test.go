@@ -2269,3 +2269,116 @@ func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
 		}
 	})
 }
+
+func TestPiEventsFirstItemSkipsStartAndCalibratesKVCacheBeforeModelResponse(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+
+	t.Run("assistant_message_start_does_not_lock_first_item_ms_before_prefill", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.requests.begin("", now)
+		turn.apply(piEventFrame{Type: "turn_start"}, now)
+		// Message_update(type="start") fires immediately before prefill completes.
+		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "start"}), now.Add(15*time.Millisecond))
+		// Actual first token arrives 1.5s later after prefill completes.
+		turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "text_delta", "delta": "Hello"}), now.Add(1500*time.Millisecond))
+		turn.apply(piAssistantEndFrameWithUsage(t, "stop", "", []any{map[string]any{"type": "text", "text": "Hello"}}, 400, 20, 1200, 0), now.Add(3500*time.Millisecond))
+
+		var resp *ModelResponse
+		var observedAt time.Time
+		for _, ev := range piDrainEmitted(turn) {
+			if ev.Kind == EventModelResponse && ev.Response != nil {
+				resp = ev.Response
+				observedAt = ev.ObservedAt
+			}
+		}
+		if resp == nil {
+			t.Fatal("expected EventModelResponse to be emitted")
+		}
+		firstItemDur := resp.FirstItemAt.Sub(resp.StartedAt)
+		if firstItemDur != 1500*time.Millisecond {
+			t.Fatalf("FirstItemAt-StartedAt = %v, want 1.5s (must skip type=start)", firstItemDur)
+		}
+		if totalDur := observedAt.Sub(resp.StartedAt); totalDur != 3500*time.Millisecond {
+			t.Fatalf("ObservedAt-StartedAt = %v, want 3.5s", totalDur)
+		}
+	})
+
+	t.Run("zero_delta_done_and_error_updates_do_not_lock_first_item_at", func(t *testing.T) {
+		for _, terminalType := range []string{"done", "error"} {
+			turn := newTestPiTurn(t)
+			turn.requests.begin("", now)
+			turn.apply(piEventFrame{Type: "turn_start"}, now)
+			turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "start"}), now.Add(15*time.Millisecond))
+			turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": terminalType}), now.Add(500*time.Millisecond))
+			stopReason := "stop"
+			if terminalType == "error" {
+				stopReason = "error"
+			}
+			turn.apply(piAssistantEndFrameWithUsage(t, stopReason, "", nil, 100, 0, 0, 0), now.Add(600*time.Millisecond))
+
+			var resp *ModelResponse
+			for _, ev := range piDrainEmitted(turn) {
+				if ev.Kind == EventModelResponse && ev.Response != nil {
+					resp = ev.Response
+				}
+			}
+			if resp == nil {
+				t.Fatalf("terminalType=%s: expected EventModelResponse to be emitted", terminalType)
+			}
+			if !resp.FirstItemAt.IsZero() {
+				t.Fatalf("terminalType=%s: FirstItemAt = %v, want zero on zero-delta stream", terminalType, resp.FirstItemAt)
+			}
+		}
+	})
+
+	t.Run("timings_cache_n_and_prompt_n_calibrate_model_response_usage_before_emission", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		proc := &piProcess{sessionID: "sess-kv-calibrate", pending: map[string]chan piReply{}}
+		turn := newPiTurn(ctx, cancel, proc, false, releaseFence{}, nil)
+		if err := proc.bind(turn); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { proc.unbind(turn) })
+
+		turn.apply(piEventFrame{Type: "turn_start"}, now)
+		// Simulate llama.cpp timings reported through linger.kv_cache status:
+		// OpenAI usage reports total prompt_tokens=4000 in input with cacheRead=0,
+		// while pi-mcp.mjs extracted llama.cpp timings cache_n=3600 and prompt_n=400.
+		statusText, err := json.Marshal(map[string]any{
+			"provider":        "localmodels-lib-llama3",
+			"model":           "llama3",
+			"cacheReadTokens": 3600,
+			"inputTokens":     400,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawStatus, err := json.Marshal(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "kv-cal-1",
+			"method":     "setStatus",
+			"statusKey":  piKVCacheStatusKey,
+			"statusText": string(statusText),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.answerDialog(rawStatus)
+
+		turn.apply(piAssistantEndFrameWithUsage(t, "stop", "", []any{map[string]any{"type": "text", "text": "Calibrated"}}, 4000, 120, 0, 0), now.Add(2*time.Second))
+
+		var resp *ModelResponse
+		for _, ev := range piDrainEmitted(turn) {
+			if ev.Kind == EventModelResponse && ev.Response != nil {
+				resp = ev.Response
+			}
+		}
+		if resp == nil {
+			t.Fatal("expected EventModelResponse to be emitted")
+		}
+		if resp.Usage.Input != 400 || resp.Usage.CacheRead != 3600 || resp.Usage.Output != 120 {
+			t.Fatalf("calibrated EventModelResponse.Usage = %+v, want Input=400 CacheRead=3600 Output=120", resp.Usage)
+		}
+	})
+}

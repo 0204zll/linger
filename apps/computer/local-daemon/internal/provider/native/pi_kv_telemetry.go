@@ -227,6 +227,26 @@ func (t *piTurn) observeKVCache(payload string) {
 	t.pendingKVCache = &meta
 }
 
+// calibratePiUsageCount normalizes assistant message usage and applies any
+// pi-mcp.mjs timings.cache_n fallback when Pi's OpenAI parser saw zero
+// cacheRead/cacheWrite because cached_tokens was omitted.
+func calibratePiUsageCount(usage *piWireUsage, kvMeta *piKVCacheMeta) (TokenCount, bool) {
+	if usage == nil {
+		return TokenCount{}, false
+	}
+	count := usage.count()
+	if count.CacheRead == 0 && count.CacheWrite == 0 && kvMeta != nil && kvMeta.CacheReadTokens != nil && *kvMeta.CacheReadTokens > 0 {
+		count.CacheRead = *kvMeta.CacheReadTokens
+		if kvMeta.InputTokens != nil {
+			count.Input = max(*kvMeta.InputTokens, 0)
+		}
+		if kvMeta.CacheWriteTokens != nil {
+			count.CacheWrite = max(*kvMeta.CacheWriteTokens, 0)
+		}
+	}
+	return count, true
+}
+
 // buildTurnKVCacheObservationLocked combines normalized assistant message usage
 // with any preceding pi-mcp.mjs linger.kv_cache snapshot. Callers must hold
 // t.mu and pass fallbackModel resolved before taking t.mu so p.mu -> t.mu lock
@@ -242,19 +262,8 @@ func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallba
 		return piTurnKVCacheObservation{}, false
 	}
 	var count TokenCount
-	if message.Usage != nil {
-		count = message.Usage.count()
-		// Adopt pi-mcp.mjs timings.cache_n fallback when Pi's OpenAI parser
-		// saw zero cacheRead/cacheWrite because cached_tokens was omitted.
-		if count.CacheRead == 0 && count.CacheWrite == 0 && kvMeta != nil && kvMeta.CacheReadTokens != nil && *kvMeta.CacheReadTokens > 0 {
-			count.CacheRead = *kvMeta.CacheReadTokens
-			if kvMeta.InputTokens != nil {
-				count.Input = max(*kvMeta.InputTokens, 0)
-			}
-			if kvMeta.CacheWriteTokens != nil {
-				count.CacheWrite = max(*kvMeta.CacheWriteTokens, 0)
-			}
-		}
+	if calibrated, ok := calibratePiUsageCount(message.Usage, kvMeta); ok {
+		count = calibrated
 	} else {
 		if kvMeta.InputTokens != nil {
 			count.Input = max(*kvMeta.InputTokens, 0)

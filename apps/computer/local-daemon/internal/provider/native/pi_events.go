@@ -289,7 +289,13 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 				emitResponding = wasPrefilling
 			}
 		}
-		t.requests.item("", observed)
+		if event.AssistantMessageEvent != nil {
+			switch event.AssistantMessageEvent.Type {
+			case "start", "done", "error":
+			default:
+				t.requests.item("", observed)
+			}
+		}
 		if emitResponding {
 			t.emit(Event{Kind: EventResponding, ObservedAt: observed})
 		}
@@ -624,8 +630,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	model := piQualifiedModel(message.Provider, message.Model)
 	response := ModelResponse{Model: model}
-	if usage := message.Usage; usage != nil {
-		count := usage.count()
+	if count, hasUsage := calibratePiUsageCount(message.Usage, t.pendingKVCache); hasUsage {
 		response.Usage = count
 		t.lastUsage = map[string]TokenCount{model: count}
 		total := t.usage[model]
