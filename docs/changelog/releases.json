@@ -2,6 +2,68 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.8",
+      "publishedAt": "2026-12-23",
+      "zh": {
+        "headline": "统一瓷感房间卡片、文档库批量管理、多语言知识库与本地模型 0.2.7 升级",
+        "highlights": [
+          {
+            "icon": "layout",
+            "title": "统一瓷感房间卡片、文档库批量管理与多语言知识库",
+            "summary": "桌面端房间消息卡片升级为统一瓷感设计，邮件、授权与附件卡片更紧凑清晰并支持草稿跨标签与重启恢复；文档库首页新增「选择」批量移动和删除文件，并支持重命名、移动和删除空文件夹；个人档案、Wiki 与会议纪要自动遵循账号语言偏好。"
+          },
+          {
+            "icon": "sparkles",
+            "title": "持续跟进的待办提醒、更快会议纪要与更稳健的电脑操控",
+            "summary": "主动跟进会在回复与任务期间保持追踪事项开启并停止过期提醒；会议结束后优先发布纪要，再异步更新 Wiki 与追踪项；电脑操控加固 Windows 前台接管保护与批量输入滚动可靠性，并收紧浏览器中继的本机连接边界。"
+          },
+          {
+            "icon": "cpu",
+            "title": "随包本地模型 0.2.7 升级、语音与推理调度隔离及冷房间提速",
+            "summary": "随包本地模型升级至 0.2.7，新增 Mistral 5 Nano Preview 候选模型与新版 llama.cpp 引擎，优化 Apple Silicon 11–18 GB 内存档位多槽自动选型，并增强 Windows 与 Linux 下语音与本地模型的并发调度隔离；同时优化单槽实时语音防抖与冷房间前缀预热。"
+          }
+        ],
+        "fixes": [
+          "发送邮件或退出登录前校验本地文档保存状态，并隔离多标签与账号切换时的草稿恢复",
+          "修复单槽实时语音与后台任务互相抢占及预热重置问题，并升级浏览器实时语音客户端以适配新版 Chrome",
+          "优化超大记忆事实批次拆分、跨窗口说话人归属、附件作者隔离，以及含代码块与 HTML 的文件夹摘要清理",
+          "为移动端通道增加下行流控与公平调度，分离正常语音桥接关闭与流重置清理，并支持已允许的 IM 路由",
+          "修复 Wiki 页面切换与刷新时短暂闪烁英文标题的问题，并从文档库排除已下线的 Wiki 页面",
+          "修复编辑定时任务文案时丢失排期配置的问题，并改进 Google 同步停滞游标与搜索限流重试处理",
+          "修复系统休眠唤醒后的本地槽位缓存竞争与连接心跳漂移超时，并在更新后新增一次性匿名安装遥测开关"
+        ]
+      },
+      "en": {
+        "headline": "Unified porcelain Room cards, Library batch actions, language-aware Knowledge, and localmodels 0.2.7",
+        "highlights": [
+          {
+            "icon": "layout",
+            "title": "Unified porcelain Room cards, Library batch actions, and language-aware Knowledge",
+            "summary": "Aligns desktop Room message cards with the unified porcelain design, making mail, authorization, and file cards cleaner with cross-tab and restart draft recovery. Library home adds Select to batch move or delete files alongside renaming, moving, and deleting empty folders, while profiles, Wiki pages, and meeting summaries honor your account language preference."
+          },
+          {
+            "icon": "sparkles",
+            "title": "Follow-through proactive tracking, faster meeting summaries, and hardened Computer Use",
+            "summary": "Keeps proactive tracking items open across follow-up replies and tasks while stopping late reminders, publishes meeting summaries immediately before background Wiki and tracking updates, strengthens Windows foreground takeover guards and batched actions in Computer Use, and tightens loopback browser relay boundaries."
+          },
+          {
+            "icon": "cpu",
+            "title": "Bundled localmodels 0.2.7, voice-versus-LLM scheduling isolation, and faster warm-up",
+            "summary": "Upgrades bundled localmodels to 0.2.7 with the Mistral 5 Nano Preview candidate, a newer llama.cpp engine, updated Apple Silicon 11–18 GiB multi-slot step-down picks, and stronger Windows and Linux voice-versus-LLM scheduling isolation. Also prevents single-slot Live voice thrashing and speeds up cold-Room local warm-up."
+          }
+        ],
+        "fixes": [
+          "Verified local document saves before sending mail or signing out and preserved account-scoped draft recovery across tabs and account switches",
+          "Prevented single-slot Live voice and background task thrashing and warmup resets, and upgraded the browser LiveKit client for newer Chrome releases",
+          "Improved oversized memory fact batch splitting, speaker and attachment attribution, and folder excerpt cleanup for code fences and HTML",
+          "Added mobile gateway downlink flow control and fair scheduling, separated normal voice bridge close from stream reset purges, and enabled allowlisted IM channel routes",
+          "Stopped Wiki headings from flashing in English during navigation and refresh, and excluded retired Wiki pages from Library",
+          "Preserved Routine schedules when editing text and improved recovery for stalled Google sync tokens and search rate-limit retry headers",
+          "Fixed sleep-wake local slot-cache races and wake-drift heartbeat timeouts, and added a one-time post-update anonymous setup telemetry opt-in"
+        ]
+      }
+    },
+    {
       "version": "0.2.7",
       "publishedAt": "2026-12-19",
       "zh": {
