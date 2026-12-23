@@ -859,7 +859,9 @@ The two kinds of automatic retry each have a final or persistent failure state, 
 - Calendar tasks (Session/Daily/Weekly) retry only the failed subjects, after 15 s, 1 min, 3 min, 10 min and 1 h; the sixth failure moves the task to the calendar's `failed` list. A model call the Computer reports `unavailable` (disconnected, draining, unable to reach the network its model needs as when the network is cut overnight, or targeting a standby/idle-unloaded local model from a background call with `wake_local_model: false`) spends no attempt: the task asks again every 5 minutes for up to 24 hours, so a Daily that missed midnight runs once the network returns or the local model is active again; a Computer away or in standby longer moves the task to the `failed` list. Dependencies are isolated per subject: subjects still failing in the prerequisite are held in Daily/Weekly while the others run; when the prerequisite is exhausted, only those subjects' downstream tasks stop with `Dependency exhausted` and an ERROR `memory_calendar_dependency_exhausted` log. A failure that cannot be attributed to subjects still blocks the whole downstream task.
 - A failed Raw Chunk source is recorded as `state='failed'` (including documents never stored that have only a
   normalization failure record); the hourly reconciliation and start-up keep retrying it automatically, with no manual
-  action.
+  action. When a retry verifies unchanged local Raw against its intact index, it clears the failure without
+  rewriting the chunks. A failure recorded during that read is left for the next retry. Before requesting a Wiki
+  refresh, Raw sync checks the batch once more and stops if any of its sources still has a recorded failure.
 
 Wiki indexing has no Memory queue: TeamHub's publication job retries until Memory indexes the published Wiki,
 and the Memory scheduler reconciles Daily and Weekly reports every minute.

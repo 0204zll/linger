@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { concurrencyLimit } from "../../src/memory/concurrency.js";
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => (resolve = done));
-  return { promise, resolve };
-}
+import { deferred } from "./deferred.js";
 
 describe("concurrencyLimit", () => {
   it("never runs more than the limit, even for work submitted during a handoff", async () => {

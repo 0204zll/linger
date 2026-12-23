@@ -10,7 +10,10 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
+import { deferred } from "./deferred.js";
+import { runWikiSyncCli } from "../../src/memory/wiki-sync-cli.js";
 import { MemoryChunkIndex } from "../../src/memory/chunk-index.js";
 import { searchRawSources } from "../../src/memory/search/raw-query.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
@@ -36,14 +39,8 @@ const identity = {
  * between an index's reads and its commit.
  */
 function heldPool(sql: postgres.Sql) {
-  let started!: () => void;
-  const starting = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: starting, resolve: started } = deferred();
+  const { promise: gate, resolve: release } = deferred();
   let held = false;
   const pool = new Proxy(sql, {
     get(target, property, receiver) {
@@ -92,6 +89,8 @@ describe.runIf(Boolean(databaseUrl))(
       });
     });
     afterEach(async () => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
       await index?.close();
       if (root) await fs.rm(root, { recursive: true, force: true });
     });
@@ -421,6 +420,169 @@ describe.runIf(Boolean(databaseUrl))(
       }
     });
 
+    it("recovers an unchanged failed Raw without publishing its chunks again", async () => {
+      await publish(original);
+      await publish("# Healthy\n\nStill here.", "2026-09-30");
+      await index.syncRawSources(identity.agent_id);
+      const [target] = await sql`SELECT id FROM memory_index.sources
+        WHERE active_sha256 = ${contentHash(original)}`;
+      const state = async () =>
+        (
+          await sql`SELECT state, last_index_error, xmin::text AS version
+          FROM memory_index.sources WHERE id = ${target!.id}`
+        )[0]!;
+      const versions = () =>
+        sql`SELECT id, xmin::text AS version FROM memory_index.chunks ORDER BY id`;
+      const healthy = () =>
+        sql`SELECT xmin::text AS version FROM memory_index.sources
+          WHERE id <> ${target!.id}`;
+      const oldChunks = await versions();
+      const oldHealthy = await healthy();
+      // A transient read error (unlike missing Raw) reaches the production
+      // full-sync catch. Keep the projection bytes unchanged across retries.
+      const open = fs.open.bind(fs);
+      const error = new Error("temporary Raw read failure");
+      const fault = vi.spyOn(fs, "open").mockImplementation((file, ...args) => {
+        if (path.basename(String(file)) === `${contentHash(original)}.md`)
+          return Promise.reject(error);
+        return open(file, ...args);
+      });
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await expect(index.syncAgent(identity.agent_id)).rejects.toThrow(
+            error.message,
+          );
+          expect(await state()).toMatchObject({
+            state: "failed",
+            last_index_error: error.message,
+          });
+        }
+      } finally {
+        fault.mockRestore();
+      }
+      expect(await index.syncAgent(identity.agent_id)).toMatchObject({
+        indexed: 0,
+      });
+      const recovered = await state();
+      expect(recovered).toMatchObject({
+        state: "active",
+        last_index_error: null,
+      });
+      expect(await index.syncRawSources(identity.agent_id)).toBe(0);
+      expect(await state()).toEqual(recovered);
+      expect(await versions()).toEqual(oldChunks);
+      expect(await healthy()).toEqual(oldHealthy);
+    });
+
+    it.each(["unchanged", "changed", "initially active"])(
+      "blocks Wiki refresh when a newer failure wins during a Raw read (%s)",
+      async (retry) => {
+        const session = recording(undefined, original);
+        await stageRecording(session);
+        const dir = path.join(root, "updates/sessionly", session.date);
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(
+          path.join(dir, "collection.json"),
+          JSON.stringify(session),
+        );
+        vi.stubEnv("TEAMHUB_BASE_URL", "http://teamhub.test");
+        vi.stubEnv("LINGER_SECRET_SEED", "x".repeat(32));
+        const refresh = vi.fn<typeof fetch>(async () =>
+          Response.json({ refresh_status: "accepted", wiki_id: "wiki_1" }),
+        );
+        vi.stubGlobal("fetch", refresh);
+        const sync = () =>
+          runWikiSyncCli(["--date", session.date, "--memory-root", root], {
+            indexSessionRaw: (agent) => index.syncRawSources(agent),
+          });
+        await index.syncRawSources(identity.agent_id);
+        const [stored] = await sources();
+        // Workers sharing a projection root serialize on its directory lock.
+        // With separate roots they can reach the same database row at once.
+        const otherRoot = await fs.realpath(
+          await fs.mkdtemp(path.join(os.tmpdir(), "chunk-failure-")),
+        );
+        const other = new MemoryChunkIndex({
+          dataRoot: otherRoot,
+          sql: indexSql,
+        });
+        await fs.cp(
+          path.join(root, identity.agent_id),
+          path.join(otherRoot, identity.agent_id),
+          { recursive: true },
+        );
+        const text = retry === "changed" ? replacement : original;
+        if (retry === "changed")
+          await storeSessionSource(root, recording(undefined, text));
+        const open = fs.open.bind(fs);
+        const reading = deferred();
+        const gate = deferred();
+        const hook = vi
+          .spyOn(fs, "open")
+          .mockImplementation(async (file, ...args) => {
+            const name = String(file);
+            if (
+              name.startsWith(otherRoot + path.sep) &&
+              path.basename(name) === `${contentHash(original)}.md`
+            )
+              throw new Error("same error");
+            if (path.basename(name) === `${contentHash(text)}.md`) {
+              reading.resolve();
+              await gate.promise;
+            }
+            return open(file, ...args);
+          });
+        const recordFailure = async () => {
+          await expect(other.syncAgent(identity.agent_id)).rejects.toThrow(
+            "same error",
+          );
+          return sql`SELECT xmin::text AS version FROM memory_index.sources
+            WHERE id = ${stored!.id} AND state = 'failed' AND last_index_error = 'same error'`;
+        };
+        let slow: ReturnType<typeof sync> | undefined;
+        try {
+          const first =
+            retry === "initially active" ? undefined : await recordFailure();
+          if (first) expect(first).toHaveLength(1);
+          slow = sync();
+          await Promise.race([
+            reading.promise,
+            slow.then(() => {
+              throw new Error("retry finished before reading Raw");
+            }),
+          ]);
+          const newer = await recordFailure();
+          expect(newer).toHaveLength(1);
+          expect(newer).not.toEqual(first);
+          gate.resolve();
+          await expect(slow).rejects.toThrow("Raw source indexing failed");
+          expect(refresh).not.toHaveBeenCalled();
+          expect(
+            await sql`SELECT xmin::text AS version FROM memory_index.sources
+            WHERE id = ${stored!.id} AND state = 'failed' AND last_index_error = 'same error'`,
+          ).toEqual(newer);
+        } finally {
+          gate.resolve();
+          hook.mockRestore();
+          await Promise.allSettled([slow]);
+          await other.close();
+          await fs.rm(otherRoot, { recursive: true, force: true });
+        }
+        await sync();
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(
+          await sql`SELECT state, last_index_error, active_sha256 FROM memory_index.sources
+        WHERE id = ${stored!.id}`,
+        ).toEqual([
+          {
+            state: "active",
+            last_index_error: null,
+            active_sha256: contentHash(text),
+          },
+        ]);
+      },
+    );
+
     it("repairs an already-published Raw hash whose old chunks were incorrectly considered current", async () => {
       await publish(original);
       await index.syncRawSources(identity.agent_id);
@@ -504,8 +666,11 @@ describe.runIf(Boolean(databaseUrl))(
       await expect(fs.stat(raw)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
-    it("updates resolveRawSources and title keyword search when a recording title changes at the same contentHash", async () => {
-      const collection = (title?: string): SessionlyCollection => ({
+    function recording(
+      title?: string,
+      body = "We decided to ship on Friday.",
+    ): SessionlyCollection {
+      return {
         schemaVersion: 1,
         date: "2026-09-29",
         timeZone: "UTC",
@@ -547,7 +712,7 @@ describe.runIf(Boolean(databaseUrl))(
                 authorDisplayName: "Alice",
                 authorKind: "human",
                 messageKind: "recording_transcript",
-                body: "We decided to ship on Friday.",
+                body,
                 createdAt: "2026-09-29T10:05:00.000Z",
                 attachments: [],
               },
@@ -570,7 +735,10 @@ describe.runIf(Boolean(databaseUrl))(
             createdAt: "2026-09-29T10:05:00.000Z",
           },
         },
-      });
+      };
+    }
+
+    async function stageRecording(session: SessionlyCollection) {
       const evidencePath = path.join(
         root,
         identity.agent_id,
@@ -578,7 +746,12 @@ describe.runIf(Boolean(databaseUrl))(
       );
       await fs.mkdir(path.dirname(evidencePath), { recursive: true });
       await fs.writeFile(evidencePath, "# Recording capture_title_sync\n");
-      await storeSessionSource(root, collection());
+      await storeSessionSource(root, session);
+      return evidencePath;
+    }
+
+    it("updates resolveRawSources and title keyword search when a recording title changes at the same contentHash", async () => {
+      const evidencePath = await stageRecording(recording());
       const [first] = await listRawSourcesForAgent(
         path.join(root, identity.agent_id),
         identity.agent_id,
@@ -586,7 +759,7 @@ describe.runIf(Boolean(databaseUrl))(
       expect(await index.syncRawSources(identity.agent_id)).toBe(1);
 
       await fs.writeFile(evidencePath, "# Orion Launch Review\n");
-      await storeSessionSource(root, collection("Orion Launch Review"));
+      await storeSessionSource(root, recording("Orion Launch Review"));
       const [second] = await listRawSourcesForAgent(
         path.join(root, identity.agent_id),
         identity.agent_id,
