@@ -272,6 +272,29 @@ func TestRunSendsEachProviderItsRequestAndNormalizesResults(t *testing.T) {
 	}
 }
 
+func TestSearchRetryAfterDeadline(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 700000000, time.UTC)
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"Fri, 01 May 2026 12:00:01 GMT", time.Second},
+		{"Fri, 01 May 2026 12:00:09 GMT", 9 * time.Second},
+		{"Fri, 01 May 2026 12:00:00 GMT", 0},
+		{"invalid", 0},
+		{"9223372037", 0},
+		{" 12 ", 12 * time.Second},
+		{"", 3 * time.Second},
+	} {
+		header := make(http.Header)
+		header.Set("Retry-After", tc.header)
+		header.Set("X-RateLimit-Reset", "3, 100")
+		if got := retryAfter(header, now); got != tc.want {
+			t.Errorf("Retry-After %q = %s, want %s", tc.header, got, tc.want)
+		}
+	}
+}
+
 func TestRunClassifiesProviderRefusals(t *testing.T) {
 	type reply struct {
 		status int
@@ -615,6 +638,34 @@ func TestOpenReadsThePageThroughEachBackend(t *testing.T) {
 	var failure *Failure
 	if !errors.As(err, &failure) || failure.Code != CodePageUnreadable || failure.Backend != Firecrawl {
 		t.Fatalf("firecrawl open = %#v", err)
+	}
+}
+
+func TestBraveQuotaAcrossFieldLines(t *testing.T) {
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	header := make(http.Header)
+	header.Add("X-RateLimit-Remaining", "0")
+	if got := braveQuota(header, now); got != nil {
+		t.Fatalf("single window reported as monthly: %+v", got)
+	}
+	header.Add("X-RateLimit-Remaining", "2, 1500")
+	header.Add("X-RateLimit-Limit", "1, 20")
+	header.Add("X-RateLimit-Limit", "2000")
+	header.Add("X-RateLimit-Reset", "1, 60")
+	header.Add("X-RateLimit-Reset", "86400")
+	got := braveQuota(header, now)
+	if got == nil || got.Remaining == nil || *got.Remaining != 1500 || got.Limit == nil || *got.Limit != 2000 || got.ResetsAt == nil || !got.ResetsAt.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("monthly quota = %+v", got)
+	}
+	// An unrepresentable reset must not discard the other quota fields.
+	header.Set("X-RateLimit-Reset", "1")
+	header.Add("X-RateLimit-Reset", "9223372037")
+	if got := braveQuota(header, now); got == nil || got.ResetsAt != nil || got.Remaining == nil || *got.Remaining != 1500 {
+		t.Fatalf("overflowing reset changed the quota or supplied a deadline: %+v", got)
+	}
+	header.Add("X-RateLimit-Remaining", "invalid")
+	if got := braveQuota(header, now); got != nil {
+		t.Fatalf("invalid last window reported as monthly: %+v", got)
 	}
 }
 
