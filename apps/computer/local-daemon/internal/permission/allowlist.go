@@ -30,7 +30,6 @@ var readOnlyLocalTools = map[string]bool{
 	"mcp__computer__list_windows":            true,
 	"mcp__computer__get_window_state":        true,
 	"mcp__computer__clipboard_read":          true,
-	"mcp__computer__scroll":                  true,
 	"mcp__computer__move_cursor":             true,
 	"mcp__computer__bring_to_front":          true,
 	"mcp__computer__set_window_frame":        true,
@@ -104,6 +103,18 @@ func ReadOnlyLocalTool(tool, input string) bool {
 	}
 	if readOnlyLocalTools[tool] {
 		return true
+	}
+	if tool == "mcp__computer__scroll" {
+		// Background scroll only moves a viewport without taking focus.
+		// Foreground scroll activates a window and moves the pointer, so it
+		// must go through review (and GUIReuseKey excludes it from reuse).
+		var arguments struct {
+			DeliveryMode string `json:"delivery_mode"`
+		}
+		if json.Unmarshal([]byte(input), &arguments) != nil {
+			return false
+		}
+		return arguments.DeliveryMode == "" || arguments.DeliveryMode == "background"
 	}
 	if tool == "mcp__computer__get_desktop_state" {
 		return runtime.GOOS != "darwin"

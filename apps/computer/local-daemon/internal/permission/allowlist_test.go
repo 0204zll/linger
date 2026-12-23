@@ -27,6 +27,9 @@ func TestLocalWriteToolJudgesEveryNonReadOnlyLocalAction(t *testing.T) {
 		{"mcp__computer__type_text", `{"text":"hi"}`, true},
 		{"mcp__computer__set_value", `{"element_token":"s1:1","value":"x"}`, true},
 		{"mcp__computer__scroll", `{}`, false},
+		{"mcp__computer__scroll", `{"delivery_mode":"background"}`, false},
+		{"mcp__computer__scroll", `{"delivery_mode":"foreground"}`, true},
+		{"mcp__computer__scroll", `not-json`, true},
 		{"mcp__linger__send_message", `{}`, false},
 		{"Bash", `{"command":"ls"}`, false},
 	}

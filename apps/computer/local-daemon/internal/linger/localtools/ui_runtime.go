@@ -704,11 +704,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			summary["circuit_breaker"] = true
 		}
 		slog.Warn("ui_exec.failed",
-			"error_code", errCode,
+			"error_code", trustedUILogErrorCode(errCode),
 			"error_category", classifyUIErrorCategory(classErr, errCode, strippedErrMsg, u.driverFailed),
 			"escalation", escalation,
 			"driver_failed", u.driverFailed,
-			"driver_code", u.lastDriverCode,
+			"driver_code", trustedUILogErrorCode(u.lastDriverCode),
 			"driver_subcode", errSubcode,
 			"circuit_breaker", errCircuitBreaker,
 			"receipts", len(u.receipts),
@@ -2006,6 +2006,44 @@ func hashNormalizedCode(code string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// knownUILogErrorCodes is the closed allowlist of Linger error codes allowed in
+// ui_exec.failed warning logs, so guest-controlled strings (e.g.
+// "UI_PRIVATE_ACCOUNT_12345") never enter failure logs.
+var knownUILogErrorCodes = map[string]bool{
+	"UI_NO_ACTION":                    true,
+	"UI_LOOP_GUARD":                   true,
+	"COMPUTER_ACTION_UNKNOWN":         true,
+	"COMPUTER_EXPECTATION_FAILED":     true,
+	"COMPUTER_INPUT_NOT_SENT":         true,
+	"COMPUTER_USER_TOOK_OVER":         true,
+	"COMPUTER_TARGET_REQUIRED":        true,
+	"COMPUTER_TARGET_OCCLUDED":        true,
+	"COMPUTER_WINDOW_OCCLUDED":        true,
+	"COMPUTER_WINDOW_NOT_FOUND":       true,
+	"COMPUTER_STALE_SNAPSHOT":         true,
+	"COMPUTER_KEYS_REFUSED":           true,
+	"COMPUTER_DEEPLINK_BLOCKED":       true,
+	"COMPUTER_SESSION_NONINTERACTIVE": true,
+	"COMPUTER_DESKTOP_LOCKED":         true,
+	"COMPUTER_WINDOW_OFF_SPACE":       true,
+	"COMPUTER_ROUTE_HUMANLIKE":        true,
+	"COMPUTER_PERMISSION_REQUIRED":    true,
+	"COMPUTER_DRIVER_STOPPED":         true,
+	"BROWSER_UNAVAILABLE":             true,
+	"BROWSER_CONNECTION_REQUIRED":     true,
+	"BROWSER_DISCONNECTED":            true,
+	"BROWSER_TOKEN_REJECTED":          true,
+	"BROWSER_FILE_ACCESS_DISABLED":    true,
+	"FILE_URL_BLOCKED":                true,
+}
+
+func trustedUILogErrorCode(code string) string {
+	if knownUILogErrorCodes[code] {
+		return code
+	}
+	return ""
+}
+
 // classifyUIErrorCategory maps a ui_exec failure onto a bounded, fixed set of
 // structured log categories so free-form guest script text never enters logs.
 func classifyUIErrorCategory(err error, errCode, message string, driverFailed bool) string {
@@ -2368,6 +2406,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		var callErr error = fmt.Errorf("UI tool failed: %s", text)
 		if structured.ErrorReason == "front_window_blocked" {
 			callErr = classifiedUIError{err: callErr, sentinels: []error{uiruntime.ErrFrontWindowBlocked}}
+		} else if structured.ErrorReason == "review_denied" {
+			callErr = classifiedUIError{err: callErr, sentinels: []error{errUIReviewDenied, uiruntime.ErrNoAutoContext}}
 		}
 		if structuredCode != "" {
 			callErr = uiruntime.WithErrorCode(callErr, structuredCode)

@@ -137,18 +137,30 @@ func windowsForegroundFallbackCode(result json.RawMessage) string {
 	return ""
 }
 
+type cuaJournalReleaseKey struct{}
+
 // windowsForegroundWindow returns the active foreground window's PID and HWND
 // on Windows; overridable in tests.
 var windowsForegroundWindow = func(ctx context.Context) (int, int64, error) {
 	return windowsForegroundWindowOS()
 }
 
+func wrapWindowsForegroundReviewError(ctx context.Context, err error) error {
+	code := uiruntime.ErrorCode(err)
+	sentinels := []error{errNotSent}
+	if ctx.Err() == nil && code == "" && extractUIErrorCode(err.Error()) == "" {
+		sentinels = append(sentinels, errUIReviewDenied, uiruntime.ErrNoAutoContext)
+	}
+	return classifiedUIError{err: err, sentinels: sentinels}
+}
+
 // reviewWindowsForegroundUpgrade submits an upgraded foreground call to the
-// Operation's permission reviewer before bringing a window forward, because
-// background navigation approvals (GUIReuseKey) intentionally exclude
-// foreground delivery.
+// Operation's permission reviewer before bringing a window forward, releasing
+// the outer journal receipt while review and LocalEvidence run so screenshot
+// capture never waits on its own journal slot. Fails closed when review
+// authority was configured and has since ended.
 func (c *cuaSession) reviewWindowsForegroundUpgrade(ctx context.Context, name string, arguments map[string]any) error {
-	if c.op == nil || c.op.set == nil || !c.op.set.ToolReviewerReady() {
+	if c.op == nil || c.op.set == nil || !c.op.set.ToolReviewerConfigured() {
 		return nil
 	}
 	reviewArgs := maps.Clone(arguments)
@@ -158,13 +170,18 @@ func (c *cuaSession) reviewWindowsForegroundUpgrade(ctx context.Context, name st
 	if err != nil {
 		return fmt.Errorf("encode Windows foreground review args: %w: %w", err, errNotSent)
 	}
-	if err := c.op.set.ReviewTool(ctx, "computer", name, encoded); err != nil {
-		if errors.Is(err, errNotSent) {
-			return err
+	runReview := func() error {
+		// Clear batch/journal context keys so LocalEvidence captures a clean read.
+		reviewCtx := context.WithValue(context.WithValue(ctx, cuaInternalInput{}, nil), cuaJournalReleaseKey{}, nil)
+		if reviewErr := c.op.set.ReviewTool(reviewCtx, "computer", name, encoded); reviewErr != nil {
+			return wrapWindowsForegroundReviewError(ctx, reviewErr)
 		}
-		return fmt.Errorf("%w: %w", err, errNotSent)
+		return nil
 	}
-	return nil
+	if withReleased, ok := ctx.Value(cuaJournalReleaseKey{}).(func(func() error) error); ok && withReleased != nil {
+		return withReleased(runReview)
+	}
+	return runReview()
 }
 
 // windowsEnsureForeground verifies user takeover via checkFront, brings the

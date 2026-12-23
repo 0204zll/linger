@@ -1112,7 +1112,34 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	if !bgAXHandled {
-		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
+		callCtx := ctx
+		if c.targetOS() == "windows" && receipt != nil {
+			withJournalReleased := func(work func() error) error {
+				if receipt == nil {
+					return work()
+				}
+				r := receipt
+				receipt = nil
+				if finErr := r.finish(true); finErr != nil {
+					c.mu.Lock()
+					c.unknown = r
+					c.mu.Unlock()
+					c.op.markUnknown()
+					return errors.Join(mcpproxy.ErrCleanupUnconfirmed, finErr)
+				}
+				if workErr := work(); workErr != nil {
+					return workErr
+				}
+				nextReceipt, beginErr := c.op.manager.journal.begin(ctx, id)
+				if beginErr != nil {
+					return beginErr
+				}
+				receipt = nextReceipt
+				return nil
+			}
+			callCtx = context.WithValue(ctx, cuaJournalReleaseKey{}, withJournalReleased)
+		}
+		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(callCtx, name, arguments, appKeys, agentChrome)
 	}
 	focusMs += extraFocusMs
 	if inBatch && activatedForeground && batch.escalated != nil {
@@ -3909,11 +3936,20 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	var reports []json.RawMessage
 	first := 0
 	total := len(params.Actions)
-	stopped := func(message string) (json.RawMessage, error) {
+	stopped := func(message string, cause error) (json.RawMessage, error) {
 		note, _ := json.Marshal(map[string]string{"type": "text", "text": message})
+		sc := map[string]any{"outcome": "failed", "completed_steps": first}
+		if code := uiruntime.ErrorCode(cause); code != "" {
+			sc["code"] = code
+		}
+		if errors.Is(cause, uiruntime.ErrFrontWindowBlocked) {
+			sc["error_reason"] = "front_window_blocked"
+		} else if errors.Is(cause, errUIReviewDenied) {
+			sc["error_reason"] = "review_denied"
+		}
 		return json.Marshal(map[string]any{
 			"isError": true, "content": append(reports, note),
-			"structuredContent": map[string]any{"outcome": "failed", "completed_steps": first},
+			"structuredContent": sc,
 		})
 	}
 	// send runs steps first..last (0-based) as one driver call and keeps its
@@ -3956,7 +3992,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			return nil, fmt.Errorf("%s%s has an unknown outcome: do not resend it. Further writes in this Operation are blocked: %w.%s", done, steps, err, rest)
 		case errors.Is(err, errNotSent):
 			if first > 0 {
-				return stopped(fmt.Sprintf("%sDo not replay the completed steps. %s was not sent: %s.%s", done, steps, err, rest))
+				return stopped(fmt.Sprintf("%sDo not replay the completed steps. %s was not sent: %s.%s", done, steps, err, rest), err)
 			}
 			return nil, fmt.Errorf("%s was not sent: %w.%s", steps, err, rest)
 		default:
@@ -4064,7 +4100,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		read, err := c.call(readCtx, "get_window_state", encoded)
 		if err != nil {
 			if errors.Is(err, errNotSent) && !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed) && !errors.Is(err, errOutcomeUnknown) {
-				return stopped(fmt.Sprintf("All %d steps completed. Do not replay them. Only the final read was not sent: %s", total, err))
+				return stopped(fmt.Sprintf("All %d steps completed. Do not replay them. Only the final read was not sent: %s", total, err), err)
 			}
 			return nil, fmt.Errorf("Steps 1-%d completed; the read after them failed: %w", total, err)
 		}

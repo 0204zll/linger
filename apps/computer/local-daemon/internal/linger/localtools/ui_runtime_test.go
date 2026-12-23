@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
 	"net"
@@ -4685,16 +4686,163 @@ await v.clickMany([1, 2]);
 		t.Fatalf("partial batch with completed step 1 must not be marked not_dispatched: %+v", lastReceipt)
 	}
 
-	// 3. Free-form guest throws (unquoted and >200-char truncated quoted text)
-	//    must never appear in ui_exec.failed warning logs.
+	// 3. Free-form guest throws (unquoted, >200-char truncated quoted text, and
+	//    code-shaped guest strings) must never appear in ui_exec.failed logs.
 	logBuf.Reset()
 	_ = parseResp(f.execute(t, `throw new Error("UNQUOTED_SECRET_ALICE_Q4_FINANCIALS");`))
 	_ = parseResp(f.execute(t, `throw new Error('prefix "' + 'X'.repeat(210) + 'TRUNCATED_SECRET_TAIL"');`))
+	_ = parseResp(f.execute(t, `throw new Error("UI_PRIVATE_ACCOUNT_12345");`))
 	logged := logBuf.String()
 	if !strings.Contains(logged, `"msg":"ui_exec.failed"`) || !strings.Contains(logged, `"error_category":"script_error"`) {
 		t.Fatalf("expected structured ui_exec.failed warning log, got %s", logged)
 	}
-	if strings.Contains(logged, "UNQUOTED_SECRET_ALICE_Q4_FINANCIALS") || strings.Contains(logged, "TRUNCATED_SECRET_TAIL") || strings.Contains(logged, "XXXXXX") {
+	if strings.Contains(logged, "UNQUOTED_SECRET_ALICE_Q4_FINANCIALS") || strings.Contains(logged, "TRUNCATED_SECRET_TAIL") || strings.Contains(logged, "XXXXXX") || strings.Contains(logged, "UI_PRIVATE_ACCOUNT_12345") {
 		t.Fatalf("ui_exec.failed log leaked guest error text: %s", logged)
+	}
+}
+
+func TestUIExecWindowsForegroundReviewDeniedPreservesAskUser(t *testing.T) {
+	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
+	origHost := isLingerHostApp
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
+		isLingerHostApp = origHost
+	})
+	frontmostPID = func(context.Context) (int, error) { return 999, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 999, 9990, nil }
+	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
+
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	pngB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var bringToFrontCalls atomic.Int32
+	var observeCalls atomic.Int32
+	var clickCalls atomic.Int32
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "get_window_state":
+			if req.Arguments["display_only"] == true {
+				return json.RawMessage(`{"content":[{"type":"image","mimeType":"image/png","data":"` + pngB64 + `"}]}`), nil
+			}
+			observeCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"First\"\n- [2] AXButton \"Second\""}]}`), nil
+		case "list_windows":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Feishu","title":"R&D"}]}}`), nil
+		case "scroll":
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "click":
+			if clickCalls.Add(1) == 1 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+			}
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "bring_to_front":
+			bringToFrontCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	journal, err := openJournal(filepath.Join(t.TempDir(), "fg-deny-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{manager: mgr, label: "fg-deny-op", spec: provider.OperationSpec{AgentID: "agent-fg-deny"}}
+	sess := &cuaSession{op: op, client: client, label: "fg-deny-op", started: true, permitted: true, goos: "windows"}
+	op.cua = sess
+
+	f := newUIRuntimeDriverFixtureForOS(t, "windows", true, "computer", []string{"get_window_state", "scroll", "click", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "run_actions" {
+			return sess.runActions(ctx, args)
+		}
+		return sess.call(ctx, name, args)
+	})
+	op.set = f.set
+
+	req := &recordingUIRequester{allow: func(input string) bool {
+		return !strings.Contains(input, `"delivery_mode":"foreground"`)
+	}}
+	localEvidence := func(ctx context.Context, tool, input string) *permission.Evidence {
+		name, ok := strings.CutPrefix(tool, "mcp__computer__")
+		if !ok {
+			return nil
+		}
+		return sess.evidence(ctx, name, json.RawMessage(input))
+	}
+	clear, err := f.set.RegisterToolReviewer(&permission.Reviewer{
+		Requester:     req,
+		LocalAllowed:  f.set.LocalAllowed,
+		LocalEvidence: localEvidence,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	parseErr := func(raw json.RawMessage) map[string]any {
+		t.Helper()
+		var env struct {
+			IsError    bool           `json:"isError"`
+			Structured map[string]any `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil || !env.IsError {
+			t.Fatalf("expected error response, got err=%v raw=%s", err, raw)
+		}
+		return env.Structured
+	}
+
+	// 1. Direct scroll falling back to foreground -> denied -> escalation:"ask_user",
+	//    no bring_to_front, and no extra auto-context observe read.
+	observeBefore := observeCalls.Load()
+	scrollResp := parseErr(f.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.scroll("down");
+`))
+	if scrollResp["escalation"] != "ask_user" {
+		t.Fatalf("denied foreground scroll escalation = %v, want ask_user (%+v)", scrollResp["escalation"], scrollResp)
+	}
+	if observeCalls.Load() != observeBefore+1 {
+		t.Fatalf("denied foreground scroll must suppress auto-context read, observeCalls=%d (want %d)", observeCalls.Load(), observeBefore+1)
+	}
+	if bringToFrontCalls.Load() != 0 {
+		t.Fatalf("bring_to_front called %d times on denied foreground scroll", bringToFrontCalls.Load())
+	}
+
+	// 2. Partial clickMany batch: step 1 succeeds, step 2 falls back to foreground
+	//    -> denied -> outer ui_exec still gets escalation:"ask_user" and does not
+	//    mark the partial batch not_dispatched.
+	clickCalls.Store(0)
+	observeBefore = observeCalls.Load()
+	batchResp := parseErr(f.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.clickMany([1, 2]);
+`))
+	if batchResp["escalation"] != "ask_user" {
+		t.Fatalf("denied partial batch foreground fallback escalation = %v, want ask_user (%+v)", batchResp["escalation"], batchResp)
+	}
+	if observeCalls.Load() != observeBefore+1 {
+		t.Fatalf("denied partial batch must suppress auto-context read, observeCalls=%d (want %d)", observeCalls.Load(), observeBefore+1)
+	}
+	if bringToFrontCalls.Load() != 0 {
+		t.Fatalf("bring_to_front called %d times on denied partial batch", bringToFrontCalls.Load())
+	}
+	receipts, _ := batchResp["receipts"].([]any)
+	if len(receipts) == 0 {
+		t.Fatalf("expected receipts in partial batch response: %+v", batchResp)
+	}
+	lastReceipt, _ := receipts[len(receipts)-1].(map[string]any)
+	if lastReceipt["status"] == "not_dispatched" {
+		t.Fatalf("partial batch with completed step 1 must not be marked not_dispatched: %+v", lastReceipt)
 	}
 }

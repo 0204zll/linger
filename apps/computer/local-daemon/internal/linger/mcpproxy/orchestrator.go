@@ -103,6 +103,12 @@ func (s *Set) ApprovedComputerApps() []string {
 	return reviewer.ApprovedComputerAppList()
 }
 
+// ToolReviewerConfigured reports whether computer tools were privatized behind
+// this Operation's tool reviewer, even if the reviewer has since been closed.
+func (s *Set) ToolReviewerConfigured() bool {
+	return s != nil && s.ui != nil
+}
+
 // ToolReviewerReady reports whether this operation can review nested UI calls.
 func (s *Set) ToolReviewerReady() bool {
 	if s == nil || s.ui == nil {

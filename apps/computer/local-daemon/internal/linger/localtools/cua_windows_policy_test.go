@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
@@ -553,6 +554,143 @@ func TestClassifyUIErrorCategoryOmitsGuestText(t *testing.T) {
 	}
 	if got := classifyUIErrorCategory(errors.New("boom"), "COMPUTER_INPUT_NOT_SENT", "refused", true); got != "driver_error" {
 		t.Fatalf("driver category = %q, want driver_error", got)
+	}
+}
+
+func TestWindowsForegroundReviewWithLocalEvidenceAndClosedAuthority(t *testing.T) {
+	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
+	origHost := isLingerHostApp
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
+		isLingerHostApp = origHost
+	})
+	frontmostPID = func(context.Context) (int, error) { return 999, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 999, 9990, nil }
+	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
+
+	// Minimal valid 1x1 PNG for screenshotFromResult.
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	pngB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var bringToFrontCalls atomic.Int32
+	var screenshotCalls atomic.Int32
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "scroll":
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "bring_to_front":
+			bringToFrontCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "list_windows":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Feishu","title":"R&D"}]}}`), nil
+		case "get_window_state":
+			screenshotCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"image","mimeType":"image/png","data":"` + pngB64 + `"}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+
+	journal, err := openJournal(filepath.Join(t.TempDir(), "ev-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := mcpproxy.OperationIdentity{OperationID: "win-ev-review", ExecutionLeaseID: "lease", RuntimeType: "codex"}
+	set, err := mcpproxy.Open(t.Context(), nil, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	if err := set.PrivatizeComputerTools(identity, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{
+		manager:  mgr,
+		set:      set,
+		identity: identity,
+		label:    "op-ev-review",
+		spec:     provider.OperationSpec{AgentID: "agent-1"},
+	}
+	sess := &cuaSession{
+		op:        op,
+		client:    client,
+		label:     "op-ev-review",
+		started:   true,
+		permitted: true,
+		goos:      "windows",
+	}
+	op.cua = sess
+
+	var sawScreenshot atomic.Bool
+	var sawForegroundScroll atomic.Bool
+	req := &recordingUIRequester{allow: func(input string) bool {
+		if strings.Contains(input, `"delivery_mode":"foreground"`) {
+			sawForegroundScroll.Store(true)
+			return false
+		}
+		return true
+	}}
+	// Use production c.evidence callback inside LocalEvidence to prove the
+	// outer journal slot is released before ReviewTool runs (zero deadlock).
+	localEvidence := func(ctx context.Context, tool, input string) *permission.Evidence {
+		name, ok := strings.CutPrefix(tool, "mcp__computer__")
+		if !ok {
+			return nil
+		}
+		ev := sess.evidence(ctx, name, json.RawMessage(input))
+		if ev != nil && ev.Screenshot != nil && ev.Screenshot.Data != "" {
+			sawScreenshot.Store(true)
+		}
+		return ev
+	}
+	clearReviewer, err := set.RegisterToolReviewer(&permission.Reviewer{
+		Requester:     req,
+		LocalEvidence: localEvidence,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Background scroll refused -> upgrades to foreground scroll -> goes
+	//    through ReviewTool with LocalEvidence screenshot (must not deadlock
+	//    on the journal slot) -> denied with errUIReviewDenied + errNotSent
+	//    and zero bring_to_front calls.
+	started := time.Now()
+	_, callErr := sess.call(t.Context(), "scroll", json.RawMessage(`{"pid":27608,"window_id":198788,"direction":"up"}`))
+	elapsed := time.Since(started)
+	if callErr == nil || !errors.Is(callErr, errNotSent) || !errors.Is(callErr, errUIReviewDenied) {
+		t.Fatalf("expected foreground scroll denial with errNotSent+errUIReviewDenied, got %v", callErr)
+	}
+	if !sawForegroundScroll.Load() {
+		t.Fatalf("expected foreground scroll to reach permission requester, inputs=%v", req.inputs)
+	}
+	if !sawScreenshot.Load() || screenshotCalls.Load() == 0 {
+		t.Fatalf("expected LocalEvidence to capture screenshot without deadlocking (screenshotCalls=%d elapsed=%v)", screenshotCalls.Load(), elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("foreground review waited too long (%v); journal slot may have deadlocked", elapsed)
+	}
+	if bringToFrontCalls.Load() != 0 {
+		t.Fatalf("bring_to_front must not run when foreground scroll review is denied, calls=%d", bringToFrontCalls.Load())
+	}
+
+	// 2. When review authority ends (clearReviewer called), foreground upgrade
+	//    must fail closed rather than falling through to bring_to_front.
+	clearReviewer()
+	_, closedErr := sess.call(t.Context(), "scroll", json.RawMessage(`{"pid":27608,"window_id":198788,"direction":"up"}`))
+	if closedErr == nil || !errors.Is(closedErr, errNotSent) || bringToFrontCalls.Load() != 0 {
+		t.Fatalf("expected closed reviewer authority to fail closed before bring_to_front, err=%v btf=%d", closedErr, bringToFrontCalls.Load())
 	}
 }
 

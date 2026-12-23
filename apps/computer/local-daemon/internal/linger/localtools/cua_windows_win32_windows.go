@@ -322,11 +322,6 @@ func windowsForegroundWindowOS() (int, int64, error) {
 	return int(pid), int64(hwnd), nil
 }
 
-func windowsForegroundPIDOS() (int, error) {
-	pid, _, err := windowsForegroundWindowOS()
-	return pid, err
-}
-
 func windowsIsLingerHostPIDOS(pid int) bool {
 	if pid <= 0 {
 		return false

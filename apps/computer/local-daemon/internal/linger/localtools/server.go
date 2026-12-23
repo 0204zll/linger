@@ -268,6 +268,8 @@ func toolError(err error, startedTool bool) json.RawMessage {
 	}
 	if errors.Is(err, uiruntime.ErrFrontWindowBlocked) {
 		structured["error_reason"] = "front_window_blocked"
+	} else if errors.Is(err, errUIReviewDenied) {
+		structured["error_reason"] = "review_denied"
 	}
 	data, _ := json.Marshal(map[string]any{
 		"isError":           true,
