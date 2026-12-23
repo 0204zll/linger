@@ -377,6 +377,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("download_source.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalModelsStaticMetrics:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local models static metrics command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsStaticMetricsCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models_static_metrics.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityRuntimeSetup:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Runtime setup command uses a stale connection epoch")

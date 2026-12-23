@@ -102,6 +102,61 @@ func directoryPageMeta(hasMore bool, rows []store.ListTenantAgentsForAccountRow)
 	return meta
 }
 
+// TenantAgentAttribution holds TeamHub's authoritative Actor identity,
+// Computer placement, and current display name for one Agent management ID
+// inside a Tenant.
+type TenantAgentAttribution struct {
+	AgentID     string
+	ActorID     string
+	DisplayName string
+	ComputerID  string
+}
+
+// ListTenantAgentAttributions returns TeamHub's authoritative Agent management
+// ID -> Actor ID + ComputerID + current DisplayName entries visible to
+// accountID in tenantID.
+func (s *Service) ListTenantAgentAttributions(ctx context.Context, accountID, tenantID string) ([]TenantAgentAttribution, error) {
+	if s == nil || s.queries == nil || accountID == "" || tenantID == "" {
+		return nil, nil
+	}
+	const pageLimit int32 = 200
+	const maxPages = 10
+	var out []TenantAgentAttribution
+	cursor := ""
+	for range maxPages {
+		rows, hasMore, err := s.tenantAgentDirectoryPage(
+			ctx,
+			accountID,
+			tenantID,
+			"list Tenant Agent attributions",
+			DirectoryPage{Cursor: cursor, Limit: pageLimit},
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if !row.AgentManagementID.Valid || row.AgentManagementID.String == "" || row.ActorID == "" {
+				continue
+			}
+			computerID := ""
+			if row.ComputerID.Valid {
+				computerID = row.ComputerID.String
+			}
+			out = append(out, TenantAgentAttribution{
+				AgentID:     row.AgentManagementID.String,
+				ActorID:     row.ActorID,
+				DisplayName: row.AgentDisplayName,
+				ComputerID:  computerID,
+			})
+		}
+		if !hasMore || len(rows) == 0 {
+			break
+		}
+		cursor = rows[len(rows)-1].ActorID
+	}
+	return out, nil
+}
+
 // ListTenantAgents lists the Tenant's Agents the Account can see, with their
 // Skill bindings and avatar image versions.
 func (s *Service) ListTenantAgents(ctx context.Context, accountID, tenantID string, page DirectoryPage) (httpapi.TenantAgentPage, error) {

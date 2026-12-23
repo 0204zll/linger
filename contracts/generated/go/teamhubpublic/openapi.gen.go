@@ -3020,6 +3020,27 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelVramPoolKind.
+const (
+	LocalModelVramPoolKindGpu   LocalModelVramPoolKind = "gpu"
+	LocalModelVramPoolKindMetal LocalModelVramPoolKind = "metal"
+	LocalModelVramPoolKindUma   LocalModelVramPoolKind = "uma"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVramPoolKind enum.
+func (e LocalModelVramPoolKind) Valid() bool {
+	switch e {
+	case LocalModelVramPoolKindGpu:
+		return true
+	case LocalModelVramPoolKindMetal:
+		return true
+	case LocalModelVramPoolKindUma:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsComputerStatus.
 const (
 	LocalModelsComputerOffline LocalModelsComputerStatus = "offline"
@@ -9496,6 +9517,14 @@ type LocalModelId = string
 // LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
 type LocalModelKvQuant string
 
+// LocalModelMetricPoint One point along a static sparkline. Attribution fields stay null/absent when a request came from system background work or cannot be uniquely bound to an Agent; TeamHub populates actor_id authoritatively from agent_id.
+type LocalModelMetricPoint struct {
+	ActorId   *string `json:"actor_id,omitempty"`
+	AgentId   *string `json:"agent_id,omitempty"`
+	AgentName *string `json:"agent_name,omitempty"`
+	Value     float32 `json:"value"`
+}
+
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
 	Code LocalModelNoteCode `json:"code"`
@@ -9577,8 +9606,58 @@ type LocalModelQuantMethod string
 // LocalModelRecommendationReason One structured reason explaining a row's fit and strengths on this host.
 type LocalModelRecommendationReason string
 
+// LocalModelRequestMetrics Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields.
+type LocalModelRequestMetrics struct {
+	ContextFillPct    *int     `json:"context_fill_pct,omitempty"`
+	ContextUsedTokens *int64   `json:"context_used_tokens,omitempty"`
+	ContextWindow     *int64   `json:"context_window,omitempty"`
+	GenerationSpeed   *float32 `json:"generation_speed,omitempty"`
+	ModelId           string   `json:"model_id"`
+	ModelName         string   `json:"model_name"`
+	PrefillSpeed      *float32 `json:"prefill_speed,omitempty"`
+	PromptTokens      *int64   `json:"prompt_tokens,omitempty"`
+	ReadTokens        *int64   `json:"read_tokens,omitempty"`
+	TtftSeconds       *float32 `json:"ttft_seconds,omitempty"`
+}
+
+// LocalModelRequestMetricsView Public response for a chat message's on-demand single-request local model metrics popover.
+type LocalModelRequestMetricsView struct {
+	Available  bool      `json:"available"`
+	CapturedAt time.Time `json:"captured_at"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// Matched Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields.
+	Matched       *LocalModelRequestMetrics `json:"matched,omitempty"`
+	Online        bool                      `json:"online"`
+	ViewerIsOwner bool                      `json:"viewer_is_owner"`
+}
+
 // LocalModelState absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 type LocalModelState string
+
+// LocalModelStaticMetrics Static recent-50-request performance summary and recent sparkline points for one installed local model.
+type LocalModelStaticMetrics struct {
+	AvgDecodeTokPerSec  *float32                `json:"avg_decode_tok_per_sec,omitempty"`
+	AvgPrefillTokPerSec *float32                `json:"avg_prefill_tok_per_sec,omitempty"`
+	AvgTtftSeconds      *float32                `json:"avg_ttft_seconds,omitempty"`
+	CatalogId           string                  `json:"catalog_id"`
+	DecodePoints        []LocalModelMetricPoint `json:"decode_points"`
+	DisplayName         string                  `json:"display_name"`
+	Id                  string                  `json:"id"`
+	PiModel             *string                 `json:"pi_model,omitempty"`
+	PrefillPoints       []LocalModelMetricPoint `json:"prefill_points"`
+	SampleCount         int                     `json:"sample_count"`
+	TotalRamGb          *float32                `json:"total_ram_gb,omitempty"`
+	TtftPoints          []LocalModelMetricPoint `json:"ttft_points"`
+	VramGb              *float32                `json:"vram_gb,omitempty"`
+	VramLimitGb         *float32                `json:"vram_limit_gb,omitempty"`
+	VramPct             *int                    `json:"vram_pct,omitempty"`
+
+	// VramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
+	VramPoolKind *LocalModelVramPoolKind `json:"vram_pool_kind,omitempty"`
+}
 
 // LocalModelStorage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
 type LocalModelStorage struct {
@@ -9633,6 +9712,9 @@ type LocalModelView struct {
 	// UsedBy Active Agents placed on this Computer with runtime pi whose runtime model is this model's gateway model.
 	UsedBy []LocalModelUser `json:"used_by"`
 }
+
+// LocalModelVramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
+type LocalModelVramPoolKind string
 
 // LocalModelsComputer defines model for LocalModelsComputer.
 type LocalModelsComputer struct {
@@ -9830,6 +9912,18 @@ type LocalModelsRefreshAccepted struct {
 
 // LocalModelsRefreshAcceptedAction defines model for LocalModelsRefreshAccepted.Action.
 type LocalModelsRefreshAcceptedAction string
+
+// LocalModelsStaticMetricsView Public response for Settings -> Models static per-model performance metrics. Strictly on-demand (0 Hz) and owner-scoped.
+type LocalModelsStaticMetricsView struct {
+	Available  bool      `json:"available"`
+	CapturedAt time.Time `json:"captured_at"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId    Id                        `json:"computer_id"`
+	Models        []LocalModelStaticMetrics `json:"models"`
+	Online        bool                      `json:"online"`
+	ViewerIsOwner bool                      `json:"viewer_is_owner"`
+}
 
 // LocalModelsView One Computer's model library as last reported. Only the Computer owner can act (viewer_is_owner); other Tenant members who can see the Computer read it.
 type LocalModelsView struct {
@@ -14036,6 +14130,16 @@ type UploadAgentSkillPackageParams struct {
 type UploadTenantDocumentParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// GetLocalComputerModelRequestMetricsParams defines parameters for GetLocalComputerModelRequestMetrics.
+type GetLocalComputerModelRequestMetricsParams struct {
+	RoomId             string  `form:"room_id" json:"room_id"`
+	MessageCreatedAtMs int64   `form:"message_created_at_ms" json:"message_created_at_ms"`
+	AgentId            *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+	AgentActorId       *string `form:"agent_actor_id,omitempty" json:"agent_actor_id,omitempty"`
+	AgentName          *string `form:"agent_name,omitempty" json:"agent_name,omitempty"`
+	ModelLabel         *string `form:"model_label,omitempty" json:"model_label,omitempty"`
 }
 
 // ListPocketNotesParams defines parameters for ListPocketNotes.

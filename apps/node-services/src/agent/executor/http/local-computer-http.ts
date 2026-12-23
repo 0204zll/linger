@@ -29,6 +29,7 @@ import {
   LocalModelsKitActionTimeoutError,
   type LocalModelsKitActionCommand,
 } from "../../runner-gateway/runner-local-models-kit.js";
+import { LocalModelsStaticMetricsError } from "../../runner-gateway/runner-local-models-static-metrics.js";
 import {
   LocalAsrTranscribeFailedError,
   LocalAsrTranscribeTimeoutError,
@@ -101,6 +102,12 @@ export interface LocalComputerRouteHandlers {
   ): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
   actOnLocalComputerModelsKit(context: Context): Promise<Response> | Response;
+  queryLocalComputerModelsStaticMetrics(
+    context: Context,
+  ): Promise<Response> | Response;
+  queryLocalComputerModelRequestMetrics(
+    context: Context,
+  ): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
   synthesizeLocalTts(context: Context): Promise<Response> | Response;
@@ -805,7 +812,235 @@ export const createLocalComputerRouteHandlers = (options: {
   },
   redetectLocalComputerDownloadSource: (context) =>
     readDownloadSource(options, context, "redetect"),
+  queryLocalComputerModelsStaticMetrics: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.readLocalModelsStaticMetrics) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_STATIC_METRICS_UNAVAILABLE",
+        "Local model static metrics are unavailable",
+      );
+    }
+    const body = parseLocalModelsStaticMetricsBody(
+      await options.readJsonBody(context),
+    );
+    try {
+      const response = await management.readLocalModelsStaticMetrics({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        allowedAgentIds: body.allowedAgentIds,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, response);
+    } catch (error) {
+      throw localModelsStaticMetricsRequestError(error);
+    }
+  },
+  queryLocalComputerModelRequestMetrics: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.readLocalModelRequestMetrics) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_STATIC_METRICS_UNAVAILABLE",
+        "Local model request metrics are unavailable",
+      );
+    }
+    const body = parseLocalModelRequestMetricsBody(
+      await options.readJsonBody(context),
+    );
+    try {
+      const response = await management.readLocalModelRequestMetrics({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        roomId: body.roomId,
+        messageCreatedAtMs: body.messageCreatedAtMs,
+        ...(body.agentId ? { agentId: body.agentId } : {}),
+        ...(body.agentName ? { agentName: body.agentName } : {}),
+        ...(body.modelLabel ? { modelLabel: body.modelLabel } : {}),
+        allowedAgentIds: body.allowedAgentIds,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, response);
+    } catch (error) {
+      throw localModelsStaticMetricsRequestError(error);
+    }
+  },
 });
+
+const MAX_ALLOWED_AGENT_IDS_BODY = 500;
+
+const parseAllowedAgentIdsField = (raw: unknown): string[] => {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+      "allowed_agent_ids must be an array of strings",
+    );
+  }
+  if (raw.length > MAX_ALLOWED_AGENT_IDS_BODY) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+      `allowed_agent_ids accepts at most ${MAX_ALLOWED_AGENT_IDS_BODY} entries`,
+    );
+  }
+  const seen = new Set<string>();
+  const allowed: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        "allowed_agent_ids entries must be strings",
+      );
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 128) {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        "allowed_agent_ids entries must be 1..128 characters",
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      allowed.push(trimmed);
+    }
+  }
+  return allowed;
+};
+
+const parseLocalModelsStaticMetricsBody = (
+  value: unknown,
+): { readonly allowedAgentIds: string[] } => {
+  if (!isRecord(value)) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+      "Request body must be a JSON object",
+    );
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "allowed_agent_ids") {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        `Unknown field: ${key}`,
+      );
+    }
+  }
+  return {
+    allowedAgentIds: parseAllowedAgentIdsField(value.allowed_agent_ids),
+  };
+};
+
+const parseLocalModelRequestMetricsBody = (value: unknown) => {
+  if (!isRecord(value)) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+      "Request body must be a JSON object",
+    );
+  }
+  const allowedKeys = new Set([
+    "room_id",
+    "message_created_at_ms",
+    "agent_id",
+    "agent_name",
+    "model_label",
+    "allowed_agent_ids",
+  ]);
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        `Unknown field: ${key}`,
+      );
+    }
+  }
+  const roomId = typeof value.room_id === "string" ? value.room_id.trim() : "";
+  const messageCreatedAtMs = value.message_created_at_ms;
+  if (
+    !roomId ||
+    roomId.length > 128 ||
+    typeof messageCreatedAtMs !== "number" ||
+    !Number.isSafeInteger(messageCreatedAtMs) ||
+    messageCreatedAtMs <= 0
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+      "room_id and positive integer message_created_at_ms are required",
+    );
+  }
+  const optionalBounded = (
+    name: string,
+    maxLen: number,
+  ): string | undefined => {
+    const raw = value[name];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string") {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        `Field ${name} must be a string`,
+      );
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > maxLen) {
+      throw new LocalComputerHttpError(
+        400,
+        "INVALID_LOCAL_MODEL_REQUEST_METRICS_QUERY",
+        `Field ${name} is too long`,
+      );
+    }
+    return trimmed;
+  };
+  return {
+    roomId,
+    messageCreatedAtMs,
+    agentId: optionalBounded("agent_id", 128),
+    agentName: optionalBounded("agent_name", 200),
+    modelLabel: optionalBounded("model_label", 200),
+    allowedAgentIds: parseAllowedAgentIdsField(value.allowed_agent_ids),
+  };
+};
+
+const localModelsStaticMetricsRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalModelsStaticMetricsError) {
+    return new LocalComputerHttpError(
+      error.retryable ? 503 : 502,
+      error.code,
+      error.message,
+    );
+  }
+  return error instanceof Error
+    ? error
+    : new Error("Local model static metrics request failed");
+};
 
 const requireModelSourceManagement = (
   management: LocalComputerManagement | undefined,
@@ -1120,6 +1355,24 @@ export function registerLocalComputerDownloadSourceRoutes(
   const redetectPath = `${basePath}/redetect`;
   app.post(redetectPath, handlers.redetectLocalComputerDownloadSource);
   app.all(redetectPath, (context) => methodNotAllowed(context, "POST"));
+}
+
+export function registerLocalComputerStaticMetricsRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    | "queryLocalComputerModelsStaticMetrics"
+    | "queryLocalComputerModelRequestMetrics"
+  >,
+): void {
+  const staticPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/static-metrics";
+  app.post(staticPath, handlers.queryLocalComputerModelsStaticMetrics);
+  app.all(staticPath, (context) => methodNotAllowed(context, "POST"));
+  const requestPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/request-metrics";
+  app.post(requestPath, handlers.queryLocalComputerModelRequestMetrics);
+  app.all(requestPath, (context) => methodNotAllowed(context, "POST"));
 }
 
 export function registerLocalComputerModelSourceRoutes(

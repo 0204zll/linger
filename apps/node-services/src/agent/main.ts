@@ -125,6 +125,7 @@ export async function startAgentService(
               : {}),
             computerRegistry: localComputerRegistry,
             localSpeech: config.localSpeech,
+            logDirectory: config.logDirectory,
             onModelInvokeUsage: createTeamHubModelCallUsageReporter({
               baseUrl: roomBaseUrl,
               serviceToken,

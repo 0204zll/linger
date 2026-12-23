@@ -1,0 +1,412 @@
+components:
+  schemas:
+    LocalModelVramPoolKind:
+      description: >-
+        Which memory pool bounds static VRAM utilization on the Computer:
+        dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal),
+        or system/unified RAM fallback (uma).
+      type: string
+      enum: [gpu, metal, uma]
+      x-enum-varnames:
+        [
+          LocalModelVramPoolKindGpu,
+          LocalModelVramPoolKindMetal,
+          LocalModelVramPoolKindUma,
+        ]
+    LocalModelsStaticMetricsRequest:
+      description: >-
+        Internal request body for on-demand static local model performance
+        metrics. Passes computer-scoped Agent IDs in JSON so large Agent sets
+        never hit HTTP request-header limits.
+      type: object
+      additionalProperties: false
+      properties:
+        allowed_agent_ids:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+    LocalModelRequestMetricsRequest:
+      description: >-
+        Internal request body for looking up single-request local model metrics
+        causally matched to one chat message.
+      type: object
+      additionalProperties: false
+      required: [room_id, message_created_at_ms]
+      properties:
+        room_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        message_created_at_ms:
+          type: integer
+          format: int64
+          minimum: 1
+        agent_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        agent_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        model_label:
+          type: string
+          minLength: 1
+          maxLength: 200
+        allowed_agent_ids:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+    InternalLocalModelMetricPoint:
+      description: >-
+        One point along a static sparkline returned by Node Services without
+        TeamHub authority actor fields. Attribution fields stay null/absent when
+        a request came from system background work or cannot be uniquely bound
+        to an Agent.
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value:
+          type: number
+        agent_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        agent_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          nullable: true
+    LocalModelMetricPoint:
+      description: >-
+        One point along a static sparkline. Attribution fields stay null/absent
+        when a request came from system background work or cannot be uniquely
+        bound to an Agent; TeamHub populates actor_id authoritatively from
+        agent_id.
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value:
+          type: number
+        agent_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        actor_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        agent_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          nullable: true
+    InternalLocalModelStaticMetrics:
+      description: >-
+        Internal static recent-50-request performance summary and recent
+        sparkline points for one installed local model (without TeamHub
+        authority actor fields).
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          catalog_id,
+          display_name,
+          sample_count,
+          decode_points,
+          ttft_points,
+          prefill_points,
+        ]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 160
+        catalog_id:
+          type: string
+          maxLength: 160
+        pi_model:
+          type: string
+          maxLength: 240
+          nullable: true
+        display_name:
+          type: string
+          maxLength: 200
+        sample_count:
+          type: integer
+          minimum: 0
+        avg_decode_tok_per_sec:
+          type: number
+          minimum: 0
+          nullable: true
+        avg_ttft_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        avg_prefill_tok_per_sec:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_limit_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+        vram_pool_kind:
+          $ref: "#/components/schemas/LocalModelVramPoolKind"
+          nullable: true
+        total_ram_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        decode_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/InternalLocalModelMetricPoint"
+        ttft_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/InternalLocalModelMetricPoint"
+        prefill_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/InternalLocalModelMetricPoint"
+    LocalModelStaticMetrics:
+      description: >-
+        Static recent-50-request performance summary and recent sparkline points
+        for one installed local model.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          catalog_id,
+          display_name,
+          sample_count,
+          decode_points,
+          ttft_points,
+          prefill_points,
+        ]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 160
+        catalog_id:
+          type: string
+          maxLength: 160
+        pi_model:
+          type: string
+          maxLength: 240
+          nullable: true
+        display_name:
+          type: string
+          maxLength: 200
+        sample_count:
+          type: integer
+          minimum: 0
+        avg_decode_tok_per_sec:
+          type: number
+          minimum: 0
+          nullable: true
+        avg_ttft_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        avg_prefill_tok_per_sec:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_limit_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        vram_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+        vram_pool_kind:
+          $ref: "#/components/schemas/LocalModelVramPoolKind"
+          nullable: true
+        total_ram_gb:
+          type: number
+          minimum: 0
+          nullable: true
+        decode_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/LocalModelMetricPoint"
+        ttft_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/LocalModelMetricPoint"
+        prefill_points:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/LocalModelMetricPoint"
+    LocalModelsStaticMetricsResponse:
+      description: >-
+        Internal response from Node Services carrying on-demand static local
+        model performance summaries and sparkline points for one Computer.
+      type: object
+      additionalProperties: false
+      required: [available, captured_at, models]
+      properties:
+        available:
+          type: boolean
+        captured_at:
+          type: string
+          format: date-time
+        models:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/InternalLocalModelStaticMetrics"
+    LocalModelsStaticMetricsView:
+      description: >-
+        Public response for Settings -> Models static per-model performance
+        metrics. Strictly on-demand (0 Hz) and owner-scoped.
+      type: object
+      additionalProperties: false
+      required:
+        [computer_id, viewer_is_owner, online, available, captured_at, models]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        viewer_is_owner:
+          type: boolean
+        online:
+          type: boolean
+        available:
+          type: boolean
+        captured_at:
+          type: string
+          format: date-time
+        models:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/LocalModelStaticMetrics"
+    LocalModelRequestMetrics:
+      description: >-
+        Single-request static local inference metrics causally matched to one
+        chat message. Strictly limited to the four core metrics plus token
+        counts and model identity; never carries prompt, reply text, or TeamHub
+        authority fields.
+      type: object
+      additionalProperties: false
+      required: [model_id, model_name]
+      properties:
+        model_id:
+          type: string
+          maxLength: 240
+        model_name:
+          type: string
+          maxLength: 200
+        generation_speed:
+          type: number
+          minimum: 0
+          nullable: true
+        ttft_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        prefill_speed:
+          type: number
+          minimum: 0
+          nullable: true
+        context_fill_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+        context_used_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        context_window:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        prompt_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        read_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+    LocalModelRequestMetricsResponse:
+      description: >-
+        Internal response from Node Services carrying the single local model
+        request causally matched to a chat message, or null when no matching
+        local request exists.
+      type: object
+      additionalProperties: false
+      required: [available, captured_at]
+      properties:
+        available:
+          type: boolean
+        captured_at:
+          type: string
+          format: date-time
+        matched:
+          $ref: "#/components/schemas/LocalModelRequestMetrics"
+          nullable: true
+    LocalModelRequestMetricsView:
+      description: >-
+        Public response for a chat message's on-demand single-request local
+        model metrics popover.
+      type: object
+      additionalProperties: false
+      required: [computer_id, viewer_is_owner, online, available, captured_at]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        viewer_is_owner:
+          type: boolean
+        online:
+          type: boolean
+        available:
+          type: boolean
+        captured_at:
+          type: string
+          format: date-time
+        matched:
+          $ref: "#/components/schemas/LocalModelRequestMetrics"
+          nullable: true

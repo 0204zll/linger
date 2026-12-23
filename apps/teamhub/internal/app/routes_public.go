@@ -198,6 +198,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/download-source/redetect", nil, session, a.redetectLocalComputerDownloadSource),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/kit-update", nil, session, a.getLocalComputerModelsKitUpdate),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/kit-update/actions", nil, session, a.actOnLocalComputerModelsKitUpdate),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/static-metrics", nil, session, a.getLocalComputerModelsStaticMetrics),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/request-metrics", httpapi.GetLocalComputerModelRequestMetricsParams{}, session, a.getLocalComputerModelRequestMetrics),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models", nil, session, a.getLocalComputerModels),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models", nil, session, a.refreshLocalComputerModels),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/:modelId/actions", nil, session, a.actOnLocalComputerModel),

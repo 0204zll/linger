@@ -57,6 +57,7 @@ import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalModelsKit } from "./runner-local-models-kit.js";
+import type { RunnerLocalModelsStaticMetrics } from "./runner-local-models-static-metrics.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
 import type { ModelQueue } from "./model-queue.js";
@@ -238,6 +239,8 @@ export interface RunnerGatewayOptions {
    * a Computer reports no speech status and refuses every speech command.
    */
   readonly localSpeech?: boolean;
+  /** Root directory containing `agents/<agentId>/events.ndjson` logs. */
+  readonly logDirectory?: string;
   /**
    * Hears every matched `model_invoke` receipt carrying token usage before the
    * call resolves, yields, or drops an aborted caller. Must not throw or block.
@@ -425,6 +428,7 @@ export interface RunnerGatewayControllers {
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
   readonly localModelsKit: () => RunnerLocalModelsKit;
+  readonly localModelsStaticMetrics: () => RunnerLocalModelsStaticMetrics;
   readonly localSpeech: () => RunnerLocalSpeech;
   readonly localTts: () => RunnerLocalTts;
   readonly contextViewContent: () => ContextViewContent | undefined;

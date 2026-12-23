@@ -55,37 +55,38 @@ const (
 
 // Message discriminators within one type.
 const (
-	KindCLICredential      = "cli_credential"
-	KindDebugHistory       = "debug_history"
-	KindSkillsScan         = "skills_scan"
-	KindBrowserConnect     = "browser_connect"
-	KindComputerPermission = "computer_permission"
-	KindLocalModels        = "local_models"
-	KindLocalModelsKit     = "local_models_kit"
-	KindLocalSpeechAction  = "local_speech_action"
-	KindLocalAsrTranscribe = "local_asr_transcribe"
-	KindLocalTtsAction     = "local_tts_action"
-	KindLocalTtsSynthesize = "local_tts_synthesize"
-	KindLocalTtsStream     = "local_tts_stream"
-	KindModelSource        = "model_source"
-	KindDownloadSource     = "download_source"
-	KindRuntimeSetup       = "runtime_setup"
-	TargetOperation        = "operation"
-	TargetProvider         = "provider"
-	KindSessionCompact     = "session_compact"
-	KindModelInvoke        = "model_invoke"
-	TargetModelInvoke      = "model_invoke"
-	TargetLocalTtsStream   = "local_tts_stream"
-	KindComputerTool       = "computer_tool"
-	StateReady             = "ready"
-	StateRemoved           = "removed"
-	StateFailed            = "failed"
-	OutcomeSucceeded       = "succeeded"
-	OutcomeFailed          = "failed"
-	OutcomeAccepted        = "accepted"
-	OutcomeRefused         = "refused"
-	OutcomeRejected        = "rejected"
-	OutcomeClosed          = "closed"
+	KindCLICredential            = "cli_credential"
+	KindDebugHistory             = "debug_history"
+	KindSkillsScan               = "skills_scan"
+	KindBrowserConnect           = "browser_connect"
+	KindComputerPermission       = "computer_permission"
+	KindLocalModels              = "local_models"
+	KindLocalModelsKit           = "local_models_kit"
+	KindLocalSpeechAction        = "local_speech_action"
+	KindLocalAsrTranscribe       = "local_asr_transcribe"
+	KindLocalTtsAction           = "local_tts_action"
+	KindLocalTtsSynthesize       = "local_tts_synthesize"
+	KindLocalTtsStream           = "local_tts_stream"
+	KindModelSource              = "model_source"
+	KindDownloadSource           = "download_source"
+	KindLocalModelsStaticMetrics = "local_models_static_metrics"
+	KindRuntimeSetup             = "runtime_setup"
+	TargetOperation              = "operation"
+	TargetProvider               = "provider"
+	KindSessionCompact           = "session_compact"
+	KindModelInvoke              = "model_invoke"
+	TargetModelInvoke            = "model_invoke"
+	TargetLocalTtsStream         = "local_tts_stream"
+	KindComputerTool             = "computer_tool"
+	StateReady                   = "ready"
+	StateRemoved                 = "removed"
+	StateFailed                  = "failed"
+	OutcomeSucceeded             = "succeeded"
+	OutcomeFailed                = "failed"
+	OutcomeAccepted              = "accepted"
+	OutcomeRefused               = "refused"
+	OutcomeRejected              = "rejected"
+	OutcomeClosed                = "closed"
 )
 
 // Message names one frame shape by its type and the constant fields that
@@ -117,6 +118,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalTtsStreamExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_stream"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
+	{Name: "CapabilityLocalModelsStaticMetrics", Type: "execute", Match: map[string]string{"kind": "local_models_static_metrics"}},
 	{Name: "CapabilityRuntimeSetup", Type: "execute", Match: map[string]string{"kind": "runtime_setup"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
@@ -172,6 +174,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
 	{Name: "CapabilityDownloadSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "succeeded"}},
 	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
+	{Name: "CapabilityLocalModelsStaticMetricsSucceeded", Type: "executed", Match: map[string]string{"kind": "local_models_static_metrics", "outcome": "succeeded"}},
+	{Name: "CapabilityLocalModelsStaticMetricsFailed", Type: "executed", Match: map[string]string{"kind": "local_models_static_metrics", "outcome": "failed"}},
 	{Name: "CapabilityRuntimeSetupSucceeded", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "succeeded"}},
 	{Name: "CapabilityRuntimeSetupFailed", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
@@ -1206,6 +1210,152 @@ func (CapabilityDownloadSourceFailed) FixedFields() map[string]string {
 // RequiredFields lists the keys a CapabilityDownloadSourceFailed must carry.
 func (CapabilityDownloadSourceFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
+}
+
+// LocalModelStaticMetricsVramBudget mirrors the LocalModelStaticMetricsVramBudget schema shape.
+type LocalModelStaticMetricsVramBudget struct {
+	LimitBytes    uint64 `json:"limit_bytes"`
+	PoolKind      string `json:"pool_kind"`
+	TotalRamBytes uint64 `json:"total_ram_bytes"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelStaticMetricsVramBudget.
+func (LocalModelStaticMetricsVramBudget) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelStaticMetricsVramBudget must carry.
+func (LocalModelStaticMetricsVramBudget) RequiredFields() []string {
+	return []string{"limit_bytes", "pool_kind", "total_ram_bytes"}
+}
+
+// LocalModelStaticMetricsLogRow mirrors the LocalModelStaticMetricsLogRow schema shape.
+type LocalModelStaticMetricsLogRow struct {
+	PromptTokens     *uint64  `json:"prompt_tokens,omitempty"`
+	ReadTokens       uint64   `json:"read_tokens"`
+	GenTokens        uint64   `json:"gen_tokens"`
+	GenTokPerSec     float64  `json:"gen_tok_per_sec"`
+	TtftMs           *uint64  `json:"ttft_ms,omitempty"`
+	PrefillTokPerSec *float64 `json:"prefill_tok_per_sec,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelStaticMetricsLogRow.
+func (LocalModelStaticMetricsLogRow) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelStaticMetricsLogRow must carry.
+func (LocalModelStaticMetricsLogRow) RequiredFields() []string {
+	return []string{"read_tokens", "gen_tokens", "gen_tok_per_sec"}
+}
+
+// LocalModelStaticMetricsRaw mirrors the LocalModelStaticMetricsRaw schema shape.
+type LocalModelStaticMetricsRaw struct {
+	ID                       string                          `json:"id"`
+	CatalogID                string                          `json:"catalog_id"`
+	PiModel                  string                          `json:"pi_model,omitempty"`
+	DisplayName              string                          `json:"display_name"`
+	ContextWindow            *uint64                         `json:"context_window,omitempty"`
+	VramBytes                *uint64                         `json:"vram_bytes,omitempty"`
+	VramLimitBytes           *uint64                         `json:"vram_limit_bytes,omitempty"`
+	VramPoolKind             string                          `json:"vram_pool_kind,omitempty"`
+	LogSource                string                          `json:"log_source"`
+	FallbackDecodeTokPerSec  *float64                        `json:"fallback_decode_tok_per_sec,omitempty"`
+	FallbackPrefillTokPerSec *float64                        `json:"fallback_prefill_tok_per_sec,omitempty"`
+	RecentRows               []LocalModelStaticMetricsLogRow `json:"recent_rows"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelStaticMetricsRaw.
+func (LocalModelStaticMetricsRaw) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelStaticMetricsRaw must carry.
+func (LocalModelStaticMetricsRaw) RequiredFields() []string {
+	return []string{"id", "catalog_id", "display_name", "log_source", "recent_rows"}
+}
+
+// LocalModelsStaticMetricsSnapshot mirrors the LocalModelsStaticMetricsSnapshot schema shape.
+type LocalModelsStaticMetricsSnapshot struct {
+	CapturedAt string                            `json:"captured_at"`
+	VramBudget LocalModelStaticMetricsVramBudget `json:"vram_budget"`
+	Models     []LocalModelStaticMetricsRaw      `json:"models"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsStaticMetricsSnapshot.
+func (LocalModelsStaticMetricsSnapshot) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsStaticMetricsSnapshot must carry.
+func (LocalModelsStaticMetricsSnapshot) RequiredFields() []string {
+	return []string{"captured_at", "vram_budget", "models"}
+}
+
+// CapabilityLocalModelsStaticMetrics mirrors the CapabilityLocalModelsStaticMetrics schema shape.
+type CapabilityLocalModelsStaticMetrics struct {
+	ProtocolVersion      string          `json:"protocol_version"`
+	CommandID            string          `json:"command_id"`
+	RunnerID             string          `json:"runner_id"`
+	TenantID             string          `json:"tenant_id"`
+	OwnerActorID         string          `json:"owner_actor_id"`
+	ConnectionEpoch      uint64          `json:"connection_epoch"`
+	ExpiresAt            string          `json:"expires_at"`
+	Type                 string          `json:"type"`
+	Kind                 string          `json:"kind"`
+	ConfirmedKeysByModel json.RawMessage `json:"confirmed_keys_by_model,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsStaticMetrics.
+func (CapabilityLocalModelsStaticMetrics) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_models_static_metrics"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsStaticMetrics must carry.
+func (CapabilityLocalModelsStaticMetrics) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind"}
+}
+
+// CapabilityLocalModelsStaticMetricsSucceeded mirrors the CapabilityLocalModelsStaticMetricsSucceeded schema shape.
+type CapabilityLocalModelsStaticMetricsSucceeded struct {
+	ProtocolVersion string                           `json:"protocol_version"`
+	CommandID       string                           `json:"command_id"`
+	RunnerID        string                           `json:"runner_id"`
+	TenantID        string                           `json:"tenant_id"`
+	OwnerActorID    string                           `json:"owner_actor_id"`
+	ConnectionEpoch uint64                           `json:"connection_epoch"`
+	ExpiresAt       string                           `json:"expires_at"`
+	Type            string                           `json:"type"`
+	Kind            string                           `json:"kind"`
+	Outcome         string                           `json:"outcome"`
+	Metrics         LocalModelsStaticMetricsSnapshot `json:"metrics"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsStaticMetricsSucceeded.
+func (CapabilityLocalModelsStaticMetricsSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_static_metrics", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsStaticMetricsSucceeded must carry.
+func (CapabilityLocalModelsStaticMetricsSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "metrics"}
+}
+
+// CapabilityLocalModelsStaticMetricsFailed mirrors the CapabilityLocalModelsStaticMetricsFailed schema shape.
+type CapabilityLocalModelsStaticMetricsFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Outcome         string           `json:"outcome"`
+	Error           AgentRunnerError `json:"error"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsStaticMetricsFailed.
+func (CapabilityLocalModelsStaticMetricsFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_static_metrics", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsStaticMetricsFailed must carry.
+func (CapabilityLocalModelsStaticMetricsFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error"}
 }
 
 // RuntimeSetupProgress mirrors the RuntimeSetupProgress schema shape.

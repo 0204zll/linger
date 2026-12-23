@@ -72,6 +72,9 @@
           "$ref": "#/$defs/CapabilityDownloadSource"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsStaticMetrics"
+        },
+        {
           "$ref": "#/$defs/CapabilityRuntimeSetup"
         },
         {
@@ -227,6 +230,12 @@
         },
         {
           "$ref": "#/$defs/CapabilityDownloadSourceFailed"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsStaticMetricsSucceeded"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsStaticMetricsFailed"
         },
         {
           "$ref": "#/$defs/CapabilityRuntimeSetupSucceeded"
@@ -2320,6 +2329,235 @@
             },
             "outcome": {
               "const": "failed"
+            }
+          }
+        }
+      ]
+    },
+    "LocalModelStaticMetricsVramBudget": {
+      "description": "Static host VRAM capacity budget read from facts/local.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["limit_bytes", "pool_kind", "total_ram_bytes"],
+      "properties": {
+        "limit_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pool_kind": {
+          "enum": ["gpu", "metal", "uma"]
+        },
+        "total_ram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "LocalModelStaticMetricsLogRow": {
+      "description": "One filtered local inference engine log row carrying strictly numeric token and timing counters.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["read_tokens", "gen_tokens", "gen_tok_per_sec"],
+      "properties": {
+        "prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gen_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gen_tok_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ttft_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prefill_tok_per_sec": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "LocalModelStaticMetricsRaw": {
+      "description": "Static metadata and filtered recent log rows (up to 50) for one installed local model; Node Services computes averages from recent_rows.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "catalog_id",
+        "display_name",
+        "log_source",
+        "recent_rows"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "catalog_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "pi_model": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "display_name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vram_limit_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vram_pool_kind": {
+          "enum": ["gpu", "metal", "uma"]
+        },
+        "log_source": {
+          "enum": ["engine.log", "server.log", "library", "none"]
+        },
+        "fallback_decode_tok_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fallback_prefill_tok_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "recent_rows": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/LocalModelStaticMetricsLogRow"
+          }
+        }
+      }
+    },
+    "LocalModelsStaticMetricsSnapshot": {
+      "description": "On-demand, zero-polling static snapshot of installed local model performance logs and VRAM budget.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captured_at", "vram_budget", "models"],
+      "properties": {
+        "captured_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "vram_budget": {
+          "$ref": "#/$defs/LocalModelStaticMetricsVramBudget"
+        },
+        "models": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/LocalModelStaticMetricsRaw"
+          }
+        }
+      }
+    },
+    "CapabilityLocalModelsStaticMetrics": {
+      "description": "Read static on-demand local model engine log metrics and host VRAM budget. Sent only to Computer 0.81.0 and later.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind"],
+          "properties": {
+            "type": {
+              "const": "execute"
+            },
+            "kind": {
+              "const": "local_models_static_metrics"
+            },
+            "confirmed_keys_by_model": {
+              "type": "object",
+              "maxProperties": 64,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "additionalProperties": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9]+:[0-9]+(?::[0-9]+)?$",
+                  "maxLength": 64
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsStaticMetricsSucceeded": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "metrics"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_static_metrics"
+            },
+            "outcome": {
+              "const": "succeeded"
+            },
+            "metrics": {
+              "$ref": "#/$defs/LocalModelsStaticMetricsSnapshot"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsStaticMetricsFailed": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "error"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_static_metrics"
+            },
+            "outcome": {
+              "const": "failed"
+            },
+            "error": {
+              "$ref": "#/$defs/AgentRunnerError"
             }
           }
         }

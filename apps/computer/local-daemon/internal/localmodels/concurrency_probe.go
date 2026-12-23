@@ -517,6 +517,58 @@ type probeChatMessage struct {
 
 type probeChatResponse struct {
 	Choices []json.RawMessage `json:"choices"`
+	Usage   *struct {
+		PromptTokens     uint64 `json:"prompt_tokens"`
+		CompletionTokens uint64 `json:"completion_tokens"`
+	} `json:"usage"`
+}
+
+const maxRecordedConcurrencyProbesPerModel = 32
+
+var (
+	recordedConcurrencyProbesMu sync.Mutex
+	recordedConcurrencyProbes   = map[string][]string{}
+)
+
+// recordConcurrencyProbeObservation keeps a bounded in-memory set of recent
+// synthetic probe token tuples per model so static log parsing can exclude
+// them accurately without persisting extra state.
+func recordConcurrencyProbeObservation(modelID string, promptTokens, completionTokens uint64) {
+	id := strings.TrimSpace(modelID)
+	if id == "" || promptTokens == 0 || completionTokens == 0 {
+		return
+	}
+	key := fmt.Sprintf("%d:%d", promptTokens, completionTokens)
+	recordedConcurrencyProbesMu.Lock()
+	defer recordedConcurrencyProbesMu.Unlock()
+	list := recordedConcurrencyProbes[id]
+	for _, existing := range list {
+		if existing == key {
+			return
+		}
+	}
+	if len(list) >= maxRecordedConcurrencyProbesPerModel {
+		list = list[1:]
+	}
+	recordedConcurrencyProbes[id] = append(list, key)
+}
+
+func recordedConcurrencyProbeKeys(modelID string) map[string]struct{} {
+	id := strings.TrimSpace(modelID)
+	if id == "" {
+		return nil
+	}
+	recordedConcurrencyProbesMu.Lock()
+	defer recordedConcurrencyProbesMu.Unlock()
+	list := recordedConcurrencyProbes[id]
+	if len(list) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(list))
+	for _, key := range list {
+		out[key] = struct{}{}
+	}
+	return out
 }
 
 type probeVariant int
@@ -617,7 +669,7 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	}
 
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
-	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(probeVariantBaseline, p.cfg.promptWords))
+	t1, err := p.runChatCompletion(baselineCtx, modelID, baseURL, requestModel, apiKey, buildProbePrompt(probeVariantBaseline, p.cfg.promptWords))
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
 		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
@@ -637,7 +689,7 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	for _, variant := range []probeVariant{probeVariantConcurrentA, probeVariantConcurrentB} {
 		prompt := buildProbePrompt(variant, p.cfg.promptWords)
 		go func() {
-			duration, callErr := p.runChatCompletion(attemptCtx, baseURL, requestModel, apiKey, prompt)
+			duration, callErr := p.runChatCompletion(attemptCtx, modelID, baseURL, requestModel, apiKey, prompt)
 			results <- probeCallResult{duration: duration, err: callErr}
 		}()
 	}
@@ -755,7 +807,7 @@ func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey strin
 	}
 }
 
-func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, modelName, apiKey, prompt string) (time.Duration, error) {
+func (p *concurrencyProber) runChatCompletion(ctx context.Context, modelID, baseURL, modelName, apiKey, prompt string) (time.Duration, error) {
 	payload, err := json.Marshal(probeChatRequest{
 		Model:       modelName,
 		Messages:    []probeChatMessage{{Role: "user", Content: prompt}},
@@ -794,6 +846,9 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 	}
 	if len(decoded.Choices) == 0 {
 		return elapsed, errors.New("chat completions response contained no choices")
+	}
+	if decoded.Usage != nil {
+		recordConcurrencyProbeObservation(modelID, decoded.Usage.PromptTokens, decoded.Usage.CompletionTokens)
 	}
 	return elapsed, nil
 }

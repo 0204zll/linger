@@ -103,6 +103,48 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Read on-demand static local model performance averages and sparkline points for one owned Computer. */
+    post: operations["queryLocalComputerModelsStaticMetrics"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/request-metrics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Look up single-request local model metrics causally matched to one chat message. */
+    post: operations["queryLocalComputerModelRequestMetrics"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-model-actions": {
     parameters: {
       query?: never;
@@ -1901,6 +1943,81 @@ export interface components {
       expires_at: components["schemas"]["Timestamp"];
       items: components["schemas"]["LocalSkillCandidate"][];
     };
+    /** @description Internal request body for on-demand static local model performance metrics. Passes computer-scoped Agent IDs in JSON so large Agent sets never hit HTTP request-header limits. */
+    LocalModelsStaticMetricsRequest: {
+      allowed_agent_ids?: string[];
+    };
+    /**
+     * @description Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
+     * @enum {string}
+     */
+    LocalModelVramPoolKind: "gpu" | "metal" | "uma";
+    /** @description One point along a static sparkline returned by Node Services without TeamHub authority actor fields. Attribution fields stay null/absent when a request came from system background work or cannot be uniquely bound to an Agent. */
+    InternalLocalModelMetricPoint: {
+      value: number;
+      agent_id?: string | null;
+      agent_name?: string | null;
+    };
+    /** @description Internal static recent-50-request performance summary and recent sparkline points for one installed local model (without TeamHub authority actor fields). */
+    InternalLocalModelStaticMetrics: {
+      id: string;
+      catalog_id: string;
+      pi_model?: string | null;
+      display_name: string;
+      sample_count: number;
+      avg_decode_tok_per_sec?: number | null;
+      avg_ttft_seconds?: number | null;
+      avg_prefill_tok_per_sec?: number | null;
+      vram_gb?: number | null;
+      vram_limit_gb?: number | null;
+      vram_pct?: number | null;
+      vram_pool_kind?: components["schemas"]["LocalModelVramPoolKind"];
+      total_ram_gb?: number | null;
+      decode_points: components["schemas"]["InternalLocalModelMetricPoint"][];
+      ttft_points: components["schemas"]["InternalLocalModelMetricPoint"][];
+      prefill_points: components["schemas"]["InternalLocalModelMetricPoint"][];
+    };
+    /** @description Internal response from Node Services carrying on-demand static local model performance summaries and sparkline points for one Computer. */
+    LocalModelsStaticMetricsResponse: {
+      available: boolean;
+      /** Format: date-time */
+      captured_at: string;
+      models: components["schemas"]["InternalLocalModelStaticMetrics"][];
+    };
+    /** @description Internal request body for looking up single-request local model metrics causally matched to one chat message. */
+    LocalModelRequestMetricsRequest: {
+      room_id: string;
+      /** Format: int64 */
+      message_created_at_ms: number;
+      agent_id?: string;
+      agent_name?: string;
+      model_label?: string;
+      allowed_agent_ids?: string[];
+    };
+    /** @description Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields. */
+    LocalModelRequestMetrics: {
+      model_id: string;
+      model_name: string;
+      generation_speed?: number | null;
+      ttft_seconds?: number | null;
+      prefill_speed?: number | null;
+      context_fill_pct?: number | null;
+      /** Format: int64 */
+      context_used_tokens?: number | null;
+      /** Format: int64 */
+      context_window?: number | null;
+      /** Format: int64 */
+      prompt_tokens?: number | null;
+      /** Format: int64 */
+      read_tokens?: number | null;
+    };
+    /** @description Internal response from Node Services carrying the single local model request causally matched to a chat message, or null when no matching local request exists. */
+    LocalModelRequestMetricsResponse: {
+      available: boolean;
+      /** Format: date-time */
+      captured_at: string;
+      matched?: components["schemas"]["LocalModelRequestMetrics"];
+    };
     /**
      * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
      * @enum {string}
@@ -3262,6 +3379,72 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  queryLocalComputerModelsStaticMetrics: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelsStaticMetricsRequest"];
+      };
+    };
+    responses: {
+      /** @description Static per-model performance averages and sparkline points. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsStaticMetricsResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  queryLocalComputerModelRequestMetrics: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelRequestMetricsRequest"];
+      };
+    };
+    responses: {
+      /** @description Matched single-request metrics or null when no matching local request exists. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelRequestMetricsResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      502: components["responses"]["BadGateway"];
       503: components["responses"]["ServiceUnavailable"];
     };
   };

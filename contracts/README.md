@@ -200,6 +200,39 @@ Progress and outcomes travel back only as snapshots:
    reports `pi_model` for every model on the Computer, loaded or not, so an
    idle model still lists the Agents that will run on it.
 
+### Static local model performance reads
+
+Owner-only on-demand static performance metrics (0 Hz, no background polling or
+hardware-sampler lease) reuse the same Web → TeamHub → Agent Service → Computer
+chain (`openapi/components/local-model-static-metrics.yaml`,
+`CapabilityLocalModelsStaticMetrics*` in `runner-gateway/envelope.schema.json`):
+
+1. `getLocalComputerModelsStaticMetrics`
+   (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics`)
+   and `getLocalComputerModelRequestMetrics`
+   (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/request-metrics`)
+   proxy through Node Services `POST` JSON endpoints
+   (`/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics`
+   and `.../request-metrics`), passing computer-scoped `allowed_agent_ids` in
+   the request body.
+2. Agent Service sends `execute` with kind `local_models_static_metrics` only
+   to Computer `0.81.0` or later
+   (`FIRST_LOCAL_MODELS_METRICS_COMPUTER_VERSION`); older Computers receive
+   `available: false` without opening a command.
+3. The Daemon reads the latest per-model deployment logs (`engine.log` and
+   batched `server.log` completions for PolyStrata, `server.log` for
+   `llama.cpp`), filters startup verification and concurrency probes while
+   preserving model-scoped `confirmed_keys_by_model`, and returns up to 50
+   filtered numeric rows plus per-model static VRAM occupancy against the
+   model's placement pool limit (`runtime-index.json` when present, else
+   `facts/local.json`). Node Services acts as the single aggregation point for
+   recent averages and sparklines, reading `events.ndjson` strictly for
+   TeamHub's computer-scoped `allowed_agent_ids` without cross-tenant scanning
+   and keeping TeamHub authority fields (`actor_id`) out of internal contracts;
+   TeamHub enforces Computer ownership and Room read access, then resolves
+   `agent_id` ↔ `actor_id` (and latest display name) at the `teamhub-public`
+   boundary.
+
 ## Model source flow
 
 Which source a Computer's Agents use (local model, subscription or BYOK) is

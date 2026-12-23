@@ -820,6 +820,52 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read on-demand static local model performance averages and sparkline points.
+     * @description Reads static recent-50-request averages, attributed sparkline points, and host VRAM budget on demand (0 Hz, zero polling) for an owned online Local Computer. Non-owners and offline Computers receive an available=false view without error banners.
+     */
+    get: operations["getLocalComputerModelsStaticMetrics"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/request-metrics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read single-request local model metrics causally matched to one chat message.
+     * @description On-demand lookup triggered when the Computer owner opens a chat message's local-model request metrics popover. Scoped strictly to the requested Room and causal window.
+     */
+    get: operations["getLocalComputerModelRequestMetrics"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models": {
     parameters: {
       query?: never;
@@ -5781,6 +5827,74 @@ export interface components {
     };
     LocalModelsKitErrorResponse: {
       error: components["schemas"]["LocalModelsKitError"];
+    };
+    /**
+     * @description Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
+     * @enum {string}
+     */
+    LocalModelVramPoolKind: "gpu" | "metal" | "uma";
+    /** @description One point along a static sparkline. Attribution fields stay null/absent when a request came from system background work or cannot be uniquely bound to an Agent; TeamHub populates actor_id authoritatively from agent_id. */
+    LocalModelMetricPoint: {
+      value: number;
+      agent_id?: string | null;
+      actor_id?: string | null;
+      agent_name?: string | null;
+    };
+    /** @description Static recent-50-request performance summary and recent sparkline points for one installed local model. */
+    LocalModelStaticMetrics: {
+      id: string;
+      catalog_id: string;
+      pi_model?: string | null;
+      display_name: string;
+      sample_count: number;
+      avg_decode_tok_per_sec?: number | null;
+      avg_ttft_seconds?: number | null;
+      avg_prefill_tok_per_sec?: number | null;
+      vram_gb?: number | null;
+      vram_limit_gb?: number | null;
+      vram_pct?: number | null;
+      vram_pool_kind?: components["schemas"]["LocalModelVramPoolKind"];
+      total_ram_gb?: number | null;
+      decode_points: components["schemas"]["LocalModelMetricPoint"][];
+      ttft_points: components["schemas"]["LocalModelMetricPoint"][];
+      prefill_points: components["schemas"]["LocalModelMetricPoint"][];
+    };
+    /** @description Public response for Settings -> Models static per-model performance metrics. Strictly on-demand (0 Hz) and owner-scoped. */
+    LocalModelsStaticMetricsView: {
+      computer_id: components["schemas"]["Id"];
+      viewer_is_owner: boolean;
+      online: boolean;
+      available: boolean;
+      /** Format: date-time */
+      captured_at: string;
+      models: components["schemas"]["LocalModelStaticMetrics"][];
+    };
+    /** @description Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields. */
+    LocalModelRequestMetrics: {
+      model_id: string;
+      model_name: string;
+      generation_speed?: number | null;
+      ttft_seconds?: number | null;
+      prefill_speed?: number | null;
+      context_fill_pct?: number | null;
+      /** Format: int64 */
+      context_used_tokens?: number | null;
+      /** Format: int64 */
+      context_window?: number | null;
+      /** Format: int64 */
+      prompt_tokens?: number | null;
+      /** Format: int64 */
+      read_tokens?: number | null;
+    };
+    /** @description Public response for a chat message's on-demand single-request local model metrics popover. */
+    LocalModelRequestMetricsView: {
+      computer_id: components["schemas"]["Id"];
+      viewer_is_owner: boolean;
+      online: boolean;
+      available: boolean;
+      /** Format: date-time */
+      captured_at: string;
+      matched?: components["schemas"]["LocalModelRequestMetrics"];
     };
     LocalModelGpu: {
       index: number;
@@ -12388,6 +12502,64 @@ export interface operations {
       502: components["responses"]["LocalModelsKitRefused"];
       503: components["responses"]["LocalModelsKitRefused"];
       504: components["responses"]["LocalModelsKitRefused"];
+    };
+  };
+  getLocalComputerModelsStaticMetrics: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Static per-model performance metrics for the Computer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsStaticMetricsView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  getLocalComputerModelRequestMetrics: {
+    parameters: {
+      query: {
+        room_id: string;
+        message_created_at_ms: number;
+        agent_id?: string;
+        agent_actor_id?: string;
+        agent_name?: string;
+        model_label?: string;
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Matched single-request metrics or null when no matching log exists. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelRequestMetricsView"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   getLocalComputerModels: {

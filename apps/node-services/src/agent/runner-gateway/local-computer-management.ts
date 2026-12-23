@@ -15,6 +15,10 @@ import type {
   LocalModelsKitActionCommand,
 } from "./runner-local-models-kit.js";
 import type {
+  LocalModelRequestMetricsResponse,
+  LocalModelsStaticMetricsResponse,
+} from "./runner-local-models-static-metrics.js";
+import type {
   LocalAsrTranscribeCommand,
   LocalAsrTranscribeResult,
   LocalSpeechActionAck,
@@ -193,6 +197,11 @@ export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
 // additionalProperties: false and close the connection on unknown fields.
 export const FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION = "0.80.0";
 
+// The first release that decodes `execute:local_models_static_metrics` for
+// on-demand (0 Hz) static engine-log performance averages and VRAM budget.
+// Older Computers close the connection on an unknown command kind.
+export const FIRST_LOCAL_MODELS_METRICS_COMPUTER_VERSION = "0.81.0";
+
 /** Reports whether the Computer Daemon decodes `warm_prefix` on `provider.prepare`. */
 export function supportsProviderPrepareWarmPrefix(
   daemonVersion: string | undefined,
@@ -330,6 +339,14 @@ export interface LocalComputerManagement {
   actOnLocalModelsKit?(
     command: LocalModelsKitActionCommand,
   ): Promise<LocalModelsKitActionAck>;
+
+  readLocalModelsStaticMetrics?(
+    command: LocalModelsStaticMetricsCommand,
+  ): Promise<LocalModelsStaticMetricsResponse>;
+
+  readLocalModelRequestMetrics?(
+    command: LocalModelRequestMetricsCommand,
+  ): Promise<LocalModelRequestMetricsResponse>;
 
   actOnLocalSpeech?(
     command: LocalSpeechActionCommand,
@@ -658,6 +675,27 @@ export interface LocalDownloadSourceCommand {
   readonly computerId: string;
   readonly action: "status" | "set" | "redetect";
   readonly preference?: "auto" | "cn" | "global";
+  readonly signal?: AbortSignal;
+}
+
+export interface LocalModelsStaticMetricsCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly allowedAgentIds?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
+export interface LocalModelRequestMetricsCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly roomId: string;
+  readonly messageCreatedAtMs: number;
+  readonly agentId?: string;
+  readonly agentName?: string;
+  readonly modelLabel?: string;
+  readonly allowedAgentIds?: readonly string[];
   readonly signal?: AbortSignal;
 }
 

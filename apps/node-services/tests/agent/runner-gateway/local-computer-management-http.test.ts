@@ -12,6 +12,8 @@ import { snapshotGhost } from "../../../src/agent/executor/ghost.js";
 import type { Ghost } from "../../../src/agent/executor/ghost.js";
 import type {
   LocalAgentRunnerManagement,
+  LocalModelRequestMetricsCommand,
+  LocalModelsStaticMetricsCommand,
   LocalPlacementRequirement,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { LocalComputerOfflineError } from "../../../src/agent/runner-gateway/local-computer-management.js";
@@ -118,6 +120,59 @@ describe("Agent Management Local Computer routes", () => {
     expect(deleted.status).toBe(204);
     expect(management.finalizedDeletedAgentIds).toEqual(["agent-orphan"]);
   });
+
+  it("accepts POST JSON body with allowed_agent_ids on static-metrics and request-metrics routes and rejects >500 entries or GET", async () => {
+    const management = new RecordingLocalComputerManagement();
+    const address = await startServer(management);
+
+    const staticRes = await authenticatedFetch(
+      `${address}/v1/tenants/tenant-acme/owners/actor-alice/local-computers/computer-alice/local-models/static-metrics`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          allowed_agent_ids: ["agent_a", "agent_b", "agent_a"],
+        }),
+      },
+    );
+    expect(staticRes.status).toBe(200);
+    expect(management.staticMetricsCommands[0]?.allowedAgentIds).toEqual([
+      "agent_a",
+      "agent_b",
+    ]);
+
+    const reqRes = await authenticatedFetch(
+      `${address}/v1/tenants/tenant-acme/owners/actor-alice/local-computers/computer-alice/local-models/request-metrics`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          room_id: "room_1",
+          message_created_at_ms: 1700000010000,
+          agent_id: "agent_a",
+          allowed_agent_ids: ["agent_a"],
+        }),
+      },
+    );
+    expect(reqRes.status).toBe(200);
+    expect(management.requestMetricsCommands[0]?.allowedAgentIds).toEqual([
+      "agent_a",
+    ]);
+
+    const tooMany = Array.from({ length: 501 }, (_, idx) => `agent_${idx}`);
+    const rejected = await authenticatedFetch(
+      `${address}/v1/tenants/tenant-acme/owners/actor-alice/local-computers/computer-alice/local-models/static-metrics`,
+      {
+        method: "POST",
+        body: JSON.stringify({ allowed_agent_ids: tooMany }),
+      },
+    );
+    expect(rejected.status).toBe(400);
+
+    const methodBlocked = await authenticatedFetch(
+      `${address}/v1/tenants/tenant-acme/owners/actor-alice/local-computers/computer-alice/local-models/static-metrics`,
+      { method: "GET" },
+    );
+    expect(methodBlocked.status).toBe(405);
+  });
 });
 
 const startServer = async (
@@ -194,6 +249,8 @@ class RecordingLocalComputerManagement implements LocalAgentRunnerManagement {
   readonly placements: LocalPlacementRequirement[] = [];
   readonly notedPlacements: Array<[string, string]> = [];
   readonly finalizedDeletedAgentIds: string[] = [];
+  readonly staticMetricsCommands: LocalModelsStaticMetricsCommand[] = [];
+  readonly requestMetricsCommands: LocalModelRequestMetricsCommand[] = [];
   readonly removed: Array<{
     computerId: string;
     ownerActorId: string;
@@ -248,5 +305,22 @@ class RecordingLocalComputerManagement implements LocalAgentRunnerManagement {
     if (this.offline) throw new LocalComputerOfflineError();
     this.placements.push(requirement);
     return { id: "codex-default", label: "Codex default" };
+  }
+
+  async readLocalModelsStaticMetrics(command: LocalModelsStaticMetricsCommand) {
+    this.staticMetricsCommands.push(command);
+    return {
+      available: true,
+      captured_at: "2026-12-22T09:00:00.000Z",
+      models: [],
+    };
+  }
+
+  async readLocalModelRequestMetrics(command: LocalModelRequestMetricsCommand) {
+    this.requestMetricsCommands.push(command);
+    return {
+      available: true,
+      captured_at: "2026-12-22T09:00:00.000Z",
+    };
   }
 }

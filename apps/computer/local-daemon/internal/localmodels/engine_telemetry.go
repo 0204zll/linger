@@ -648,24 +648,30 @@ func engineFromPlan(raw json.RawMessage, launchRuntime string) string {
 		}
 	}
 	var doc struct {
-		Build   string `json:"build"`
-		Binary  string `json:"binary"`
-		Runtime string `json:"runtime"`
+		Build      string `json:"build"`
+		Binary     string `json:"binary"`
+		BinaryName string `json:"binary_name"`
+		Name       string `json:"name"`
+		Runtime    string `json:"runtime"`
 	}
 	if err := json.Unmarshal(trimmed, &doc); err != nil {
 		return engineFromLaunch(launchRuntime)
 	}
 	build := strings.ToLower(strings.TrimSpace(doc.Build))
+	binary := strings.ToLower(strings.TrimSpace(doc.Binary + " " + doc.BinaryName + " " + doc.Name))
 	switch {
-	case strings.HasPrefix(build, "strata-poly"):
+	case strings.HasPrefix(build, "strata-poly") || strings.Contains(binary, "polystrata") || strings.Contains(binary, "strata-poly"):
 		return "polystrata"
-	case strings.HasPrefix(build, "strata"):
+	case strings.HasPrefix(build, "strata") || strings.Contains(binary, "strata"):
 		return "strata"
-	case strings.HasPrefix(build, "mlx") || strings.Contains(strings.ToLower(doc.Binary), "mlx"):
+	case strings.HasPrefix(build, "mlx") || strings.Contains(binary, "mlx"):
 		return "mlx"
 	}
 	if strings.TrimSpace(doc.Runtime) != "" {
 		return normalizeEngineName(doc.Runtime)
+	}
+	if strings.Contains(binary, "llama") {
+		return "llama.cpp"
 	}
 	return engineFromLaunch(launchRuntime)
 }

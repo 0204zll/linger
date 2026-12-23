@@ -67,6 +67,7 @@ import {
 import { isLocalSkillOutcome } from "./runner-local-capabilities.js";
 import { isLocalModelsOutcome } from "./runner-local-models.js";
 import { isLocalModelsKitOutcome } from "./runner-local-models-kit.js";
+import { isLocalModelsStaticMetricsOutcome } from "./runner-local-models-static-metrics.js";
 import {
   isLocalAsrTranscribeOutcome,
   isLocalSpeechActionOutcome,
@@ -129,6 +130,7 @@ export class RunnerConnections {
       | "computerTools"
       | "localModels"
       | "localModelsKit"
+      | "localModelsStaticMetrics"
       | "localSpeech"
       | "localTts"
       | "operations"
@@ -928,6 +930,12 @@ export class RunnerConnections {
       this.owners.localModelsKit().receiveOutcome(connection, envelope);
       return;
     }
+    if (isLocalModelsStaticMetricsOutcome(envelope)) {
+      this.owners
+        .localModelsStaticMetrics()
+        .receiveOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "runner.local_speech") {
       this.owners.localSpeech().receiveSnapshot(connection, envelope);
       return;
@@ -1338,6 +1346,7 @@ export class RunnerConnections {
     this.owners.cli().rejectCredentialWaitersForComputer(connection);
     this.owners.localModels().disconnected(connection);
     this.owners.localModelsKit().disconnected(connection);
+    this.owners.localModelsStaticMetrics().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
   }

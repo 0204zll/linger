@@ -204,6 +204,72 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: queryLocalComputerModelsStaticMetrics
+      summary: Read on-demand static local model performance averages and sparkline points for one owned Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-model-static-metrics.yaml#/components/schemas/LocalModelsStaticMetricsRequest
+      responses:
+        "200":
+          description: Static per-model performance averages and sparkline points.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-model-static-metrics.yaml#/components/schemas/LocalModelsStaticMetricsResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/request-metrics:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: queryLocalComputerModelRequestMetrics
+      summary: Look up single-request local model metrics causally matched to one chat message.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-model-static-metrics.yaml#/components/schemas/LocalModelRequestMetricsRequest
+      responses:
+        "200":
+          description: Matched single-request metrics or null when no matching local request exists.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-model-static-metrics.yaml#/components/schemas/LocalModelRequestMetricsResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-model-actions:
     parameters:
       - $ref: "#/components/parameters/TenantId"
