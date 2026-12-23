@@ -739,9 +739,7 @@ export async function schemaErrors(
 function cursorAccount(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {
-    if (typeof value !== "string" || value.length > 128 * 1024)
-      throw new Error();
-    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const parsed = parseCursor(value);
     if (
       parsed.version !== 1 ||
       typeof parsed.account !== "string" ||
@@ -756,13 +754,26 @@ function cursorAccount(value: unknown): string | undefined {
     );
   }
 }
+function parseCursor(value: unknown): Json {
+  if (
+    typeof value !== "string" ||
+    value.length > 128 * 1024 ||
+    !/^[a-zA-Z0-9_-]+$/u.test(value)
+  )
+    throw new Error();
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value) throw new Error();
+  return record(JSON.parse(decoded.toString("utf8")));
+}
 export function cursor(value: unknown, fingerprint: Json): Json {
   if (value === undefined) return {};
   try {
-    if (typeof value !== "string" || value.length > 128 * 1024)
-      throw new Error();
-    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-    if (parsed.version !== 1 || parsed.key !== digest(fingerprint))
+    const parsed = parseCursor(value);
+    if (
+      parsed.version !== 1 ||
+      parsed.account !== fingerprint.account ||
+      parsed.key !== digest(fingerprint)
+    )
       throw new Error();
     return record(parsed.state);
   } catch {
@@ -772,8 +783,20 @@ export function cursor(value: unknown, fingerprint: Json): Json {
     );
   }
 }
+export function pageToken(
+  value: unknown,
+  previous?: unknown,
+): string | undefined {
+  if (value == null || value === "") return undefined;
+  if (typeof value !== "string" || !value.trim() || value === previous)
+    throw new CliError(
+      "incomplete_response",
+      "The provider returned an invalid or repeated page token.",
+    );
+  return value;
+}
 export function nextCursor(state: Json, fingerprint: Json): string {
-  return Buffer.from(
+  const encoded = Buffer.from(
     JSON.stringify({
       version: 1,
       account: fingerprint.account,
@@ -781,6 +804,12 @@ export function nextCursor(state: Json, fingerprint: Json): string {
       state,
     }),
   ).toString("base64url");
+  if (encoded.length > 128 * 1024)
+    throw new CliError(
+      "incomplete_response",
+      "The provider continuation is too large to resume.",
+    );
+  return encoded;
 }
 function digest(value: Json): string {
   const canonical = (v: unknown): string =>

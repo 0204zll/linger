@@ -2,6 +2,7 @@ import { readConnectorFile } from "./connector-files.js";
 import {
   cursor,
   nextCursor,
+  pageToken,
   optionalFields,
   record,
   requiredString,
@@ -111,7 +112,7 @@ async function listFeishuMail(
       "incomplete_response",
       "The mailbox list has no message array.",
     );
-  const token = raw.next_page_token;
+  const token = pageToken(raw.next_page_token, state.token);
   return {
     messages: raw.messages.map((x) => record(x)),
     hasMore: Boolean(token),
@@ -159,7 +160,7 @@ async function readFeishuMail(
       "incomplete_response",
       "The thread has no message array.",
     );
-  const token = raw.next_page_token;
+  const token = pageToken(raw.next_page_token, state.token);
   return {
     thread: {
       threadId,

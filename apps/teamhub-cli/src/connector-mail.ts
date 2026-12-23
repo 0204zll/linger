@@ -32,6 +32,7 @@ import {
   cursor,
   FEISHU_MAIL_ATTACHMENT_BUDGET,
   nextCursor,
+  pageToken,
   optionalFields,
   record,
   requiredString,
@@ -826,6 +827,7 @@ async function fetchGmailList(
 ): Promise<Json> {
   const messages: unknown[] = [];
   let next = token;
+  const seen = new Set<unknown>([token]);
   for (;;) {
     const size = Math.min(gmailListProviderPage, limit - messages.length);
     const raw = await runtime.call(
@@ -839,8 +841,19 @@ async function fetchGmailList(
       }),
     );
     if (!Array.isArray(raw.messages)) return raw;
+    if (raw.messages.length > size)
+      throw new CliError(
+        "incomplete_response",
+        "Gmail returned more messages than requested.",
+      );
     messages.push(...raw.messages);
-    next = raw.nextPageToken ?? raw.next_page_token;
+    next = pageToken(raw.nextPageToken ?? raw.next_page_token, next);
+    if (next && seen.has(next))
+      throw new CliError(
+        "incomplete_response",
+        "Gmail repeated a list continuation.",
+      );
+    if (next) seen.add(next);
     // A short provider page ends the requested page, so the returned token
     // always continues right after the last message returned.
     if (!next || raw.messages.length < size || messages.length >= limit)
@@ -912,10 +925,12 @@ async function listMail(
       "incomplete_response",
       "The mailbox list has no message array.",
     );
-  const token =
+  const token = pageToken(
     app === "gmail"
       ? (raw.nextPageToken ?? raw.next_page_token)
-      : raw.next_page_token;
+      : raw.next_page_token,
+    state.token,
+  );
   if (!token && raw["@odata.nextLink"])
     throw new CliError(
       "incomplete_response",
@@ -966,7 +981,10 @@ async function readThread(
           "incomplete_response",
           "The thread has no message array.",
         );
-      const token = raw.nextPageToken ?? raw.next_page_token;
+      const token = pageToken(
+        raw.nextPageToken ?? raw.next_page_token,
+        state.token,
+      );
       if (!token && raw["@odata.nextLink"])
         throw new CliError(
           "incomplete_response",

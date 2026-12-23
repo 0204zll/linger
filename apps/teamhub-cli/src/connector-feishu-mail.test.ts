@@ -101,9 +101,9 @@ const summary = {
 
 describe("teamhub feishu-mail", () => {
   it("lists the inbox and pages with a cursor", async () => {
-    const f = await fixture(() => ({
+    const f = await fixture((_slug, args) => ({
       messages: [summary],
-      next_page_token: "page-2",
+      next_page_token: args.page_token ? undefined : "page-2",
     }));
 
     const listed = await f.run(["list", "--unread"]);
@@ -298,4 +298,10 @@ describe("teamhub feishu-mail", () => {
     expect(listed.error.error.code).toBe("unsupported_combination");
     expect(f.calls).toEqual([]);
   });
+});
+
+it("rejects invalid Feishu Mail continuations", async () => {
+  const f = await fixture(() => ({ messages: [], next_page_token: 123 }));
+  const result = await f.run(["list"]);
+  expect(result.error.error.code).toBe("incomplete_response");
 });

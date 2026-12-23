@@ -14,6 +14,7 @@ import {
   connectorDefinition,
   cursor,
   nextCursor,
+  pageToken,
   optionalFields,
   record,
   requiredString,
@@ -359,20 +360,15 @@ function slackBindings(action: Action, input: Json): string[] {
     );
   return tools;
 }
-function continuation(raw: Json): string | undefined {
+function continuation(raw: Json, previous?: unknown): string | undefined {
   const meta = raw.response_metadata ? record(raw.response_metadata) : {};
-  const token = meta.next_cursor;
-  if (token !== undefined && typeof token !== "string")
-    throw new CliError(
-      "incomplete_response",
-      "Slack returned an invalid cursor.",
-    );
+  const token = pageToken(meta.next_cursor, previous);
   if (raw.has_more === true && !token)
     throw new CliError(
       "incomplete_response",
       "Slack reported more data without a usable cursor.",
     );
-  return typeof token === "string" && token.trim() ? token : undefined;
+  return token;
 }
 async function all(
   runtime: ConnectorRuntime,
@@ -650,7 +646,7 @@ async function executeSlack(
         "incomplete_response",
         "The channel list is unavailable.",
       );
-    const token = continuation(raw);
+    const token = continuation(raw, state.token);
     return {
       channels: raw.channels.map((x) => {
         const c = record(x);
@@ -681,9 +677,8 @@ async function executeSlack(
         "incomplete_response",
         "The search result is unavailable.",
       );
-    const token =
-      continuation(raw) ??
-      (typeof data.next_cursor === "string" ? data.next_cursor : undefined);
+    const metaCursor = continuation(raw, state.token);
+    const token = metaCursor ?? pageToken(data.next_cursor, state.token);
     if (!token && typeof data.paging === "object") {
       const p = record(data.paging);
       if (Number(p.page) < Number(p.pages))
@@ -717,7 +712,7 @@ async function executeSlack(
         "incomplete_response",
         "The message page is unavailable.",
       );
-    const token = continuation(raw);
+    const token = continuation(raw, state.token);
     return {
       ...target,
       messages: raw.messages.map((x) => slackMessage(x, String(channelId))),

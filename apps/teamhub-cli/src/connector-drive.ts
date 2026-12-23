@@ -15,6 +15,7 @@ import {
   connectorDefinition,
   cursor,
   nextCursor,
+  pageToken,
   optionalFields,
   record,
   requiredString,
@@ -255,7 +256,10 @@ function gPage(raw: Json): { files: Json[]; token: unknown } {
     raw.pagetoken_dropped === true
   )
     throw new CliError("incomplete_response", "Drive search is incomplete.");
-  return { files: raw.files.map((x) => record(x)), token: raw.nextPageToken };
+  return {
+    files: raw.files.map((x) => record(x)),
+    token: pageToken(raw.nextPageToken ?? raw.next_page_token),
+  };
 }
 async function executeGDrive(
   action: Action,
@@ -295,6 +299,7 @@ async function executeGDrive(
       }),
     );
     const page = gPage(raw);
+    pageToken(page.token, state.token);
     if (
       parent &&
       page.files.some(

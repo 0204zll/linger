@@ -16,6 +16,8 @@ import { commandDefinitions } from "./domain-commands.js";
 import {
   appKeys,
   connectorVersions,
+  nextCursor,
+  cursor,
   type Json,
   validateSchema,
 } from "./connector-runtime.js";
@@ -3182,4 +3184,146 @@ describe("outlook-calendar connector", () => {
         .code,
     ).toBe("forbidden");
   });
+});
+
+it("does not issue a cursor the reader will reject", async () => {
+  expect(() =>
+    nextCursor({ token: "x".repeat(100000) }, { account: "abc" }),
+  ).toThrow(/too large/);
+});
+
+it("checks the account envelope even with an explicit account", async () => {
+  const fp = { account: "one" };
+  const original = nextCursor({ token: "abc" }, fp);
+  const parsed = JSON.parse(
+    Buffer.from(original, "base64url").toString("utf8"),
+  );
+  const changed = Buffer.from(
+    JSON.stringify({ ...parsed, account: "two" }),
+  ).toString("base64url");
+  expect(() => cursor(changed, fp)).toThrow();
+  expect(cursor(original, fp)).toEqual({ token: "abc" });
+});
+
+it("detects damaged cursor text before decoding provider state", async () => {
+  const fp = { account: "one" };
+  const original = nextCursor({ token: "abc" }, fp);
+  expect(() => cursor(original + "!", fp)).toThrow();
+});
+
+it("does not overflow the Gmail list limit", async () => {
+  const f = await fixture("gmail", () => ({
+    messages: [{ id: "a" }, { id: "b" }],
+  }));
+  const result = await f.run(["gmail", "list", "--limit", "1"]);
+  expect(result.error.error.code).toBe("incomplete_response");
+});
+
+it("detects repeated Gmail subpages during a single list command", async () => {
+  const f = await fixture("gmail", () => ({
+    messages: Array.from({ length: 20 }, (_, i) => ({ id: String(i) })),
+    nextPageToken: "same",
+  }));
+  const result = await f.run(["gmail", "list", "--limit", "40"]);
+  expect(result.error.error.code).toBe("incomplete_response");
+});
+
+it("stops Outlook lists from returning the same cursor indefinitely", async () => {
+  const f = await fixture("outlook", () => ({
+    value: [],
+    next_page_token: "same",
+  }));
+  const first = await f.run(["outlook", "list"]);
+  const second = await f.run([
+    "outlook",
+    "list",
+    "--cursor",
+    first.result.nextCursor,
+  ]);
+  expect(second.error.error.code).toBe("incomplete_response");
+});
+
+it("retains wrapped Drive page tokens", async () => {
+  const f = await fixture("gdrive", () => ({
+    files: [],
+    next_page_token: "later",
+  }));
+  const first = await f.run(["gdrive", "search", "--query", "notes"]);
+  expect(first.result.hasMore).toBe(true);
+  const second = await f.run([
+    "gdrive",
+    "search",
+    "--query",
+    "notes",
+    "--cursor",
+    first.result.nextCursor,
+  ]);
+  expect(second.error.error.code).toBe("incomplete_response");
+});
+
+it("requires usable Notion search continuations", async () => {
+  const f = await fixture("notion", () => ({
+    results: [],
+    has_more: true,
+    next_cursor: "  ",
+  }));
+  expect(
+    (await f.run(["notion", "search", "--query", "plan"])).error.error.code,
+  ).toBe("incomplete_response");
+});
+
+it("does not mistake blank Slack cursors for a complete channel list", async () => {
+  const f = await fixture("slack", () => ({
+    channels: [],
+    has_more: true,
+    response_metadata: { next_cursor: " " },
+  }));
+  expect((await f.run(["slack", "channels"])).error.error.code).toBe(
+    "incomplete_response",
+  );
+});
+
+it("rejects invalid Gmail tokens before the next subpage", async () => {
+  for (const nextPageToken of ["  ", 123]) {
+    const f = await fixture("gmail", () => ({
+      messages: Array.from({ length: 20 }, (_, i) => ({ id: String(i) })),
+      nextPageToken,
+    }));
+    const result = await f.run(["gmail", "list", "--limit", "40"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+    expect(f.calls.filter((x) => x.url.endsWith("/execute"))).toHaveLength(1);
+  }
+});
+
+it("rejects repeated Gmail thread continuations", async () => {
+  const f = await fixture("gmail", (slug) =>
+    slug === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"
+      ? mail
+      : { messages: [mail], nextPageToken: "same" },
+  );
+  const args = ["gmail", "read", "message_one", "--thread"];
+  const first = await f.run(args);
+  const second = await f.run([
+    ...args,
+    "--cursor",
+    first.result.thread.nextCursor,
+  ]);
+  expect(second.error.error.code).toBe("incomplete_response");
+});
+
+it("rejects repeated Slack metadata cursors on every paged read", async () => {
+  for (const args of [
+    ["slack", "channels"],
+    ["slack", "search", "plan"],
+    ["slack", "read", "--channel-id", "C012EXAMPLE"],
+  ]) {
+    const f = await fixture("slack", () => ({
+      channels: [],
+      messages: args[1] === "search" ? { matches: [] } : [],
+      response_metadata: { next_cursor: "same" },
+    }));
+    const first = await f.run(args);
+    const second = await f.run([...args, "--cursor", first.result.nextCursor]);
+    expect(second.error.error.code).toBe("incomplete_response");
+  }
 });

@@ -14,6 +14,7 @@ import {
   connectorDefinition,
   cursor,
   nextCursor,
+  pageToken,
   optionalFields,
   record,
   requiredString,
@@ -319,7 +320,7 @@ async function executeNotion(
     if (
       !Array.isArray(raw.results) ||
       typeof raw.has_more !== "boolean" ||
-      (raw.has_more && !raw.next_cursor)
+      (raw.has_more && !pageToken(raw.next_cursor, state.token))
     )
       throw new CliError(
         "incomplete_response",
