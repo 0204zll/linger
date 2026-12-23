@@ -731,20 +731,25 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   model input. AnotherMe can look up relevant sends separately when deciding what to say.
   One-time reminders and check-ins end after successful delivery or when already covered.
   Outcome tracking continues through partial progress, missed dates and unavailable evidence.
-  A confirmed change updates the business date. Explicit cancellation closes the obligation.
-  Reconciliation skips unchanged facts and uses retained completions to avoid duplicate
-  creations. TeamHub commits up to 200 changes per batch, including withdrawals.
-  Memory finishes all writes before requesting plans for the changed open items.
-  A planning failure leaves all writes in place, including cancellations, and
-  the request reports an error.
+  A confirmed change updates the business date. A vague period depends on its source
+  date and timezone. An exact deadline is compared by instant. Repeated evidence
+  leaves the schedule alone. Explicit cancellation closes the obligation.
+  Memory uses retained completions to avoid duplicates. TeamHub commits up to
+  200 changes per batch, including withdrawals. Memory requests plans for open
+  items from committed batches after the writes finish or stop at an error.
+  It propagates the write error even if planning also fails, so a conflict can
+  trigger a fresh read. A planning failure alone leaves all writes in place and
+  fails the request.
   Daily also runs maintenance on days without Sessions. On each local monthly anniversary
   from month three after the last substantive update (clamped to month end), Memory reviews
   open items with no future deadline or active Routine. The model can close only IDs from that
   page whose evidence shows no follow-up remains. Uncertain outcomes and ongoing commitments
   stay open. TeamHub rechecks `close_if_idle` against the current revision,
-  deadline and Routines. Memory skips idle review for legacy item lists.
+  deadline and Routines. Idle review runs separately after normal writes and
+  planning. Legacy lists skip review. If a legacy replica rejects an idle-only
+  command, Memory logs the deferral and keeps those items open for the next review.
   A day without Sessions or review candidates needs no tracking model call.
-  The final nightly batch sets `X-TeamHub-Prune-Closed: true` with `prune: false` in the
+  The last ordinary nightly batch sets `X-TeamHub-Prune-Closed: true` with `prune: false` in the
   body. Older TeamHub servers ignore the header, apply edits and skip cleanup. Meeting
   and Pocket Note updates omit the header. Each person's Daily retries independently.
 - The day read maintains memory.md in the same task as the Daily, before it: the day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. The checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); if local publication fails after the Profile Revision is stored, the job retries the projection and its Memory revision marker without running the model again. Syncing the same Revision also restores a missing `memory.revision` marker so the Agent can mount Memory again. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.

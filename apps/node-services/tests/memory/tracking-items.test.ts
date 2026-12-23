@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { localTimeZone } from "../../src/memory/date.js";
 import { MAX_PART_CHARS } from "../../src/memory/session-parts.js";
 import {
   refreshPocketNoteTrackingItems,
   teamHubTrackingItemStore,
+  TrackingRevisionConflict,
   trackingSessionPath,
   updateTrackingItems,
   type TrackingItem,
@@ -21,7 +23,7 @@ const item = (i: number, status: "open" | "done" = "open"): TrackingItem => ({
   ...fields,
   source_ref: source,
   source_date: "2026-10-17",
-  source_timezone: "Asia/Shanghai",
+  source_timezone: localTimeZone(),
   id: `ti_${i.toString(16).padStart(32, "0")}`,
   status,
   revision: 3,
@@ -144,9 +146,15 @@ describe("nightly tracking reconciliation", () => {
   );
 
   it("does not re-plan repeated evidence or reopen a retained completion", async () => {
-    const open = item(1),
-      closed = item(2, "done");
-    const { store, apply, plan } = setup([open, closed]);
+    const open = item(1);
+    const closed = item(2, "done");
+    const exact = {
+      ...item(3),
+      due_at: "2026-11-01T12:00:00Z",
+      due_text: null,
+      source_date: "2026-10-10",
+    };
+    const { store, apply, plan } = setup([open, closed, exact]);
     await updateTrackingItems(input, store, async ({ user }) =>
       JSON.parse(user).phase === "extract"
         ? { create: [fields] }
@@ -154,6 +162,7 @@ describe("nightly tracking reconciliation", () => {
             matched: ["C1"],
             update: [
               { ...fields, id: open.id, status: "open" },
+              { ...exact, source_ref: "S1" },
               {
                 ...fields,
                 id: closed.id,
@@ -171,6 +180,37 @@ describe("nightly tracking reconciliation", () => {
     });
     expect(plan).not.toHaveBeenCalled();
   });
+  it.each([
+    { source_date: "2026-10-10" },
+    { source_timezone: localTimeZone() === "UTC" ? "Asia/Shanghai" : "UTC" },
+  ])(
+    "plans a confirmed change to a vague period once (%o)",
+    async (previous) => {
+      const latest = item(1);
+      const existing = [{ ...latest, ...previous }];
+      const { store, apply, plan } = setup(existing);
+      apply.mockResolvedValueOnce({ items: [latest], deleted: [] });
+      const reconcile = () =>
+        updateTrackingItems(input, store, async ({ user }) =>
+          JSON.parse(user).phase === "extract"
+            ? { create: [] }
+            : {
+                matched: [],
+                update: [{ ...fields, id: latest.id, status: "open" }],
+              },
+        );
+      await reconcile();
+      existing[0] = latest;
+      await reconcile();
+      const { source_date, source_timezone } = latest;
+      expect(apply.mock.calls.map(([, batch]) => batch.update)).toMatchObject([
+        [{ id: latest.id, source_date, source_timezone }],
+        [],
+      ]);
+      expect(plan.mock.calls).toEqual([[owner, [latest.id]]]);
+    },
+  );
+
   it("updates in place at the observed revision and retains vague time", async () => {
     const { store, apply } = setup([item(1)]);
     await updateTrackingItems(input, store, async ({ user }) =>
@@ -343,6 +383,62 @@ describe("nightly tracking reconciliation", () => {
     );
   });
 
+  it.each([false, true])(
+    "plans committed batches before a conflict retry (plan failure %s)",
+    async (planFails) => {
+      const current = item(1);
+      const created = Array.from({ length: 200 }, (_, i) => item(i + 2));
+      const existing = [current];
+      const { store, apply, plan } = setup(existing);
+      const conflict = new TrackingRevisionConflict();
+      apply
+        .mockResolvedValueOnce({ items: created, deleted: [] })
+        .mockRejectedValueOnce(conflict)
+        .mockResolvedValueOnce({ items: [item(1, "done")], deleted: [] });
+      if (planFails)
+        plan.mockRejectedValueOnce(new Error("planning unavailable"));
+      const reconcile = () =>
+        updateTrackingItems(
+          { ...input, prune: false },
+          store,
+          async ({ user }) => {
+            const page = JSON.parse(user);
+            if (page.phase === "extract")
+              return {
+                create: created.map(({ id }) => ({ ...fields, content: id })),
+              };
+            const ids = new Set(
+              page.current_items.map((i: TrackingItem) => i.id),
+            );
+            return {
+              matched: page.candidates
+                .filter((c: TrackingItem) => ids.has(c.content))
+                .map((c: { candidate_id: string }) => c.candidate_id),
+              update: ids.has(current.id)
+                ? [{ ...fields, id: current.id, status: "done" }]
+                : [],
+            };
+          },
+        );
+      await expect(reconcile()).rejects.toBe(conflict);
+      expect(apply.mock.calls[0]![1].create).toHaveLength(200);
+      existing.push(...created);
+      current.revision++;
+      await reconcile();
+      expect(apply.mock.calls[2]![1]).toMatchObject({
+        create: [],
+        update: [
+          {
+            id: current.id,
+            expected_revision: current.revision,
+            status: "done",
+          },
+        ],
+      });
+      expect(plan.mock.calls).toEqual([[owner, created.map((i) => i.id)]]);
+    },
+  );
+
   it("counts Pocket Note withdrawals in the write batch limit", async () => {
     const retract = Array.from({ length: 201 }, (_, i) => item(i + 1));
     const { store, apply, plan } = setup(retract);
@@ -404,8 +500,9 @@ describe("nightly tracking reconciliation", () => {
       },
     );
     expect(result.updated).toBe(1);
-    expect(apply.mock.calls[0]![1]).toMatchObject({
-      prune: true,
+    expect(apply.mock.calls[0]![1]).toMatchObject({ prune: true });
+    expect(apply.mock.calls[1]![1]).toMatchObject({
+      prune: false,
       delete: [],
       update: [],
       close_if_idle: [{ id: old.id, expected_revision: 3 }],
@@ -453,6 +550,63 @@ describe("nightly tracking reconciliation", () => {
     expect(apply.mock.calls[0]![1]).not.toHaveProperty("close_if_idle");
   });
 
+  it("keeps cancellations when a new list is followed by a legacy apply", async () => {
+    const idle = {
+      ...item(1),
+      notified_message_ids: [],
+      updated_at: "2026-07-17T12:00:00",
+    };
+    const cancelled = item(2);
+    const writes: unknown[] = [];
+    const store = teamHubTrackingItemStore({
+      baseUrl: "https://teamhub.test",
+      token: "memory-test",
+      fetch: async (url, init) => {
+        const req = new Request(url, init);
+        if (req.url.endsWith("/list"))
+          return Response.json({ items: [idle, cancelled], next_cursor: "" });
+        expect(req.url).toMatch(/\/apply$/u);
+        const body = await req.json();
+        writes.push(body);
+        if ("close_if_idle" in body)
+          return Response.json(
+            { error: "invalid_tracking_command" },
+            { status: 400 },
+          );
+        return Response.json({ items: [item(2, "done")], deleted: [] });
+      },
+    });
+    const stop = { ...fields, id: cancelled.id, status: "done" };
+    const result = await updateTrackingItems(input, store, async ({ user }) => {
+      const { phase } = JSON.parse(user);
+      if (phase === "extract") return { create: [] };
+      if (phase === "review") return { close: [idle.id] };
+      return { matched: [], update: [stop] };
+    });
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).not.toHaveProperty("close_if_idle");
+    expect(writes[0]).toMatchObject({
+      prune: false,
+      update: [{ id: cancelled.id, status: "done" }],
+    });
+    expect(writes[1]).toMatchObject({
+      prune: false,
+      update: [],
+      close_if_idle: [{ id: idle.id, expected_revision: idle.revision }],
+    });
+    expect(result.updated).toBe(1);
+    // An invalid ordinary command must still surface to the caller.
+    await expect(
+      store.apply(owner, {
+        create: [],
+        update: [],
+        prune: false,
+        delete: [{ id: cancelled.id, expected_revision: cancelled.revision }],
+        close_if_idle: [{ id: idle.id, expected_revision: idle.revision }],
+      }),
+    ).rejects.toThrow("400");
+  });
+
   it("skips routine daytime passes and does not review the same matter every day", async () => {
     const { store } = setup([
       {
@@ -493,7 +647,9 @@ describe("nightly tracking reconciliation", () => {
         async () => ({ close: [item(2).id] }),
       ),
     ).rejects.toThrow("Unknown Tracking Item review target");
-    expect(apply).not.toHaveBeenCalled();
+    expect(apply.mock.calls).toEqual([
+      [owner, { create: [], update: [], delete: [], prune: true }],
+    ]);
   });
   it("propagates a revision conflict without falling back to delete and recreate", async () => {
     const { store, apply } = setup([item(1)]);

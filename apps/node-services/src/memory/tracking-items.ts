@@ -309,12 +309,18 @@ export async function updateTrackingItems(
         if (changed.has(update.id) || original.status === "done") continue;
         changed.add(update.id);
         const next = evidence(update, refs, input.date);
-        // A replayed observation must not schedule another plan for the same facts.
+        // A vague period is relative to its source. An exact instant stands alone.
+        const samePeriod =
+          next.due_text === null ||
+          next.due_at !== null ||
+          (original.source_date === next.source_date &&
+            original.source_timezone === next.source_timezone);
         if (
           update.status === "open" &&
           original.content === next.content &&
           original.kind === next.kind &&
           original.due_text === next.due_text &&
+          samePeriod &&
           (original.due_at ? new Date(original.due_at).toISOString() : null) ===
             next.due_at
         )
@@ -355,7 +361,54 @@ export async function updateTrackingItems(
       });
     }
   }
-  const idle: S["TrackingItemVersion"][] = [];
+  const commands: Array<{
+    create?: TrackingItemCreate;
+    update?: S["TrackingItemUpdate"];
+    retract?: S["TrackingItemVersion"];
+  }> = [
+    ...(input.retract ?? []).map(({ id, revision }) => ({
+      retract: { id, expected_revision: revision },
+    })),
+    ...[...creates.values()].map((create) => ({ create })),
+    ...[...updates.values()].map((update) => ({ update })),
+  ];
+  let deleted = 0;
+  const changed = new Set<string>();
+  async function planCommitted() {
+    const ids = [...changed];
+    for (let offset = 0; offset < ids.length; offset += 200)
+      await store.plan(input.owner, ids.slice(offset, offset + 200));
+  }
+
+  // Each apply commits independently. Finish the writes before planning so a
+  // planning outage cannot block a cancellation in a later batch.
+  try {
+    for (let offset = 0; offset < Math.max(1, commands.length); offset += 200) {
+      const batch = commands.slice(offset, offset + 200);
+      const result = await store.apply(input.owner, {
+        create: batch.flatMap((c) => (c.create ? [c.create] : [])),
+        update: batch.flatMap((c) => (c.update ? [c.update] : [])),
+        delete: batch.flatMap((c) => (c.retract ? [c.retract] : [])),
+        prune: (input.prune ?? true) && offset + 200 >= commands.length,
+      });
+      deleted += result.deleted.length;
+      for (const item of result.items) {
+        if (item.status === "open") changed.add(item.id);
+        else changed.delete(item.id);
+      }
+      for (const id of result.deleted) changed.delete(id);
+    }
+  } catch (error) {
+    // A retry reconciles against the committed items and can skip them.
+    // Preserve the original conflict so the caller refreshes its snapshot.
+    await planCommitted().catch((cause) =>
+      writeMemoryLog("memory.tracking_plan_failed", { error: cause }, "ERROR"),
+    );
+    throw error;
+  }
+  await planCommitted();
+
+  let closedByReview = 0;
   if (input.prune ?? true) {
     const day = new Date(Date.parse(localDateWindow(input.date).endIso) - 1);
     const review = [...items.values()].filter(
@@ -386,60 +439,29 @@ export async function updateTrackingItems(
       })) as { close: string[] };
       if (!Array.isArray(result.close))
         throw new Error("Invalid Tracking Item review");
-      for (const id of new Set(result.close)) {
+      const idle = [...new Set(result.close)].map((id) => {
         const item = page.find((entry) => entry.id === id);
         if (!item) throw new Error("Unknown Tracking Item review target");
-        idle.push({ id, expected_revision: item.revision });
-      }
+        return { id, expected_revision: item.revision };
+      });
+      if (!idle.length) continue;
+      // A different replica can handle each request. Only idle review needs
+      // the new conditional operation, never mix it with ordinary writes.
+      const closed = await store.apply(input.owner, {
+        create: [],
+        update: [],
+        delete: [],
+        prune: false,
+        close_if_idle: idle,
+      });
+      closedByReview += closed.items.length;
     }
   }
-  const commands: Array<{
-    create?: TrackingItemCreate;
-    update?: S["TrackingItemUpdate"];
-    review?: S["TrackingItemVersion"];
-    retract?: S["TrackingItemVersion"];
-  }> = [
-    ...(input.retract ?? []).map(({ id, revision }) => ({
-      retract: { id, expected_revision: revision },
-    })),
-    ...[...creates.values()].map((create) => ({ create })),
-    ...[...updates.values()].map((update) => ({ update })),
-    ...idle.map((review) => ({ review })),
-  ];
-  let deleted = 0;
-  const changed = new Set<string>();
-  let closedByReview = 0;
-  // Even an empty day performs cleanup, after retaining done evidence above.
-  for (let offset = 0; offset < Math.max(1, commands.length); offset += 200) {
-    const batch = commands.slice(offset, offset + 200);
-    const review = batch.flatMap((c) => (c.review ? [c.review] : []));
-    const result = await store.apply(input.owner, {
-      ...(review.length ? { close_if_idle: review } : {}),
-      create: batch.flatMap((c) => (c.create ? [c.create] : [])),
-      update: batch.flatMap((c) => (c.update ? [c.update] : [])),
-      delete: batch.flatMap((c) => (c.retract ? [c.retract] : [])),
-      prune: (input.prune ?? true) && offset + 200 >= commands.length,
-    });
-    deleted += result.deleted.length;
-    for (const item of result.items) {
-      if (item.status === "open") changed.add(item.id);
-      else {
-        changed.delete(item.id);
-        if (review.some((candidate) => candidate.id === item.id))
-          closedByReview++;
-      }
-    }
-    for (const id of result.deleted) changed.delete(id);
-  }
-  // A failed planning request must not prevent a later cancellation from being saved.
-  const planned = [...changed];
-  for (let offset = 0; offset < planned.length; offset += 200)
-    await store.plan(input.owner, planned.slice(offset, offset + 200));
   return {
     created: creates.size,
     updated: updates.size + closedByReview,
     deleted,
-    planned: planned.length,
+    planned: changed.size,
   };
 }
 /**
@@ -611,6 +633,22 @@ export function teamHubTrackingItemStore(
         { ...changes, prune: false },
         AbortSignal.timeout(30_000),
       );
+      if (
+        response.status === 400 &&
+        changes.close_if_idle?.length &&
+        !changes.create.length &&
+        !changes.update.length &&
+        !changes.delete.length &&
+        !changes.prune &&
+        (await response.json()).error === "invalid_tracking_command"
+      ) {
+        // Legacy TeamHub rejects unknown fields. Leave the items open for
+        // the next review rather than closing without the Routine check.
+        writeMemoryLog("memory.tracking_idle_review_deferred", {
+          count: changes.close_if_idle.length,
+        });
+        return { items: [], deleted: [] };
+      }
       if (response.status === 409)
         throw new TrackingRevisionConflict("Tracking Item command failed: 409");
       if (!response.ok)

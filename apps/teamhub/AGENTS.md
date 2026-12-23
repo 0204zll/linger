@@ -229,7 +229,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   regardless of age or due date. Lists and idle review count only enabled
   Routines in active Rooms.
   A change to kind, content, due time or due text on an open item, or a status
-  change, advances `updated_at`. A citation change alone leaves it unchanged.
+  change, advances `updated_at`. A vague deadline includes the source date
+  and timezone. A citation change alone leaves the clock unchanged.
   Treat `revision` as an opaque version. Use the value returned by TeamHub
   for the next change. PostgreSQL assigns revisions from a shared sequence
   on creation and versioned writes, including writes from older instances.
@@ -243,8 +244,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Closed IDs reject further edits and scheduling. Quiet plans carry their
   IDs and reload open items before delivery. A legacy plan without IDs
   rebuilds the owner's current open set once per delivery batch. Memory
-  requests planning after all writes succeed. Idle closures use `close_if_idle`
-  to recheck the revision, deadline and enabled Routines under lock.
+  requests plans for committed batches even if a later write fails. It sends
+  `close_if_idle` separately so a legacy replica cannot reject other edits.
+  TeamHub rechecks the revision, deadline and enabled Routines under lock.
   Notification sends lock the named items before allocating a Room sequence.
   Quiet delivery locks items in ID order and publishes in queue order.
   Memory uses non-key update locks while removing linked Routines so that

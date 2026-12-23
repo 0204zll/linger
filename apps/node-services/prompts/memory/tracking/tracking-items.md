@@ -90,7 +90,7 @@ of a current item.
   "today", "tomorrow" or "next week" (in any language) in `content`: the item is read on later
   days, so retain temporal wording in `due_text` or an exact `due_at`.
 - `due_at`: an ISO 8601 time with offset only when the source explicitly states a deadline or meeting time. Resolve exact relative times against the supplied source date and timezone. Use null for vague dates/periods; never manufacture an end-of-day or end-of-week deadline. Dates describing past work are not deadlines.
-- `due_text`: retain the original vague period (such as "next week", "by month end" or "during the trip", in the Human's words) or null. Source date and timezone are stored alongside it.
+- `due_text`: retain the original vague period (such as "next week", "by month end" or "during the trip", in the Human's words) or null. The source date and timezone give the period its meaning. Report a confirmed postponement even when the wording is unchanged. A repeated mention alone does not move the deadline.
 - `source_ref`: the Session reference supporting the candidate or update.
 
 Retained done items are evidence for matching only. A passed due time or age

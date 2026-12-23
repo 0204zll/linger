@@ -112,6 +112,44 @@ func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	}
 }
 
+func TestTrackingItemsRelativeDeadlineProgress(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, newIntegrationDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	svc := reminder.NewTrackingService(pool)
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	vague := "next week"
+	fields := reminder.TrackingFields{Kind: "todo", Content: "Submit report", DueText: &vague, SourceRef: "message:one", SourceDate: "2026-10-10", SourceTimezone: "UTC"}
+	result, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "report"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := result.Items[0]
+	check := func(progress bool) {
+		t.Helper()
+		update := reminder.TrackingUpdate{TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: current.ID, ExpectedRevision: current.Revision}, Status: "open"}
+		next, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{update}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.Items[0].UpdatedAt.After(current.UpdatedAt) != progress {
+			t.Fatalf("expected progress %v for %+v", progress, fields)
+		}
+		current = next.Items[0]
+	}
+	fields.SourceRef = "message:two"
+	check(false)
+	fields.SourceDate = "2026-10-17"
+	check(true)
+	fields.SourceTimezone = "Asia/Shanghai"
+	check(true)
+	check(false)
+}
+
 func TestTrackingItemsPagesAndOpenRetention(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	pool, err := pgxpool.New(t.Context(), newIntegrationDatabase(t))

@@ -262,6 +262,8 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
  source_ref=$9,source_date=$10::date,source_timezone=$11,status=$12,
  updated_at=CASE WHEN status IS DISTINCT FROM $12 OR
    (kind,content,due_at,due_text) IS DISTINCT FROM ($5,$6,$7,$8)
+   OR (due_at IS NULL AND due_text IS NOT NULL AND
+       (source_date,source_timezone) IS DISTINCT FROM ($10::date,$11))
    THEN now() ELSE updated_at END,revision=revision+1
  WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.Status)
 		if e != nil {

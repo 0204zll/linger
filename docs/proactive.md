@@ -73,10 +73,13 @@ cleanup header that old servers ignore. New TeamHub uses the closed-only
 policy for either request. A rollback to both old services restores the old
 cleanup behavior.
 
-Memory saves all batches before requesting plans for changed open items.
-A failed planning request leaves all cancellations in effect. A pending plan
-without IDs is rebuilt from the owner's current open items at delivery.
-If none remain, TeamHub drops the plan.
+Memory requests plans for changed open items after the ordinary writes.
+If a batch fails, Memory still requests plans for the earlier committed
+batches before reporting the write error. Planning failures leave saved
+cancellations in effect. Idle review has a separate request. A legacy
+replica that rejects it leaves those items open until a later review.
+TeamHub rebuilds pending plans without IDs from the owner's current open
+items at delivery and drops the plan if none remain.
 
 Another Me checks the local command schema and the current item's
 `notified_message_ids` field before adding optional message links.
