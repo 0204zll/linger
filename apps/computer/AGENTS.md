@@ -509,7 +509,17 @@
   fails —
   keeping prompt-level schema instructions when enforcement or requested
   streaming is unavailable, and resident `PiModelSessions` reuse over
-  `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and
+  `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls;
+  `PiModelCall.Warmup` is excluded from the session signature so Turn 1 reuses
+  a warmed process, recoverable warm-up outcomes (empty text, `length`, or
+  `no_assistant`) retain the session only after verifying idle state, wiping
+  Pi's in-memory transcript via `new_session`, re-verifying managed idle state
+  via `get_state`, and re-applying any clamped `set_thinking_level` (retiring
+  via `abortAndStop` on any reset failure) while reporting `stateful_session` /
+  `session_instance_id` on retained outcomes (including retained warm-up
+  failures), and structured `StopReason` / `InternalReason` fields drive
+  sentinel background failure messages without forwarding unsanitized provider
+  prose), and
   Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` without
   `--json-schema`, embedding the JSON schema and a no-native-tools directive in

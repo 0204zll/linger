@@ -325,6 +325,7 @@ func (t *piTurn) outcomeFor(began time.Time, status, failure string) Outcome {
 	outcome := Outcome{Status: status, Error: failure, SessionID: t.proc.sessionID, TurnID: t.id}
 	t.mu.Lock()
 	outcome.Output = t.output
+	outcome.StopReason = t.assistantStopReason
 	outcome.Usage, outcome.LastUsage = maps.Clone(t.usage), maps.Clone(t.lastUsage)
 	compactions := t.compactions
 	if status != statusCompleted {
@@ -332,6 +333,16 @@ func (t *piTurn) outcomeFor(began time.Time, status, failure string) Outcome {
 		if status == statusFailed && t.failure != "" && failure == t.failure {
 			outcome.FailureCode = t.failureCode
 			outcome.Diagnostics = t.diagnostics.clone()
+		}
+		switch {
+		case t.lengthTruncated || t.assistantStopReason == "length":
+			outcome.InternalReason = "length"
+		case status == statusAborted || status == piStatusCancelled || t.aborted || t.assistantStopReason == "aborted":
+			outcome.InternalReason = "aborted"
+		case !t.settledClosed:
+			outcome.InternalReason = "unsettled"
+		case !t.sawAssistant && t.failure == "":
+			outcome.InternalReason = "no_assistant"
 		}
 	}
 	t.mu.Unlock()

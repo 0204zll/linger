@@ -85,6 +85,7 @@ func (m ModelInvoker) piSessionInvoke(
 		PiReasoningBudgetTokens:   request.PiReasoningBudgetTokens,
 		Effort:                    request.ReasoningEffort,
 		MaxOutputChars:            request.MaxOutputChars,
+		Warmup:                    request.Warmup,
 		OnDelta:                   request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)
@@ -118,6 +119,10 @@ func (m ModelInvoker) piSessionInvoke(
 		if result.Outcome == ModelInvokeTimedOut || result.Outcome == ModelInvokeCanceled {
 			result.Text = answer.Text
 		}
+		if answer.SessionRetained {
+			result.StatefulSession = true
+			result.SessionInstanceID = answer.SessionInstanceID
+		}
 		result.Model = model
 		result.Usage = nonZeroModelInvokeUsage(answerUsage)
 		return result, true
@@ -149,11 +154,13 @@ func classifyPiModelSessionFailure(ctx, invokeCtx context.Context, err error) Mo
 	var sessionErr *native.PiModelFailureError
 	if errors.As(err, &sessionErr) {
 		return classifyPiModelInvokeFailure(nil, native.Outcome{
-			Status:        "failed",
-			FailureCode:   sessionErr.FailureCode,
-			Error:         sessionErr.Message,
-			Diagnostics:   sessionErr.Diagnostics,
-			ExitConfirmed: true,
+			Status:         "failed",
+			FailureCode:    sessionErr.FailureCode,
+			StopReason:     sessionErr.StopReason,
+			InternalReason: sessionErr.ReasonKind,
+			Error:          sessionErr.Message,
+			Diagnostics:    sessionErr.Diagnostics,
+			ExitConfirmed:  true,
 		})
 	}
 	return classifyPiModelInvokeFailure(err, native.Outcome{})

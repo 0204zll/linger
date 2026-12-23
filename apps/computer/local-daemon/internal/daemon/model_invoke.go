@@ -65,6 +65,7 @@ type modelInvokeRequest struct {
 	ExpectedSessionInstanceID string                     `json:"expected_session_instance_id,omitempty"`
 	WakeLocalModel            *bool                      `json:"wake_local_model,omitempty"`
 	StreamDeltas              bool                       `json:"stream_deltas,omitempty"`
+	Warmup                    bool                       `json:"warmup,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -280,6 +281,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		LocalEngine:             d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:             envOverrides,
 		StreamDeltas:            request.StreamDeltas,
+		Warmup:                  request.Warmup,
 		OnDelta:                 onDelta,
 	}
 	if specs, ok := d.localModels.(localModelPiSpecProvider); ok && invokeReq.LocalEngine == "polystrata" &&
@@ -461,7 +463,7 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 		payload["runtime_version"] = result.RuntimeVersion
 	}
 	if d.modelInvokeDelta.Load() {
-		if outcome == provider.ModelInvokeCompleted && result.StatefulSession {
+		if result.StatefulSession && !result.SessionMismatch {
 			payload["stateful_session"] = true
 			if result.SessionInstanceID != "" && len(result.SessionInstanceID) <= 128 {
 				payload["session_instance_id"] = result.SessionInstanceID

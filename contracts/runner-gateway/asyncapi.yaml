@@ -211,6 +211,8 @@ info:
     0.80.0 and later (FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION), because older
     Computers enforce additionalProperties: false and close the connection on
     unknown fields.
+    warmup on execute:model_invoke travels only to Computer 0.81.0 and later
+    (FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION).
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

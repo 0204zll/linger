@@ -221,6 +221,7 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			t.failure = ""
 			t.failureCode = ""
 			t.diagnostics = RuntimeFailureDiagnostics{}
+			t.assistantStopReason = ""
 			t.lengthTruncated = false
 			t.aborted = false
 			t.compactionAbortRequested = false
@@ -442,6 +443,7 @@ func (t *piTurn) noteFailure(message string) {
 	t.failure = message
 	t.aborted = false
 	t.compactionAbortRequested = false
+	t.assistantStopReason = ""
 	t.lengthTruncated = false
 	t.failureCode = failureCode
 	t.diagnostics = diagnostics
@@ -563,9 +565,9 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	t.textID = ""
 	t.sawAssistant = true
 	// Provider strings can contain request data. Only log known protocol values.
-	switch message.StopReason {
+	switch sr := strings.TrimSpace(message.StopReason); sr {
 	case "stop", "length", "toolUse", "error", "aborted":
-		t.assistantStopReason = message.StopReason
+		t.assistantStopReason = sr
 	default:
 		t.assistantStopReason = "unknown"
 	}

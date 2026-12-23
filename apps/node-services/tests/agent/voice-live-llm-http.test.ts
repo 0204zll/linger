@@ -10,6 +10,7 @@ import {
   VOICE_LIVE_LLM_STREAM_PATH,
 } from "../../src/agent/executor/http/voice-live-llm-http.js";
 import {
+  createRuntimeModelCall,
   ModelCallError,
   type ModelCall,
 } from "../../src/runtime-model-call.js";
@@ -1074,5 +1075,422 @@ describe("voice-live-llm-http", () => {
     expect(canceledBody).toContain('"code":"failed"');
     expect(canceledBody).not.toContain("session_stale");
     expect(calls).toBe(2);
+  });
+
+  it("routes purpose: summary to voice_live_summary without pre-output retries and rejects invalid or contradictory purpose", async () => {
+    const textSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/qwen4",
+        output: "Condensed summary.",
+        contextWindow: 65_536,
+      })
+      .mockRejectedValueOnce(new ModelCallError("failed", "summary failed"));
+    const app = createApp({
+      call: vi.fn(),
+      text: textSpy,
+    } as unknown as ModelCall);
+
+    // Valid summary request uses kind=voice_live_summary and emits context_window on done.
+    const okRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        turn_key: "vs_1:summary:1",
+        session_key: "voice-live-summary:vs_1:c1",
+        purpose: "summary",
+        instructions: "Summarize conversation.",
+        input: "USER: Hi\nASSISTANT: Hello",
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = await okRes.text();
+    expect(okBody).toContain("Condensed summary.");
+    expect(okBody).toContain('"context_window":65536');
+    expect(textSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "voice_live_summary",
+        sessionKey: "voice-live-summary:vs_1:c1",
+      }),
+    );
+    expect(textSpy.mock.calls[0]?.[0]?.onDelta).toBeUndefined();
+
+    // Failed summary does not retry.
+    const failRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        turn_key: "vs_1:summary:2",
+        purpose: "summary",
+        instructions: "Summarize conversation.",
+        input: "USER: Hi",
+      }),
+    });
+    const failBody = await failRes.text();
+    expect(failBody).toContain("event: error");
+    expect(failBody).toContain('"code":"failed"');
+    expect(textSpy).toHaveBeenCalledTimes(2);
+
+    // Invalid purpose, contradictory purpose + warmup combinations, and
+    // summary with tools or expected_session_instance_id return 400.
+    for (const extra of [
+      { purpose: "bogus" },
+      { purpose: "summary", warmup: true },
+      { purpose: "turn", warmup: true },
+      { purpose: "warmup", warmup: false },
+      {
+        purpose: "summary",
+        tools: [
+          {
+            name: "ping",
+            description: "Ping",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      {
+        purpose: "summary",
+        expected_session_instance_id: "inst_1",
+      },
+    ]) {
+      const badRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          tenant_id: "tenant_1",
+          owner_actor_id: "human_1",
+          turn_key: "vs_1:bad_purpose",
+          instructions: "Be brief.",
+          input: "Hi",
+          ...extra,
+        }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+  });
+
+  it("delivers one complete summary cleanly after a yield and retry with different output", async () => {
+    let attempts = 0;
+    const seenOnDelta: Array<boolean> = [];
+    const modelCall = createRuntimeModelCall({
+      placements: async () => [
+        {
+          tenantId: "tenant_1",
+          ownerActorId: "human_1",
+          agentId: "agent_1",
+          agentActorId: "actor_agent_1",
+          computerId: "computer_1",
+          runtimeType: "pi",
+          model: "localmodels-byok/qwen4",
+        },
+      ],
+      gateway: {
+        supportsModelInvoke: () => true,
+        runtimeModels: () => [
+          {
+            id: "localmodels-byok/qwen4",
+            runtimeModel: "localmodels-byok/qwen4",
+            contextWindow: 65_536,
+            isDefault: true,
+          },
+        ],
+        acquireModelCall: async () => ({
+          release: () => {},
+          borrow: () => ({ release: () => {} }),
+          suspend: () => {},
+          resume: async () => {},
+        }),
+        invokeModel: async (_computerId, req) => {
+          attempts += 1;
+          seenOnDelta.push(req.onDelta !== undefined);
+          if (attempts === 1) {
+            req.onDelta?.("Partial prefix from yielded attempt");
+            throw new ModelCallError("yielded", "yielded to voice turn");
+          }
+          return {
+            outcome: "completed",
+            text: "Completely different final summary after retry.",
+            model: "localmodels-byok/qwen4",
+            duration_ms: 40,
+            stateful_session: false,
+          };
+        },
+      },
+    });
+    const app = createApp(modelCall);
+
+    const res = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        turn_key: "vs_1:summary:yielded",
+        session_key: "voice-live-summary:vs_1:c1:1",
+        purpose: "summary",
+        instructions: "Summarize conversation.",
+        input: "USER: Hi\nASSISTANT: Hello",
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(attempts).toBe(2);
+    expect(seenOnDelta).toEqual([false, false]);
+    const deltas = body
+      .split("\n\n")
+      .filter((block) => block.startsWith("event: delta\n"))
+      .map(
+        (block) =>
+          JSON.parse(block.slice("event: delta\ndata: ".length)) as {
+            text: string;
+          },
+      );
+    expect(deltas).toEqual([
+      { text: "Completely different final summary after retry." },
+    ]);
+    expect(body).toContain("event: done");
+    expect(body).not.toContain("Partial prefix");
+  });
+
+  it("forwards warmup: true, converts warmup_skipped to clean done with skipped: true and context_window, and forwards retained stateful_session on error", async () => {
+    const contextWindowSpy = vi.fn().mockResolvedValue(131_072);
+    const callSpy = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ModelCallError(
+          "warmup_skipped",
+          "Skipped speculative warmup on busy single-slot endpoint",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ModelCallError(
+          "failed",
+          "Model invocation failed: Pi background response truncated by token limit (stop_reason=length)",
+          {
+            statefulSession: true,
+            sessionInstanceId: "inst-retained-1",
+          },
+        ),
+      );
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+      contextWindow: contextWindowSpy,
+    } as unknown as ModelCall);
+
+    const payload = {
+      tenant_id: "tenant_1",
+      owner_actor_id: "human_1",
+      session_key: "voice-live:vs_1:c1:0",
+      turn_key: "vs_1:warmup",
+      purpose: "warmup",
+      warmup: true,
+      instructions: "Be brief.",
+      input: "## Session Readiness",
+      tools: [
+        {
+          name: "ping",
+          description: "Ping",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    };
+
+    // 1. Busy single-slot warmup_skipped emits clean done with skipped: true and fallback context_window.
+    const skippedRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    expect(skippedRes.status).toBe(200);
+    const skippedBody = await skippedRes.text();
+    expect(skippedBody).toContain("event: done");
+    expect(skippedBody).not.toContain("event: error");
+    expect(skippedBody).toContain('"skipped":true');
+    expect(skippedBody).toContain('"stateful_session":false');
+    expect(skippedBody).toContain('"context_window":131072');
+    expect(callSpy.mock.calls[0]?.[0]?.warmup).toBe(true);
+
+    // 2. Recoverable warmup error preserves stateful_session + session_instance_id on SSE error event.
+    const retainedRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    expect(retainedRes.status).toBe(200);
+    const retainedBody = await retainedRes.text();
+    expect(retainedBody).toContain("event: error");
+    expect(retainedBody).toContain('"code":"failed"');
+    expect(retainedBody).toContain('"stateful_session":true');
+    expect(retainedBody).toContain('"session_instance_id":"inst-retained-1"');
+  });
+
+  it("forwards stateful_session on SSE error only for recoverable warmup failures and omits it for unwiped invalid_output or non-warmup errors", async () => {
+    const callSpy = vi
+      .fn()
+      // 1. Warmup returning non-empty invalid_output ("ready") -> unwiped session, omit stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model output was rejected", {
+          output: "ready",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-unwiped",
+        }),
+      )
+      // 2. Warmup returning disallowed tool name -> streamStructuredLiveTurn throws non-empty invalid_output, omit stateful_session.
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/qwen4",
+        output: {
+          speech: "",
+          tool_calls: [{ name: "disallowed_tool", arguments_json: "{}" }],
+        },
+        statefulSession: true,
+        sessionInstanceId: "inst-unwiped-tool",
+      })
+      // 3. Warmup returning empty invalid_output -> Daemon ran new_session reset, preserve stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-reset",
+        }),
+      )
+      // 4. Warmup returning Daemon failed -> preserve stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError(
+          "failed",
+          "Pi background response truncated by token limit (stop_reason=length)",
+          {
+            statefulSession: true,
+            sessionInstanceId: "inst-reset",
+          },
+        ),
+      )
+      // 5. Non-warmup turn returning invalid_output (attempt 1 + retry 1) -> omit stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-turn-1",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-turn-2",
+        }),
+      );
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const basePayload = {
+      tenant_id: "tenant_1",
+      owner_actor_id: "human_1",
+      session_key: "voice-live:vs_err_gate:c1:0",
+      instructions: "Be brief.",
+      input: "## Session Readiness",
+      tools: [
+        {
+          name: "ping",
+          description: "Ping",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    };
+
+    // 1. Warmup non-empty invalid_output ("ready") omits stateful_session & session_instance_id.
+    const unwipedTextRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w1",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const unwipedTextBody = await unwipedTextRes.text();
+    expect(unwipedTextBody).toContain("event: error");
+    expect(unwipedTextBody).toContain('"code":"invalid_output"');
+    expect(unwipedTextBody).not.toContain("stateful_session");
+    expect(unwipedTextBody).not.toContain("session_instance_id");
+
+    // 2. Warmup disallowed tool name omits stateful_session & session_instance_id.
+    const unwipedToolRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w2",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const unwipedToolBody = await unwipedToolRes.text();
+    expect(unwipedToolBody).toContain("event: error");
+    expect(unwipedToolBody).toContain('"code":"invalid_output"');
+    expect(unwipedToolBody).not.toContain("stateful_session");
+    expect(unwipedToolBody).not.toContain("session_instance_id");
+
+    // 3. Warmup empty invalid_output preserves stateful_session & session_instance_id.
+    const emptyWarmupRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w3",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const emptyWarmupBody = await emptyWarmupRes.text();
+    expect(emptyWarmupBody).toContain("event: error");
+    expect(emptyWarmupBody).toContain('"code":"invalid_output"');
+    expect(emptyWarmupBody).toContain('"stateful_session":true');
+    expect(emptyWarmupBody).toContain('"session_instance_id":"inst-reset"');
+
+    // 4. Warmup Daemon failed preserves stateful_session & session_instance_id.
+    const failedWarmupRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w4",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const failedWarmupBody = await failedWarmupRes.text();
+    expect(failedWarmupBody).toContain("event: error");
+    expect(failedWarmupBody).toContain('"code":"failed"');
+    expect(failedWarmupBody).toContain('"stateful_session":true');
+    expect(failedWarmupBody).toContain('"session_instance_id":"inst-reset"');
+
+    // 5. Non-warmup purpose="turn" invalid_output omits stateful_session & session_instance_id.
+    const turnErrRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:t1",
+        purpose: "turn",
+        input: "USER: Hello",
+      }),
+    });
+    const turnErrBody = await turnErrRes.text();
+    expect(turnErrBody).toContain("event: error");
+    expect(turnErrBody).toContain('"code":"invalid_output"');
+    expect(turnErrBody).not.toContain("stateful_session");
+    expect(turnErrBody).not.toContain("session_instance_id");
   });
 });
