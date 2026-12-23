@@ -254,22 +254,6 @@ describe("business command normalization", () => {
         )
       ).input,
     ).toEqual({ name: "Review", requirement: "Check the report." });
-    expect(
-      (
-        await definition.normalize(
-          args({
-            "--name": "Review",
-            "--requirement": "Check the report.",
-            "--tracking-item": "ti_report",
-          }),
-          reader,
-        )
-      ).input,
-    ).toEqual({
-      name: "Review",
-      requirement: "Check the report.",
-      tracking_item_id: "ti_report",
-    });
     expect(definition.options).not.toHaveProperty("--member-id");
     expect(definition.options).not.toHaveProperty("--title");
   });

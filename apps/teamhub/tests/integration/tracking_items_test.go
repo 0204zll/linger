@@ -43,45 +43,6 @@ func TestTrackingItemsMixedMemoryCleanup(t *testing.T) {
 	}
 }
 
-func TestTrackingItemsPlanFailureRollsBackDeadline(t *testing.T) {
-	allowParallelIntegrationTest(t)
-	env, pool := newConnectedAnotherMeEnv(t, nil)
-	ctx := t.Context()
-	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
-	svc := reminder.NewTrackingService(pool)
-	fields := reminder.TrackingFields{Kind: "todo", Content: "Submit report", SourceRef: "message:report", SourceDate: "2026-12-22", SourceTimezone: "UTC"}
-	created, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "report"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	item := created.Items[0]
-	due := time.Now().Add(48 * time.Hour)
-	fields.DueAt = &due
-	changes := reminder.TrackingChanges{Plan: true, Update: []reminder.TrackingUpdate{{
-		TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}, Status: "open",
-	}}}
-	// Fail only the plan insert, after the deadline update has executed.
-	if _, err := pool.Exec(ctx, "ALTER TABLE proactive_pending_wakes ADD CONSTRAINT reject_plan CHECK (source <> 'plan') NOT VALID"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Apply(ctx, owner, changes); err == nil {
-		t.Fatal("accepted a deadline without its plan")
-	}
-	if countRows(t, env, "SELECT count(*) FROM memory_index.tracking_items WHERE id=$1 AND revision=$2 AND due_at IS NULL", item.ID, item.Revision) != 1 {
-		t.Fatal("failed planning committed the deadline")
-	}
-	if _, err := pool.Exec(ctx, "ALTER TABLE proactive_pending_wakes DROP CONSTRAINT reject_plan"); err != nil {
-		t.Fatal(err)
-	}
-	code, _, body := taskWorkerJSONRequest(t, env, http.MethodPost, "/v0/tracking-items/actor_acme_alice/apply", teamHubInternalToken, changes, http.Header{"X-Teamhub-Plan-On-Apply": {"true"}})
-	var result reminder.TrackingResult
-	decode(t, body, &result)
-	if code != http.StatusOK || !result.Planned || len(result.Items) != 1 || result.Items[0].DueAt == nil ||
-		countRows(t, env, "SELECT count(*) FROM proactive_pending_wakes WHERE source='plan' AND plan_item_ids=ARRAY[$1]::text[]", item.ID) != 1 {
-		t.Fatalf("retry lost the plan: %d %s", code, body)
-	}
-}
-
 func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	pool, err := pgxpool.New(t.Context(), newIntegrationDatabase(t))
@@ -294,7 +255,7 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 	item := result.Items[0]
 	if _, err := pool.Exec(t.Context(), `INSERT INTO room_reminders
  (id,tenant_id,room_id,created_by_actor_id,name,instruction,mention_actor_id,cadence_kind,timezone,run_at,enabled,next_run_at,tracking_item_id,tracking_purpose)
- VALUES ('refund_next',$1,$2,$3,'Refund','check status',$3,'once','UTC',now()+interval '1 day',true,now()+interval '1 day',$4,'check again'),
+ VALUES ('refund_next',$1,$2,$3,'Refund',repeat('a',20000),$3,'once','UTC',now()+interval '1 day',true,now()+interval '1 day',$4,'check again'),
         ('refund_past',$1,$2,$3,'Refund','check status',$3,'once','UTC',now()-interval '1 day',false,NULL,$4,'first check')`,
 		owner.TenantID, roomID, agentID, item.ID); err != nil {
 		t.Fatal(err)
@@ -316,6 +277,11 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 	review, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{CloseIfIdle: []reminder.TrackingVersion{version}})
 	if err != nil || len(review.Items) != 0 || countRows(t, env, "SELECT count(*) FROM room_reminders WHERE id='refund_next' AND enabled") != 1 {
 		t.Fatalf("review removed a new Routine: %+v %v", review, err)
+	}
+	// A manual fire can exceed the pending wake budget. It goes directly to the Room.
+	caller := reminder.AgentCaller(reminder.Authority{TenantID: owner.TenantID, RoomID: roomID, ActorID: agentID})
+	if _, err := reminder.New(pool).RunNow(t.Context(), caller, "refund_next", "manual-before-stop", make([]byte, 32)); err != nil {
+		t.Fatalf("manual linked Routine: %v", err)
 	}
 	if viaUpdate {
 		_, err = svc.Apply(t.Context(), owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{{
@@ -364,7 +330,6 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 		owner.TenantID, roomID, agentID, item.ID); err != nil {
 		t.Fatal(err)
 	}
-	caller := reminder.AgentCaller(reminder.Authority{TenantID: owner.TenantID, RoomID: roomID, ActorID: agentID})
 	next := time.Now().Add(24 * time.Hour)
 	if _, err := reminder.New(pool).Create(t.Context(), caller, roomID, "restart-closed", make([]byte, 32), reminder.CreateInput{
 		Name: "Refund", Instruction: "Check whether the refund arrived", MentionActorID: &agentID,

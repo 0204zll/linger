@@ -87,12 +87,6 @@ func AnotherMeRoom(ctx context.Context, queries *store.Queries, tenantID, roomID
 // EnqueueTx queues a wake in the caller's transaction. Each wake gets its own
 // job; whichever job finds the Room quiet first delivers the whole queue.
 func EnqueueTx(ctx context.Context, tx pgx.Tx, wake Wake) error {
-	return saveWakeTx(ctx, tx, wake, "")
-}
-
-// An immediate Routine has already delivered its trigger. Keep the same
-// provenance as a scheduled wake without scheduling a second delivery.
-func saveWakeTx(ctx context.Context, tx pgx.Tx, wake Wake, messageID string) error {
 	switch wake.Source {
 	case SourceReview, SourceRoutine, SourceEvent, SourcePlan, SourceScheduled:
 	default:
@@ -127,12 +121,9 @@ func saveWakeTx(ctx context.Context, tx pgx.Tx, wake Wake, messageID string) err
 		ID: id, TenantID: wake.TenantID, RoomID: wake.RoomID, AuthorActorID: wake.Author.ID,
 		ConnectionGrant: grant, AgentActorID: wake.Agent.ID, Body: wake.Body, TrackingItemID: tracking, PlanItemIds: wake.PlanItemIDs, Source: wake.Source,
 		FiredRoutineID: firedRoutineID, FiredRoutineInstruction: firedRoutineInstruction,
-		DeliverAt: deliverAt, Urgent: wake.Urgent, MessageID: pgtype.Text{String: messageID, Valid: messageID != ""},
+		DeliverAt: deliverAt, Urgent: wake.Urgent,
 	}); err != nil {
 		return err
-	}
-	if messageID != "" {
-		return nil
 	}
 	if wake.DeliverAt == nil || !wake.DeliverAt.After(now) {
 		if err := store.New(tx).NotifyVoiceLiveRoomAlert(ctx, store.NotifyVoiceLiveRoomAlertParams{RoomID: wake.RoomID, WakeID: id}); err != nil {
@@ -246,7 +237,7 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 			}
 		}
 	}
-	open, err := LockDeliveryItems(ctx, queries, ids, owners)
+	open, err := lockDeliveryItems(ctx, queries, ids, owners)
 	if err != nil {
 		return 0, err
 	}
@@ -302,9 +293,9 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 	return snooze, nil
 }
 
-// LockDeliveryItems returns the open items behind a batch of persisted
+// lockDeliveryItems returns the open items behind a batch of persisted
 // deliveries. Only a legacy plan needs all open items of its owner.
-func LockDeliveryItems(ctx context.Context, q *store.Queries, ids, owners []string) (map[string]store.LockDeliveryTrackingItemsRow, error) {
+func lockDeliveryItems(ctx context.Context, q *store.Queries, ids, owners []string) (map[string]store.LockDeliveryTrackingItemsRow, error) {
 	if len(ids) == 0 && len(owners) == 0 {
 		return nil, nil
 	}
@@ -438,8 +429,7 @@ func newID() string {
 	return "pwake_" + hex.EncodeToString(bytes)
 }
 
-// QueueTrackingPlanTx saves the changed items and their planning obligation
-// under the caller's commit, including the River job that delivers the wake.
+// QueueTrackingPlanTx queues plans for the requested items still open.
 func QueueTrackingPlanTx(ctx context.Context, tx pgx.Tx, owner TrackingOwner, itemIDs []string) error {
 	queries := store.New(tx)
 	items, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{

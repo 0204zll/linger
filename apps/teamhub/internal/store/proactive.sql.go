@@ -94,6 +94,62 @@ func (q *Queries) GetLatestProactiveGuideline(ctx context.Context, arg GetLatest
 	return i, err
 }
 
+const getRunProactiveWakeSource = `-- name: GetRunProactiveWakeSource :one
+WITH run_inputs AS MATERIALIZED (
+  SELECT relation.relation, input.source_message_id, input.payload->'invocationMessageIds' AS invocation_ids
+  FROM agent_local_run_inputs relation
+  JOIN agent_runtime_inputs input
+    ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+  WHERE relation.run_id=$2::text
+),
+message_refs AS MATERIALIZED (
+  SELECT relation, source_message_id AS message_id
+  FROM run_inputs
+  WHERE source_message_id IS NOT NULL
+  UNION
+  SELECT relation, invocation.value #>> '{}' AS message_id
+  FROM run_inputs
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
+  ) AS invocation(value)
+  -- Message IDs are JSON string elements even when they contain only digits.
+  WHERE jsonb_typeof(invocation.value)='string'
+)
+SELECT wake.source
+FROM message_refs ref
+JOIN proactive_pending_wakes wake
+  ON wake.room_id=$1::text AND wake.message_id=ref.message_id
+WHERE ref.relation='initial' AND wake.delivered_at IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM message_refs human_ref
+    JOIN messages human_message ON human_message.id=human_ref.message_id
+    JOIN actors human_author ON human_author.id=human_message.author_actor_id
+    WHERE human_message.room_id=$1::text
+      AND human_message.message_kind='conversation' AND human_author.kind='human'
+  )
+ORDER BY wake.delivered_at, wake.id
+LIMIT 1
+`
+
+type GetRunProactiveWakeSourceParams struct {
+	RoomID string `json:"room_id"`
+	RunID  string `json:"run_id"`
+}
+
+// The source of the delivered proactive wake that started this Run in this
+// Room, if one did. A Room notification input names the Messages it carries
+// in payload invocationMessageIds. A wake steered into a Run already answering
+// the Human does not make that Run proactive. Mixed initial inputs and any
+// Human input already attached when this Message is sent keep it ordinary.
+// Resolve the Run's message IDs once so the Human check can use messages.id
+// instead of evaluating JSON containment across the Room's message history.
+func (q *Queries) GetRunProactiveWakeSource(ctx context.Context, arg GetRunProactiveWakeSourceParams) (string, error) {
+	row := q.db.QueryRow(ctx, getRunProactiveWakeSource, arg.RoomID, arg.RunID)
+	var source string
+	err := row.Scan(&source)
+	return source, err
+}
+
 const hasProactiveSignalForSource = `-- name: HasProactiveSignalForSource :one
 SELECT EXISTS(
   SELECT 1 FROM proactive_potential_items
@@ -240,105 +296,6 @@ func (q *Queries) ListProactiveTrackingItems(ctx context.Context, arg ListProact
 	return items, nil
 }
 
-const listRunFollowUpOrigins = `-- name: ListRunFollowUpOrigins :many
-WITH run_inputs AS MATERIALIZED (
-  SELECT relation.relation, relation.context_key, relation.input_id,
-         input.source_message_id, input.source_inbox_id,
-         input.payload->'invocationMessageIds' AS invocation_ids,
-         context.context_kind='meta' AND agent_runtime_input_is_chat(input.payload) AS is_chat
-  FROM agent_local_run_inputs relation
-  JOIN agent_runtime_inputs input USING (context_key,input_id)
-  JOIN agent_execution_contexts context ON context.context_key=relation.context_key
-  WHERE relation.run_id=$2::text
-    -- Later steers can authorize new replies, never text already queued.
-    AND (relation.relation='initial' OR
-         (input.status='handled' AND input.steer_outcome='applied' AND input.local_run_id=relation.run_id))
-    AND ($3::timestamptz IS NULL OR
-         CASE WHEN relation.relation='initial' THEN relation.created_at ELSE input.updated_at END
-           <=$3)
-),
-message_refs AS MATERIALIZED (
-  SELECT input_id, source_message_id AS message_id
-  FROM run_inputs WHERE source_message_id IS NOT NULL
-  UNION
-  SELECT input_id, invocation.value #>> '{}' AS message_id
-  FROM run_inputs
-  CROSS JOIN LATERAL jsonb_array_elements(
-    CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
-  ) AS invocation(value)
-  WHERE jsonb_typeof(invocation.value)='string'
-),
-wakes AS (
-  SELECT ref.input_id, w.id, w.tenant_id, w.room_id, w.author_actor_id, w.agent_actor_id, w.body, w.tracking_item_id, w.created_at, w.delivered_at, w.source, w.message_id, w.connection_grant, w.fired_routine_id, w.fired_routine_instruction, w.deliver_at, w.urgent, w.plan_item_ids
-  FROM message_refs ref
-  JOIN proactive_pending_wakes w ON w.room_id=$1::text AND w.message_id=ref.message_id
-  WHERE w.delivered_at IS NOT NULL
-)
-SELECT (input.relation='initial')::boolean AS initial,
-       coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
-       coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
-       wake.plan_item_ids, coalesce(wake.delivered_at,callback.created_at)::timestamptz AS origin_at
-FROM run_inputs input
-LEFT JOIN wakes wake ON wake.input_id=input.input_id
-LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
- AND callback.task_id=substr(input.source_inbox_id,10)
- AND callback.coordinator_context_key=input.context_key
- AND callback.tracking_item_id IS NOT NULL
-WHERE NOT EXISTS (SELECT 1 FROM run_inputs WHERE is_chat)
-  AND NOT EXISTS (
-    SELECT 1 FROM message_refs human_ref
-    JOIN messages human_message ON human_message.id=human_ref.message_id
-    JOIN actors human_author ON human_author.id=human_message.author_actor_id
-    WHERE human_message.room_id=$1::text
-      AND human_message.message_kind='conversation' AND human_author.kind='human'
-  )
-ORDER BY input.relation, wake.delivered_at, wake.id
-`
-
-type ListRunFollowUpOriginsParams struct {
-	RoomID     string             `json:"room_id"`
-	RunID      string             `json:"run_id"`
-	AdmittedAt pgtype.Timestamptz `json:"admitted_at"`
-}
-
-type ListRunFollowUpOriginsRow struct {
-	Initial        bool               `json:"initial"`
-	Source         string             `json:"source"`
-	TrackingItemID string             `json:"tracking_item_id"`
-	PlanItemIds    []string           `json:"plan_item_ids"`
-	OriginAt       pgtype.Timestamptz `json:"origin_at"`
-}
-
-// Attribute only the initial wake, but include every applied steer when
-// deciding whether a Run still has work. Assignment alone is provisional.
-// Resolve each input's Message IDs once. Human checks and wake matches
-// then use IDs without scanning the Room's conversation history.
-func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowUpOriginsParams) ([]ListRunFollowUpOriginsRow, error) {
-	rows, err := q.db.Query(ctx, listRunFollowUpOrigins, arg.RoomID, arg.RunID, arg.AdmittedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListRunFollowUpOriginsRow{}
-	for rows.Next() {
-		var i ListRunFollowUpOriginsRow
-		if err := rows.Scan(
-			&i.Initial,
-			&i.Source,
-			&i.TrackingItemID,
-			&i.PlanItemIds,
-			&i.OriginAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockConnectionAutoReminders = `-- name: LockConnectionAutoReminders :one
 SELECT auto_reminders FROM external_connections WHERE id=$1::text FOR SHARE
 `
@@ -350,48 +307,6 @@ func (q *Queries) LockConnectionAutoReminders(ctx context.Context, id string) (b
 	var auto_reminders bool
 	err := row.Scan(&auto_reminders)
 	return auto_reminders, err
-}
-
-const lockReplyTrackingItems = `-- name: LockReplyTrackingItems :many
-SELECT id, revision, created_at FROM memory_index.tracking_items
-WHERE tenant_id=$1::text AND owner_actor_id=$2::text
-  AND id=ANY($3::text[]) AND status='open'
-ORDER BY id FOR NO KEY UPDATE
-`
-
-type LockReplyTrackingItemsParams struct {
-	TenantID     string   `json:"tenant_id"`
-	OwnerActorID string   `json:"owner_actor_id"`
-	Ids          []string `json:"ids"`
-}
-
-type LockReplyTrackingItemsRow struct {
-	ID        string             `json:"id"`
-	Revision  int64              `json:"revision"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-}
-
-// Explicit and inferred IDs must lock in the same order before any Room
-// sequence is allocated. A later notification append must not upgrade a
-// shared lock held by another sender.
-func (q *Queries) LockReplyTrackingItems(ctx context.Context, arg LockReplyTrackingItemsParams) ([]LockReplyTrackingItemsRow, error) {
-	rows, err := q.db.Query(ctx, lockReplyTrackingItems, arg.TenantID, arg.OwnerActorID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []LockReplyTrackingItemsRow{}
-	for rows.Next() {
-		var i LockReplyTrackingItemsRow
-		if err := rows.Scan(&i.ID, &i.Revision, &i.CreatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const upsertProactivePotentialItem = `-- name: UpsertProactivePotentialItem :execrows

@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/skill"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -44,11 +44,10 @@ var (
 
 // CreateInput is the brief and Skill selection submitted by a Room Meta.
 type CreateInput struct {
-	InvocationID   string
-	Name           string
-	Requirement    string
-	Skills         []string
-	TrackingItemID string
+	InvocationID string
+	Name         string
+	Requirement  string
+	Skills       []string
 }
 
 // UnavailableSkillsError describes requested names outside the Agent's effective Skill set.
@@ -198,10 +197,7 @@ func (s *Service) Create(
 	if err != nil {
 		return CreateResult{}, err
 	}
-	quiet, itemID, err := proactive.PrepareTask(ctx, queries, authorization.TenantID, authorization.RoomID, authorization.AgentActorID, input.TrackingItemID)
-	if errors.Is(err, proactive.ErrFollowUpEnded) || errors.Is(err, reminder.ErrTrackingConflict) {
-		return CreateResult{}, ErrForbidden
-	}
+	quiet, err := startedByProactiveWake(ctx, queries, authorization)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -219,15 +215,6 @@ func (s *Service) Create(
 	if err != nil {
 		return CreateResult{}, err
 	}
-	if itemID != "" {
-		n, err := queries.BindTaskTrackingItem(ctx, store.BindTaskTrackingItemParams{TaskID: created.TaskID, TenantID: authorization.TenantID, TrackingItemID: itemID})
-		if err != nil {
-			return CreateResult{}, err
-		}
-		if n != 1 {
-			return CreateResult{}, ErrUnavailable
-		}
-	}
 	body, err := json.Marshal(persistedCreate{TaskID: created.TaskID})
 	if err != nil {
 		return CreateResult{}, err
@@ -242,14 +229,25 @@ func (s *Service) Create(
 	return CreateResult{TaskID: created.TaskID}, nil
 }
 
-func hashRequest(input CreateInput) ([]byte, error) {
-	// Preserve unlinked receipts. Empty Skill names are invalid, so the
-	// separator prevents a link from aliasing an extra Skill.
-	fields := append([]string{input.Name, input.Requirement}, input.Skills...)
-	if input.TrackingItemID != "" {
-		fields = append(fields, "", input.TrackingItemID)
+// startedByProactiveWake tells whether the Run creating the Task was started by
+// a proactive wake (a review, plan, event or a Routine serving a Tracking Item)
+// rather than by the Human, from the Run its request names. A plain Routine the
+// Human set up is the Human's own request, so its Tasks stay ordinary.
+func startedByProactiveWake(ctx context.Context, queries *store.Queries, authorization agentauth.Authorization) (bool, error) {
+	run, err := messagecreation.ResolveRunClaim(ctx, queries, authorization.TenantID, authorization.AgentActorID, authorization.RoomID)
+	if err != nil || !run.Valid {
+		return false, err
 	}
-	encoded, err := json.Marshal(fields)
+	source, err := queries.GetRunProactiveWakeSource(ctx, store.GetRunProactiveWakeSourceParams{RunID: run.String, RoomID: authorization.RoomID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && source != reminder.SourceScheduled, err
+}
+
+func hashRequest(input CreateInput) ([]byte, error) {
+	// Requests without Skills keep the same receipt hash across upgrades.
+	encoded, err := json.Marshal(append([]string{input.Name, input.Requirement}, input.Skills...))
 	if err != nil {
 		return nil, err
 	}

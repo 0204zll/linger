@@ -230,6 +230,23 @@ func (s *Service) Send(
 		if !ok || direct.AgentActorID != resolved.author.ID || direct.HumanActorID != authorization.UserArtifactOwnerActorID {
 			return Result{}, ErrForbidden
 		}
+		ids := make([]string, len(normalized.trackingItems))
+		for i, link := range normalized.trackingItems {
+			ids[i] = link.ID
+		}
+		locked, err := queries.LockNotificationItems(ctx, store.LockNotificationItemsParams{TenantID: resolved.tenantID, OwnerActorID: direct.HumanActorID, Ids: ids})
+		if err != nil {
+			return Result{}, err
+		}
+		if len(locked) != len(ids) {
+			return Result{}, reminder.ErrTrackingConflict
+		}
+		for i, row := range locked {
+			link := normalized.trackingItems[i]
+			if row.ID != link.ID || row.Revision != link.ExpectedRevision {
+				return Result{}, reminder.ErrTrackingConflict
+			}
+		}
 	}
 	if normalized.sourceMessageID != "" {
 		err = messagecreation.ValidateAgentReplySource(ctx, queries, resolved.tenantID, resolved.roomID, resolved.author.ID, normalized.sourceMessageID)
@@ -249,21 +266,16 @@ func (s *Service) Send(
 	if s.documents == nil || s.objects == nil {
 		return Result{}, ErrUnavailable
 	}
-	run, output, err := proactive.PrepareReply(ctx, queries, resolved.tenantID, resolved.roomID, resolved.author.ID, normalized.trackingItems)
-	if errors.Is(err, proactive.ErrFollowUpEnded) {
-		return Result{}, ErrReplySourceUnavailable
-	}
+	localRunID, err := messagecreation.ResolveRunClaim(ctx, queries, resolved.tenantID, resolved.author.ID, resolved.roomID)
 	if err != nil {
 		return Result{}, err
 	}
-	var localRunID string
-	if run.Running {
-		localRunID = run.RunID
+	if localRunID.Valid {
 		if err := messagecreation.CheckRunDuplicateVisibleMessages(
 			ctx,
 			queries,
 			messagecreation.RunDedupScope{
-				RunID:         localRunID,
+				RunID:         localRunID.String,
 				TenantID:      resolved.tenantID,
 				RoomID:        resolved.roomID,
 				AuthorActorID: resolved.author.ID,
@@ -294,7 +306,7 @@ func (s *Service) Send(
 		CardTitle:      input.CardTitle,
 		CardKind:       input.CardKind,
 		Continues:      input.Continues,
-		TrustedRunID:   localRunID,
+		TrustedRunID:   localRunID.String,
 	})
 	if err != nil {
 		if errors.Is(err, messagecreation.ErrInvalid) ||
@@ -316,11 +328,9 @@ func (s *Service) Send(
 			return Result{}, reminder.ErrTrackingConflict
 		}
 	}
-	if output != nil {
-		output.MessageID = created.Message.ID
-		if err := queries.CreateProactiveOutput(ctx, *output); err != nil {
-			return Result{}, err
-		}
+	// AnotherMe's answers to proactive wakes feed nightly learning.
+	if err := proactive.RecordWakeAnswer(ctx, queries, resolved.tenantID, resolved.roomID, created.Message.ID, created.Message.LocalRunID, resolved.author); err != nil {
+		return Result{}, err
 	}
 	stored := persistedResult{
 		Resources: resources,

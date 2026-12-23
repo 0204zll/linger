@@ -2085,9 +2085,6 @@ type AgentCreateTaskRequest struct {
 
 	// Skills Effective Skill names the Task must follow. Duplicates are removed in first-seen order.
 	Skills *[]string `json:"skills,omitempty"`
-
-	// TrackingItemId Open Tracking Item this proactive preparation serves. Closing the item suppresses late reports.
-	TrackingItemId *string `json:"tracking_item_id,omitempty"`
 }
 
 // AgentCreateTaskResponse The created and started delegated Task.

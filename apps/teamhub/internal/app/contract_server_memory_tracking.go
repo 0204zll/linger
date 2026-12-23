@@ -66,7 +66,6 @@ func (a *App) applyMemoryTrackingItems(c *gin.Context) {
 	// the same closed-only retention policy here.
 	params := contractParams[teamhubinternal.ApplyMemoryTrackingItemsParams](c)
 	input.Prune = input.Prune || (params.XTeamHubPruneClosed != nil && *params.XTeamHubPruneClosed)
-	input.Plan = params.XTeamHubPlanOnApply != nil && *params.XTeamHubPlanOnApply
 	result, err := a.tracking.Apply(c.Request.Context(), owner, input)
 	if !a.memoryTrackingError(c, err) {
 		c.JSON(200, result)

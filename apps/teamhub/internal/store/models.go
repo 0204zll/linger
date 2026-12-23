@@ -1935,7 +1935,6 @@ type TaskMetaCallback struct {
 	ThroughSeq            int64              `json:"through_seq"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
-	TrackingItemID        pgtype.Text        `json:"tracking_item_id"`
 }
 
 type TaskMetaCallbackMessage struct {

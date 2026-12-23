@@ -85,14 +85,12 @@ type TrackingChanges struct {
 	Delete      []TrackingVersion `json:"delete"`
 	Prune       bool              `json:"prune"`
 	CloseIfIdle []TrackingVersion `json:"close_if_idle,omitempty"`
-	Plan        bool              `json:"-"`
 }
 
 // TrackingResult lists the items a batch wrote and the IDs it deleted.
 type TrackingResult struct {
 	Items   []TrackingItem `json:"items"`
 	Deleted []string       `json:"deleted"`
-	Planned bool           `json:"planned,omitempty"`
 }
 
 // TrackingPage is one keyset page of tracking items.
@@ -240,19 +238,16 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 			return TrackingResult{}, err
 		}
 	}
-	var ids, plan []string
+	var ids []string
 	for _, item := range changes.Create {
 		id := trackingStableID(owner, item.IdempotencyKey)
-		tag, err := tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
- (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone,created_at,updated_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,statement_timestamp(),statement_timestamp()) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
+		_, err = tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
+ (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
 		if err != nil {
 			return TrackingResult{}, err
 		}
 		ids = append(ids, id)
-		if tag.RowsAffected() == 1 {
-			plan = append(plan, id)
-		}
 	}
 	var stopped []string
 	for _, item := range changes.Update {
@@ -273,8 +268,6 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		ids = append(ids, item.ID)
 		if item.Status == "done" {
 			stopped = append(stopped, item.ID)
-		} else {
-			plan = append(plan, item.ID)
 		}
 	}
 	for _, item := range changes.CloseIfIdle {
@@ -294,14 +287,6 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 			stopped = append(stopped, item.ID)
 			ids = append(ids, item.ID)
 		}
-	}
-	if changes.Plan {
-		if len(plan) > 0 {
-			if err := QueueTrackingPlanTx(ctx, tx, owner, plan); err != nil {
-				return TrackingResult{}, err
-			}
-		}
-		result.Planned = true
 	}
 	// Retained completion evidence must not keep Routines or pending wakes
 	// alive. The retention window applies to the fact alone.
@@ -332,24 +317,11 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	}
 	// The Routines serving closed or retracted items go first, so each deletion is
 	// recorded in its Room instead of cascading silently.
-	removing := expired
 	for _, item := range changes.Delete {
-		removing = append(removing, item.ID)
 		stopped = append(stopped, item.ID)
 	}
 	if err := stopTrackingTx(ctx, tx, owner, stopped); err != nil {
 		return TrackingResult{}, err
-	}
-	// Physical deletion cascades through the single-item FK. Keep the
-	// delivered Message's origin as an ID only, like a delivered plan, so
-	// a Run already in progress still recognizes the withdrawn matter.
-	if len(removing) > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE proactive_pending_wakes
- SET plan_item_ids=ARRAY[tracking_item_id], tracking_item_id=NULL,
-     body='[Withdrawn]', fired_routine_id=NULL, fired_routine_instruction=NULL
- WHERE tenant_id=$1 AND tracking_item_id=ANY($2) AND delivered_at IS NOT NULL`, owner.TenantID, removing); err != nil {
-			return TrackingResult{}, err
-		}
 	}
 	for _, item := range changes.Delete {
 		tag, e := tx.Exec(ctx, `DELETE FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision)

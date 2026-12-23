@@ -421,18 +421,16 @@ export async function updateTrackingItems(
       prune: (input.prune ?? true) && offset + 200 >= commands.length,
     });
     deleted += result.deleted.length;
-    const legacyPlan: string[] = [];
+    const toPlan: string[] = [];
     for (const item of result.items) {
       if (item.status === "open" && !result.deleted.includes(item.id)) {
         changed.add(item.id);
-        if (!result.planned) legacyPlan.push(item.id);
+        toPlan.push(item.id);
       } else if (review.some((candidate) => candidate.id === item.id)) {
         closedByReview++;
       }
     }
-    // An older TeamHub ignores the header. Finish each such batch before
-    // attempting another write, so later conflicts cannot strand this plan.
-    if (legacyPlan.length) await store.plan(input.owner, legacyPlan);
+    if (toPlan.length) await store.plan(input.owner, toPlan);
     for (const id of result.deleted) changed.delete(id);
   }
   return {
@@ -573,15 +571,14 @@ export function teamHubTrackingItemStore(
   access = teamHubContentAccess(),
 ): TrackingItemStore {
   const send = teamHubFetch(access.fetch);
-  const client = (plan = false, prune = false) =>
+  const client = (prune = false) =>
     createTeamHubTrackingItemClient({
       baseUrl: access.baseUrl,
       serviceToken: access.token,
-      fetch: plan
+      fetch: prune
         ? (url, init) => {
             const headers = new Headers(init?.headers);
-            headers.set("X-TeamHub-Plan-On-Apply", "true");
-            if (prune) headers.set("X-TeamHub-Prune-Closed", "true");
+            headers.set("X-TeamHub-Prune-Closed", "true");
             return send(url, { ...init, headers });
           }
         : send,
@@ -607,7 +604,7 @@ export function teamHubTrackingItemStore(
     async apply(owner, changes) {
       // Legacy servers delete overdue open items for prune=true. They
       // ignore the new header and still commit the rest of this batch.
-      const response = await client(true, changes.prune).apply(
+      const response = await client(changes.prune).apply(
         owner.ownerActorId,
         { ...changes, prune: false },
         AbortSignal.timeout(30_000),

@@ -6,8 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -53,10 +51,14 @@ func TestTrackingItemsDeliveryLockOrder(t *testing.T) {
 		a, b = b, a
 	}
 
-	// Hold A as a Memory writer would. Neither worker may hold B while
+	exec(`INSERT INTO proactive_pending_wakes
+ (id,tenant_id,room_id,author_actor_id,agent_actor_id,body,source,tracking_item_id,plan_item_ids,created_at)
+ VALUES ('wake_b',$1,$2,$3,$4,'Check train','routine',$5,NULL,now()-interval '1 second'),
+ ('wake_a',$1,$2,$3,$4,'Plan flight','plan',NULL,ARRAY[$6]::text[],now())`, acmeTenant, room, owner.ActorID, agent, b.ID, a.ID)
+
+	// Hold A as a Memory writer would. The worker cannot hold B while
 	// waiting for A, even though B is the first delivery in its queue.
-	checkOrder := func(deliver func() error) {
-		t.Helper()
+	{
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -66,7 +68,10 @@ func TestTrackingItemsDeliveryLockOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		go func() { done <- deliver() }()
+		go func() {
+			_, err := reminder.Deliver(ctx, pool, "wake_b", time.Now().Add(reminder.Window+time.Minute), reminder.Window)
+			done <- err
+		}()
 		waitForTrackingLock(t, env, tx)
 		if _, err := tx.Exec(ctx, "SELECT id FROM memory_index.tracking_items WHERE id=$1 FOR NO KEY UPDATE NOWAIT", b.ID); err != nil {
 			t.Fatalf("worker held B while waiting for A: %v", err)
@@ -78,40 +83,6 @@ func TestTrackingItemsDeliveryLockOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO proactive_pending_wakes
- (id,tenant_id,room_id,author_actor_id,agent_actor_id,body,source,tracking_item_id,plan_item_ids,created_at)
- VALUES ('wake_b',$1,$2,$3,$4,'Check train','routine',$5,NULL,now()-interval '1 second'),
- ('wake_a',$1,$2,$3,$4,'Plan flight','plan',NULL,ARRAY[$6]::text[],now())`, acmeTenant, room, owner.ActorID, agent, b.ID, a.ID)
-	checkOrder(func() error {
-		_, err := reminder.Deliver(ctx, pool, "wake_b", time.Now().Add(reminder.Window+time.Minute), reminder.Window)
-		return err
-	})
-
-	var managementID string
-	if err := pool.QueryRow(ctx, "SELECT agent_management_id FROM agent_registrations WHERE actor_id=$1", agent).Scan(&managementID); err != nil {
-		t.Fatal(err)
-	}
-	ensured, err := agentruntimestate.New(pool).EnsureContext(ctx, agentruntimestate.EnsureContextInput{TargetResidency: "active", Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: managementID, RoomID: room}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := ensured.Context.ContextKey
-	for i, id := range []string{"wake_b", "wake_a"} {
-		exec("INSERT INTO agent_local_runs(run_id,context_key,status) VALUES($1,$2,'queued')", id, key)
-		exec(`INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id)
- SELECT $1,id,$2,'{}',decode(repeat('a',64),'hex'),'inbox',$3,'handled',id,message_id FROM proactive_pending_wakes WHERE id=$4`, key, 1000+i, "room:"+room, id)
-		exec("INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal) VALUES($1,$2,$1,'initial',0)", id, key)
-		exec(`INSERT INTO agent_presentation_sequences(id,tenant_id,room_id,agent_actor_id,local_run_id,status)
- VALUES ($1,$2,$3,$4,$1,'pending')`, id, acmeTenant, room, agent)
-		exec(`INSERT INTO agent_presentation_sequence_items(sequence_id,position,content,pause_before,not_before)
- VALUES ($1,1,$1,'none',now()-interval '1 hour')`, id)
-	}
-	sequence := agentsendmessage.NewPresentationSequenceService(pool)
-	checkOrder(func() error { _, err := sequence.RunOnce(ctx, 10); return err })
-	if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequences WHERE status='completed' AND room_id=$1", room) != 2 {
-		t.Fatal("a delivery was lost")
-	}
-
 	// Pause a scheduled fire between its Routine lock and its FK insert.
 	// Memory must wait for the Routine without blocking that insert.
 	due := pgtype.Timestamptz{Time: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), Valid: true}

@@ -166,12 +166,6 @@ export const createRoomInputSchema = z
 
 export const createTaskInputSchema = z
   .object({
-    tracking_item_id: z
-      .string()
-      .trim()
-      .min(1)
-      .optional()
-      .describe("Open Tracking Item this proactive preparation serves."),
     name: codePointString({
       description: "Short Task title shown in Task lists.",
       max: MAX_CREATION_TITLE_CODE_POINTS,

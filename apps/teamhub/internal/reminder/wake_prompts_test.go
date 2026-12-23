@@ -39,7 +39,7 @@ func TestTrackingWakeUsesItemScopedSends(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"notified_message_ids", "message read --message-ids", "--notify-item <id>@<revision>", "tracking_item_conflict",
-		"--schema --json", "input_schema.properties", "tracking_item_id", "tracking_items", "without the optional flag"} {
+		"--schema --json", "input_schema.properties", "tracking_items", "without the optional flag"} {
 		if !strings.Contains(string(skill), want) {
 			t.Errorf("proactive-response lacks %q", want)
 		}

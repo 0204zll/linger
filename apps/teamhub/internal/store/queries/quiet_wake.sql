@@ -1,10 +1,9 @@
 -- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids, message_id, delivered_at)
+                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(room_id), sqlc.arg(author_actor_id),
         sqlc.arg(agent_actor_id), sqlc.arg(body), sqlc.narg(tracking_item_id), sqlc.arg(source), sqlc.arg(connection_grant),
-        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent), sqlc.narg(plan_item_ids)::text[],
-        sqlc.narg(message_id)::text, CASE WHEN sqlc.narg(message_id)::text IS NOT NULL THEN clock_timestamp() END);
+        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent), sqlc.narg(plan_item_ids)::text[]);
 
 -- name: LockRoomPendingWakes :exec
 -- Serializes delivery for one Room so wakes go out once and in order.
@@ -26,8 +25,7 @@ WHERE id=sqlc.arg(id)::text;
 -- name: DeleteOldDeliveredWakes :exec
 -- Keep recent wake provenance for reply attribution; older replies are already quiet.
 DELETE FROM proactive_pending_wakes
-WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day'
-  AND (tracking_item_id IS NULL AND plan_item_ids IS NULL OR delivered_at < now() - interval '3 months');
+WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day';
 
 -- name: GetRoomLastConversationAt :one
 -- Only answers from a Run started by a delivered wake are excluded. Ordinary
@@ -48,13 +46,6 @@ WHERE m.room_id=sqlc.arg(room_id)::text AND m.message_kind='conversation'
              AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
     WHERE relation.run_id=m.local_run_id AND relation.relation='initial'
       AND NOT EXISTS (
-        SELECT 1 FROM agent_local_run_inputs chat
-        JOIN agent_runtime_inputs chat_input USING (context_key,input_id)
-        WHERE chat.run_id=m.local_run_id AND (chat.relation='initial' AND chat.created_at<=m.created_at
-            OR chat_input.steer_outcome='applied' AND chat_input.updated_at<=m.created_at)
-          AND agent_runtime_input_is_chat(chat_input.payload)
-      )
-      AND NOT EXISTS (
         SELECT 1 FROM agent_local_run_inputs human_relation
         JOIN agent_runtime_inputs human_input
           ON human_input.context_key=human_relation.context_key
@@ -65,8 +56,7 @@ WHERE m.room_id=sqlc.arg(room_id)::text AND m.message_kind='conversation'
                  AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
         JOIN actors human_author ON human_author.id=human_message.author_actor_id
         WHERE human_relation.run_id=m.local_run_id
-          AND (human_relation.relation='initial' AND human_relation.created_at<=m.created_at
-            OR human_input.steer_outcome='applied' AND human_input.updated_at<=m.created_at)
+          AND human_relation.created_at <= m.created_at
           AND human_message.message_kind='conversation' AND human_author.kind='human'
       )
   ));

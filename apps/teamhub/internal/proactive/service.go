@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -74,4 +75,35 @@ func record(ctx context.Context, queries *store.Queries, owner Owner, candidate 
 		Content: withDue(candidate), Source: candidate.Source, SourceKey: candidate.SourceKey, Reminded: reminded,
 	})
 	return err
+}
+
+// RecordWakeAnswer runs in the transaction of a Message an agent posts: when it
+// is the AnotherMe of this direct Room speaking in a Run that a delivered
+// proactive wake started, its first Message there answers that wake and is
+// recorded, with the wake's source, for the Human's nightly learning. Messages
+// of other Runs, such as a late result of something the Human asked for, are
+// never outputs, however soon after a wake they come. The lookup starts from
+// the Run's input Message IDs to keep Room history scans out of the transaction.
+func RecordWakeAnswer(ctx context.Context, queries *store.Queries, tenantID, roomID, messageID, localRunID string, author store.Actor) error {
+	if author.Kind != "agent" || localRunID == "" {
+		return nil
+	}
+	direct, err := queries.GetAnotherMeDirectRoomAgent(ctx, store.GetAnotherMeDirectRoomAgentParams{RoomID: roomID, TenantID: tenantID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && direct.AgentActorID != author.ID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	source, err := queries.GetRunProactiveWakeSource(ctx, store.GetRunProactiveWakeSourceParams{RunID: localRunID, RoomID: roomID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && source == reminder.SourceScheduled {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return queries.CreateProactiveOutput(ctx, store.CreateProactiveOutputParams{
+		MessageID: messageID, TenantID: tenantID, OwnerActorID: direct.HumanActorID, RoomID: roomID,
+		Source: source, LocalRunID: localRunID,
+	})
 }

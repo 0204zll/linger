@@ -111,9 +111,6 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/TrackingItem" }
-        planned:
-          type: boolean
-          description: TeamHub handled planning in the write transaction. If absent or false, request planning separately.
         deleted:
           type: array
           items: { type: string }

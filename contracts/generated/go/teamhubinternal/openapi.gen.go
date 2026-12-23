@@ -6191,9 +6191,6 @@ type TrackingItemPlanRequest struct {
 type TrackingItemResult struct {
 	Deleted []string       `json:"deleted"`
 	Items   []TrackingItem `json:"items"`
-
-	// Planned TeamHub handled planning in the write transaction. If absent or false, request planning separately.
-	Planned *bool `json:"planned,omitempty"`
 }
 
 // TrackingItemUpdate defines model for TrackingItemUpdate.
@@ -6783,9 +6780,6 @@ type TransitionTaskExecutionParams struct {
 
 // ApplyMemoryTrackingItemsParams defines parameters for ApplyMemoryTrackingItems.
 type ApplyMemoryTrackingItemsParams struct {
-	// XTeamHubPlanOnApply Queue plans for changed open items in the same transaction as the write.
-	XTeamHubPlanOnApply *bool `json:"X-TeamHub-Plan-On-Apply,omitempty"`
-
 	// XTeamHubPruneClosed Request closed-item retention with body prune=false so older servers safely skip cleanup.
 	XTeamHubPruneClosed *bool `json:"X-TeamHub-Prune-Closed,omitempty"`
 }

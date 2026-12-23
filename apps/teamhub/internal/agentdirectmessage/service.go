@@ -13,7 +13,6 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomcreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/tenantmembership"
@@ -256,18 +255,13 @@ func (s *Service) send(
 			}
 		}
 	}
-	run, output, err := proactive.PrepareReply(ctx, queries, tenantID, roomID, authority.Agent.ID, nil)
-	if errors.Is(err, proactive.ErrFollowUpEnded) {
-		return Result{}, ErrForbidden
-	}
+	localRunID, err := messagecreation.ResolveRunClaim(ctx, queries, tenantID, authority.Agent.ID, roomID)
 	if err != nil {
 		return Result{}, err
 	}
-	var localRunID string
-	if run.Running {
-		localRunID = run.RunID
-		if locks.dedupRunID != localRunID || locks.dedupRoomID != roomID {
-			return Result{}, dedupLockRequired{runID: localRunID, roomID: roomID}
+	if localRunID.Valid {
+		if locks.dedupRunID != localRunID.String || locks.dedupRoomID != roomID {
+			return Result{}, dedupLockRequired{runID: localRunID.String, roomID: roomID}
 		}
 		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(contents))
 		for _, content := range contents {
@@ -277,7 +271,7 @@ func (s *Service) send(
 			ctx,
 			queries,
 			messagecreation.RunDedupScope{
-				RunID:         localRunID,
+				RunID:         localRunID.String,
 				TenantID:      tenantID,
 				RoomID:        roomID,
 				AuthorActorID: authority.Agent.ID,
@@ -291,19 +285,13 @@ func (s *Service) send(
 	for _, content := range contents {
 		created, err := s.createMessage(ctx, queries, messagecreation.Draft{
 			TenantID: tenantID, RoomID: roomID, Author: authority.Agent, Content: content,
-			TrustedRunID: localRunID,
+			TrustedRunID: localRunID.String,
 		})
 		if err != nil {
 			return Result{}, err
 		}
 		if input.HandoffID != "" {
 			if err := queries.CreateRoomHandoffReport(ctx, store.CreateRoomHandoffReportParams{MessageID: created.Message.ID, HandoffID: input.HandoffID}); err != nil {
-				return Result{}, err
-			}
-		}
-		if output != nil && len(messageIDs) == 0 {
-			output.MessageID = created.Message.ID
-			if err := queries.CreateProactiveOutput(ctx, *output); err != nil {
 				return Result{}, err
 			}
 		}

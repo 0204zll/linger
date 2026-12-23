@@ -45,7 +45,6 @@ func (q *Queries) CountRoomConversationMessages(ctx context.Context, roomID stri
 const deleteOldDeliveredWakes = `-- name: DeleteOldDeliveredWakes :exec
 DELETE FROM proactive_pending_wakes
 WHERE room_id=$1::text AND delivered_at < now() - interval '1 day'
-  AND (tracking_item_id IS NULL AND plan_item_ids IS NULL OR delivered_at < now() - interval '3 months')
 `
 
 // Keep recent wake provenance for reply attribution; older replies are already quiet.
@@ -169,13 +168,6 @@ WHERE m.room_id=$1::text AND m.message_kind='conversation'
              AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
     WHERE relation.run_id=m.local_run_id AND relation.relation='initial'
       AND NOT EXISTS (
-        SELECT 1 FROM agent_local_run_inputs chat
-        JOIN agent_runtime_inputs chat_input USING (context_key,input_id)
-        WHERE chat.run_id=m.local_run_id AND (chat.relation='initial' AND chat.created_at<=m.created_at
-            OR chat_input.steer_outcome='applied' AND chat_input.updated_at<=m.created_at)
-          AND agent_runtime_input_is_chat(chat_input.payload)
-      )
-      AND NOT EXISTS (
         SELECT 1 FROM agent_local_run_inputs human_relation
         JOIN agent_runtime_inputs human_input
           ON human_input.context_key=human_relation.context_key
@@ -186,8 +178,7 @@ WHERE m.room_id=$1::text AND m.message_kind='conversation'
                  AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
         JOIN actors human_author ON human_author.id=human_message.author_actor_id
         WHERE human_relation.run_id=m.local_run_id
-          AND (human_relation.relation='initial' AND human_relation.created_at<=m.created_at
-            OR human_input.steer_outcome='applied' AND human_input.updated_at<=m.created_at)
+          AND human_relation.created_at <= m.created_at
           AND human_message.message_kind='conversation' AND human_author.kind='human'
       )
   ))
@@ -204,11 +195,10 @@ func (q *Queries) GetRoomLastConversationAt(ctx context.Context, roomID string) 
 
 const insertPendingWake = `-- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids, message_id, delivered_at)
+                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
-        $10, $11, $12, $13, $14::text[],
-        $15::text, CASE WHEN $15::text IS NOT NULL THEN clock_timestamp() END)
+        $10, $11, $12, $13, $14::text[])
 `
 
 type InsertPendingWakeParams struct {
@@ -226,7 +216,6 @@ type InsertPendingWakeParams struct {
 	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
 	Urgent                  bool               `json:"urgent"`
 	PlanItemIds             []string           `json:"plan_item_ids"`
-	MessageID               pgtype.Text        `json:"message_id"`
 }
 
 func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakeParams) error {
@@ -245,7 +234,6 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 		arg.DeliverAt,
 		arg.Urgent,
 		arg.PlanItemIds,
-		arg.MessageID,
 	)
 	return err
 }

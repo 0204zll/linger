@@ -1037,9 +1037,6 @@ const taskCreate = definition(
   "Delegate a Task to your own AlterEgo; it starts at once, no approval is requested.",
   {
     "--name": flag("Short Task title, 1-120 characters."),
-    "--tracking-item": flag(
-      "Open Tracking Item this proactive preparation serves.",
-    ),
     "--requirement": flag(
       "Self-contained plain-text brief: the work, the Room context it needs, Document IDs or file paths, the completion standard and what to report.",
     ),
@@ -1056,7 +1053,6 @@ const taskCreate = definition(
     oneOf(args, ["--requirement", "--requirement-file"]);
     return {
       input: await validate("create_task", {
-        ...optional("tracking_item_id", option(args, "--tracking-item")),
         name: requiredOption(args, "--name"),
         requirement: inline ?? (await reader.text(file!, "--requirement-file")),
         ...(skills.length ? { skills } : {}),

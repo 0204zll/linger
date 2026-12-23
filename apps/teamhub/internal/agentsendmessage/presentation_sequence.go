@@ -15,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -159,15 +157,12 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 		return PresentationSequenceResult{}, err
 	}
 	id := newID()
-	// Freeze the authorized Run for eligibility checks on each later bubble.
-	run, _, err := proactive.PrepareReply(ctx, q, tenantID, roomID, agentActorID, nil)
-	if errors.Is(err, proactive.ErrFollowUpEnded) {
-		return PresentationSequenceResult{}, ErrPresentationSequenceReplySourceUnavailable
-	}
+	// Each bubble later records this Run, checked once as the sequence is queued.
+	localRun, err := messagecreation.ResolveRunClaim(ctx, q, tenantID, agentActorID, roomID)
 	if err != nil {
 		return PresentationSequenceResult{}, err
 	}
-	if run.Running {
+	if localRun.Valid {
 		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(items))
 		for _, item := range items {
 			candidates = append(candidates, messagecreation.PlainTextFingerprint(item.Content, sourceMessageID))
@@ -176,7 +171,7 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 			ctx,
 			q,
 			messagecreation.RunDedupScope{
-				RunID:         run.RunID,
+				RunID:         localRun.String,
 				TenantID:      tenantID,
 				RoomID:        roomID,
 				AuthorActorID: agentActorID,
@@ -188,7 +183,7 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 	}
 	if _, err = q.CreateAgentPresentationSequence(ctx, store.CreateAgentPresentationSequenceParams{
 		ID: id, TenantID: tenantID, RoomID: roomID, AgentActorID: agentActorID,
-		LocalRunID:       pgtype.Text{String: run.RunID, Valid: run.RunID != ""},
+		LocalRunID:       localRun,
 		ReplyToMessageID: pgtype.Text{String: sourceMessageID, Valid: sourceMessageID != ""},
 	}); err != nil {
 		return PresentationSequenceResult{}, err
@@ -296,35 +291,7 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	if err != nil {
 		return 0, err
 	}
-	// Reconstruct only the inputs attached when each sequence was queued.
-	// A new steer may need its own answer without reviving an older bubble.
-	origins := make([]proactive.FollowUp, len(items))
-	var ids []string
-	for i, item := range items {
-		if !item.LocalRunID.Valid {
-			continue
-		}
-		origins[i], err = proactive.LoadFollowUp(ctx, q, item.TenantID, item.AgentActorID, store.ListRunFollowUpOriginsParams{RoomID: item.RoomID, RunID: item.LocalRunID.String, AdmittedAt: item.AdmittedAt})
-		if err != nil {
-			return 0, err
-		}
-		ids = append(ids, origins[i].IDs()...)
-	}
-	open, err := reminder.LockDeliveryItems(ctx, q, ids, nil)
-	if err != nil {
-		return 0, err
-	}
-	active := items[:0]
-	for i, item := range items {
-		if !origins[i].CanDeliver(item.TenantID, open) {
-			if _, err := q.CancelAgentPresentationSequence(ctx, item.SequenceID); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		active = append(active, item)
-	}
-	for _, item := range active {
+	for _, item := range items {
 		author, err := q.GetActor(ctx, store.GetActorParams{ID: item.AgentActorID, TenantID: item.TenantID})
 		if err != nil {
 			return 0, err
@@ -333,13 +300,9 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 		if err != nil {
 			return 0, err
 		}
-		var attributedRun string
-		if item.Attributed {
-			attributedRun = item.LocalRunID.String
-		}
 		created, err := messagecreation.Create(ctx, q, messagecreation.Draft{
 			TenantID: item.TenantID, RoomID: item.RoomID, Author: author, Content: content,
-			ReplyToMessageID: item.ReplyToMessageID.String, TrustedRunID: attributedRun,
+			ReplyToMessageID: item.ReplyToMessageID.String, TrustedRunID: item.LocalRunID.String,
 		})
 		if err != nil {
 			return 0, err
@@ -357,7 +320,7 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	if err = tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	return len(active), nil
+	return len(items), nil
 }
 
 func validPause(value PresentationPause) bool {

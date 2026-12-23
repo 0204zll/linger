@@ -43,7 +43,7 @@ The guide decides when you record a matter or arrange its Routines, and its deci
    - something of theirs that stops working unless they act.
    Otherwise record it and stay silent. If the conversation already covered the relevant update, stay silent.
 5. **Preserve the request.** Keep one ID and update it in place. Within `content`, keep the requested endpoint, latest material fact and what remains unresolved. Use the latest supporting source. A check with no change needs no rewrite. Re-read on a revision conflict and discard obsolete work.
-6. **Plan only the next useful step.** A simple reminder needs one timed Routine. For important commitments, check while action is still possible and verify at the promised time. Keep the original `due_at` when overdue or unverifiable. Use a separate Routine to recheck. Only a verified change moves the business date and its Routines. Check for clashes and effects on other commitments. Report a material delay or a closing window once, with the impact and next option. Say what is unknown when a source is unavailable. Avoid repeating unchanged news. Keep each preparation Task scoped to one item. Put its ID in the brief and use the optional link below when supported.
+6. **Plan only the next useful step.** A simple reminder needs one timed Routine. For important commitments, check while action is still possible and verify at the promised time. Keep the original `due_at` when overdue or unverifiable. Use a separate Routine to recheck. Only a verified change moves the business date and its Routines. Check for clashes and effects on other commitments. Report a material delay or a closing window once, with the impact and next option. Say what is unknown when a source is unavailable. Avoid repeating unchanged news.
 7. **Deliver and finish.** Send at most one message. Stay silent about scheduling. Use the optional link below for each open matter reported. If a message is owed, send it successfully before marking done. A one-time reminder or agreed check-in ends then, even without a reply. Skip a check-in already covered by the Human. Keep outcome tracking open until the requested result is supported by evidence or the Human confirms it. Intermediate progress, a due date and a finished Task do not establish that result. On a stop request mark done immediately without claiming the external outcome. Closing removes related Routines and pending single-item wakes.
 
 ## Check compatibility before linking
@@ -51,9 +51,8 @@ The guide decides when you record a matter or arrange its Routines, and its deci
 Use the current item from `teamhub tracking-items list --json` and the local command schema. Before first use in this run, inspect `--schema --json` on the exact command. Check `input_schema.properties`. This is a local check and sends nothing.
 
 - Use `--notify-item <id>@<revision>` on `teamhub message send` or `teamhub message card` only if the item includes `notified_message_ids` (even an empty array) and that command declares `tracking_items`.
-- Use `--tracking-item <id>` on `teamhub task create` only if the same item field is present and that command declares `tracking_item_id`. Keep using the usual Routine link.
 - If either side lacks support, use the ordinary command without the optional flag. Still verify the open item and current facts before delivery. A missing item or failed list is not a compatibility signal. Never probe by sending, recreate a missing item or retry a rejected write by stripping a link.
-- A queued plan or a Task report can predate item links. Recheck the named matter against the current list and the Human's latest request. Do not pick an item by position or re-open a stopped follow-up.
+- A queued plan can predate item links. Recheck the named matter against the current list and the Human's latest request. Do not pick an item by position or re-open a stopped follow-up.
 
 ## When to read prior messages
 

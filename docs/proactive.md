@@ -53,15 +53,11 @@ acknowledgment nor the requested outcome. Earlier sends may be unavailable
 or predate tracking, so check current evidence before repeating a reminder.
 
 Closing a matter withdraws its Routines and undelivered single-item wakes
-immediately. A linked preparation may still finish privately. TeamHub checks
-the matter before notifying the coordinator and checks autonomous replies
-again before committing a Message, including each bubble in a sequence.
-The same check applies to direct messages, manual Routine runs and replies
-that arrive after a Run finishes. A queued sequence uses only inputs the
-executor had accepted at admission. A later Human request can authorize a
-fresh reply without reviving old ones. Withdrawing a Pocket Note removes
-its item. Restoring it under the same ID starts a new follow-up. Earlier
-Tasks and queued messages stay canceled. Nightly maintenance
+immediately. Pending plans recheck each item and skip closed ones. A send
+that explicitly names a closed item fails before publication. Another Me
+should recheck the matter before reporting delayed work. Closing the item
+does not interrupt a running Task or retract unlinked messages already in
+progress. Withdrawing a Pocket Note removes its item. Nightly maintenance
 reviews idle items after three months and keeps completion evidence for
 three months from closure.
 
@@ -75,19 +71,17 @@ cleanup header that old servers ignore. New TeamHub uses the closed-only
 policy for either request. A rollback to both old services restores the old
 cleanup behavior.
 
-Upgrade TeamHub first for atomic Memory planning. New services commit the
-item and its pending plan together. A legacy peer still uses a separate
-planning request. A queued plan without IDs is rebuilt from the owner's
-current open items at delivery. If none remain, TeamHub drops the plan.
+Memory saves each batch before requesting a plan for its open items.
+If the planning request fails, the saved changes remain. A pending plan
+without IDs is rebuilt from the owner's current open items at delivery.
+If none remain, TeamHub drops the plan.
 
 Another Me checks the local command schema and the current item's
-`notified_message_ids` field before adding optional message or Task links.
+`notified_message_ids` field before adding optional message links.
 If either side lacks support, the ordinary command remains available.
 Only linked sends accumulate IDs. Missing history may omit earlier sends.
 Keep the same operation ID and payload when recovering an unknown outcome.
-Never drop a link to bypass a conflict. For unlinked preparation, a single
-wake item provides the Task link. A batch with several possible items stays
-quiet and unbound. Recheck the matter before delivering late work.
+Never drop a link to bypass a conflict.
 
 ## Learning rules
 

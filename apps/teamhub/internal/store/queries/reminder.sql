@@ -216,6 +216,13 @@ WHERE item.id=sqlc.arg(id)::text AND registration.actor_id=sqlc.arg(agent_actor_
   AND item.status='open'
 FOR SHARE OF item;
 
+-- name: LockNotificationItems :many
+-- Lock before allocating a Room sequence, in the same order as batch closures.
+SELECT id, revision FROM memory_index.tracking_items
+WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
+  AND id=ANY(sqlc.arg(ids)::text[]) AND status='open'
+ORDER BY id FOR NO KEY UPDATE;
+
 -- name: AppendTrackingNotification :execrows
 -- Delivery is evidence of a send, not progress on the matter. Keep the
 -- business revision and inactivity clock unchanged.
@@ -234,12 +241,6 @@ WHERE tenant_id=sqlc.arg(tenant_id) AND owner_actor_id=sqlc.arg(owner_actor_id)
 -- name: DeleteUndeliveredTrackingWakes :exec
 DELETE FROM proactive_pending_wakes
 WHERE tenant_id=sqlc.arg(tenant_id) AND tracking_item_id=ANY(sqlc.arg(ids)::text[]) AND delivered_at IS NULL;
-
--- name: LockOpenTrackingItem :one
-SELECT id FROM memory_index.tracking_items
-WHERE tenant_id=sqlc.arg(tenant_id) AND id=sqlc.arg(id) AND status='open'
-  AND created_at<=sqlc.arg(origin_at)::timestamptz
-FOR SHARE;
 
 -- name: IsTrackingItemClosed :one
 -- A Routine serving a done Tracking Item has nothing left to do.

@@ -2483,8 +2483,6 @@ export interface components {
       invocation_id: components["schemas"]["AgentInvocationId"];
       /** @description Short Task title shown in Task lists. */
       name: string;
-      /** @description Open Tracking Item this proactive preparation serves. Closing the item suppresses late reports. */
-      tracking_item_id?: string;
       /** @description Self-contained plain-text brief: the work, the origin Room context it needs, Document IDs or file paths, the completion standard, and what to report. */
       requirement: string;
       /** @description Effective Skill names the Task must follow. Duplicates are removed in first-seen order. */

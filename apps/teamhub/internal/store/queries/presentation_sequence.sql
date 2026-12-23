@@ -1,6 +1,6 @@
 -- name: CreateAgentPresentationSequence :one
-INSERT INTO agent_presentation_sequences(id,tenant_id,room_id,agent_actor_id,local_run_id,reply_to_message_id,status,created_at,updated_at)
-VALUES(sqlc.arg(id)::text,sqlc.arg(tenant_id)::text,sqlc.arg(room_id)::text,sqlc.arg(agent_actor_id)::text,sqlc.narg(local_run_id)::text,sqlc.narg(reply_to_message_id)::text,'pending',statement_timestamp(),statement_timestamp())
+INSERT INTO agent_presentation_sequences(id,tenant_id,room_id,agent_actor_id,local_run_id,reply_to_message_id,status)
+VALUES(sqlc.arg(id)::text,sqlc.arg(tenant_id)::text,sqlc.arg(room_id)::text,sqlc.arg(agent_actor_id)::text,sqlc.narg(local_run_id)::text,sqlc.narg(reply_to_message_id)::text,'pending')
 RETURNING *;
 
 -- name: CreateAgentPresentationSequenceItem :one
@@ -11,11 +11,9 @@ RETURNING *;
 -- name: LockDueAgentPresentationSequenceItems :many
 SELECT item.sequence_id,item.position,item.content,item.pause_before,item.not_before,
        sequence.tenant_id,sequence.room_id,sequence.agent_actor_id,sequence.reply_to_message_id,
-       sequence.local_run_id,sequence.created_at AS admitted_at,
-       (run.finished_at IS NULL OR sequence.created_at<=run.finished_at)::boolean AS attributed
+       sequence.local_run_id
 FROM agent_presentation_sequence_items item
 JOIN agent_presentation_sequences sequence ON sequence.id=item.sequence_id
-LEFT JOIN agent_local_runs run ON run.run_id=sequence.local_run_id
 WHERE sequence.status IN ('pending','delivering')
   AND item.delivered_at IS NULL
   AND item.not_before<=clock_timestamp()

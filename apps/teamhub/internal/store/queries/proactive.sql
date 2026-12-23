@@ -1,52 +1,36 @@
--- name: ListRunFollowUpOrigins :many
--- Attribute only the initial wake, but include every applied steer when
--- deciding whether a Run still has work. Assignment alone is provisional.
--- Resolve each input's Message IDs once. Human checks and wake matches
--- then use IDs without scanning the Room's conversation history.
+-- name: GetRunProactiveWakeSource :one
+-- The source of the delivered proactive wake that started this Run in this
+-- Room, if one did. A Room notification input names the Messages it carries
+-- in payload invocationMessageIds. A wake steered into a Run already answering
+-- the Human does not make that Run proactive. Mixed initial inputs and any
+-- Human input already attached when this Message is sent keep it ordinary.
+-- Resolve the Run's message IDs once so the Human check can use messages.id
+-- instead of evaluating JSON containment across the Room's message history.
 WITH run_inputs AS MATERIALIZED (
-  SELECT relation.relation, relation.context_key, relation.input_id,
-         input.source_message_id, input.source_inbox_id,
-         input.payload->'invocationMessageIds' AS invocation_ids,
-         context.context_kind='meta' AND agent_runtime_input_is_chat(input.payload) AS is_chat
+  SELECT relation.relation, input.source_message_id, input.payload->'invocationMessageIds' AS invocation_ids
   FROM agent_local_run_inputs relation
-  JOIN agent_runtime_inputs input USING (context_key,input_id)
-  JOIN agent_execution_contexts context ON context.context_key=relation.context_key
+  JOIN agent_runtime_inputs input
+    ON input.context_key=relation.context_key AND input.input_id=relation.input_id
   WHERE relation.run_id=sqlc.arg(run_id)::text
-    -- Later steers can authorize new replies, never text already queued.
-    AND (relation.relation='initial' OR
-         (input.status='handled' AND input.steer_outcome='applied' AND input.local_run_id=relation.run_id))
-    AND (sqlc.narg(admitted_at)::timestamptz IS NULL OR
-         CASE WHEN relation.relation='initial' THEN relation.created_at ELSE input.updated_at END
-           <=sqlc.narg(admitted_at))
 ),
 message_refs AS MATERIALIZED (
-  SELECT input_id, source_message_id AS message_id
-  FROM run_inputs WHERE source_message_id IS NOT NULL
+  SELECT relation, source_message_id AS message_id
+  FROM run_inputs
+  WHERE source_message_id IS NOT NULL
   UNION
-  SELECT input_id, invocation.value #>> '{}' AS message_id
+  SELECT relation, invocation.value #>> '{}' AS message_id
   FROM run_inputs
   CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
   ) AS invocation(value)
+  -- Message IDs are JSON string elements even when they contain only digits.
   WHERE jsonb_typeof(invocation.value)='string'
-),
-wakes AS (
-  SELECT ref.input_id, w.*
-  FROM message_refs ref
-  JOIN proactive_pending_wakes w ON w.room_id=sqlc.arg(room_id)::text AND w.message_id=ref.message_id
-  WHERE w.delivered_at IS NOT NULL
 )
-SELECT (input.relation='initial')::boolean AS initial,
-       coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
-       coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
-       wake.plan_item_ids, coalesce(wake.delivered_at,callback.created_at)::timestamptz AS origin_at
-FROM run_inputs input
-LEFT JOIN wakes wake ON wake.input_id=input.input_id
-LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
- AND callback.task_id=substr(input.source_inbox_id,10)
- AND callback.coordinator_context_key=input.context_key
- AND callback.tracking_item_id IS NOT NULL
-WHERE NOT EXISTS (SELECT 1 FROM run_inputs WHERE is_chat)
+SELECT wake.source
+FROM message_refs ref
+JOIN proactive_pending_wakes wake
+  ON wake.room_id=sqlc.arg(room_id)::text AND wake.message_id=ref.message_id
+WHERE ref.relation='initial' AND wake.delivered_at IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM message_refs human_ref
     JOIN messages human_message ON human_message.id=human_ref.message_id
@@ -54,16 +38,8 @@ WHERE NOT EXISTS (SELECT 1 FROM run_inputs WHERE is_chat)
     WHERE human_message.room_id=sqlc.arg(room_id)::text
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
-ORDER BY input.relation, wake.delivered_at, wake.id;
-
--- name: LockReplyTrackingItems :many
--- Explicit and inferred IDs must lock in the same order before any Room
--- sequence is allocated. A later notification append must not upgrade a
--- shared lock held by another sender.
-SELECT id, revision, created_at FROM memory_index.tracking_items
-WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
-  AND id=ANY(sqlc.arg(ids)::text[]) AND status='open'
-ORDER BY id FOR NO KEY UPDATE;
+ORDER BY wake.delivered_at, wake.id
+LIMIT 1;
 
 -- name: CreateProactiveOutput :exec
 -- Only the first Message of a wake Run is its output.

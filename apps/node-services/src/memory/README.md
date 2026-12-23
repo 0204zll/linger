@@ -733,11 +733,9 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   Outcome tracking continues through partial progress, missed dates and unavailable evidence.
   A confirmed change updates the business date. Explicit cancellation closes the obligation.
   Reconciliation skips unchanged facts and uses retained completions to avoid duplicate
-  creations. TeamHub commits up to 200 changes per batch. With
-  `X-TeamHub-Plan-On-Apply`, TeamHub queues AnotherMe's planning wake for new or
-  changed open items in the same transaction. A planning failure rolls back
-  the changes for retry. A server that omits the `planned` acknowledgement
-  needs the separate planning request after each batch.
+  creations. TeamHub commits up to 200 changes per batch. After each successful
+  batch, Memory separately requests planning for the changed open items.
+  If planning fails, the items remain saved and the request reports an error.
   Daily also runs maintenance on days without Sessions. On each local monthly anniversary
   from month three after the last substantive update (clamped to month end), Memory reviews
   open items with no future deadline or active Routine. The model can close only IDs from that

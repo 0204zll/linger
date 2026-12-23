@@ -27,8 +27,6 @@ export interface paths {
     parameters: {
       query?: never;
       header?: {
-        /** @description Queue plans for changed open items in the same transaction as the write. */
-        "X-TeamHub-Plan-On-Apply"?: boolean;
         /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
         "X-TeamHub-Prune-Closed"?: boolean;
       };
@@ -1981,8 +1979,6 @@ export interface components {
     };
     TrackingItemResult: {
       items: components["schemas"]["TrackingItem"][];
-      /** @description TeamHub handled planning in the write transaction. If absent or false, request planning separately. */
-      planned?: boolean;
       deleted: string[];
     };
     TrackingItemPlanRequest: {
@@ -4768,8 +4764,6 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Queue plans for changed open items in the same transaction as the write. */
-        "X-TeamHub-Plan-On-Apply"?: boolean;
         /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
         "X-TeamHub-Prune-Closed"?: boolean;
       };

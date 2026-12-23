@@ -881,24 +881,43 @@ func (q *Queries) LockDueRoomReminderOccurrence(ctx context.Context, arg LockDue
 	return i, err
 }
 
-const lockOpenTrackingItem = `-- name: LockOpenTrackingItem :one
-SELECT id FROM memory_index.tracking_items
-WHERE tenant_id=$1 AND id=$2 AND status='open'
-  AND created_at<=$3::timestamptz
-FOR SHARE
+const lockNotificationItems = `-- name: LockNotificationItems :many
+SELECT id, revision FROM memory_index.tracking_items
+WHERE tenant_id=$1::text AND owner_actor_id=$2::text
+  AND id=ANY($3::text[]) AND status='open'
+ORDER BY id FOR NO KEY UPDATE
 `
 
-type LockOpenTrackingItemParams struct {
-	TenantID string             `json:"tenant_id"`
-	ID       string             `json:"id"`
-	OriginAt pgtype.Timestamptz `json:"origin_at"`
+type LockNotificationItemsParams struct {
+	TenantID     string   `json:"tenant_id"`
+	OwnerActorID string   `json:"owner_actor_id"`
+	Ids          []string `json:"ids"`
 }
 
-func (q *Queries) LockOpenTrackingItem(ctx context.Context, arg LockOpenTrackingItemParams) (string, error) {
-	row := q.db.QueryRow(ctx, lockOpenTrackingItem, arg.TenantID, arg.ID, arg.OriginAt)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+type LockNotificationItemsRow struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+}
+
+// Lock before allocating a Room sequence, in the same order as batch closures.
+func (q *Queries) LockNotificationItems(ctx context.Context, arg LockNotificationItemsParams) ([]LockNotificationItemsRow, error) {
+	rows, err := q.db.Query(ctx, lockNotificationItems, arg.TenantID, arg.OwnerActorID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockNotificationItemsRow{}
+	for rows.Next() {
+		var i LockNotificationItemsRow
+		if err := rows.Scan(&i.ID, &i.Revision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockRoomReminder = `-- name: LockRoomReminder :one

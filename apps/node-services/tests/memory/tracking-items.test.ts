@@ -83,7 +83,6 @@ describe("nightly tracking reconciliation", () => {
       expect(requests).toHaveLength(1);
       const request = requests[0]!;
       expect(await request.json()).toEqual({ ...changes, prune: false });
-      expect(request.headers.get("X-TeamHub-Plan-On-Apply")).toBe("true");
       expect(request.headers.get("X-TeamHub-Prune-Closed")).toBe(
         prune ? "true" : null,
       );
@@ -348,7 +347,6 @@ describe("nightly tracking reconciliation", () => {
     apply.mockResolvedValue({
       items: [{ ...old, status: "done" }],
       deleted: [],
-      planned: true,
     });
     const result = await updateTrackingItems(
       { ...input, date: "2026-04-30", sessions: [] },
@@ -370,36 +368,30 @@ describe("nightly tracking reconciliation", () => {
     expect(plan).not.toHaveBeenCalled();
   });
 
-  it("uses the atomic plan acknowledgement and keeps legacy servers on the separate call", async () => {
-    for (const atomic of [true, false]) {
-      const current = item(1);
-      const { store, apply, plan } = setup([current]);
-      apply.mockResolvedValue({
-        items: [{ ...current, content: "Rescheduled" }],
-        deleted: [],
-        ...(atomic ? { planned: true } : {}),
-      });
-      const result = await updateTrackingItems(
-        input,
-        store,
-        async ({ user }) =>
-          JSON.parse(user).phase === "extract"
-            ? { create: [] }
-            : {
-                matched: [],
-                update: [
-                  {
-                    ...fields,
-                    id: current.id,
-                    content: "Rescheduled",
-                    status: "open",
-                  },
-                ],
+  it("requests a plan for a rescheduled open item", async () => {
+    const current = item(1);
+    const { store, apply, plan } = setup([current]);
+    apply.mockResolvedValue({
+      items: [{ ...current, content: "Rescheduled" }],
+      deleted: [],
+    });
+    const result = await updateTrackingItems(input, store, async ({ user }) =>
+      JSON.parse(user).phase === "extract"
+        ? { create: [] }
+        : {
+            matched: [],
+            update: [
+              {
+                ...fields,
+                id: current.id,
+                content: "Rescheduled",
+                status: "open",
               },
-      );
-      expect(result.planned).toBe(1);
-      expect(plan).toHaveBeenCalledTimes(atomic ? 0 : 1);
-    }
+            ],
+          },
+    );
+    expect(result.planned).toBe(1);
+    expect(plan).toHaveBeenCalledWith(input.owner, [current.id]);
   });
 
   it("skips idle closure on a legacy server that cannot recheck Routines", async () => {

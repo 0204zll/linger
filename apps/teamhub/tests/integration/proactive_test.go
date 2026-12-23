@@ -60,9 +60,9 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 			"acceptedNotification": map[string]any{"cursorEncoding": "room_event_v1"},
 		})
 		inputID := runID + "-" + relation
-		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id,steer_outcome)
-			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7,CASE WHEN $8::text='steer' THEN 'applied' END)`,
-			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID, relation); err != nil {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id)
+			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7)`,
+			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
@@ -175,21 +175,14 @@ func postRecordedReply(t *testing.T, pool *pgxpool.Pool, actorID, roomID, body, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := proactive.PrepareWakeAnswer(t.Context(), queries, acmeTenant, roomID, runID, author.ID, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	created, err := messagecreation.Create(t.Context(), queries, messagecreation.Draft{
 		TenantID: acmeTenant, RoomID: roomID, Author: author, Content: content, TrustedRunID: runID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if output != nil {
-		output.MessageID = created.Message.ID
-		if err := queries.CreateProactiveOutput(t.Context(), *output); err != nil {
-			t.Fatal(err)
-		}
+	if err := proactive.RecordWakeAnswer(t.Context(), queries, acmeTenant, roomID, created.Message.ID, runID, author); err != nil {
+		t.Fatal(err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
