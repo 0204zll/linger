@@ -1,57 +1,65 @@
 package localtools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
-// Windows input stays in the background. Cua's foreground and desktop routes
-// send real input through the system queue, where it lands on whatever window
-// is in front or under the pointer when it arrives. A user who switches apps
-// while the Agent scrolls or types would receive that input, so the Computer
-// never sends it on Windows.
+// Windows input prefers background delivery and escalates to controlled
+// foreground delivery only when a non-shared window refuses background input
+// (for example an Electron/Chromium surface or a window occluded behind Linger)
+// while respecting user takeover via checkFront. Whole-desktop scope and raw
+// cursor moves remain disabled on Windows.
 
 // windowsHiddenTools are the Cua tools the Agent does not get on Windows:
-// bring_to_front keeps another app in front of the user, move_cursor moves the
-// user's own pointer, and invoke_menu may activate a foreground window.
-var windowsHiddenTools = map[string]bool{"bring_to_front": true, "move_cursor": true, "invoke_menu": true}
+// move_cursor moves the user's pointer without targeting a window, and
+// invoke_menu is macOS-only.
+var windowsHiddenTools = map[string]bool{"move_cursor": true, "invoke_menu": true}
 
-// windowsForegroundFields are the Cua arguments that select foreground or
-// whole-desktop delivery; they are hidden from the Windows schemas.
-var windowsForegroundFields = []string{"delivery_mode", "scope"}
+// windowsForegroundFields are the Cua arguments hidden from Windows schemas:
+// whole-desktop scope remains disabled so every input targets one window.
+var windowsForegroundFields = []string{"scope"}
 
-// windowsChromiumPointerTools are the background inputs Cua 0.35.4 sends to a
-// Chromium window as real system-queue mouse events.
+// windowsChromiumPointerTools are the pointer inputs that Chromium/Electron
+// windows on Windows require controlled foreground delivery for when not
+// targeting a shared everyday browser.
 var windowsChromiumPointerTools = map[string]bool{"double_click": true, "right_click": true}
 
-// windowsRefusedResultCodes are the Cua refusal codes whose text tells the
-// Agent to retry in the foreground or to bring the window to the front.
+// windowsRefusedResultCodes are the Cua refusal codes whose text is normalized
+// for Windows and whose original code is preserved in driver_subcode.
 var windowsRefusedResultCodes = map[string]bool{"background_unavailable": true, "background_occluded": true, "background_uipi_blocked": true, "window_minimized": true}
 
+// windowsForegroundFallbackCodes are background refusal codes that can succeed
+// after controlled bring_to_front + delivery_mode="foreground" on non-shared
+// Windows apps. background_uipi_blocked is excluded because UIPI/admin walls
+// cannot be crossed by foregrounding.
+var windowsForegroundFallbackCodes = map[string]bool{"background_unavailable": true, "background_occluded": true}
+
 // windowsInputRefusal refuses, before anything is sent, a Windows call that
-// would take the user's foreground, pointer or keyboard. chromium reports
-// whether the call's window belongs to a Chromium browser or Electron app.
-func windowsInputRefusal(name string, arguments map[string]any, chromium func() bool) error {
+// is hidden, targets whole-desktop scope, or requests an invalid delivery mode.
+func windowsInputRefusal(name string, arguments map[string]any) error {
 	if windowsHiddenTools[name] {
-		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%s takes the user's foreground or pointer and is not available on Windows: %w", name, errNotSent)
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%s is not available on Windows: %w", name, errNotSent)
 	}
 	if !inputTools[name] {
 		return nil
 	}
-	if mode, ok := arguments["delivery_mode"]; ok && mode != "background" {
-		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "on Windows the Computer sends input only in the background, because foreground input reaches whichever app the user brings forward. Do not retry with foreground delivery; omit delivery_mode, try another control or route, or tell the user what you could not do: %w", errNotSent)
+	if mode, ok := arguments["delivery_mode"]; ok && mode != "background" && mode != "foreground" {
+		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "unsupported delivery_mode %v on Windows; use background or foreground (or omit delivery_mode to prefer background with automatic foreground fallback): %w", mode, errNotSent)
 	}
 	if scope, ok := arguments["scope"]; ok && scope != "window" {
 		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "on Windows input goes to one window named by pid and window_id, never to a desktop point. Omit scope and target a window with pid and window_id from list_windows, or tell the user what you could not do: %w", errNotSent)
-	}
-	if windowsChromiumPointerTools[name] && chromium() {
-		return codedErrorf("COMPUTER_INPUT_NOT_SENT", "%s in a Chrome, Edge or Electron window uses the user's real mouse on Windows; click the element, or use the page's own buttons and menus: %w", name, errNotSent)
 	}
 	return nil
 }
@@ -77,19 +85,23 @@ func windowsRestore(name string, pid, window int64, restore func(pid, window int
 	return nil
 }
 
-// windowsRefusedResult replaces the text of a Cua background refusal, which
-// recommends foreground delivery or bring_to_front, with the Windows route.
+// windowsRefusedResult normalizes a Cua background refusal for Windows while
+// preserving the original driver subcode in structuredContent.driver_subcode
+// and avoiding retry-loop guidance.
 func windowsRefusedResult(name string, result json.RawMessage) json.RawMessage {
 	var reply cuaResult
 	if json.Unmarshal(result, &reply) != nil || !reply.IsError || !windowsRefusedResultCodes[reply.Structured.Code] {
 		return result
 	}
-	text := "COMPUTER_INPUT_NOT_SENT: this window does not take " + name + " in the background, and the Computer sends no foreground input on Windows. Try another element or control, or tell the user what you could not do."
-	switch {
-	case reply.Structured.Code == "window_minimized":
+	origCode := reply.Structured.Code
+	var text string
+	switch origCode {
+	case "window_minimized":
 		text = "COMPUTER_INPUT_NOT_SENT: the window is minimized. Read it with get_window_state and its window_id from list_windows: the Computer restores it behind the window in front, without taking the user's focus. Then send the input with that window_id."
-	case name == "scroll":
-		text = "COMPUTER_INPUT_NOT_SENT: this window does not take background scroll here. On a classic pane pass the scrollable pane's element_token from the latest get_window_state read; in Chrome, Edge, or Electron windows try the scrollable document's element_token, press_key({pid, window_id, key: \"PageDown\"}) when accepted, get_window_state({pid, window_id, query}), or the page's pagination links."
+	case "background_uipi_blocked":
+		text = "COMPUTER_INPUT_NOT_SENT: this window runs at a higher privilege level (UIPI/Administrator) and blocks automated input on Windows. Do not retry input on this window; tell the user what you could not do."
+	default:
+		text = fmt.Sprintf("COMPUTER_INPUT_NOT_SENT (%s): this window refused %s. Do not keep retrying the same action on this window; try a different control or route, or tell the user what you could not do.", origCode, name)
 	}
 	var fields map[string]any
 	if json.Unmarshal(result, &fields) != nil {
@@ -102,7 +114,187 @@ func windowsRefusedResult(name string, result json.RawMessage) json.RawMessage {
 	}
 	sc["outcome"] = "not_dispatched"
 	sc["code"] = "COMPUTER_INPUT_NOT_SENT"
-	sc["error"] = map[string]string{"code": reply.Structured.Code, "message": text}
+	sc["driver_subcode"] = origCode
+	sc["error"] = map[string]string{"code": origCode, "message": text}
+	fields["structuredContent"] = sc
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return result
+	}
+	return encoded
+}
+
+// windowsForegroundFallbackCode extracts the raw cua-driver error code if it
+// is eligible for automatic controlled foreground escalation on Windows.
+func windowsForegroundFallbackCode(result json.RawMessage) string {
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil || !reply.IsError {
+		return ""
+	}
+	if windowsForegroundFallbackCodes[reply.Structured.Code] {
+		return reply.Structured.Code
+	}
+	return ""
+}
+
+// windowsEnsureForeground verifies user takeover via checkFront, brings the
+// target window forward on Windows, and records the session foreground lease.
+func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, arguments map[string]any, agentChrome bool) (int64, error) {
+	pid, wid := c.targetWindow(arguments)
+	if _, _, _, _, shared := c.sharedBrowserWindowMeta(float64(pid), float64(wid)); agentChrome || shared {
+		return 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "foreground input is disabled on shared everyday browser windows on Windows: %w", errNotSent)
+	}
+	if pid <= 0 || wid <= 0 {
+		return 0, codedErrorf("COMPUTER_TARGET_REQUIRED", "foreground %s on Windows requires pid and window_id: %w", name, errNotSent)
+	}
+	if _, err := c.checkFront(ctx, int(pid)); err != nil {
+		return 0, err
+	}
+	started := time.Now()
+	btfRes, err := c.client.request(ctx, "tools/call", map[string]any{
+		"name": "bring_to_front",
+		"arguments": map[string]any{
+			"pid":       float64(pid),
+			"window_id": float64(wid),
+			"session":   c.label,
+		},
+	})
+	focusMs := time.Since(started).Milliseconds()
+	if err != nil {
+		return focusMs, err
+	}
+	if failed(btfRes) {
+		return focusMs, codedErrorf("COMPUTER_INPUT_NOT_SENT", "could not bring window %d of pid %d to the front on Windows: %w", wid, pid, errNotSent)
+	}
+	// Foreground input lands on whichever window holds the keyboard when it
+	// arrives, so the target must actually be in front right before dispatch.
+	front, err := frontmostPID(ctx)
+	if err != nil {
+		return focusMs, err
+	}
+	if front != int(pid) {
+		return focusMs, codedErrorf("COMPUTER_INPUT_NOT_SENT", "window %d of pid %d did not come to the front on Windows (pid %d is in front): %w", wid, pid, front, errNotSent)
+	}
+	c.mu.Lock()
+	c.leased = int(pid)
+	c.mu.Unlock()
+	return focusMs, nil
+}
+
+// sendWindowsInputDetailed dispatches a Windows CUA tool call: background by
+// default, with controlled foreground escalation (honoring COMPUTER_USER_TOOK_OVER)
+// when a non-shared desktop window refuses background input or for explicit
+// bring_to_front / foreground / Chromium double_click / right_click calls.
+func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, arguments map[string]any, agentChrome, respectUserFocus bool) (result json.RawMessage, activatedForeground bool, focusMs int64, err error) {
+	if name == "bring_to_front" {
+		pid, wid := c.targetWindow(arguments)
+		if _, _, _, _, shared := c.sharedBrowserWindowMeta(float64(pid), float64(wid)); agentChrome || shared {
+			return nil, false, 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "bring_to_front is disabled on shared everyday browser windows on Windows: %w", errNotSent)
+		}
+		if respectUserFocus && pid > 0 {
+			if _, frontErr := c.checkFront(ctx, int(pid)); frontErr != nil {
+				return nil, false, 0, frontErr
+			}
+		}
+		started := time.Now()
+		result, err = c.dispatchWindowsDriverCall(ctx, name, arguments)
+		focusMs = time.Since(started).Milliseconds()
+		if err == nil && !failed(result) && pid > 0 {
+			c.mu.Lock()
+			c.leased = int(pid)
+			c.mu.Unlock()
+			activatedForeground = true
+		}
+		return result, activatedForeground, focusMs, err
+	}
+	wantForeground := inputTools[name] && (arguments["delivery_mode"] == "foreground" || (windowsChromiumPointerTools[name] && !agentChrome && c.chromiumTarget(arguments)))
+	if wantForeground {
+		fgMs, fgErr := c.windowsEnsureForeground(ctx, name, arguments, agentChrome)
+		focusMs += fgMs
+		if fgErr != nil {
+			return nil, false, focusMs, fgErr
+		}
+		fgArgs := maps.Clone(arguments)
+		fgArgs["delivery_mode"] = "foreground"
+		result, err = c.dispatchWindowsDriverCall(ctx, name, fgArgs)
+		return result, true, focusMs, err
+	}
+	result, err = c.dispatchWindowsDriverCall(ctx, name, arguments)
+	if err != nil || !inputTools[name] || agentChrome || !failed(result) {
+		return result, false, focusMs, err
+	}
+	if windowsForegroundFallbackCode(result) == "" {
+		return result, false, focusMs, nil
+	}
+	fgMs, fgErr := c.windowsEnsureForeground(ctx, name, arguments, agentChrome)
+	focusMs += fgMs
+	if fgErr != nil {
+		if uiruntime.ErrorCode(fgErr) == "COMPUTER_USER_TOOK_OVER" {
+			return nil, false, focusMs, fgErr
+		}
+		return result, false, focusMs, nil
+	}
+	retryArgs := maps.Clone(arguments)
+	retryArgs["delivery_mode"] = "foreground"
+	retryRes, retryErr := c.dispatchWindowsDriverCall(ctx, name, retryArgs)
+	if retryErr != nil {
+		return nil, true, focusMs, retryErr
+	}
+	return retryRes, true, focusMs, nil
+}
+
+const windowsRefusalCircuitBreakerLimit = 3
+
+// applyWindowsRefusalCircuitBreaker tracks consecutive refused inputs per
+// (pid, window_id) on Windows and marks repeated refusals or UIPI blocks with
+// structuredContent.circuit_breaker = true so models stop retry loops.
+func (c *cuaSession) applyWindowsRefusalCircuitBreaker(pid, windowID int64, result json.RawMessage) json.RawMessage {
+	if pid <= 0 || windowID <= 0 || len(result) == 0 {
+		return result
+	}
+	key := windowKey{pid: pid, window: windowID}
+	if !failed(result) {
+		c.mu.Lock()
+		delete(c.winRefusalStreak, key)
+		c.mu.Unlock()
+		return result
+	}
+	var fields map[string]any
+	if json.Unmarshal(result, &fields) != nil {
+		return result
+	}
+	sc, _ := fields["structuredContent"].(map[string]any)
+	if sc == nil {
+		return result
+	}
+	code, _ := sc["code"].(string)
+	subcode, _ := sc["driver_subcode"].(string)
+	if code != "COMPUTER_INPUT_NOT_SENT" && !windowsRefusedResultCodes[code] && !windowsRefusedResultCodes[subcode] {
+		return result
+	}
+	c.mu.Lock()
+	if c.winRefusalStreak == nil {
+		c.winRefusalStreak = map[windowKey]int{}
+	}
+	c.winRefusalStreak[key]++
+	streak := c.winRefusalStreak[key]
+	c.mu.Unlock()
+	if subcode != "background_uipi_blocked" && streak < windowsRefusalCircuitBreakerLimit {
+		return result
+	}
+	sc["circuit_breaker"] = true
+	sc["refusal_streak"] = streak
+	stopNote := fmt.Sprintf("STOP retrying input on window %d (pid %d): %d consecutive refusals (%s). Tell the user what could not be automated instead of retrying.", windowID, pid, streak, subcode)
+	if subcode == "background_uipi_blocked" {
+		stopNote = fmt.Sprintf("STOP retrying input on window %d (pid %d): elevated UIPI/Administrator window blocks automated input. Tell the user what could not be automated.", windowID, pid)
+	}
+	if content, ok := fields["content"].([]any); ok && len(content) > 0 {
+		if first, ok := content[0].(map[string]any); ok {
+			if prev, ok := first["text"].(string); ok && !strings.Contains(prev, "STOP retrying") {
+				first["text"] = prev + " " + stopNote
+			}
+		}
+	}
 	fields["structuredContent"] = sc
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -311,9 +503,9 @@ func doubleClickFallbackHint(goos string) string {
 	return " The element cannot be opened by double_click: select it with click, then press Return/Enter or use the app's Open button or menu."
 }
 
-// windowsScrollDescription replaces Cua's scroll description, which offers
-// foreground and desktop delivery.
-const windowsScrollDescription = "Scroll a window in the background by amount steps in direction. A classic window with its own scroll bar scrolls with pid and window_id; a list or pane in a modern app scrolls by its own element_token from the latest get_window_state read. If background scroll is refused in Chrome, Edge, or Electron, read via get_window_state query, try PageDown when accepted, or use the page's pagination links."
+// windowsScrollDescription describes Windows scrolling with background-first
+// delivery and controlled foreground fallback when needed.
+const windowsScrollDescription = "Scroll a window by amount steps in direction (background first, with automatic controlled foreground fallback on non-shared desktop windows when needed). Pass a scrollable container's element_token from the latest get_window_state read when targeting an inner pane."
 
 // windowsHotkeyDescription replaces Cua's generic hotkey description on Windows
 // so ui.help("computer") surfaces the WinUI 3 PostMessage modifier limitation

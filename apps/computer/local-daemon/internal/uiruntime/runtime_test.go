@@ -2595,6 +2595,8 @@ func TestCrossOSAppDiscoveryHandlesInvokeMenuAndBringToFront(t *testing.T) {
 					{"pid":202,"window_id":2002,"app_name":"powershell.exe","title":"Linger test panel","is_on_screen":true,"z_index":80},
 					{"pid":303,"window_id":3003,"app_name":"ApplicationFrameHost","title":"Calculator","is_on_screen":true,"z_index":70}
 				]}}`), nil
+			case "bring_to_front":
+				return json.RawMessage(`{"content":[{"type":"text","text":"brought to front"}]}`), nil
 			case "get_window_state":
 				var args map[string]any
 				_ = json.Unmarshal(c.Arguments, &args)
@@ -2626,7 +2628,7 @@ return {
   sameAppWid: panel.window_id === panel.windowId && panel.window_id === 2002,
   sameViewWid: v.window_id === v.windowId && v.window_id === 2002,
   capsOk: capApp.content[0].image_id === "win-cap" && capView.content[0].image_id === "win-cap" && capWin.content[0].image_id === "win-cap",
-  btfBg: btf.background_only === true && rtf.background_only === true,
+  btfOk: typeof btf.content?.[0]?.text === "string" && typeof rtf.click === "function" && rtf.window_id === 2002,
 };
 `)
 		if !strings.Contains(string(res.Value), `"notepadPid":101`) ||
@@ -2636,13 +2638,17 @@ return {
 			!strings.Contains(string(res.Value), `"sameAppWid":true`) ||
 			!strings.Contains(string(res.Value), `"sameViewWid":true`) ||
 			!strings.Contains(string(res.Value), `"capsOk":true`) ||
-			!strings.Contains(string(res.Value), `"btfBg":true`) {
+			!strings.Contains(string(res.Value), `"btfOk":true`) {
 			t.Fatalf("unexpected Windows app parity result: %s (calls=%v)", res.Value, calls)
 		}
+		btfCalls := 0
 		for _, call := range calls {
 			if strings.HasPrefix(call, "bring_to_front:") {
-				t.Fatalf("Windows bringToFront must short-circuit without calling c.bring_to_front, calls=%v", calls)
+				btfCalls++
 			}
+		}
+		if btfCalls != 2 {
+			t.Fatalf("expected Windows bringToFront/raiseToFront to call bring_to_front twice, got %d (calls=%v)", btfCalls, calls)
 		}
 	})
 
@@ -4282,13 +4288,13 @@ func TestViewBringToFrontPreservesRevisionAndAppSaveSheet(t *testing.T) {
 	}, Limits{})
 	outBTF := execute(t, rBTF, `
 const w = ui.window(55, 10);
-const v = await w.observe();
-await v.bringToFront();
+let v = await w.observe();
+v = await v.bringToFront();
 const next = await v.click("AXButton", "Go");
-return { ok: next.text.includes("snapshot_id=s2") };
+return { ok: next.text.includes("snapshot_id=s2"), chainable: typeof v.click === "function" };
 `)
-	if !strings.Contains(string(outBTF.Value), `"ok":true`) || btfClicks != 1 {
-		t.Fatalf("expected v.bringToFront() to keep v valid for v.click, got val=%s clicks=%d", outBTF.Value, btfClicks)
+	if !strings.Contains(string(outBTF.Value), `"ok":true`) || !strings.Contains(string(outBTF.Value), `"chainable":true`) || btfClicks != 1 {
+		t.Fatalf("expected v = await v.bringToFront() to return chainable view for v.click, got val=%s clicks=%d", outBTF.Value, btfClicks)
 	}
 
 	// 2. macOS app.saveSheet(path) deterministically navigates folder via Cmd+Shift+G,
@@ -15213,5 +15219,39 @@ return (await ui.humanPage()).url;
 	_ = execute(t, rFilt, `return (await ui.humanPage({ query: "Search" })).window_id;`)
 	if len(readArgs) != 2 || strings.Contains(readArgs[0], `"query"`) || strings.Contains(readArgs[0], `"since"`) || !strings.Contains(readArgs[1], `"query":"Search"`) {
 		t.Fatalf("expected unfiltered full warmup before filtered recovery read, got %v", readArgs)
+	}
+}
+
+func TestColdLaunchPollsUntilFirstWindowAppears(t *testing.T) {
+	pidPolls := 0
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "list_windows":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if pidVal, ok := args["pid"].(float64); ok && int(pidVal) == 69263 {
+				pidPolls++
+				if pidPolls < 3 {
+					return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":69263,"window_id":28646,"app_name":"Bambu Studio","title":"Bambu Studio","is_on_screen":true,"z_index":10}]}}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"pid":69263,"windows":[]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=28646 pid=69263 snapshot_id=s1\n- [1] AXButton \"Print\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const v = await app.observe();
+return { wid: v.window_id, hasPrint: v.text.includes("Print") };
+`)
+	if !strings.Contains(string(res.Value), `"wid":28646`) || !strings.Contains(string(res.Value), `"hasPrint":true`) || pidPolls != 3 {
+		t.Fatalf("expected cold-launch polling to find window on poll 3, got val=%s polls=%d", res.Value, pidPolls)
 	}
 }

@@ -21,3 +21,11 @@ func windowsPostDialogOKOS(pid, windowID int64) bool {
 func windowsSystemDirectoryOS() string {
 	return `C:\Windows`
 }
+
+func windowsForegroundPIDOS() (int, error) {
+	return 0, nil
+}
+
+func windowsIsLingerHostPIDOS(pid int) bool {
+	return false
+}

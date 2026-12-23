@@ -6518,3 +6518,63 @@ func TestStrictWindowSendKeysAndPasteboardGuards(t *testing.T) {
 		t.Fatalf("expected selection_confirmed=false on unsatisfied verify_state, got _meta=%+v", clickPayload.Meta)
 	}
 }
+
+func TestFocusAppPreservesOpaqueSheetGuardAndAllowsTransparentOverlay(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific focusAppWithPanel overlay check")
+	}
+	origFront := frontmostPID
+	origDisplay := lookupWindowDisplayInfo
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		lookupWindowDisplayInfo = origDisplay
+	})
+	frontmostPID = func(context.Context) (int, error) { return 87547, nil }
+	var overlayAlpha float64 = 1
+	lookupWindowDisplayInfo = func(context.Context, int, float64) (windowDisplayInfo, bool) {
+		return windowDisplayInfo{OnScreen: true, Alpha: overlayAlpha, Width: 800, Height: 600, Layer: 0}, true
+	}
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		switch req.Name {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[
+				{"window_id":29199,"pid":87547,"title":"","layer":0,"z_index":2,"is_on_screen":true},
+				{"window_id":29109,"pid":87547,"title":"Bambu Studio","layer":0,"z_index":1,"is_on_screen":true}
+			]}}`), nil
+		case "get_window_state":
+			if wid, _ := req.Arguments["window_id"].(float64); wid == 29199 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"degraded"}],"structuredContent":{"degraded_reason":"ax_window_unresolved"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=29109 pid=87547 snapshot_id=s1\n- [1] AXWindow \"Bambu Studio\""}],"structuredContent":{"snapshot_id":"s1"}}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	c := &cuaSession{client: client, label: "test-mac-overlay", leased: 87547}
+
+	// 1. Opaque untitled unresolved-AX child window keeps hotkey guarded and reports structured COMPUTER_INPUT_NOT_SENT.
+	_, err := c.focusAppWithPanel(t.Context(), "hotkey", map[string]any{"pid": 87547.0, "window_id": 29109.0, "keys": []any{"cmd", "p"}})
+	if err == nil || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("expected opaque untitled overlay to guard hotkey, got %v", err)
+	}
+	if callFailed, driverFailed, code, _ := cuaTimingStatus(nil, err); !callFailed || driverFailed || code != "COMPUTER_INPUT_NOT_SENT" {
+		t.Fatalf("expected cuaTimingStatus to log Go-level focus block without driver_failed=true, got (%t,%t,%q)", callFailed, driverFailed, code)
+	}
+
+	// 2. Transparent overlay (alpha=0) allows hotkey to reach main window cleanly.
+	overlayAlpha = 0
+	c.focus = nil
+	if _, err := c.focusAppWithPanel(t.Context(), "hotkey", map[string]any{"pid": 87547.0, "window_id": 29109.0, "keys": []any{"cmd", "p"}}); err != nil {
+		t.Fatalf("expected transparent overlay to allow hotkey, got %v", err)
+	}
+}

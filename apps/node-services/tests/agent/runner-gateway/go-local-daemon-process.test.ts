@@ -2717,7 +2717,7 @@ const stagePiComputerTools = async (root: string): Promise<void> => {
       versions: {
         playwright: "0.0.86",
         pi: "1.5.2",
-        cua: "0.35.4",
+        cua: "0.84.1",
         quickjs: "3.6.2",
       },
       playwright_entry: "node_modules/@playwright/mcp/cli.js",

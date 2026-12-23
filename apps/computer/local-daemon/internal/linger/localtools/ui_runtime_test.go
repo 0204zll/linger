@@ -563,7 +563,7 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 			os: "windows",
 			want: []string{
 				"Windows desktop: open/attach with const app=await ui.app(name);",
-				"All input stays in the background.",
+				"background-first, controlled foreground fallback",
 				"ui.help('guide')",
 			},
 			forbid: []string{"macOS desktop:", "Linux desktop:"},

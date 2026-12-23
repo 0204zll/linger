@@ -472,17 +472,27 @@ func TestCuaCallTimingStatus(t *testing.T) {
 		{`{"code":"bad\nmessage"}`, ""},
 	} {
 		raw := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"private"}],"structuredContent":` + tt.structured + `}`)
-		callFailed, driverFailed, code := cuaTimingStatus(raw, nil)
+		callFailed, driverFailed, code, _ := cuaTimingStatus(raw, nil)
 		if !callFailed || !driverFailed || code != tt.code {
 			t.Errorf("timing status = (%t,%t,%q), want (true,true,%q)", callFailed, driverFailed, code, tt.code)
 		}
 	}
 	raw := json.RawMessage(`{"isError":false,"structuredContent":{"code":"ignored"}}`)
 	for _, err := range []error{nil, errors.New("transport")} {
-		callFailed, driverFailed, code := cuaTimingStatus(raw, err)
+		callFailed, driverFailed, code, _ := cuaTimingStatus(raw, err)
 		if callFailed != (err != nil) || driverFailed || code != "" {
 			t.Errorf("timing status with err=%v = (%t,%t,%q)", err, callFailed, driverFailed, code)
 		}
+	}
+	// Go-level refusal before driver (output == nil) must report driver_failed=false
+	// and preserve the structured Go error code in driver_code.
+	if callFailed, driverFailed, code, subcode := cuaTimingStatus(nil, codedError("COMPUTER_INPUT_NOT_SENT", "blocked by front window")); !callFailed || driverFailed || code != "COMPUTER_INPUT_NOT_SENT" || subcode != "" {
+		t.Fatalf("cuaTimingStatus on nil output Go error = (%t,%t,%q,%q), want (true,false,COMPUTER_INPUT_NOT_SENT,\"\")", callFailed, driverFailed, code, subcode)
+	}
+	// Rewritten Windows refusal preserves both COMPUTER_INPUT_NOT_SENT and driver_subcode.
+	rewritten := windowsRefusedResult("scroll", json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`))
+	if callFailed, driverFailed, code, subcode := cuaTimingStatus(rewritten, nil); !callFailed || !driverFailed || code != "COMPUTER_INPUT_NOT_SENT" || subcode != "background_unavailable" {
+		t.Fatalf("cuaTimingStatus on windowsRefusedResult = (%t,%t,%q,%q), want (true,true,COMPUTER_INPUT_NOT_SENT,background_unavailable)", callFailed, driverFailed, code, subcode)
 	}
 
 	// Failed textResultTools replies run through withoutStructured inside finishInput
@@ -495,7 +505,7 @@ func TestCuaCallTimingStatus(t *testing.T) {
 	if !strings.Contains(string(compactedTreeErr), `"error":"Window 77 gone"`) {
 		t.Fatalf("expected human-readable error retained in compact structuredContent: %s", compactedTreeErr)
 	}
-	if callFailed, driverFailed, code := cuaTimingStatus(compactedTreeErr, nil); !callFailed || !driverFailed || code != "COMPUTER_WINDOW_NOT_FOUND" {
+	if callFailed, driverFailed, code, _ := cuaTimingStatus(compactedTreeErr, nil); !callFailed || !driverFailed || code != "COMPUTER_WINDOW_NOT_FOUND" {
 		t.Fatalf("cuaTimingStatus after withoutStructured = (%t,%t,%q), want (true,true,COMPUTER_WINDOW_NOT_FOUND)", callFailed, driverFailed, code)
 	}
 
@@ -504,7 +514,7 @@ func TestCuaCallTimingStatus(t *testing.T) {
 	if strings.Contains(string(compactedScriptErr), `"calls"`) {
 		t.Fatalf("expected bulky script call log stripped from failed structuredContent: %s", compactedScriptErr)
 	}
-	if callFailed, driverFailed, code := cuaTimingStatus(compactedScriptErr, nil); !callFailed || !driverFailed || code != "driver:window.missing-1" {
+	if callFailed, driverFailed, code, _ := cuaTimingStatus(compactedScriptErr, nil); !callFailed || !driverFailed || code != "driver:window.missing-1" {
 		t.Fatalf("cuaTimingStatus on nested error.code after withoutStructured = (%t,%t,%q), want (true,true,driver:window.missing-1)", callFailed, driverFailed, code)
 	}
 

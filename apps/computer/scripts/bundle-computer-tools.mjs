@@ -28,7 +28,7 @@ const computerRoot = fileURLToPath(new URL("../", import.meta.url));
 export const COMPUTER_TOOL_VERSIONS = Object.freeze({
   playwright: "0.0.86",
   pi: "1.5.2",
-  cua: "0.35.4",
+  cua: "0.84.1",
   quickjs: "3.6.2",
 });
 export const piRuntimeEntry = (target) =>
@@ -64,14 +64,14 @@ const cuaArchive = (name, sha256, entry, required) =>
   Object.freeze({
     name,
     sha256,
-    url: `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.35.4/${name}`,
+    url: `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/${name}`,
     root: `${name.replace(/\.(tar\.gz|zip)$/u, "")}/`,
     entry,
     required,
   });
 const darwinCua = cuaArchive(
-  "cua-driver-rs-0.35.4-darwin-universal.tar.gz",
-  "97d5ea2fd446331947c717c433d4cf5aae063f4824e1ba24303c4696184ec52e",
+  "cua-driver-rs-0.84.1-darwin-universal.tar.gz",
+  "bd5d1750cb4e175400a600a9c80ec45e8472e839785a64535923d9fea61f9db1",
   "cua/cua-driver",
   ["cua/cua-driver", "cua/CuaDriver.app/Contents/MacOS/cua-driver"],
 );
@@ -79,14 +79,14 @@ export const CUA_ARCHIVES = Object.freeze({
   "darwin-arm64": darwinCua,
   "darwin-x64": darwinCua,
   "win32-x64": cuaArchive(
-    "cua-driver-rs-0.35.4-windows-x86_64.zip",
-    "823ca4b340ca85301dd65f116cfb26282c40a66f1fc465a225ee103b6b74af5b",
+    "cua-driver-rs-0.84.1-windows-x86_64.zip",
+    "73c012fa4b560ea4a7da4e506af82f18ed4fe64614b4f92f47a961cd9a749b3c",
     "cua/cua-driver.exe",
     ["cua/cua-driver.exe"],
   ),
   "win32-arm64": cuaArchive(
-    "cua-driver-rs-0.35.4-windows-arm64.zip",
-    "fdbbbc27f814bb850c359268f977a61d0fbd89eb1d2776e3762d36f1a752dd02",
+    "cua-driver-rs-0.84.1-windows-arm64.zip",
+    "141d96162da4caff4860d029545619b81db9a57f7efcb45784cae5d47ee462f3",
     "cua/cua-driver.exe",
     ["cua/cua-driver.exe"],
   ),

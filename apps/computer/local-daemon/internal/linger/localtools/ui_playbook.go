@@ -15,7 +15,7 @@ func uiExecDescription(targetOS string) string {
 	case "linux":
 		desktopLine = "Linux desktop: call await ui.computer.get_window_state({}) for numbered controls, then act with click_element(n), set_value(n,value), or run_actions; ui.emit(await ui.computer.screenshot({})) for pixels."
 	case "windows":
-		desktopLine = "Windows desktop: open/attach with const app=await ui.app(name); let v=await app.observe(); return v; act via v.click/clickMany/type. All input stays in the background."
+		desktopLine = "Windows desktop: open/attach with const app=await ui.app(name); let v=await app.observe(); return v; act via v.click/clickMany/type/scroll (background-first, controlled foreground fallback)."
 	default:
 		desktopLine = "macOS desktop: open/attach with const app=await ui.app(nameOrBundle); let v=await app.observe(); return v; ({screenshot:true} for pixels); act via v.click/clickMany/type or app.openSheet/saveSheet(path)."
 	}
@@ -67,10 +67,10 @@ Browser surface (ui.page / ui.browser):
 		switch targetOS {
 		case "windows":
 			sections = append(sections, strings.TrimSpace(`
-Windows desktop surface (ui.app / ui.window / ui.computer, background-only):
+Windows desktop surface (ui.app / ui.window / ui.computer, background-first with controlled foreground fallback):
 - Preferred: const app = await ui.app(name) reuses a running window or launches the app in the background (e.g. 'Calculator', 'Notepad', 'File Explorer', 'Settings', 'Paint'); never launch GUI apps via PowerShell/cmd. Run let v = await app.observe() to read the UIA tree and follow owned modal dialogs automatically. When matching a custom window title (such as WinForms, Electron, or PowerShell), call ui.computer.list_windows({}) without an app filter, match w.title, and run let v = await ui.window(match.pid, match.window_id).observe().
 - Copy the exact UIA role and name shown in v.text (e.g. Button, Edit, Document), address a control by its numeric [N] index (v.click(n), v.type(n, text), v.setValue(n, value)), click logical coordinates (v.click({x, y}) or v.click([x, y])), or paste multi-line/accented text via v.paste(text). For multi-click sequences on one window (such as calculator keys or repeated taps), batch them in one call with v = await v.clickMany([['Button', '1'], ['Button', '2'], ...]) (or numeric indices / {x, y} targets) instead of a slow per-click loop. Delta readbacks merge into the window view automatically.
-- Background-only invariant: every input targets one window by pid and window_id in the background without stealing focus or moving the user's pointer. Never retry refused calls with foreground delivery or desktop scope.
+- Window-scoped delivery: every input targets one window by pid and window_id (never desktop scope). Background delivery runs first; when a non-shared desktop app (such as Electron/Chromium) refuses background input, the Computer automatically brings that window forward and retries once while honoring COMPUTER_USER_TOOK_OVER. If an input still returns COMPUTER_INPUT_NOT_SENT (or UIPI/Admin refusal), stop retrying and report the blocker to the user.
 - Owned modals and dialogs on Windows often open as a separate top-level HWND; if an expected dialog or popup does not appear inside the owner window's tree, call ui.computer.list_windows({}) to locate the new window_id. For Save As dialogs, prefer await app.saveSheet(targetPath).
 - If a minimized window is restored behind the user's foreground app, or if transient occlusion (such as StartMenuExperienceHost) interrupts a read, re-read the target window once before sending the next input.
 - Visual click readback (visual: 'always' | 'if_changed') returns visual_status: 'unavailable' on Windows because the driver cannot verify unoccluded pixels; keep the click receipt and observe without replaying. Use get_window_state({pid, window_id, include_screenshot: true}) when a visual check is explicitly needed.
@@ -154,9 +154,9 @@ Browser surface (ui.page / ui.humanPage):
 		switch targetOS {
 		case "windows":
 			sections = append(sections, strings.TrimSpace(`
-Windows desktop surface (background-only):
+Windows desktop surface (background-first with controlled foreground fallback):
 - Use const app = await ui.app(name); let v = await app.observe() (or ui.computer.list_windows({}) for custom titles). Address controls by numeric [N] index, exact UIA (role, name), or logical {x, y}; batch repeated taps with v.clickMany([...]).
-- Keep all input strictly background; never retry with foreground/desktop scope. For Save As dialogs prefer await app.saveSheet(targetPath). Use ui.computer.open_url({url}) for user-visible URLs.
+- Inputs prefer background delivery and automatically escalate once to controlled foreground on non-shared desktop windows when background input is refused (honoring COMPUTER_USER_TOOK_OVER; never use desktop scope). For Save As dialogs prefer await app.saveSheet(targetPath). Use ui.computer.open_url({url}) for user-visible URLs.
 - Visual click readback returns visual_status: 'unavailable' on Windows; keep confirmed click receipts and observe without replaying.
 `))
 		case "linux":

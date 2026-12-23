@@ -8440,14 +8440,21 @@ const bridgeBytecode =
           return c.bring_to_front({pid, window_id});
         }
         if (platform === 'windows') {
-          return Object.freeze({
-            ok: true,
-            background_only: true,
-            pid,
-            window_id,
-            windowId: window_id,
-            content: [{type: 'text', text: 'Windows desktop inputs run in the background without bringing windows to the front; proceed with v.observe(), v.click(), v.type(), or v.hotkey() directly.'}],
-          });
+          try {
+            linuxBringToFrontProbeCalls = 1;
+            return await c.bring_to_front({pid, window_id});
+          } catch (error) {
+            if (!isUnavailableMethodError(error)) throw error;
+            linuxBringToFrontProbeCalls = 0;
+            return Object.freeze({
+              ok: true,
+              background_only: true,
+              pid,
+              window_id,
+              windowId: window_id,
+              content: [{type: 'text', text: 'Windows desktop inputs run in the background without bringing windows to the front; proceed with v.observe(), v.click(), v.type(), or v.hotkey() directly.'}],
+            });
+          }
         }
         if (platform === 'linux') {
           const unsupported = () => Object.freeze({
@@ -8508,16 +8515,16 @@ const bridgeBytecode =
         const text = parsed.expandedText ? (parsed.expandedText + notesSuffix) : wireText;
         let activeRevision = revision;
         const send = async (method, buildArgs) => {
-          if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          if (activeRevision !== revisions.computer) throw new Error('Window observation expired; reassign v = await v.click(...) or observe again');
           return dispatchWindowCall(method, buildArgs, wantCompact);
         };
         const viewBringToFront = async () => {
           const before = revisions.computer;
-          const out = await bringToFront();
+          await bringToFront();
           if (activeRevision === before && linuxBringToFrontProbeCalls > 0 && revisions.computer === before + linuxBringToFrontProbeCalls) {
             activeRevision = revisions.computer;
           }
-          return out;
+          return viewObj;
         };
         // Keyboard actions address the window by pid/window_id without relying
         // on snapshot element_tokens, so chaining await v.hotkey(...) then
@@ -10374,6 +10381,7 @@ const bridgeBytecode =
       let pendingModalWindowId = 0;
       let windowResolvedFresh = false;
       let fromCache = false;
+      let justLaunched = false;
       const hasUrls = Array.isArray(options.urls) && options.urls.length > 0;
       const saveAppCache = () => {
         if (!hasUrls && pid > 0 && currentWindowId > 0) {
@@ -10437,6 +10445,7 @@ const bridgeBytecode =
             currentWindowId = Number(win?.window_id) || 0;
           }
           if (!pid) throw new Error('Could not resolve running pid for app ' + stringify(target));
+          justLaunched = currentWindowId === 0;
         }
         windowResolvedFresh = currentWindowId > 0;
         fromCache = false;
@@ -10478,22 +10487,31 @@ const bridgeBytecode =
           windowResolvedFresh = false;
           return currentWindowId;
         }
-        const listed = await c.list_windows({pid});
-        const detectedModal = extractModalWindowId(listed);
-        if (detectedModal > 0) {
-          modalWindowId = detectedModal;
+        // A cold-launched app may show its first window seconds after its pid
+        // appears. Few, long polls keep this inside the per-run sleep budget.
+        const maxPolls = justLaunched ? 6 : 1;
+        justLaunched = false;
+        for (let attempt = 0; attempt < maxPolls; attempt++) {
+          const listed = await c.list_windows({pid});
+          const detectedModal = extractModalWindowId(listed);
+          if (detectedModal > 0) {
+            modalWindowId = detectedModal;
+            pendingModalWindowId = 0;
+            currentWindowId = detectedModal;
+            saveAppCache();
+            return currentWindowId;
+          }
+          modalWindowId = 0;
           pendingModalWindowId = 0;
-          currentWindowId = detectedModal;
-          saveAppCache();
-          return currentWindowId;
-        }
-        modalWindowId = 0;
-        pendingModalWindowId = 0;
-        const win = sortBestWindow(listed?.structuredContent?.windows);
-        if (win && Number(win.window_id) > 0) {
-          currentWindowId = Number(win.window_id);
-          saveAppCache();
-          return currentWindowId;
+          const win = sortBestWindow(listed?.structuredContent?.windows);
+          if (win && Number(win.window_id) > 0) {
+            currentWindowId = Number(win.window_id);
+            saveAppCache();
+            return currentWindowId;
+          }
+          if (attempt + 1 < maxPolls) {
+            await sleepMs(owner, 1000);
+          }
         }
         currentWindowId = 0;
         appHandleCache.delete(targetLower);

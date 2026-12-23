@@ -30,19 +30,20 @@ export type RunKind =
   | "document";
 
 /** Smaller priorities go first. Interactive work may use the last place and
- * swaps out a running Run of a lower priority when it cannot start. A Meta
- * Run's work either answers someone or reports to them, so all of it goes
- * before Tasks and Documents. Among kinds of one priority, the earlier listed
- * one names a merged Run. */
+ * swaps out a running Run of a lower priority when it cannot start. User-facing
+ * Meta work (chat, callbacks, routines, follow-ups) goes before Tasks and
+ * Documents, while unprompted background proactive runs stay below Tasks and
+ * Documents so they never preempt an active user task mid-execution. Among
+ * kinds of one priority, the earlier listed one names a merged Run. */
 export const runPriorities: Readonly<Record<RunKind, number>> = {
   chat: 10,
   task_callback: 11,
   agent_message: 11,
   follow_up: 11,
   routine: 11,
-  proactive: 11,
   task: 12,
   document: 12,
+  proactive: 13,
 };
 
 /** Work at or before this priority is interactive: it may take the last

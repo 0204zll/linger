@@ -2079,7 +2079,7 @@ longer exists, the action can no longer run, so the Daemon settles the record. T
 call returns `COMPUTER_DRIVER_RESTARTED`, and the next call starts a new service
 and session. A normal exit closes the Chrome the Computer started itself.
 
-Windows uses the bundled `cua/cua-driver.exe` (Cua 0.35.4); the release manifest's
+Windows uses the bundled `cua/cua-driver.exe` (Cua 0.84.1); the release manifest's
 `cua_entry` points to it, and the installer refuses a bundle without it. Cleanly
 drained `cua-driver` clients are pooled across Operations while idle (5 minutes)
 to avoid repeated cold starts; only the driver enters its Job Object, so
@@ -2096,13 +2096,23 @@ unavailable UI Automation returns `COMPUTER_PERMISSION_REQUIRED` without
 elevating. Whole-screen read-only tools use a separate desktop session, which
 does not affect the window tools. Browser and file tools do not depend on Cua.
 
-Windows input stays in the background, because Cua's foreground and desktop
-routes send real input through the system queue, where it reaches whichever
-window is in front or under the pointer when it arrives. The Daemon hides
-`delivery_mode` and `scope` from the Windows input tools and refuses them with
-`COMPUTER_INPUT_NOT_SENT` before anything is sent. It also leaves out
-`bring_to_front`, which keeps another app in front of the user, `move_cursor`,
-which moves the user's pointer, and `invoke_menu`. As defense in depth against
+Windows input defaults to background delivery (`cua-driver` 0.84.1 supports
+background scrolling in Chromium/Electron windows). The Daemon hides `scope`
+from the Windows input tools and refuses whole-desktop `scope` with
+`COMPUTER_INPUT_NOT_SENT` before anything is sent, while leaving out
+`move_cursor` and `invoke_menu`. When a non-shared desktop window refuses a
+background input (`background_unavailable` or `background_occluded`, never
+`background_uipi_blocked` or shared everyday browser windows) or when a
+Chromium/Electron window receives `double_click`/`right_click`, the Daemon
+enforces user-takeover protection (`checkFront`, honoring `isLingerHostApp` so
+Linger's own window does not trip `COMPUTER_USER_TOOK_OVER`), brings the target
+window forward via `bring_to_front`, confirms the target process is now the
+foreground process (otherwise nothing is sent), and retries once with
+`delivery_mode: "foreground"`. Repeated refusals on the same window (3 in a
+row) or UIPI/Administrator refusals (`background_uipi_blocked`) trip a
+per-window circuit breaker (`circuit_breaker: true`, `escalation: "ask_user"`)
+and preserve the raw `driver_subcode` in both the tool payload and
+`cua.call.timing` logs. As defense in depth against
 accidental workstation locks (`Win+L`), Windows `hotkey`, `press_key`, and
 modified pointer calls normalize `cmd`/`command`/`super`/`meta`/`control` to
 `ctrl` and `option`/`opt` to `alt`, and tool hints emit platform-appropriate
@@ -2121,15 +2131,8 @@ file dialogs normalize structural `AutomationId`s (`System.*`, `FileNameControlH
 `1001`, and `IDOK` `1`) across full and delta reads. `run_actions` also exposes
 the optional `read` argument on Windows (for `clickMany({screenshot: true})`),
 and post-input `detectNewOwnedWindows` populates `_meta.modal_window_ids` for
-newly opened visible titled owned dialogs (larger than `40x40`). `double_click` and
-`right_click` are refused in a Chromium window (class `Chrome_WidgetWin_*` or
-`CefBrowser*`: Chrome, Edge and Electron apps), where Cua sends them as real
-mouse events. Cua's background refusals, which recommend a foreground retry or
-`bring_to_front`, reach the Agent as `COMPUTER_INPUT_NOT_SENT` with the
-background route instead. Cua 0.35.4 refuses a background scroll in a
-Chromium window, so the Agent reads such a page with a `get_window_state`
-query instead; elsewhere a list or pane scrolls by its own `element_token`
-through UI Automation. Before a `get_window_state` or an input names a
+newly opened visible titled owned dialogs (larger than `40x40`). Before a
+`get_window_state` or an input names a
 minimized window by `window_id`, the Daemon restores that window without
 activating it and orders it right below the window in front, so the user's
 foreground window and keyboard focus stay unchanged and background input then
@@ -2329,7 +2332,7 @@ settles once the task's Playwright child, the only sender, has stopped. A task
 waits up to 40 seconds for a seat and a Live call up to 8 seconds; the call
 then fails with `BROWSER_BUSY`, which Live reports as `browser_busy`. A task
 passes the seat on when it ends and its Playwright child has stopped, even when
-an unrelated part of its cleanup fails. The `computer` tool names are Cua 0.35.4's real names, such as
+an unrelated part of its cleanup fails. The `computer` tool names are Cua 0.84.1's real names, such as
 `move_cursor`, `press_key`, `launch_app` and `bring_to_front`. `doctor` reports
 Chrome and the extension.
 
@@ -2337,7 +2340,7 @@ The release bundle pins Playwright MCP 0.0.86 and QuickJS-WASI 3.6.2.
 CLI and Desktop ship the same engine in `cli/computer-tools/node_modules/quickjs-wasi/`.
 The release manifest covers its JavaScript files and WebAssembly binary.
 Pi's MCP extension uses the
-official 1.2.0 API. Cua is pinned to the official 0.35.4 release assets: the
+official 1.2.0 API. Cua is pinned to the official 0.84.1 release assets: the
 signed macOS application and `cua-driver.exe` for Windows x64 and ARM64. The
 bundle includes every dependency resource and a per-file SHA-256 manifest; the
 installer refuses files outside the manifest, damaged resources and symlinks. The

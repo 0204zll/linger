@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -109,6 +110,8 @@ type uiExecution struct {
 	lastDriverCallID          uint64
 	lastDriverErr             error
 	lastDriverCode            string
+	lastDriverSubcode         string
+	lastDriverCircuitBreaker  bool
 	lastDriverOccluder        json.RawMessage
 	lastDriverWindowOcclusion json.RawMessage
 	// browserDispatched records whether this execution dispatched a browser call
@@ -556,6 +559,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.lastDriverCallID = 0
 	u.lastDriverErr = nil
 	u.lastDriverCode = ""
+	u.lastDriverSubcode = ""
+	u.lastDriverCircuitBreaker = false
 	u.lastDriverOccluder = nil
 	u.lastDriverWindowOcclusion = nil
 	u.browserDispatched = false
@@ -566,6 +571,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		invalidateWindows = []string{"*"}
 		u.pendingInvalidateAllWindows = false
 	}
+	execStarted := time.Now()
 	result, err := u.engine.ExecWithInvalidatedWindows(ctx, scheduling, input.Code, invalidateWindows)
 	defer func() {
 		u.syncImageGeneration(u.engine.Generation(), !u.browserDispatched && u.viewportDelivered)
@@ -652,6 +658,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["error"] = err.Error()
 		strippedErrMsg := stripAutoViewContext(err.Error())
 		errCode := ""
+		errSubcode := ""
+		errCircuitBreaker := false
 		var errOccluder json.RawMessage
 		var errWindowOcclusion json.RawMessage
 		classErr := err
@@ -664,6 +672,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			if (result.DriverErrorID > 0 && result.DriverErrorID == u.lastDriverCallID) || (driverMsg != "" && strings.Contains(strippedErrMsg, driverMsg)) {
 				classErr = u.lastDriverErr
 				errCode = u.lastDriverCode
+				errSubcode = u.lastDriverSubcode
+				errCircuitBreaker = u.lastDriverCircuitBreaker
 				errOccluder = u.lastDriverOccluder
 				errWindowOcclusion = u.lastDriverWindowOcclusion
 			}
@@ -679,10 +689,32 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if errCode == "" && isUnknownActionError(classErr) {
 			errCode = "COMPUTER_ACTION_UNKNOWN"
 		}
-		summary["escalation"] = classifyUIEscalation(classErr, errCode)
+		escalation := classifyUIEscalation(classErr, errCode)
+		if errCircuitBreaker || errSubcode == "background_uipi_blocked" {
+			escalation = "ask_user"
+		}
+		summary["escalation"] = escalation
 		if errCode != "" {
 			summary["error_code"] = errCode
 		}
+		if errSubcode != "" {
+			summary["driver_subcode"] = errSubcode
+		}
+		if errCircuitBreaker {
+			summary["circuit_breaker"] = true
+		}
+		slog.Warn("ui_exec.failed",
+			"error_code", errCode,
+			"escalation", escalation,
+			"driver_failed", u.driverFailed,
+			"driver_code", u.lastDriverCode,
+			"driver_subcode", errSubcode,
+			"circuit_breaker", errCircuitBreaker,
+			"receipts", len(u.receipts),
+			"state_reset", stateReset,
+			"duration_ms", time.Since(execStarted).Milliseconds(),
+			"reason", redactedUIErrorReason(strippedErrMsg),
+		)
 		if errCode == "COMPUTER_TARGET_OCCLUDED" && len(errOccluder) > 0 {
 			summary["occluder"] = json.RawMessage(errOccluder)
 		}
@@ -1974,6 +2006,16 @@ func hashNormalizedCode(code string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// quotedUIErrorText matches quoted fragments of a script error, which can carry
+// field values, element names, or page text.
+var quotedUIErrorText = regexp.MustCompile(`"[^"]*"|'[^']*'|\x60[^\x60]*\x60`)
+
+// redactedUIErrorReason is the first line of a ui_exec error with quoted
+// user content removed, so failure logs keep their shape without user data.
+func redactedUIErrorReason(message string) string {
+	return quotedUIErrorText.ReplaceAllString(normalizeUIErrorSignature(message), `"..."`)
+}
+
 func normalizeUIErrorSignature(message string) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
 	if len(first) > 200 {
@@ -1987,6 +2029,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, fmt.Errorf("browser handoff requires a new observation: %w", errNotSent)
 	}
 	structuredCode := ""
+	structuredSubcode := ""
+	structuredCircuitBreaker := false
 	var structuredOccluder json.RawMessage
 	var structuredWindowOcclusion json.RawMessage
 	skipDriverFailed := false
@@ -1995,6 +2039,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			u.driverFailed = true
 			u.lastDriverCallID = call.ID
 			u.lastDriverErr = err
+			u.lastDriverSubcode = structuredSubcode
+			u.lastDriverCircuitBreaker = structuredCircuitBreaker
 			u.lastDriverOccluder = structuredOccluder
 			u.lastDriverWindowOcclusion = structuredWindowOcclusion
 			if structuredCode != "" {
@@ -2250,6 +2296,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		WindowOcclusion json.RawMessage    `json:"window_occlusion"`
 		Snapshot        string             `json:"snapshot"`
 		ErrorReason     string             `json:"error_reason"`
+		DriverSubcode   string             `json:"driver_subcode"`
+		CircuitBreaker  bool               `json:"circuit_breaker"`
 	}
 	_ = json.Unmarshal(envelope.Structured, &structured)
 	coordinate := name == "browser_mouse_click_xy"
@@ -2281,6 +2329,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			structuredCode = code
 		} else if call.Namespace == "computer" {
 			structuredCode = exactUIErrorCode(structured.Error.Code)
+		}
+		if call.Namespace == "computer" {
+			if structured.DriverSubcode != "" {
+				structuredSubcode = structured.DriverSubcode
+			} else if structured.Error.Code != "" && structured.Error.Code != structuredCode {
+				structuredSubcode = structured.Error.Code
+			}
+			structuredCircuitBreaker = structured.CircuitBreaker
 		}
 		if call.Namespace == "browser" && name == "browser_click" && structuredCode == "COMPUTER_TARGET_OCCLUDED" {
 			structuredOccluder = parseValidatedOccluder(structured.Occluder)

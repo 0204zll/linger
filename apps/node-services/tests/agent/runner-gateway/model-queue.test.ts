@@ -1490,6 +1490,34 @@ describe("ModelQueue limit", () => {
     expect(asked).toHaveBeenLastCalledWith(codex, runPriorities.routine, 1);
   });
 
+  it("does not let background proactive runs preempt an active task on limit=1", async () => {
+    const asked = vi.fn();
+    const queue = new ModelQueue(() => fixed(1), Date.now, asked);
+    const holder = await queue.acquire(
+      codex,
+      { kind: "task", priority: runPriorities.task, key: "active-task" },
+      signal,
+    );
+    const proactive = track(
+      queue.acquire(
+        codex,
+        {
+          kind: "proactive",
+          priority: runPriorities.proactive,
+          key: "bg-proactive",
+        },
+        signal,
+      ),
+    );
+    await flush();
+    expect(proactive.value).toBeUndefined();
+    expect(asked).not.toHaveBeenCalled();
+    holder.release(done);
+    await flush();
+    expect(proactive.value).toBeDefined();
+    proactive.value!.release(done);
+  });
+
   it("moves a waiting Run up when its priority rises, in arrival order within it", async () => {
     const asked = vi.fn();
     const queue = new ModelQueue(() => fixed(1), Date.now, asked);

@@ -121,9 +121,10 @@ type cuaSession struct {
 	// pixel scale factor (plus the window size it was measured at) used solely by
 	// retryEditableTextClickByCenter. Kept separate from coordScales so wide
 	// (>1366pt) windows never cross-contaminate normalized screenshot scaling.
-	logicalScales  map[string]logicalWindowScale
-	winFileDialogs map[string]bool
-	frame          windowFrame
+	logicalScales    map[string]logicalWindowScale
+	winFileDialogs   map[string]bool
+	winRefusalStreak map[windowKey]int
+	frame            windowFrame
 	// goos overrides runtime.GOOS in cross-platform unit tests.
 	goos string
 }
@@ -270,7 +271,7 @@ type focusRecord struct {
 // Cua catalog and the unavailable-driver catalog add it beside cuaTools.
 const checkPermissionsTool = "check_permissions"
 
-// cuaTools are the Cua 0.35.4 tools an Agent may call. Both platforms ship the
+// cuaTools are the Cua tools an Agent may call. Both platforms ship the
 // same catalog; Cua owns the platform-specific input routes.
 var cuaTools = map[string]bool{"list_windows": true, "get_window_state": true, "get_desktop_state": true, "get_screen_size": true, "get_cursor_position": true,
 	"click": true, "double_click": true, "right_click": true, "move_cursor": true, "drag": true, "scroll": true, "type_text": true, "set_value": true, "press_key": true, "hotkey": true, "invoke_menu": true,
@@ -732,7 +733,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		delete(arguments, "visual")
 	}
 	if runtime.GOOS == "windows" {
-		if err := windowsInputRefusal(name, arguments, func() bool { return c.chromiumTarget(arguments) }); err != nil {
+		if err := windowsInputRefusal(name, arguments); err != nil {
 			return nil, err
 		}
 		normalizeWindowsKeyArgs(name, arguments)
@@ -864,7 +865,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	started := time.Now()
 	var focusMs, driverMs, rereadMs, finishMs int64
 	defer func() {
-		callFailed, driverFailed, code := cuaTimingStatus(output, callErr)
+		callFailed, driverFailed, code, subcode := cuaTimingStatus(output, callErr)
 		fields := []any{
 			"tool", name,
 			"pid", arguments["pid"],
@@ -880,6 +881,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 		if code != "" {
 			fields = append(fields, "driver_code", code)
+		}
+		if subcode != "" && subcode != code {
+			fields = append(fields, "driver_subcode", subcode)
 		}
 		slog.Info("cua.call.timing", fields...)
 	}()
@@ -1140,7 +1144,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	driverMs = time.Since(driverStarted).Milliseconds()
-	if err == nil && runtime.GOOS == "windows" && inputTools[name] {
+	if err == nil && c.targetOS() == "windows" && inputTools[name] {
 		occPID, occWid := c.occlusionTarget(arguments)
 		if _, wid, browser, sensitive, ok := c.sharedBrowserWindowMeta(occPID, occWid); ok {
 			if rewritten, matched := windowsSharedBrowserOcclusionRefusal(result, browser, int64(wid), sensitive); matched {
@@ -1151,6 +1155,8 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		} else {
 			result = windowsRefusedResult(name, result)
 		}
+		targetPID, targetWID := c.targetWindow(arguments)
+		result = c.applyWindowsRefusalCircuitBreaker(targetPID, targetWID, result)
 	}
 	if err == nil {
 		result = c.annotateInputResult(name, result)
@@ -1743,7 +1749,9 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 		}
 	}
 	if c.targetOS() == "windows" {
-		result, err = c.dispatchWindowsDriverCall(ctx, name, arguments)
+		result, activatedForeground, extraWinFocusMs, err := c.sendWindowsInputDetailed(ctx, name, arguments, agentChrome, respectUserFocus)
+		focusMs += extraWinFocusMs
+		return result, activatedForeground, focusMs, err
 	} else {
 		result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
 	}
@@ -2780,7 +2788,7 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 		json.Unmarshal(result, &reply) == nil && reply.IsError &&
 		reply.Structured.Tool == name && reply.Structured.Code == "typed_output_mismatch" &&
 		reply.Structured.Detail == "returned_element_count does not match elements" {
-		// Cua 0.35.4 can reject its own delta-tree count. Read the same window
+		// Cua can reject its own delta-tree count. Read the same window
 		// once without the delta baseline; never replay an input or a lost call.
 		delete(arguments, "since")
 		result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
@@ -3416,6 +3424,9 @@ func compactFailedStructured(rawStructured, rawContent json.RawMessage) json.Raw
 	var src struct {
 		Outcome        string          `json:"outcome"`
 		Code           string          `json:"code"`
+		DriverSubcode  string          `json:"driver_subcode"`
+		CircuitBreaker bool            `json:"circuit_breaker"`
+		RefusalStreak  int             `json:"refusal_streak"`
 		Error          json.RawMessage `json:"error"`
 		ErrorReason    string          `json:"error_reason"`
 		DegradedReason string          `json:"degraded_reason"`
@@ -3429,6 +3440,15 @@ func compactFailedStructured(rawStructured, rawContent json.RawMessage) json.Raw
 	}
 	if s := strings.TrimSpace(src.Code); s != "" && len(s) <= 128 {
 		compact["code"] = s
+	}
+	if s := strings.TrimSpace(src.DriverSubcode); s != "" && len(s) <= 128 {
+		compact["driver_subcode"] = s
+	}
+	if src.CircuitBreaker {
+		compact["circuit_breaker"] = true
+	}
+	if src.RefusalStreak > 0 {
+		compact["refusal_streak"] = src.RefusalStreak
 	}
 	if s := strings.TrimSpace(src.ErrorReason); s != "" && len(s) <= 128 {
 		compact["error_reason"] = s
@@ -5823,8 +5843,11 @@ type listedWindow struct {
 	} `json:"bounds"`
 }
 
-// frontmostPID returns the pid of the macOS front application.
+// frontmostPID returns the pid of the front application on macOS or Windows.
 var frontmostPID = func(ctx context.Context) (int, error) {
+	if runtime.GOOS == "windows" {
+		return windowsForegroundPIDOS()
+	}
 	front, err := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "front").Output()
 	if err != nil {
 		return 0, err
@@ -6367,9 +6390,25 @@ func (c *cuaSession) focusAppWithPanel(ctx context.Context, name string, argumen
 			}
 			if window != nil && !panel && (effectiveTop == nil || effectiveTop.WindowID != window) {
 				above := "no window of this app is shown"
+				var aboveID float64
+				var aboveLayer int
+				aboveTitled := false
 				if effectiveTop != nil {
+					aboveID = effectiveTop.WindowID
+					aboveTitled = strings.TrimSpace(effectiveTop.Title) != ""
+					aboveLayer = effectiveTop.Layer
 					above = fmt.Sprintf("window %v %q of this app is in front of it and would receive the input", effectiveTop.WindowID, effectiveTop.Title)
 				}
+				// Window titles can name user documents, so only whether one exists is logged.
+				slog.Warn("cua.focus.blocked",
+					"tool", name,
+					"pid", int(number),
+					"target_window_id", window,
+					"above_window_id", aboveID,
+					"above_titled", aboveTitled,
+					"above_layer", aboveLayer,
+					"is_pointer", isPointer,
+				)
 				if isPointer {
 					return false, codedErrorf("COMPUTER_INPUT_NOT_SENT", "window %v is not the app's front window; %s: %w. Use a background click (omit delivery_mode) or call bring_to_front with window %v first", window, above, errNotSent, window)
 				}
@@ -6486,7 +6525,13 @@ var lingerHostBundlePrefixes = []string{
 // its window-share helper so checking chat in Linger between desktop actions
 // does not trigger COMPUTER_USER_TOOK_OVER.
 var isLingerHostApp = func(ctx context.Context, pid int) bool {
-	if runtime.GOOS != "darwin" || pid <= 0 {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return windowsIsLingerHostPIDOS(pid)
+	}
+	if runtime.GOOS != "darwin" {
 		return false
 	}
 	bundleID, _, ok := pidAppIdentity(ctx, pid)
@@ -7312,19 +7357,59 @@ func withDegradedReason(result json.RawMessage, reason string) json.RawMessage {
 
 var cuaTimingCode = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
-func cuaTimingStatus(output json.RawMessage, callErr error) (callFailed, driverFailed bool, code string) {
+func cuaTimingStatus(output json.RawMessage, callErr error) (callFailed, driverFailed bool, code, subcode string) {
+	if len(output) == 0 {
+		if callErr == nil {
+			return false, false, "", ""
+		}
+		errCode := uiruntime.ErrorCode(callErr)
+		if errCode == "" {
+			errCode = extractUIErrorCode(callErr.Error())
+		}
+		if !cuaTimingCode.MatchString(errCode) {
+			errCode = ""
+		}
+		return true, false, errCode, ""
+	}
 	driverFailed = failed(output)
 	if driverFailed {
-		var reply cuaResult
+		var reply struct {
+			Structured struct {
+				Code          string          `json:"code"`
+				DriverSubcode string          `json:"driver_subcode"`
+				Error         json.RawMessage `json:"error"`
+			} `json:"structuredContent"`
+		}
 		if json.Unmarshal(output, &reply) == nil {
-			for _, candidate := range []string{reply.Structured.Code, reply.Structured.Error.Code} {
+			var errObj struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(reply.Structured.Error, &errObj)
+			for _, candidate := range []string{reply.Structured.Code, errObj.Code} {
 				if cuaTimingCode.MatchString(candidate) {
-					return true, true, candidate
+					code = candidate
+					break
 				}
 			}
+			for _, candidate := range []string{reply.Structured.DriverSubcode, errObj.Code} {
+				if candidate != "" && candidate != code && cuaTimingCode.MatchString(candidate) {
+					subcode = candidate
+					break
+				}
+			}
+			return true, true, code, subcode
 		}
 	}
-	return callErr != nil || driverFailed, driverFailed, ""
+	if callErr != nil {
+		errCode := uiruntime.ErrorCode(callErr)
+		if errCode == "" {
+			errCode = extractUIErrorCode(callErr.Error())
+		}
+		if cuaTimingCode.MatchString(errCode) {
+			code = errCode
+		}
+	}
+	return callErr != nil || driverFailed, driverFailed, code, subcode
 }
 
 // failed reports whether a driver result is an error.
@@ -7496,7 +7581,9 @@ func sleepContext(ctx context.Context, wait time.Duration) error {
 }
 
 // launchAppWait bounds how long a launched app may take to show a window.
-var launchAppWait = 5 * time.Second
+// Heavy desktop apps (slicers, Electron/Qt suites) can take 6-10s on cold start;
+// the poll loop exits immediately as soon as a visible window appears.
+var launchAppWait = 12 * time.Second
 
 // reviewScope is the scope a reviewed Run's Skill script reviews belong to,
 // or empty when the Run's calls are not reviewed. It uses the executor's own

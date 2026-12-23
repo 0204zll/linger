@@ -3,6 +3,7 @@
 package localtools
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -309,4 +310,26 @@ func windowsSystemDirectoryOS() string {
 		return `C:\Windows`
 	}
 	return strings.TrimSpace(dir)
+}
+
+func windowsForegroundPIDOS() (int, error) {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return 0, nil
+	}
+	var pid uint32
+	procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	return int(pid), nil
+}
+
+func windowsIsLingerHostPIDOS(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if pid == os.Getpid() || pid == os.Getppid() {
+		return true
+	}
+	// Desktop flavors ship as Linger.exe, Linger Canary.exe, Linger Beta.exe.
+	exe := strings.ToLower(strings.TrimSpace(windowsProcessExeBaseOS(int64(pid))))
+	return strings.HasPrefix(exe, "linger") && strings.HasSuffix(exe, ".exe")
 }

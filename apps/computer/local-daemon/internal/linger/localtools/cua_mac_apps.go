@@ -312,7 +312,7 @@ func isMacModalWindowState(data json.RawMessage) bool {
 			return true
 		}
 	}
-	// Check tree_markdown as well: cua-driver 0.35.4 serializes AXIdentifier
+	// Check tree_markdown as well: cua-driver serializes AXIdentifier
 	// and subroles (id=open-panel / id=save-panel / subrole=AXDialog) in
 	// tree_markdown rather than elements[].
 	tree := state.Structured.Tree
