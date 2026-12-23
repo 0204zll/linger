@@ -669,11 +669,13 @@ func reconcileStrataSession(engineRows []parsedLogRow, serverDone []parsedLogRow
 	}
 
 	// Stage 3: Promptless completion fallback pairing within each bracket
-	// separated by matched anchors (excluding boot-prefix startup prefill
-	// probes). Inside each bracket, only execute when
+	// separated by matched anchors. Leading startup prefill probes pair and
+	// consume a matching prefix `done: 1 token` completion (if present) so
+	// that entry cannot mask a later unmatched admission (such as a cold-room
+	// `prefill_only` warm-up). Inside each bracket, only execute when
 	// unmatchedAdmissions <= unmatchedPromptlessDone so an extra genTokens == 1
-	// row without a `done:` (such as a cold-room `prefill_only` warm-up) can
-	// never be falsely bound onto an earlier cached user turn's completion.
+	// row without a `done:` can never be falsely bound onto an earlier cached
+	// user turn's completion.
 	type anchorPair struct {
 		rIdx int
 		dIdx int
@@ -692,23 +694,37 @@ func reconcileStrataSession(engineRows []parsedLogRow, serverDone []parsedLogRow
 		if rStart >= rEnd || dStart >= dEnd {
 			continue
 		}
-		unmatchedAdmissions := make([]int, 0, rEnd-rStart)
-		for rIdx := rStart; rIdx < rEnd; rIdx++ {
-			r := engineRows[rIdx]
-			if r.batchAdmission && !startupProbes[rIdx] && !admissionMatched[rIdx] {
-				unmatchedAdmissions = append(unmatchedAdmissions, rIdx)
-			}
-		}
-		if len(unmatchedAdmissions) == 0 {
-			continue
-		}
 		unmatchedPromptlessDone := make([]int, 0, dEnd-dStart)
 		for dIdx := dStart; dIdx < dEnd; dIdx++ {
 			if !consumedDone[dIdx] && !serverDone[dIdx].hasPromptTokens {
 				unmatchedPromptlessDone = append(unmatchedPromptlessDone, dIdx)
 			}
 		}
-		if len(unmatchedPromptlessDone) == 0 || len(unmatchedAdmissions) > len(unmatchedPromptlessDone) {
+		if len(unmatchedPromptlessDone) == 0 {
+			continue
+		}
+		unmatchedAdmissions := make([]int, 0, rEnd-rStart)
+		seenNonStartupAdmission := false
+		for rIdx := rStart; rIdx < rEnd; rIdx++ {
+			r := engineRows[rIdx]
+			if !r.batchAdmission || admissionMatched[rIdx] {
+				continue
+			}
+			if startupProbes[rIdx] {
+				if !seenNonStartupAdmission &&
+					len(unmatchedPromptlessDone) > 0 &&
+					serverDone[unmatchedPromptlessDone[0]].genTokens == 1 {
+					dIdx := unmatchedPromptlessDone[0]
+					unmatchedPromptlessDone = unmatchedPromptlessDone[1:]
+					consumedDone[dIdx] = true
+					admissionMatched[rIdx] = true
+				}
+				continue
+			}
+			seenNonStartupAdmission = true
+			unmatchedAdmissions = append(unmatchedAdmissions, rIdx)
+		}
+		if len(unmatchedAdmissions) == 0 || len(unmatchedPromptlessDone) == 0 || len(unmatchedAdmissions) > len(unmatchedPromptlessDone) {
 			continue
 		}
 		baseOffset := len(unmatchedPromptlessDone) - len(unmatchedAdmissions)

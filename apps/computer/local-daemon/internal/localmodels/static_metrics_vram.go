@@ -335,8 +335,8 @@ func resolveModelVramLimit(
 		return 0, "metal"
 	}
 
-	// Non-Metal CPU / system / UMA pool.
-	if poolLower == "system" || poolLower == "cpu" || poolLower == "uma" || poolLower == "host" || poolLower == "unified" {
+	// Non-Metal host / UMA / unified pool.
+	if poolLower == "uma" || poolLower == "host" || poolLower == "unified" {
 		if facts != nil && facts.RAM != nil && facts.RAM.TotalBytes > 0 {
 			return facts.RAM.TotalBytes, "uma"
 		}

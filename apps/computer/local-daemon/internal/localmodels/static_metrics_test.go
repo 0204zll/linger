@@ -1120,6 +1120,102 @@ func TestParseStrataLogsMultiRestartRealBootLinesAndNonStartupOneTokenDone(t *te
 	})
 }
 
+func TestParseStrataLogsStartupPrefillProbeStage3Pairing(t *testing.T) {
+	t.Run("promptless startup probe done 1 token with cached turns and trailing prefill_only warm-up blocks ambiguous bracket", func(t *testing.T) {
+		engineLog := strings.Join([]string{
+			"strata-poly: ready for requests (context 32768)",
+			"strata serve: prompt 37 tokens = 0 reused + 37 read in 200 ms (185.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 37 tokens = 36 reused + 1 read in 40 ms (25.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 512 tokens = 0 reused + 512 read in 400 ms (1280.0 tok/s), 1 generated in 10 ms (100.0 tok/s)",
+			"strata serve: prompt 5000 tokens = 4950 reused + 50 read in 180 ms (277.8 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+			"strata serve: prompt 6000 tokens = 5950 reused + 50 read in 190 ms (263.2 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+			"strata serve: prompt 1200 tokens = 0 reused + 1200 read in 800 ms (1500.0 tok/s), 1 generated in 10 ms (100.0 tok/s)",
+			"strata serve: prompt 20199 tokens = 0 reused + 20199 read in 3500 ms (5771.1 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+		}, "\n")
+		serverLog := strings.Join([]string{
+			"[strata] starting the engine: /opt/strata/strata-poly --batch",
+			"ready: http://127.0.0.1:41234/v1",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 1 token in 0.00 s (no speed) (length, cancel=False)",
+			"[strata] done: 80 tokens in 3.20 s (25.0 tok/s) (stop, cancel=False)",
+			"[strata] done: 95 tokens in 4.75 s (20.0 tok/s) (stop, cancel=False)",
+			"[strata] reading the prompt: 20,199 of 20,199 tokens, 2 s so far",
+			"[strata] done: 64 tokens in 4.00 s (16.0 tok/s) (stop, cancel=False)",
+		}, "\n")
+
+		stats := ParseStrataLogs(engineLog, serverLog, 50, nil, nil)
+		if stats == nil || len(stats.RecentRows) != 1 {
+			t.Fatalf("ambiguous bracket with trailing prefill_only warm-up must not shift cached turns or promote warm-up (want only anchored 20199 turn), got %+v", stats)
+		}
+		row := stats.RecentRows[0]
+		if row.PromptTokens == nil || *row.PromptTokens != 20199 || row.GenTokens != 64 || row.GenTokPerSec != 16.0 {
+			t.Fatalf("anchored user turn mismatch: %+v", row)
+		}
+	})
+
+	t.Run("promptless startup probe done 1 token with normal cached user turns reconciles accurately", func(t *testing.T) {
+		engineLog := strings.Join([]string{
+			"strata-poly: ready for requests (context 32768)",
+			"strata serve: prompt 37 tokens = 0 reused + 37 read in 200 ms (185.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 37 tokens = 36 reused + 1 read in 40 ms (25.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 512 tokens = 0 reused + 512 read in 400 ms (1280.0 tok/s), 1 generated in 10 ms (100.0 tok/s)",
+			"strata serve: prompt 5000 tokens = 4950 reused + 50 read in 180 ms (277.8 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+			"strata serve: prompt 6000 tokens = 5950 reused + 50 read in 190 ms (263.2 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+		}, "\n")
+		serverLog := strings.Join([]string{
+			"[strata] starting the engine: /opt/strata/strata-poly --batch",
+			"ready: http://127.0.0.1:41234/v1",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 1 token in 0.00 s (no speed) (length, cancel=False)",
+			"[strata] done: 80 tokens in 3.20 s (25.0 tok/s) (stop, cancel=False)",
+			"[strata] done: 95 tokens in 4.75 s (20.0 tok/s) (stop, cancel=False)",
+		}, "\n")
+
+		stats := ParseStrataLogs(engineLog, serverLog, 50, nil, nil)
+		if stats == nil || len(stats.RecentRows) != 2 {
+			t.Fatalf("expected 2 reconciled cached user turns, got %+v", stats)
+		}
+		if stats.RecentRows[0].PromptTokens == nil || *stats.RecentRows[0].PromptTokens != 5000 || stats.RecentRows[0].GenTokens != 80 || stats.RecentRows[0].GenTokPerSec != 25.0 {
+			t.Fatalf("first cached user turn mismatch: %+v", stats.RecentRows[0])
+		}
+		if stats.RecentRows[1].PromptTokens == nil || *stats.RecentRows[1].PromptTokens != 6000 || stats.RecentRows[1].GenTokens != 95 || stats.RecentRows[1].GenTokPerSec != 20.0 {
+			t.Fatalf("second cached user turn mismatch: %+v", stats.RecentRows[1])
+		}
+	})
+
+	t.Run("startup probe without server done entry does not consume first cached user turn", func(t *testing.T) {
+		engineLog := strings.Join([]string{
+			"strata-poly: ready for requests (context 32768)",
+			"strata serve: prompt 37 tokens = 0 reused + 37 read in 200 ms (185.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 37 tokens = 36 reused + 1 read in 40 ms (25.0 tok/s), 64 generated in 2000 ms (32.0 tok/s)",
+			"strata serve: prompt 512 tokens = 0 reused + 512 read in 400 ms (1280.0 tok/s), 1 generated in 10 ms (100.0 tok/s)",
+			"strata serve: prompt 5000 tokens = 4950 reused + 50 read in 180 ms (277.8 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+			"strata serve: prompt 6000 tokens = 5950 reused + 50 read in 190 ms (263.2 tok/s), 1 generated in 30 ms (33.3 tok/s)",
+		}, "\n")
+		serverLog := strings.Join([]string{
+			"[strata] starting the engine: /opt/strata/strata-poly --batch",
+			"ready: http://127.0.0.1:41234/v1",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 64 tokens in 2.00 s (32.0 tok/s) (length, cancel=False)",
+			"[strata] done: 80 tokens in 3.20 s (25.0 tok/s) (stop, cancel=False)",
+			"[strata] done: 95 tokens in 4.75 s (20.0 tok/s) (stop, cancel=False)",
+		}, "\n")
+
+		stats := ParseStrataLogs(engineLog, serverLog, 50, nil, nil)
+		if stats == nil || len(stats.RecentRows) != 2 {
+			t.Fatalf("expected 2 cached user turns when startup probe has no done entry, got %+v", stats)
+		}
+		if stats.RecentRows[0].PromptTokens == nil || *stats.RecentRows[0].PromptTokens != 5000 || stats.RecentRows[0].GenTokens != 80 || stats.RecentRows[0].GenTokPerSec != 25.0 {
+			t.Fatalf("first cached user turn mismatch: %+v", stats.RecentRows[0])
+		}
+		if stats.RecentRows[1].PromptTokens == nil || *stats.RecentRows[1].PromptTokens != 6000 || stats.RecentRows[1].GenTokens != 95 || stats.RecentRows[1].GenTokPerSec != 20.0 {
+			t.Fatalf("second cached user turn mismatch: %+v", stats.RecentRows[1])
+		}
+	})
+}
+
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
