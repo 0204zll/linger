@@ -719,6 +719,16 @@ func TestRoutineWritesLockAndRecheck(t *testing.T) {
 		if _, err := items.Done(t.Context(), owner, reminder.TrackingVersion{ID: prunedItem.ID, ExpectedRevision: prunedItem.Revision}); err != nil {
 			t.Fatal(err)
 		}
+		if !recorded(prunedRoutine) {
+			t.Fatal("closing the item did not remove its Routine immediately")
+		}
+		result, err = items.Apply(t.Context(), owner, reminder.TrackingChanges{Prune: true})
+		if err != nil || slices.Contains(result.Deleted, prunedItem.ID) {
+			t.Fatalf("fresh completion pruned: %+v %v", result, err)
+		}
+		if _, err := env.pool.Exec(t.Context(), `UPDATE memory_index.tracking_items SET updated_at=now()-interval '3 months' WHERE id=$1`, prunedItem.ID); err != nil {
+			t.Fatal(err)
+		}
 		result, err = items.Apply(t.Context(), owner, reminder.TrackingChanges{Prune: true})
 		if err != nil || !slices.Contains(result.Deleted, prunedItem.ID) || !recorded(prunedRoutine) {
 			t.Fatalf("pruned item: %+v %v", result, err)
