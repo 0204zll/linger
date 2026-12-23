@@ -5000,7 +5000,7 @@ func TestUIExecWindowsExplicitBackgroundKeyHelpersAndPartialBatchNoReplay(t *tes
 			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"OK\""}]}`), nil
 		case "list_windows":
 			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":27608,"window_id":198788,"app_name":"Feishu","title":"R&D","is_on_screen":true}]}}`), nil
-		case "press_key", "hotkey":
+		case "press_key", "hotkey", "type_text", "click":
 			mode, _ := req.Arguments["delivery_mode"].(string)
 			modesMu.Lock()
 			keyModes = append(keyModes, req.Name+":"+mode)
@@ -5022,7 +5022,7 @@ func TestUIExecWindowsExplicitBackgroundKeyHelpersAndPartialBatchNoReplay(t *tes
 	sess := &cuaSession{op: op, client: client, label: "bg-key-op", started: true, desktop: true, permitted: true, goos: "windows"}
 	op.cua = sess
 
-	f := newUIRuntimeDriverFixtureForOS(t, "windows", false, "computer", []string{"get_window_state", "press_key", "hotkey", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+	f := newUIRuntimeDriverFixtureForOS(t, "windows", false, "computer", []string{"get_window_state", "press_key", "hotkey", "type_text", "click", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 		if name == "run_actions" {
 			return sess.runActions(ctx, args)
 		}
@@ -5035,27 +5035,42 @@ func TestUIExecWindowsExplicitBackgroundKeyHelpersAndPartialBatchNoReplay(t *tes
 	}
 	defer clear()
 
-	// 1. v.press / repeated v.press / v.hotkey with delivery_mode:"background"
-	//    forward the mode to Windows driver and make ZERO bring_to_front calls.
+	// 1. v.press / repeated v.press / v.hotkey / v.type / v.clickMany with
+	//    delivery_mode:"background" forward the mode to Windows driver and make
+	//    ZERO bring_to_front calls.
 	for _, script := range []string{
 		`const v = await ui.window(27608, 198788).observe(); await v.press("PageDown", { delivery_mode: "background" });`,
 		`const v = await ui.window(27608, 198788).observe(); await v.press("PageDown", { repeat: 2, delivery_mode: "background" });`,
 		`const v = await ui.window(27608, 198788).observe(); await v.hotkey({ keys: ["ctrl", "c"], delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.type({ text: "draft", delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.type({ element_token: "s1:1", text: "draft", delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.type(1, "draft", { delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.clickMany([1], { delivery_mode: "background" });`,
+		`const v = await ui.window(27608, 198788).observe(); await v.clickMany([{ x: 10, y: 20, delivery_mode: "background" }]);`,
 	} {
 		raw := f.execute(t, script)
 		if !strings.Contains(string(raw), "COMPUTER_INPUT_NOT_SENT") {
-			t.Fatalf("expected refused background key for %s, got %s", script, raw)
+			t.Fatalf("expected refused background input for %s, got %s", script, raw)
 		}
 	}
 	modesMu.Lock()
 	gotKeyModes := slices.Clone(keyModes)
 	modesMu.Unlock()
-	wantModes := []string{"press_key:background", "press_key:background", "hotkey:background"}
+	wantModes := []string{
+		"press_key:background",
+		"press_key:background",
+		"hotkey:background",
+		"type_text:background",
+		"type_text:background",
+		"type_text:background",
+		"click:background",
+		"click:background",
+	}
 	if !slices.Equal(gotKeyModes, wantModes) {
-		t.Fatalf("key delivery modes = %v, want %v", gotKeyModes, wantModes)
+		t.Fatalf("input delivery modes = %v, want %v", gotKeyModes, wantModes)
 	}
 	if bringToFrontCalls.Load() != 0 {
-		t.Fatalf("explicit background key helpers must not call bring_to_front, got %d", bringToFrontCalls.Load())
+		t.Fatalf("explicit background helpers must not call bring_to_front, got %d", bringToFrontCalls.Load())
 	}
 
 	// 2. Partial macOS key batch (repeat: 2) where step 1 completes and step 2

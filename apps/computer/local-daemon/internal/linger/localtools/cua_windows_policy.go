@@ -214,7 +214,7 @@ func (c *cuaSession) checkWindowsFront(ctx context.Context, targetPID int, targe
 	if isLingerHostApp(ctx, frontPID) || c.isOwnedBrowserPID(ctx, frontPID) {
 		return nil
 	}
-	return codedErrorf("COMPUTER_USER_TOOK_OVER", "the user brought window %d of pid %d to the front, so the Computer does not reclaim focus by itself: %w. Ask the user, or if continuing an approved task call ui.computer.bring_to_front({pid, window_id})", frontWID, frontPID, errNotSent)
+	return codedErrorf("COMPUTER_USER_TOOK_OVER", "the user brought window %d of pid %d to the front, so the Computer does not reclaim focus by itself: %w. Ask the user to return focus or complete the step", frontWID, frontPID, errNotSent)
 }
 
 // windowsEnsureForeground verifies user takeover via checkWindowsFront, brings
@@ -274,7 +274,7 @@ func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, 
 		if _, _, _, _, shared := c.sharedBrowserWindowMeta(float64(pid), float64(wid)); agentChrome || shared {
 			return nil, false, 0, codedErrorf("COMPUTER_INPUT_NOT_SENT", "bring_to_front is disabled on shared everyday browser windows on Windows: %w", errNotSent)
 		}
-		if respectUserFocus && pid > 0 {
+		if pid > 0 {
 			if frontErr := c.checkWindowsFront(ctx, int(pid), wid); frontErr != nil {
 				return nil, false, 0, frontErr
 			}

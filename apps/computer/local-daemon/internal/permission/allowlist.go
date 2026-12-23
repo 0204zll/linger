@@ -84,7 +84,7 @@ func IsProtectedMacApp(bundleID string) bool {
 func ReadOnlyLocalToolNames() []string {
 	names := make([]string, 0, len(readOnlyLocalTools)+1)
 	for name := range readOnlyLocalTools {
-		if name == "mcp__computer__bring_to_front" && runtime.GOOS == "linux" {
+		if name == "mcp__computer__bring_to_front" && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 			continue
 		}
 		names = append(names, name)
@@ -98,7 +98,7 @@ func ReadOnlyLocalToolNames() []string {
 // ReadOnlyLocalTool reports whether the call is one of the Daemon's own
 // read-only local tools. input is the tool input as JSON.
 func ReadOnlyLocalTool(tool, input string) bool {
-	if tool == "mcp__computer__bring_to_front" && runtime.GOOS == "linux" {
+	if tool == "mcp__computer__bring_to_front" && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 		return false
 	}
 	if readOnlyLocalTools[tool] {

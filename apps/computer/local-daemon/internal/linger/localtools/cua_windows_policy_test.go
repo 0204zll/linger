@@ -301,6 +301,16 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 	if uiruntime.ErrorCode(takeoverErr) != "COMPUTER_USER_TOOK_OVER" {
 		t.Fatalf("expected COMPUTER_USER_TOOK_OVER when user switched apps, got %v", takeoverErr)
 	}
+	// Direct bring_to_front after user takeover must also refuse without calling
+	// the driver (respectUserFocus=false cannot bypass takeover on Windows).
+	callsBeforeDirectBTF := len(*calls)
+	_, directBTFAct, _, directBTFErr := sess.sendWindowsInputDetailed(t.Context(), "bring_to_front", map[string]any{
+		"pid":       27608.0,
+		"window_id": 198788.0,
+	}, false, false)
+	if uiruntime.ErrorCode(directBTFErr) != "COMPUTER_USER_TOOK_OVER" || directBTFAct || len(*calls) != callsBeforeDirectBTF {
+		t.Fatalf("direct bring_to_front bypassed user takeover: act=%v err=%v extraCalls=%+v", directBTFAct, directBTFErr, (*calls)[callsBeforeDirectBTF:])
+	}
 
 	// 2b. When user switched to a different window (198799) of the SAME leased
 	//     process (27608), automatic fallback targeting window A (198788) must

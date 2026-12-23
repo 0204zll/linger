@@ -8634,23 +8634,31 @@ const bridgeBytecode =
           return null;
         };
         const validateClickManyTargetShape = item => {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            parseDeliveryMode(item.delivery_mode);
+          }
           if (parseCoordTarget(item)) return;
           if (isNumericIndex(item)) return;
           if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') return;
           if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') return;
           throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
         };
-        const buildClickManyAction = item => {
+        const buildClickManyAction = (item, defaultDeliveryMode) => {
+          const itemMode = item && typeof item === 'object' && !Array.isArray(item)
+            ? parseDeliveryMode(item.delivery_mode)
+            : undefined;
+          const mode = itemMode || defaultDeliveryMode;
+          const withMode = action => (mode ? {...action, delivery_mode: mode} : action);
           const coords = parseCoordTarget(item);
-          if (coords) return {tool: 'click', pid, window_id, x: coords.x, y: coords.y};
+          if (coords) return withMode({tool: 'click', pid, window_id, x: coords.x, y: coords.y});
           if (isNumericIndex(item)) {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item, undefined, parsed.unchangedFrom)};
+            return withMode({tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item, undefined, parsed.unchangedFrom)});
           }
           if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1], parsed.unchangedFrom)};
+            return withMode({tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1], parsed.unchangedFrom)});
           }
           if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name, parsed.unchangedFrom)};
+            return withMode({tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name, parsed.unchangedFrom)});
           }
           throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
         };
@@ -8665,13 +8673,14 @@ const bridgeBytecode =
           if (options.visual !== undefined) {
             throw new Error('clickMany does not accept visual mode; pass {screenshot: true} for a final screenshot');
           }
+          const batchDeliveryMode = parseDeliveryMode(options.delivery_mode);
           const wantScreenshot = options.screenshot === true || options.include_screenshot === true;
           for (const item of targets) validateClickManyTargetShape(item);
           const MAX_BATCH = 20;
           const chunk = targets.slice(0, MAX_BATCH);
           const isFinalChunk = targets.length <= MAX_BATCH;
           const nextView = await send('run_actions', () => {
-            const actions = chunk.map(buildClickManyAction);
+            const actions = chunk.map(item => buildClickManyAction(item, batchDeliveryMode));
             const batchArgs = {actions};
             if (isFinalChunk && wantScreenshot) {
               batchArgs.read = {pid, window_id, include_screenshot: true};
@@ -9849,11 +9858,25 @@ const bridgeBytecode =
             if (appH) return appH.openSheet(targetPath, openOpts);
             return Promise.reject(new Error('openSheet requires an app handle: call const app = await ui.app(name); await app.openSheet(path, opts)'));
           },
-          type: (roleOrIdx, nameOrValue, maybeValue) => {
+          type: (roleOrIdx, nameOrValue, maybeValue, maybeOpts) => {
+            const withTypeMode = (args, mode) => (mode ? {...args, delivery_mode: mode} : args);
             if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
               return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
             }
-            const typeIntoTarget = async (token, rawText) => {
+            if (
+              maybeValue === undefined &&
+              typeof roleOrIdx === 'string' &&
+              nameOrValue &&
+              typeof nameOrValue === 'object' &&
+              !Array.isArray(nameOrValue) &&
+              'delivery_mode' in nameOrValue
+            ) {
+              return sendKey('type_text', () => {
+                assertBoundWindowTarget(nameOrValue);
+                return withTypeMode({pid, window_id, text: roleOrIdx}, parseDeliveryMode(nameOrValue.delivery_mode));
+              });
+            }
+            const typeIntoTarget = async (token, rawText, deliveryMode) => {
               if (parsed.linuxNative) {
                 if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
                 const idx = Number(token.slice(token.indexOf(':') + 1));
@@ -9862,7 +9885,7 @@ const bridgeBytecode =
                 const typedResult = await c.type_text({pid, window_id, text: String(rawText)});
                 return hydrateView(typedResult, revisions.computer, null, true, true, false, wantCompact);
               }
-              return send('type_text', () => ({pid, window_id, element_token: token, text: String(rawText)}));
+              return send('type_text', () => withTypeMode({pid, window_id, element_token: token, text: String(rawText)}, deliveryMode));
             };
             if (
               maybeValue === undefined &&
@@ -9875,7 +9898,8 @@ const bridgeBytecode =
               const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
               if (rawText === undefined) return Promise.reject(new Error('type requires text'));
               try {
-                return typeIntoTarget(resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.element_token, undefined, parsed.unchangedFrom), rawText);
+                const mode = parseDeliveryMode(roleOrIdx.delivery_mode);
+                return typeIntoTarget(resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.element_token, undefined, parsed.unchangedFrom), rawText, mode);
               } catch (err) {
                 return Promise.reject(err);
               }
@@ -9891,39 +9915,50 @@ const bridgeBytecode =
               if (nameOrValue === undefined && typeof roleOrIdx.text === 'string') {
                 return sendKey('type_text', () => {
                   assertBoundWindowTarget(roleOrIdx);
-                  return {pid, window_id, text: roleOrIdx.text};
+                  return withTypeMode({pid, window_id, text: roleOrIdx.text}, parseDeliveryMode(roleOrIdx.delivery_mode));
                 });
               }
               if (hasWindowFields) {
                 return sendKey('type_text', () => {
                   if (nameOrValue === undefined) throw new Error('type requires text');
                   assertBoundWindowTarget(roleOrIdx);
-                  return {pid, window_id, text: String(nameOrValue)};
+                  return withTypeMode({pid, window_id, text: String(nameOrValue)}, parseDeliveryMode(roleOrIdx.delivery_mode));
                 });
               }
             }
             try {
               let token;
               let rawText;
-              if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
+              let deliveryMode;
+              const trailingOpts =
+                maybeOpts && typeof maybeOpts === 'object' && !Array.isArray(maybeOpts)
+                  ? maybeOpts
+                  : (maybeValue && typeof maybeValue === 'object' && !Array.isArray(maybeValue) ? maybeValue : null);
+              if (isRoleNameTuple(roleOrIdx) && (maybeValue === undefined || trailingOpts === maybeValue)) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
                 token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom);
                 rawText = nameOrValue;
+                if (trailingOpts) deliveryMode = parseDeliveryMode(trailingOpts.delivery_mode);
               } else if (maybeValue === undefined && roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) && typeof roleOrIdx.role === 'string') {
                 assertBoundWindowTarget(roleOrIdx);
                 rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
                 if (rawText === undefined) throw new Error('type requires text');
+                deliveryMode = parseDeliveryMode(roleOrIdx.delivery_mode);
                 token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name, parsed.unchangedFrom);
-              } else if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
+              } else if ((maybeValue === undefined || trailingOpts === maybeValue) && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
                 token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom);
                 rawText = nameOrValue;
+                if (trailingOpts) deliveryMode = parseDeliveryMode(trailingOpts.delivery_mode);
               } else {
                 if (maybeValue === undefined) throw new Error('type requires text');
                 token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom);
                 rawText = maybeValue;
+                if (maybeOpts && typeof maybeOpts === 'object' && !Array.isArray(maybeOpts)) {
+                  deliveryMode = parseDeliveryMode(maybeOpts.delivery_mode);
+                }
               }
-              return typeIntoTarget(token, rawText);
+              return typeIntoTarget(token, rawText, deliveryMode);
             } catch (err) {
               return Promise.reject(err);
             }

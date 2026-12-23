@@ -23,7 +23,7 @@ func TestLocalWriteToolJudgesEveryNonReadOnlyLocalAction(t *testing.T) {
 		{"mcp__browser__browser_mouse_wheel", `{"deltaX":0,"deltaY":120}`, false},
 		{"mcp__computer__click", `{"x":1,"y":2}`, true},
 		{"mcp__computer__get_desktop_state", `{}`, runtime.GOOS == "darwin"},
-		{"mcp__computer__bring_to_front", `{}`, runtime.GOOS == "linux"},
+		{"mcp__computer__bring_to_front", `{}`, runtime.GOOS == "linux" || runtime.GOOS == "windows"},
 		{"mcp__computer__type_text", `{"text":"hi"}`, true},
 		{"mcp__computer__set_value", `{"element_token":"s1:1","value":"x"}`, true},
 		{"mcp__computer__scroll", `{}`, false},
@@ -42,7 +42,7 @@ func TestLocalWriteToolJudgesEveryNonReadOnlyLocalAction(t *testing.T) {
 		}
 	}
 	hasBringToFront := slices.Contains(ReadOnlyLocalToolNames(), "mcp__computer__bring_to_front")
-	if want := runtime.GOOS != "linux"; hasBringToFront != want {
+	if want := runtime.GOOS == "darwin"; hasBringToFront != want {
 		t.Errorf("ReadOnlyLocalToolNames contains mcp__computer__bring_to_front = %v, want %v on %s", hasBringToFront, want, runtime.GOOS)
 	}
 }
