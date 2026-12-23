@@ -52,6 +52,10 @@ components:
             created_at: { type: string, format: date-time }
             updated_at: { type: string, format: date-time }
             revision: { type: integer, format: int64 }
+            notified_message_ids:
+              type: array
+              items: { type: string }
+              description: Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions.
             routines:
               type: array
               items:
@@ -92,7 +96,14 @@ components:
           type: array
           maxItems: 200
           items: { $ref: "#/components/schemas/TrackingItemVersion" }
-        prune: { type: boolean }
+        close_if_idle:
+          type: array
+          maxItems: 200
+          description: Idle review only. Skip an item if its revision changed or a Routine is now active.
+          items: { $ref: "#/components/schemas/TrackingItemVersion" }
+        prune:
+          type: boolean
+          description: Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup.
     TrackingItemResult:
       type: object
       required: [items, deleted]
@@ -100,6 +111,9 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/TrackingItem" }
+        planned:
+          type: boolean
+          description: TeamHub handled planning in the write transaction. If absent or false, request planning separately.
         deleted:
           type: array
           items: { type: string }

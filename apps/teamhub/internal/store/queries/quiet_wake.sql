@@ -1,9 +1,9 @@
 -- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent)
+                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(room_id), sqlc.arg(author_actor_id),
         sqlc.arg(agent_actor_id), sqlc.arg(body), sqlc.narg(tracking_item_id), sqlc.arg(source), sqlc.arg(connection_grant),
-        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent));
+        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent), sqlc.narg(plan_item_ids)::text[]);
 
 -- name: LockRoomPendingWakes :exec
 -- Serializes delivery for one Room so wakes go out once and in order.
@@ -18,13 +18,15 @@ WHERE room_id=sqlc.arg(room_id)::text AND delivered_at IS NULL
 ORDER BY created_at, id;
 
 -- name: MarkWakeDelivered :exec
-UPDATE proactive_pending_wakes SET delivered_at=clock_timestamp(), message_id=sqlc.arg(message_id)::text
+UPDATE proactive_pending_wakes SET delivered_at=clock_timestamp(), message_id=sqlc.arg(message_id)::text,
+    body=sqlc.arg(body)::text, plan_item_ids=sqlc.narg(plan_item_ids)::text[]
 WHERE id=sqlc.arg(id)::text;
 
 -- name: DeleteOldDeliveredWakes :exec
 -- Keep recent wake provenance for reply attribution; older replies are already quiet.
 DELETE FROM proactive_pending_wakes
-WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day';
+WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day'
+  AND (tracking_item_id IS NULL AND plan_item_ids IS NULL OR delivered_at < now() - interval '3 months');
 
 -- name: GetRoomLastConversationAt :one
 -- Only answers from a Run started by a delivered wake are excluded. Ordinary
@@ -44,6 +46,12 @@ WHERE m.room_id=sqlc.arg(room_id)::text AND m.message_kind='conversation'
           OR jsonb_typeof(input.payload->'invocationMessageIds')='array'
              AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
     WHERE relation.run_id=m.local_run_id AND relation.relation='initial'
+      AND NOT EXISTS (
+        SELECT 1 FROM agent_local_run_inputs chat
+        JOIN agent_runtime_inputs chat_input USING (context_key,input_id)
+        WHERE chat.run_id=m.local_run_id AND chat.created_at<=m.created_at
+          AND agent_runtime_input_is_chat(chat_input.payload)
+      )
       AND NOT EXISTS (
         SELECT 1 FROM agent_local_run_inputs human_relation
         JOIN agent_runtime_inputs human_input
@@ -105,10 +113,14 @@ UPDATE proactive_conversation_windows SET judged_count=sqlc.arg(judged_count), u
 WHERE room_id=sqlc.arg(room_id)::text AND judged_count=sqlc.arg(expected_judged_count);
 
 -- name: ListOpenTrackingItemsByID :many
-SELECT id, kind, content, due_at, due_text
-FROM memory_index.tracking_items
-WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
-  AND id = ANY(sqlc.arg(ids)::text[]) AND status='open'
+-- Lock in item order like sends and closures, then present by deadline.
+SELECT id, kind, content, due_at, due_text FROM (
+  SELECT id, kind, content, due_at, due_text
+  FROM memory_index.tracking_items
+  WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
+    AND (sqlc.arg(all_open)::boolean OR id = ANY(sqlc.arg(ids)::text[])) AND status='open'
+  ORDER BY id FOR SHARE
+) locked
 ORDER BY due_at NULLS LAST, id;
 
 -- name: DeletePendingWake :exec

@@ -26,7 +26,12 @@ export interface paths {
   "/v0/tracking-items/{actorId}/apply": {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Queue plans for changed open items in the same transaction as the write. */
+        "X-TeamHub-Plan-On-Apply"?: boolean;
+        /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
+        "X-TeamHub-Prune-Closed"?: boolean;
+      };
       path: {
         actorId: components["parameters"]["ActorId"];
       };
@@ -1917,6 +1922,8 @@ export interface components {
       updated_at: string;
       /** Format: int64 */
       revision: number;
+      /** @description Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions. */
+      notified_message_ids?: string[];
       routines: {
         routine_id: string;
         purpose: string;
@@ -1967,10 +1974,15 @@ export interface components {
       create: components["schemas"]["TrackingItemCreate"][];
       update: components["schemas"]["TrackingItemUpdate"][];
       delete: components["schemas"]["TrackingItemVersion"][];
+      /** @description Idle review only. Skip an item if its revision changed or a Routine is now active. */
+      close_if_idle?: components["schemas"]["TrackingItemVersion"][];
+      /** @description Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup. */
       prune: boolean;
     };
     TrackingItemResult: {
       items: components["schemas"]["TrackingItem"][];
+      /** @description TeamHub handled planning in the write transaction. If absent or false, request planning separately. */
+      planned?: boolean;
       deleted: string[];
     };
     TrackingItemPlanRequest: {
@@ -4755,7 +4767,12 @@ export interface operations {
   applyMemoryTrackingItems: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Queue plans for changed open items in the same transaction as the write. */
+        "X-TeamHub-Plan-On-Apply"?: boolean;
+        /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
+        "X-TeamHub-Prune-Closed"?: boolean;
+      };
       path: {
         actorId: components["parameters"]["ActorId"];
       };

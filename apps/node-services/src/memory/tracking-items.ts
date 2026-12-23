@@ -124,6 +124,29 @@ function evidence(
     source_timezone: localTimeZone(),
   };
 }
+// Sends are evidence for the Agent to look up, never evidence of an outcome.
+function promptItems(items: readonly TrackingItem[]) {
+  return items.map(({ notified_message_ids: _ids, ...item }) => item);
+}
+
+// Revisit on the local monthly anniversary from month three onwards.
+// Clamp the day for shorter months without treating a review as progress.
+function dueForReview(item: TrackingItem, day: Date): boolean {
+  if (
+    item.status !== "open" ||
+    item.routines.length ||
+    (item.due_at && Date.parse(item.due_at) > day.getTime())
+  )
+    return false;
+  const updated = new Date(item.updated_at);
+  const months =
+    12 * (day.getFullYear() - updated.getFullYear()) +
+    day.getMonth() -
+    updated.getMonth();
+  const lastDay = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+  return months >= 3 && day.getDate() === Math.min(updated.getDate(), lastDay);
+}
+
 export async function updateTrackingItems(
   input: {
     owner: TrackingOwner;
@@ -132,7 +155,7 @@ export async function updateTrackingItems(
     sessions: readonly TrackingSession[];
     /** Open items to delete with their Routines, left out of the comparison. */
     retract?: readonly TrackingItem[];
-    /** Whether TeamHub also deletes done and expired items; the nightly run does. */
+    /** Nightly maintenance reviews stale open items and prunes old completions. */
     prune?: boolean;
   },
   store: TrackingItemStore,
@@ -143,7 +166,7 @@ export async function updateTrackingItems(
   deleted: number;
   planned: number;
 }> {
-  // Done and expired facts remain visible through the complete reconciliation.
+  // Retained completions prevent re-creation during reconciliation.
   const retracted = new Set(input.retract?.map((item) => item.id));
   const items = new Map(
     (await store.list(input.owner))
@@ -220,7 +243,7 @@ export async function updateTrackingItems(
         user: JSON.stringify({
           ...reconcileContext,
           phase: "reconcile",
-          current_items: page,
+          current_items: promptItems(page),
           candidates: [...candidates].map(([candidate_id, item]) => ({
             candidate_id,
             ...item,
@@ -286,6 +309,16 @@ export async function updateTrackingItems(
         if (changed.has(update.id) || original.status === "done") continue;
         changed.add(update.id);
         const next = evidence(update, refs, input.date);
+        // A replayed observation must not schedule another plan for the same facts.
+        if (
+          update.status === "open" &&
+          original.content === next.content &&
+          original.kind === next.kind &&
+          original.due_text === next.due_text &&
+          (original.due_at ? new Date(original.due_at).toISOString() : null) ===
+            next.due_at
+        )
+          continue;
         items.set(update.id, { ...original, ...next, status: update.status });
         const pending = creates.get(update.id);
         if (pending) {
@@ -322,15 +355,56 @@ export async function updateTrackingItems(
       });
     }
   }
+  const idle: S["TrackingItemVersion"][] = [];
+  if (input.prune ?? true) {
+    const day = new Date(Date.parse(localDateWindow(input.date).endIso) - 1);
+    const review = [...items.values()].filter(
+      (item) =>
+        !creates.has(item.id) &&
+        !updates.has(item.id) &&
+        // Older servers cannot guard review decisions against a new Routine.
+        Array.isArray(item.notified_message_ids) &&
+        dueForReview(item, day),
+    );
+    for (let offset = 0; offset < review.length; offset += 100) {
+      const page = review.slice(offset, offset + 100);
+      const result = (await request({
+        owner: input.owner,
+        system,
+        user: JSON.stringify({
+          phase: "review",
+          human: input.humanName,
+          date: input.date,
+          timezone: localTimeZone(),
+          current_items: promptItems(page),
+        }),
+        schemaName: "tracking_review",
+        schema: objectSchema({
+          close: arrayOf({ type: "string", enum: page.map((item) => item.id) }),
+        }),
+        reasoningEffort: "medium",
+      })) as { close: string[] };
+      if (!Array.isArray(result.close))
+        throw new Error("Invalid Tracking Item review");
+      for (const id of new Set(result.close)) {
+        const item = page.find((entry) => entry.id === id);
+        if (!item) throw new Error("Unknown Tracking Item review target");
+        idle.push({ id, expected_revision: item.revision });
+      }
+    }
+  }
   const commands: Array<{
     create?: TrackingItemCreate;
     update?: S["TrackingItemUpdate"];
+    review?: S["TrackingItemVersion"];
   }> = [
     ...[...creates.values()].map((create) => ({ create })),
     ...[...updates.values()].map((update) => ({ update })),
+    ...idle.map((review) => ({ review })),
   ];
   let deleted = 0;
   const changed = new Set<string>();
+  let closedByReview = 0;
   const retractions = (input.retract ?? []).map((item) => ({
     id: item.id,
     expected_revision: item.revision,
@@ -338,27 +412,34 @@ export async function updateTrackingItems(
   // Even an empty day performs cleanup, after retaining done evidence above.
   for (let offset = 0; offset < Math.max(1, commands.length); offset += 200) {
     const batch = commands.slice(offset, offset + 200);
+    const review = batch.flatMap((c) => (c.review ? [c.review] : []));
     const result = await store.apply(input.owner, {
+      ...(review.length ? { close_if_idle: review } : {}),
       create: batch.flatMap((c) => (c.create ? [c.create] : [])),
       update: batch.flatMap((c) => (c.update ? [c.update] : [])),
       delete: offset === 0 ? retractions : [],
       prune: (input.prune ?? true) && offset + 200 >= commands.length,
     });
     deleted += result.deleted.length;
-    for (const item of result.items)
-      if (item.status === "open") changed.add(item.id);
+    const legacyPlan: string[] = [];
+    for (const item of result.items) {
+      if (item.status === "open" && !result.deleted.includes(item.id)) {
+        changed.add(item.id);
+        if (!result.planned) legacyPlan.push(item.id);
+      } else if (review.some((candidate) => candidate.id === item.id)) {
+        closedByReview++;
+      }
+    }
+    // An older TeamHub ignores the header. Finish each such batch before
+    // attempting another write, so later conflicts cannot strand this plan.
+    if (legacyPlan.length) await store.plan(input.owner, legacyPlan);
     for (const id of result.deleted) changed.delete(id);
   }
-  // New or changed open matters go back to AnotherMe, which decides their
-  // Routines; Memory never writes reminders itself.
-  const planned = [...changed];
-  for (let offset = 0; offset < planned.length; offset += 200)
-    await store.plan(input.owner, planned.slice(offset, offset + 200));
   return {
     created: creates.size,
-    updated: updates.size,
+    updated: updates.size + closedByReview,
     deleted,
-    planned: planned.length,
+    planned: changed.size,
   };
 }
 /**
@@ -416,7 +497,7 @@ export async function refreshPocketNoteTrackingItems(
         // model does not read the note a second time.
         sessions: [{ source_ref: "S1", content: session.content }],
         phase: "retract",
-        current_items: fromNote,
+        current_items: promptItems(fromNote),
       }),
       schemaName: "tracking_retract",
       schema: TRACKING_RETRACT_SCHEMA,
@@ -488,19 +569,29 @@ export function trackingSessionPath(logicalPath: string): string {
 /** A concurrent edit invalidated the model's reconciliation snapshot. */
 export class TrackingRevisionConflict extends Error {}
 
-export function teamHubTrackingItemStore(): TrackingItemStore {
-  const access = teamHubContentAccess();
-  const client = createTeamHubTrackingItemClient({
-    baseUrl: access.baseUrl,
-    serviceToken: access.token,
-    fetch: teamHubFetch(access.fetch),
-  });
+export function teamHubTrackingItemStore(
+  access = teamHubContentAccess(),
+): TrackingItemStore {
+  const send = teamHubFetch(access.fetch);
+  const client = (plan = false, prune = false) =>
+    createTeamHubTrackingItemClient({
+      baseUrl: access.baseUrl,
+      serviceToken: access.token,
+      fetch: plan
+        ? (url, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set("X-TeamHub-Plan-On-Apply", "true");
+            if (prune) headers.set("X-TeamHub-Prune-Closed", "true");
+            return send(url, { ...init, headers });
+          }
+        : send,
+    });
   return {
     async list(owner) {
       const items: TrackingItem[] = [];
       let cursor = "";
       do {
-        const response = await client.list(
+        const response = await client().list(
           owner.ownerActorId,
           { limit: 200, cursor, include_closed: true },
           AbortSignal.timeout(30_000),
@@ -514,9 +605,11 @@ export function teamHubTrackingItemStore(): TrackingItemStore {
       return items;
     },
     async apply(owner, changes) {
-      const response = await client.apply(
+      // Legacy servers delete overdue open items for prune=true. They
+      // ignore the new header and still commit the rest of this batch.
+      const response = await client(true, changes.prune).apply(
         owner.ownerActorId,
-        changes,
+        { ...changes, prune: false },
         AbortSignal.timeout(30_000),
       );
       if (response.status === 409)
@@ -526,7 +619,7 @@ export function teamHubTrackingItemStore(): TrackingItemStore {
       return (await response.json()) as S["TrackingItemResult"];
     },
     async plan(owner, itemIds) {
-      const response = await client.plan(
+      const response = await client().plan(
         owner.ownerActorId,
         { item_ids: [...itemIds] },
         AbortSignal.timeout(30_000),

@@ -1,36 +1,44 @@
--- name: GetRunProactiveWakeSource :one
--- The source of the delivered proactive wake that started this Run in this
--- Room, if one did. A Room notification input names the Messages it carries
--- in payload invocationMessageIds. A wake steered into a Run already answering
--- the Human does not make that Run proactive. Mixed initial inputs and any
--- Human input already attached when this Message is sent keep it ordinary.
--- Resolve the Run's message IDs once so the Human check can use messages.id
--- instead of evaluating JSON containment across the Room's message history.
+-- name: ListRunFollowUpOrigins :many
+-- Attribute only the initial wake, but include every applied steer when
+-- deciding whether a Run still has work. Pending steers have no relation.
+-- Resolve each input's Message IDs once. Human checks and wake matches
+-- then use IDs without scanning the Room's conversation history.
 WITH run_inputs AS MATERIALIZED (
-  SELECT relation.relation, input.source_message_id, input.payload->'invocationMessageIds' AS invocation_ids
+  SELECT relation.relation, relation.context_key, relation.input_id,
+         input.source_message_id, input.source_inbox_id,
+         input.payload->'invocationMessageIds' AS invocation_ids
   FROM agent_local_run_inputs relation
-  JOIN agent_runtime_inputs input
-    ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+  JOIN agent_runtime_inputs input USING (context_key,input_id)
   WHERE relation.run_id=sqlc.arg(run_id)::text
 ),
 message_refs AS MATERIALIZED (
-  SELECT relation, source_message_id AS message_id
-  FROM run_inputs
-  WHERE source_message_id IS NOT NULL
+  SELECT input_id, source_message_id AS message_id
+  FROM run_inputs WHERE source_message_id IS NOT NULL
   UNION
-  SELECT relation, invocation.value #>> '{}' AS message_id
+  SELECT input_id, invocation.value #>> '{}' AS message_id
   FROM run_inputs
   CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
   ) AS invocation(value)
-  -- Message IDs are JSON string elements even when they contain only digits.
   WHERE jsonb_typeof(invocation.value)='string'
+),
+wakes AS (
+  SELECT ref.input_id, w.*
+  FROM message_refs ref
+  JOIN proactive_pending_wakes w ON w.room_id=sqlc.arg(room_id)::text AND w.message_id=ref.message_id
+  WHERE w.delivered_at IS NOT NULL
 )
-SELECT wake.source
-FROM message_refs ref
-JOIN proactive_pending_wakes wake
-  ON wake.room_id=sqlc.arg(room_id)::text AND wake.message_id=ref.message_id
-WHERE ref.relation='initial' AND wake.delivered_at IS NOT NULL
+SELECT (input.relation='initial')::boolean AS initial,
+       coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
+       coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
+       wake.plan_item_ids
+FROM run_inputs input
+LEFT JOIN wakes wake ON wake.input_id=input.input_id
+LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
+ AND callback.task_id=substr(input.source_inbox_id,10)
+ AND callback.coordinator_context_key=input.context_key
+ AND callback.tracking_item_id IS NOT NULL
+WHERE NOT agent_local_run_serves_chat(sqlc.arg(run_id)::text)
   AND NOT EXISTS (
     SELECT 1 FROM message_refs human_ref
     JOIN messages human_message ON human_message.id=human_ref.message_id
@@ -38,8 +46,16 @@ WHERE ref.relation='initial' AND wake.delivered_at IS NOT NULL
     WHERE human_message.room_id=sqlc.arg(room_id)::text
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
-ORDER BY wake.delivered_at, wake.id
-LIMIT 1;
+ORDER BY input.relation, wake.delivered_at, wake.id;
+
+-- name: LockReplyTrackingItems :many
+-- Explicit and inferred IDs must lock in the same order before any Room
+-- sequence is allocated. A later notification append must not upgrade a
+-- shared lock held by another sender.
+SELECT id, revision FROM memory_index.tracking_items
+WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
+  AND id=ANY(sqlc.arg(ids)::text[]) AND status='open'
+ORDER BY id FOR NO KEY UPDATE;
 
 -- name: CreateProactiveOutput :exec
 -- Only the first Message of a wake Run is its output.
@@ -72,13 +88,12 @@ ORDER BY version DESC
 LIMIT 1;
 
 -- name: ListProactiveTrackingItems :many
--- The Human's current Tracking Items, by Memory's rule: current until due, or
--- for three months when undated.
+-- Use the nearest deadlines on both sides of now. One lookahead row lets
+-- the Agent distinguish a complete list from a bounded prompt preview.
 SELECT id,kind,content,due_at FROM memory_index.tracking_items
 WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text AND status='open'
-  AND coalesce(due_at>=now(),created_at>=now()-interval '3 months')
-ORDER BY due_at NULLS LAST,created_at
-LIMIT 100;
+ORDER BY abs(extract(epoch FROM (due_at - now()))) NULLS LAST, updated_at DESC, id
+LIMIT 101;
 
 -- name: LockConnectionAutoReminders :one
 -- Share-locks a connection against its auto reminders switch and reads the
