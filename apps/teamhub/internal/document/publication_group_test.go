@@ -7,6 +7,67 @@ import (
 	"unicode/utf8"
 )
 
+func TestHTMLExcerptSkipsFallbackMarkupAndTitles(t *testing.T) {
+	for _, hidden := range []string{
+		"<iframe><p>Fallback</p></iframe>",
+		"<noembed><b>Fallback</b></noembed>",
+		"<noframes><div>Fallback</div></noframes>",
+		"<svg><title>Logo</title></svg>",
+		"<title>Late metadata</title>",
+		"<div style='display: none'>Draft</div>",
+		"<span style='color:red; VISIBILITY: hidden !important'>Draft</span>",
+		"<div style='mso-hide:all'>Draft</div>",
+		"<div style='display:none /* preview */'>Draft</div>",
+		"<div style=\"content:'unfinished\n;display:none\">Draft</div>",
+		"<div style='content:\"unfinished\n;visibility:hidden'>Draft</div>",
+		"<div style='/* ui */ visibility /* key */ : /* value */ hidden ! /* required */ important'>Draft</div>",
+		"<div style='color:red; mso-hide:all /* preview; */'>Draft</div>",
+	} {
+		raw := "<body><p>Before</p>" + hidden + "<p>After</p></body>"
+		if got := ExtractTextExcerpt("text/html", "file.html", []byte(raw)); got != "Before After" {
+			t.Errorf("excerpt with %q = %q", hidden, got)
+		}
+	}
+}
+
+func TestHTMLExcerptKeepsVisibleStyles(t *testing.T) {
+	for _, style := range []string{
+		"--mobile-display:none", "--visibility:hidden", "display:none-other", "visibility:hidden-label",
+		"color:red /* ; display:none; */", "content:'text; visibility:hidden; more'", "display:no/**/ne",
+		"color:red /* note\n; display:none; */", "content:'line\\\n; display:none; more'",
+	} {
+		raw := `<p style="` + style + `">Visible report</p>`
+		if got := ExtractTextExcerpt("text/html", "file.html", []byte(raw)); got != "Visible report" {
+			t.Errorf("visible paragraph with %q returned %q", style, got)
+		}
+	}
+}
+
+func TestHTMLExcerptBlockBoundaries(t *testing.T) {
+	raw := "<dl><dt>Status</dt><dd>Ready</dd></dl><p>Re<strong>view</strong></p>"
+	if got := ExtractTextExcerpt("text/html", "file.html", []byte(raw)); got != "Status Ready Review" {
+		t.Errorf("compact HTML excerpt = %q", got)
+	}
+}
+
+func TestHTMLFolderExcerpt(t *testing.T) {
+	raw := `<head><title>Metadata</title><style>p { color: red }</style></head>
+	<body><script>setup()</script><template>Draft</template><div hidden>Secret</div>
+	<h1 data-range="a > b">R&amp;D</h1><p>Re<strong>view</strong><br>3 &lt; 4 &amp;lt;</p></body>`
+	const want = "R&D Review 3 < 4 &lt;"
+	for _, tc := range []struct{ media, filename string }{
+		{"text/html; charset=utf-8", "report"},
+		{"application/octet-stream", "report.HTML"},
+	} {
+		if got := ExtractTextExcerpt(tc.media, tc.filename, []byte(raw)); got != want {
+			t.Errorf("excerpt = %q, want %q", got, want)
+		}
+	}
+	if got := ExtractTextExcerpt("text/html", "file.html", []byte("<p>Lead</p><script>incomplete")); got != "Lead" {
+		t.Errorf("truncated HTML excerpt = %q", got)
+	}
+}
+
 func TestExtractTextExcerpt(t *testing.T) {
 	t.Run("strips frontmatter, redundant heading, markdown formatting, and code fences", func(t *testing.T) {
 		raw := "\uFEFF---\ntitle: Test\ntags: [qa]\n---\n\n# 01-desktop-install\n\n```bash\necho skip\n```\n\nCovers **macOS**, _Windows_, and [Linux](https://example.test) install checklists.\n- Upgrade retention check\n"
@@ -52,6 +113,40 @@ func TestExtractTextExcerpt(t *testing.T) {
 			t.Fatalf("expected empty for NUL bytes, got %q", got)
 		}
 	})
+}
+
+func TestExcerptKeepsHTMLClosureBeforeFence(t *testing.T) {
+	for _, block := range []string{
+		"<!--\ndraft note\n--> Launch checklist for macOS",
+		"<pre>\nexample\n</pre> Launch checklist for macOS",
+	} {
+		// Adding a fenced example must not change the preceding excerpt.
+		want := ExtractTextExcerpt("text/markdown", "notes.md", []byte(block))
+		got := ExtractTextExcerpt("text/markdown", "notes.md", []byte(block+"\n\n~~~\ncode\n~~~"))
+		if got != want || !strings.Contains(got, "Launch checklist for macOS") {
+			t.Errorf("excerpt for %q with fence = %q, want %q", block, got, want)
+		}
+	}
+}
+
+func TestExcerptMatchesOpeningFence(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"Before\n````md\n```go\nexample\n```\n````\nAfter", "Before After"},
+		{"Before\n~~~\n```\nexample\n~~~~  \nAfter", "Before After"},
+		{"Before\n```\n```text\nexample\n```\nAfter", "Before After"},
+		{"Before\n~~~~\n~~~\nexample", "Before"},
+		{"Before\n~~~md\n    ~~~\nexample\n~~~\nAfter", "Before After"},
+		{"Before\n   ~~~md\n\t~~~\nexample\n   ~~~\t\nAfter", "Before After"},
+		{"Before\n    ```\nAfter", "Before After"},
+		{"10. Run\n\n    ```sh\n    echo demo\n    ```\n\n    Done", "Run Done"},
+		{"> Before\n> ~~~md\n> example\n> ~~~\n> After", "Before After"},
+		{"- Before\n  ~~~\n  example\n\nAfter", "Before After"},
+		{"Before\n```inline```\nAfter", "Before inline After"},
+	} {
+		if got := ExtractTextExcerpt("text/markdown", "notes.md", []byte(tc.raw)); got != tc.want {
+			t.Errorf("excerpt of %q = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
 }
 
 func TestSanitizeArchiveRootName(t *testing.T) {
