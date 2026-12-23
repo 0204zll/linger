@@ -15255,3 +15255,30 @@ return { wid: v.window_id, hasPrint: v.text.includes("Print") };
 		t.Fatalf("expected cold-launch polling to find window on poll 3, got val=%s polls=%d", res.Value, pidPolls)
 	}
 }
+
+func TestWindowsViewBringToFrontUnavailableMethodKeepsViewUsable(t *testing.T) {
+	clicked := false
+	r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=42 snapshot_id=s1\n- [1] Button \"Send\""}]}`), nil
+		case "bring_to_front":
+			return nil, errors.New("UI method is unavailable: computer.bring_to_front")
+		case "click":
+			clicked = true
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.window(42, 7).observe();
+v = await v.bringToFront();
+await v.click(1);
+return { ok: true };
+`)
+	if !clicked || !strings.Contains(string(res.Value), `"ok":true`) {
+		t.Fatalf("expected follow-up click after unavailable Windows bringToFront to succeed, clicked=%v val=%s", clicked, res.Value)
+	}
+}

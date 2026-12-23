@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os/exec"
@@ -4588,4 +4589,112 @@ func TestUnifiedUIHumanPageErrorCodePropagationAcrossToolServer(t *testing.T) {
 		t.Fatalf("unexpected reopen failure before unknown-outcome check: %+v", reopenForUnknown)
 	}
 	checkSensitiveEscalation("unknown_outcome", "COMPUTER_ACTION_UNKNOWN", "stop")
+}
+
+func TestUIExecFailedBatchCarriesRefusalMetadataAndLogOmitsGuestText(t *testing.T) {
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	var failStep atomic.Int32
+	failStep.Store(1)
+	var clickCalls atomic.Int32
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=198788 pid=27608 snapshot_id=s1\n- [1] AXButton \"First\"\n- [2] AXButton \"Second\""}]}`), nil
+		case "click":
+			n := clickCalls.Add(1)
+			if n == failStep.Load() {
+				return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"uipi blocked"}],"structuredContent":{"code":"background_uipi_blocked"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	journal, err := openJournal(filepath.Join(t.TempDir(), "batch-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{manager: mgr, label: "batch-op", spec: provider.OperationSpec{AgentID: "agent-batch"}}
+	sess := &cuaSession{op: op, client: client, label: "batch-op", started: true, permitted: true, goos: "windows"}
+
+	f := newUIRuntimeDriverFixtureForOS(t, "windows", false, "computer", []string{"get_window_state", "click", "run_actions"}, func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "run_actions" {
+			return sess.runActions(ctx, args)
+		}
+		return sess.call(ctx, name, args)
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Step 1 of clickMany fails with UIPI block -> outer ui_exec response
+	//    preserves driver_subcode, circuit_breaker, and escalation:"ask_user".
+	parseResp := func(raw json.RawMessage) map[string]any {
+		t.Helper()
+		var env struct {
+			IsError    bool           `json:"isError"`
+			Structured map[string]any `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatalf("decode ui_exec response: %v (%s)", err, raw)
+		}
+		if !env.IsError {
+			t.Fatalf("expected error response, got %s", raw)
+		}
+		return env.Structured
+	}
+	batch1 := parseResp(f.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.clickMany([1, 2]);
+`))
+	if batch1["driver_subcode"] != "background_uipi_blocked" || batch1["circuit_breaker"] != true || batch1["escalation"] != "ask_user" {
+		t.Fatalf("batch step-1 UIPI refusal lost metadata: %+v", batch1)
+	}
+
+	// 2. Step 1 succeeds and step 2 fails with UIPI block -> outer ui_exec still
+	//    carries refusal metadata and does not mark the partial batch not_dispatched.
+	clickCalls.Store(0)
+	failStep.Store(2)
+	batch2 := parseResp(f.execute(t, `
+const v = await ui.window(27608, 198788).observe();
+await v.clickMany([1, 2]);
+`))
+	if batch2["driver_subcode"] != "background_uipi_blocked" || batch2["circuit_breaker"] != true || batch2["escalation"] != "ask_user" {
+		t.Fatalf("batch step-2 UIPI refusal lost metadata: %+v", batch2)
+	}
+	receipts, _ := batch2["receipts"].([]any)
+	if len(receipts) == 0 {
+		t.Fatalf("expected receipts in batch2 response: %+v", batch2)
+	}
+	lastReceipt, _ := receipts[len(receipts)-1].(map[string]any)
+	if lastReceipt["status"] == "not_dispatched" {
+		t.Fatalf("partial batch with completed step 1 must not be marked not_dispatched: %+v", lastReceipt)
+	}
+
+	// 3. Free-form guest throws (unquoted and >200-char truncated quoted text)
+	//    must never appear in ui_exec.failed warning logs.
+	logBuf.Reset()
+	_ = parseResp(f.execute(t, `throw new Error("UNQUOTED_SECRET_ALICE_Q4_FINANCIALS");`))
+	_ = parseResp(f.execute(t, `throw new Error('prefix "' + 'X'.repeat(210) + 'TRUNCATED_SECRET_TAIL"');`))
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"msg":"ui_exec.failed"`) || !strings.Contains(logged, `"error_category":"script_error"`) {
+		t.Fatalf("expected structured ui_exec.failed warning log, got %s", logged)
+	}
+	if strings.Contains(logged, "UNQUOTED_SECRET_ALICE_Q4_FINANCIALS") || strings.Contains(logged, "TRUNCATED_SECRET_TAIL") || strings.Contains(logged, "XXXXXX") {
+		t.Fatalf("ui_exec.failed log leaked guest error text: %s", logged)
+	}
 }

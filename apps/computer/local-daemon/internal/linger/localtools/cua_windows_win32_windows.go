@@ -312,14 +312,19 @@ func windowsSystemDirectoryOS() string {
 	return strings.TrimSpace(dir)
 }
 
-func windowsForegroundPIDOS() (int, error) {
+func windowsForegroundWindowOS() (int, int64, error) {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	var pid uint32
 	procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	return int(pid), nil
+	return int(pid), int64(hwnd), nil
+}
+
+func windowsForegroundPIDOS() (int, error) {
+	pid, _, err := windowsForegroundWindowOS()
+	return pid, err
 }
 
 func windowsIsLingerHostPIDOS(pid int) bool {

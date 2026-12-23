@@ -17,6 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
@@ -184,18 +187,42 @@ func testMCPClient(t *testing.T, handle func(method string, params json.RawMessa
 	return client
 }
 
+type recordingUIRequester struct {
+	inputs []string
+	allow  func(input string) bool
+}
+
+func (r *recordingUIRequester) Request(_ string, request map[string]any, respond func(json.RawMessage) error) error {
+	action := request["action"].(map[string]any)
+	input, _ := action["input"].(string)
+	r.inputs = append(r.inputs, input)
+	if r.allow == nil || r.allow(input) {
+		return respond(json.RawMessage(`{"decision":"allow"}`))
+	}
+	return respond(json.RawMessage(`{"decision":"deny","message":"foreground review denied"}`))
+}
+func (*recordingUIRequester) Forget(string) {}
+
 func TestWindowsControlledForegroundFallback(t *testing.T) {
 	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
 	origHost := isLingerHostApp
+	origChromium := windowsIsChromiumWindow
 	t.Cleanup(func() {
 		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
 		isLingerHostApp = origHost
+		windowsIsChromiumWindow = origChromium
 	})
 	var front atomic.Int64
+	var frontWID atomic.Int64
 	var raises atomic.Bool
+	var raiseWrongWindow atomic.Bool
 	raises.Store(true)
 	front.Store(999)
+	frontWID.Store(9990)
 	frontmostPID = func(context.Context) (int, error) { return int(front.Load()), nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return int(front.Load()), frontWID.Load(), nil }
 	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
 
 	type callRecord struct {
@@ -220,6 +247,13 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 			if req.Name == "bring_to_front" && raises.Load() {
 				if pid, ok := req.Arguments["pid"].(float64); ok {
 					front.Store(int64(pid))
+				}
+				if wid, ok := req.Arguments["window_id"].(float64); ok {
+					if raiseWrongWindow.Load() {
+						frontWID.Store(int64(wid) + 11)
+					} else {
+						frontWID.Store(int64(wid))
+					}
 				}
 			}
 			return handler(req.Name, req.Arguments), nil
@@ -255,6 +289,7 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 
 	// 2. When user switched to an unrelated app after lease, escalation must fail with COMPUTER_USER_TOOK_OVER.
 	front.Store(4444)
+	frontWID.Store(44440)
 	isLingerHostApp = func(context.Context, int) bool { return false }
 	_, _, _, takeoverErr := sess.sendWindowsInputDetailed(t.Context(), "scroll", map[string]any{
 		"pid":       27608.0,
@@ -267,6 +302,7 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 
 	// 3. UIPI block must NOT escalate to foreground.
 	front.Store(999)
+	frontWID.Store(9990)
 	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
 	uipiSess, uipiCalls := newSession(t, func(name string, _ map[string]any) json.RawMessage {
 		return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"uipi"}],"structuredContent":{"code":"background_uipi_blocked"}}`)
@@ -291,10 +327,11 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 		t.Fatalf("expected shared browser not to escalate: res=%s act=%v err=%v calls=%+v", chromeRes, chromeAct, chromeErr, *chromeCalls)
 	}
 
-	// 5. bring_to_front reports success but the OS keeps another window in
-	//    front: no foreground input is dispatched, the background refusal stands.
+	// 5. bring_to_front reports success but the OS keeps another PID in front:
+	//    no foreground input is dispatched, the background refusal stands.
 	raises.Store(false)
 	front.Store(999)
+	frontWID.Store(9990)
 	stuckSess, stuckCalls := newSession(t, func(name string, args map[string]any) json.RawMessage {
 		if name == "scroll" {
 			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`)
@@ -308,7 +345,6 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 	if stuckErr != nil || stuckAct || !failed(stuckRes) || len(*stuckCalls) != 2 || (*stuckCalls)[1].name != "bring_to_front" {
 		t.Fatalf("expected no foreground dispatch when target did not come to the front: res=%s act=%v err=%v calls=%+v", stuckRes, stuckAct, stuckErr, *stuckCalls)
 	}
-	// An explicit foreground request in the same state is refused before dispatch.
 	_, _, _, explicitErr := stuckSess.sendWindowsInputDetailed(t.Context(), "type_text", map[string]any{
 		"pid":           27608.0,
 		"window_id":     198788.0,
@@ -323,12 +359,200 @@ func TestWindowsControlledForegroundFallback(t *testing.T) {
 			t.Fatalf("type_text must not be dispatched when target is not in front: %+v", *stuckCalls)
 		}
 	}
+
+	// 6. Two windows belonging to the same PID: foreground stays on another HWND
+	//    of the same process (198799 instead of 198788) -> must refuse foreground dispatch.
+	raises.Store(true)
+	raiseWrongWindow.Store(true)
+	front.Store(999)
+	frontWID.Store(9990)
+	samePIDSess, samePIDCalls := newSession(t, func(name string, args map[string]any) json.RawMessage {
+		if name == "scroll" {
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`)
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`)
+	})
+	samePIDRes, samePIDAct, _, samePIDErr := samePIDSess.sendWindowsInputDetailed(t.Context(), "scroll", map[string]any{
+		"pid":       27608.0,
+		"window_id": 198788.0,
+	}, false, false)
+	if samePIDErr != nil || samePIDAct || !failed(samePIDRes) || len(*samePIDCalls) != 2 {
+		t.Fatalf("same-PID different-HWND must block foreground retry: res=%s act=%v err=%v calls=%+v", samePIDRes, samePIDAct, samePIDErr, *samePIDCalls)
+	}
+	_, _, _, samePIDExplicitErr := samePIDSess.sendWindowsInputDetailed(t.Context(), "type_text", map[string]any{
+		"pid":           27608.0,
+		"window_id":     198788.0,
+		"text":          "secret",
+		"delivery_mode": "foreground",
+	}, false, false)
+	if uiruntime.ErrorCode(samePIDExplicitErr) != "COMPUTER_INPUT_NOT_SENT" || !errors.Is(samePIDExplicitErr, errNotSent) {
+		t.Fatalf("expected same-PID wrong-HWND explicit foreground refusal, got %v", samePIDExplicitErr)
+	}
+	raiseWrongWindow.Store(false)
+
+	// 7. Explicit delivery_mode:"background" must remain background-only (no
+	//    Chromium double_click promotion and no fallback retry).
+	front.Store(999)
+	frontWID.Store(9990)
+	windowsIsChromiumWindow = func(pid, wid int64) bool { return pid == 27608 && wid == 198788 }
+	bgSess, bgCalls := newSession(t, func(name string, args map[string]any) json.RawMessage {
+		return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`)
+	})
+	bgScrollRes, bgScrollAct, _, bgScrollErr := bgSess.sendWindowsInputDetailed(t.Context(), "scroll", map[string]any{
+		"pid":           27608.0,
+		"window_id":     198788.0,
+		"delivery_mode": "background",
+	}, false, false)
+	if bgScrollErr != nil || bgScrollAct || !failed(bgScrollRes) || len(*bgCalls) != 1 {
+		t.Fatalf("explicit background scroll escalated: res=%s act=%v err=%v calls=%+v", bgScrollRes, bgScrollAct, bgScrollErr, *bgCalls)
+	}
+	bgDblRes, bgDblAct, _, bgDblErr := bgSess.sendWindowsInputDetailed(t.Context(), "double_click", map[string]any{
+		"pid":           27608.0,
+		"window_id":     198788.0,
+		"delivery_mode": "background",
+	}, false, false)
+	if bgDblErr != nil || bgDblAct || !failed(bgDblRes) || len(*bgCalls) != 2 || (*bgCalls)[1].args["delivery_mode"] != "background" {
+		t.Fatalf("explicit background Chromium double_click escalated: res=%s act=%v err=%v calls=%+v", bgDblRes, bgDblAct, bgDblErr, *bgCalls)
+	}
+
+	// 8. Foreground upgrade submits delivery_mode:"foreground" to ReviewTool
+	//    (bypassing GUIReuseKey background approval reuse) before bring_to_front.
+	front.Store(999)
+	frontWID.Store(9990)
+	identity := mcpproxy.OperationIdentity{OperationID: "win-fg-review", ExecutionLeaseID: "lease", RuntimeType: "codex"}
+	set, err := mcpproxy.Open(t.Context(), nil, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	if err := set.PrivatizeComputerTools(identity, true); err != nil {
+		t.Fatal(err)
+	}
+	req := &recordingUIRequester{allow: func(input string) bool {
+		return !strings.Contains(input, `"delivery_mode":"foreground"`)
+	}}
+	clearReviewer, err := set.RegisterToolReviewer(&permission.Reviewer{Requester: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clearReviewer)
+	// First review background press_key (pagedown) -> allowed & cached in GUIReuseKey.
+	if err := set.ReviewTool(t.Context(), "computer", "press_key", json.RawMessage(`{"pid":27608,"window_id":198788,"key":"pagedown"}`)); err != nil {
+		t.Fatalf("initial background press_key review failed: %v", err)
+	}
+	// A second background press_key reuses the cached verdict (still 1 requester call).
+	if err := set.ReviewTool(t.Context(), "computer", "press_key", json.RawMessage(`{"pid":27608,"window_id":198788,"key":"pagedown"}`)); err != nil {
+		t.Fatalf("reused background press_key review failed: %v", err)
+	}
+	if len(req.inputs) != 1 {
+		t.Fatalf("expected GUIReuseKey to cache background press_key, got %d requester calls", len(req.inputs))
+	}
+	revSess, revCalls := newSession(t, func(name string, args map[string]any) json.RawMessage {
+		if name == "press_key" && args["delivery_mode"] != "foreground" {
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`)
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`)
+	})
+	revSess.op.set = set
+	_, revAct, _, revErr := revSess.sendWindowsInputDetailed(t.Context(), "press_key", map[string]any{
+		"pid":       27608.0,
+		"window_id": 198788.0,
+		"key":       "pagedown",
+	}, false, false)
+	if revErr == nil || !errors.Is(revErr, errNotSent) || revAct || len(*revCalls) != 1 {
+		t.Fatalf("expected foreground upgrade to be denied before bring_to_front: act=%v err=%v calls=%+v", revAct, revErr, *revCalls)
+	}
+	if len(req.inputs) != 2 || !strings.Contains(req.inputs[1], `"delivery_mode":"foreground"`) {
+		t.Fatalf("expected second ReviewTool call with delivery_mode:foreground, got %v", req.inputs)
+	}
+	// Chromium double_click with omitted delivery_mode also sends delivery_mode:"foreground"
+	// to ReviewTool before bringing the window to the front.
+	_, dblRevAct, _, dblRevErr := revSess.sendWindowsInputDetailed(t.Context(), "double_click", map[string]any{
+		"pid":       27608.0,
+		"window_id": 198788.0,
+	}, false, false)
+	if dblRevErr == nil || !errors.Is(dblRevErr, errNotSent) || dblRevAct || len(*revCalls) != 1 {
+		t.Fatalf("expected Chromium double_click foreground review denial before bring_to_front: act=%v err=%v calls=%+v", dblRevAct, dblRevErr, *revCalls)
+	}
+	if len(req.inputs) != 3 || !strings.Contains(req.inputs[2], `"delivery_mode":"foreground"`) {
+		t.Fatalf("expected third ReviewTool call with delivery_mode:foreground, got %v", req.inputs)
+	}
 }
 
-func TestRedactedUIErrorReasonDropsQuotedUserContent(t *testing.T) {
-	got := redactedUIErrorReason("COMPUTER_EXPECTATION_FAILED: expected \"Draft saved\", actual 'secret value' in `field`\nsecond line")
-	if strings.Contains(got, "Draft saved") || strings.Contains(got, "secret value") || strings.Contains(got, "field") || strings.Contains(got, "second line") || !strings.HasPrefix(got, "COMPUTER_EXPECTATION_FAILED: expected") {
-		t.Fatalf("redactedUIErrorReason leaked user content: %q", got)
+func TestWindowsForegroundActivationUnknownOutcomeKeepsJournalFence(t *testing.T) {
+	origFront := frontmostPID
+	origFrontWin := windowsForegroundWindow
+	origHost := isLingerHostApp
+	origChromium := windowsIsChromiumWindow
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		windowsForegroundWindow = origFrontWin
+		isLingerHostApp = origHost
+		windowsIsChromiumWindow = origChromium
+	})
+	frontmostPID = func(context.Context) (int, error) { return 999, nil }
+	windowsForegroundWindow = func(context.Context) (int, int64, error) { return 999, 9990, nil }
+	isLingerHostApp = func(_ context.Context, pid int) bool { return pid == 999 }
+
+	client := testMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != "tools/call" {
+			return json.RawMessage(`{}`), nil
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &req)
+		switch req.Name {
+		case "scroll":
+			return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"refused"}],"structuredContent":{"code":"background_unavailable"}}`), nil
+		case "bring_to_front":
+			// Simulate lost reply / transport error -> client.request returns errOutcomeUnknown.
+			return nil, errors.New("simulated lost reply")
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	})
+	journal, err := openJournal(filepath.Join(t.TempDir(), "journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{journal: journal, goos: "windows"}
+	op := &operation{
+		manager: mgr,
+		label:   "op-unknown-btf",
+		spec:    provider.OperationSpec{AgentID: "agent-1"},
+	}
+	sess := &cuaSession{
+		op:        op,
+		client:    client,
+		label:     "op-unknown-btf",
+		started:   true,
+		permitted: true,
+		goos:      "windows",
+	}
+	_, err = sess.call(t.Context(), "scroll", json.RawMessage(`{"pid":27608,"window_id":198788,"direction":"up"}`))
+	if !errors.Is(err, errOutcomeUnknown) {
+		t.Fatalf("expected errOutcomeUnknown when bring_to_front reply is lost, got %v", err)
+	}
+	if !journal.blocked() {
+		t.Fatal("expected action journal write fence to remain active after unknown bring_to_front outcome")
+	}
+}
+
+func TestClassifyUIErrorCategoryOmitsGuestText(t *testing.T) {
+	unquoted := "Email alice@example.com failed on Q4 Financials"
+	longQuoted := `prefix "` + strings.Repeat("SECRET_VALUE_", 30) + `"`
+	if got := classifyUIErrorCategory(errors.New(unquoted), "", unquoted, false); got != "script_error" {
+		t.Fatalf("unquoted category = %q, want script_error", got)
+	}
+	if got := classifyUIErrorCategory(errors.New(longQuoted), "", longQuoted, false); got != "script_error" {
+		t.Fatalf("long quoted category = %q, want script_error", got)
+	}
+	if got := classifyUIErrorCategory(errors.New("boom"), "COMPUTER_EXPECTATION_FAILED", "expected SECRET", false); got != "expectation_failed" {
+		t.Fatalf("expectation category = %q, want expectation_failed", got)
+	}
+	if got := classifyUIErrorCategory(errors.New("boom"), "COMPUTER_INPUT_NOT_SENT", "refused", true); got != "driver_error" {
+		t.Fatalf("driver category = %q, want driver_error", got)
 	}
 }
 

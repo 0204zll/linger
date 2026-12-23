@@ -22,6 +22,10 @@ func windowsSystemDirectoryOS() string {
 	return `C:\Windows`
 }
 
+func windowsForegroundWindowOS() (int, int64, error) {
+	return 0, 0, nil
+}
+
 func windowsForegroundPIDOS() (int, error) {
 	return 0, nil
 }

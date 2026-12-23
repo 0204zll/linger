@@ -3963,8 +3963,9 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			return nil, fmt.Errorf("%s%s failed and may have taken effect: read the window before resending it: %w.%s", done, steps, err, rest)
 		}
 		var reply struct {
-			IsError bool              `json:"isError"`
-			Content []json.RawMessage `json:"content"`
+			IsError    bool              `json:"isError"`
+			Content    []json.RawMessage `json:"content"`
+			Structured json.RawMessage   `json:"structuredContent"`
 		}
 		if json.Unmarshal(result, &reply) == nil && reply.IsError {
 			hint := ""
@@ -3972,7 +3973,19 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 				hint = doubleClickFallbackHint(runtime.GOOS)
 			}
 			note, _ := json.Marshal(map[string]string{"type": "text", "text": fmt.Sprintf("%s%s failed; the driver report below says which of them ran, and a failed step may have taken effect: read the window before resending it.%s%s", done, steps, rest, hint)})
-			refused, _ := json.Marshal(map[string]any{"isError": true, "content": append(append(reports, note), reply.Content...)})
+			out := map[string]any{"isError": true, "content": append(append(reports, note), reply.Content...)}
+			if len(reply.Structured) > 0 && string(reply.Structured) != "null" {
+				var sc map[string]any
+				if json.Unmarshal(reply.Structured, &sc) == nil && sc != nil {
+					if first > 0 {
+						// Earlier steps already ran, so do not mark the whole
+						// batch as not_dispatched.
+						delete(sc, "outcome")
+					}
+					out["structuredContent"] = sc
+				}
+			}
+			refused, _ := json.Marshal(out)
 			return refused, nil
 		}
 		if stepArgs, ok := arguments.(map[string]any); ok && isWindowsPostMessageHotkey(runtime.GOOS, name, stepArgs, result) {
@@ -5846,7 +5859,8 @@ type listedWindow struct {
 // frontmostPID returns the pid of the front application on macOS or Windows.
 var frontmostPID = func(ctx context.Context) (int, error) {
 	if runtime.GOOS == "windows" {
-		return windowsForegroundPIDOS()
+		pid, _, err := windowsForegroundWindow(ctx)
+		return pid, err
 	}
 	front, err := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "front").Output()
 	if err != nil {

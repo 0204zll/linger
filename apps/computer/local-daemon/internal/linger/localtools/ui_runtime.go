@@ -705,6 +705,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		slog.Warn("ui_exec.failed",
 			"error_code", errCode,
+			"error_category", classifyUIErrorCategory(classErr, errCode, strippedErrMsg, u.driverFailed),
 			"escalation", escalation,
 			"driver_failed", u.driverFailed,
 			"driver_code", u.lastDriverCode,
@@ -713,7 +714,6 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			"receipts", len(u.receipts),
 			"state_reset", stateReset,
 			"duration_ms", time.Since(execStarted).Milliseconds(),
-			"reason", redactedUIErrorReason(strippedErrMsg),
 		)
 		if errCode == "COMPUTER_TARGET_OCCLUDED" && len(errOccluder) > 0 {
 			summary["occluder"] = json.RawMessage(errOccluder)
@@ -2006,14 +2006,35 @@ func hashNormalizedCode(code string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// quotedUIErrorText matches quoted fragments of a script error, which can carry
-// field values, element names, or page text.
-var quotedUIErrorText = regexp.MustCompile(`"[^"]*"|'[^']*'|\x60[^\x60]*\x60`)
-
-// redactedUIErrorReason is the first line of a ui_exec error with quoted
-// user content removed, so failure logs keep their shape without user data.
-func redactedUIErrorReason(message string) string {
-	return quotedUIErrorText.ReplaceAllString(normalizeUIErrorSignature(message), `"..."`)
+// classifyUIErrorCategory maps a ui_exec failure onto a bounded, fixed set of
+// structured log categories so free-form guest script text never enters logs.
+func classifyUIErrorCategory(err error, errCode, message string, driverFailed bool) string {
+	switch {
+	case errCode == "COMPUTER_ACTION_UNKNOWN" || isUnknownActionError(err):
+		return "unknown_outcome"
+	case errors.Is(err, errUIReviewDenied):
+		return "review_denied"
+	case errCode == "COMPUTER_EXPECTATION_FAILED":
+		return "expectation_failed"
+	case errCode == "UI_LOOP_GUARD":
+		return "loop_guard"
+	case errCode == "UI_NO_ACTION":
+		return "no_action"
+	case strings.Contains(message, uiMethodUnavailablePrefix):
+		return "method_unavailable"
+	case errors.Is(err, errViewportExpired):
+		return "viewport_expired"
+	case strings.Contains(message, "Window observation expired"):
+		return "window_observation_expired"
+	case driverFailed:
+		return "driver_error"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "script_error"
+	}
 }
 
 func normalizeUIErrorSignature(message string) string {

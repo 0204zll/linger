@@ -8445,7 +8445,6 @@ const bridgeBytecode =
             return await c.bring_to_front({pid, window_id});
           } catch (error) {
             if (!isUnavailableMethodError(error)) throw error;
-            linuxBringToFrontProbeCalls = 0;
             return Object.freeze({
               ok: true,
               background_only: true,

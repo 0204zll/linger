@@ -137,8 +137,39 @@ func windowsForegroundFallbackCode(result json.RawMessage) string {
 	return ""
 }
 
+// windowsForegroundWindow returns the active foreground window's PID and HWND
+// on Windows; overridable in tests.
+var windowsForegroundWindow = func(ctx context.Context) (int, int64, error) {
+	return windowsForegroundWindowOS()
+}
+
+// reviewWindowsForegroundUpgrade submits an upgraded foreground call to the
+// Operation's permission reviewer before bringing a window forward, because
+// background navigation approvals (GUIReuseKey) intentionally exclude
+// foreground delivery.
+func (c *cuaSession) reviewWindowsForegroundUpgrade(ctx context.Context, name string, arguments map[string]any) error {
+	if c.op == nil || c.op.set == nil || !c.op.set.ToolReviewerReady() {
+		return nil
+	}
+	reviewArgs := maps.Clone(arguments)
+	delete(reviewArgs, "session")
+	reviewArgs["delivery_mode"] = "foreground"
+	encoded, err := json.Marshal(reviewArgs)
+	if err != nil {
+		return fmt.Errorf("encode Windows foreground review args: %w: %w", err, errNotSent)
+	}
+	if err := c.op.set.ReviewTool(ctx, "computer", name, encoded); err != nil {
+		if errors.Is(err, errNotSent) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", err, errNotSent)
+	}
+	return nil
+}
+
 // windowsEnsureForeground verifies user takeover via checkFront, brings the
-// target window forward on Windows, and records the session foreground lease.
+// target window forward on Windows, verifies both PID and HWND are in front,
+// and records the session foreground lease.
 func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, arguments map[string]any, agentChrome bool) (int64, error) {
 	pid, wid := c.targetWindow(arguments)
 	if _, _, _, _, shared := c.sharedBrowserWindowMeta(float64(pid), float64(wid)); agentChrome || shared {
@@ -166,14 +197,14 @@ func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, a
 	if failed(btfRes) {
 		return focusMs, codedErrorf("COMPUTER_INPUT_NOT_SENT", "could not bring window %d of pid %d to the front on Windows: %w", wid, pid, errNotSent)
 	}
-	// Foreground input lands on whichever window holds the keyboard when it
-	// arrives, so the target must actually be in front right before dispatch.
-	front, err := frontmostPID(ctx)
+	// Foreground input lands on whichever window holds focus when it arrives,
+	// so both the target PID and HWND must be in front right before dispatch.
+	frontPID, frontWID, err := windowsForegroundWindow(ctx)
 	if err != nil {
 		return focusMs, err
 	}
-	if front != int(pid) {
-		return focusMs, codedErrorf("COMPUTER_INPUT_NOT_SENT", "window %d of pid %d did not come to the front on Windows (pid %d is in front): %w", wid, pid, front, errNotSent)
+	if frontPID != int(pid) || frontWID != wid {
+		return focusMs, codedErrorf("COMPUTER_INPUT_NOT_SENT", "window %d of pid %d did not come to the front on Windows (foreground pid %d, window %d): %w", wid, pid, frontPID, frontWID, errNotSent)
 	}
 	c.mu.Lock()
 	c.leased = int(pid)
@@ -182,7 +213,8 @@ func (c *cuaSession) windowsEnsureForeground(ctx context.Context, name string, a
 }
 
 // sendWindowsInputDetailed dispatches a Windows CUA tool call: background by
-// default, with controlled foreground escalation (honoring COMPUTER_USER_TOOK_OVER)
+// default, honoring explicit delivery_mode="background", with controlled
+// foreground escalation (honoring permission review and COMPUTER_USER_TOOK_OVER)
 // when a non-shared desktop window refuses background input or for explicit
 // bring_to_front / foreground / Chromium double_click / right_click calls.
 func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, arguments map[string]any, agentChrome, respectUserFocus bool) (result json.RawMessage, activatedForeground bool, focusMs int64, err error) {
@@ -207,8 +239,15 @@ func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, 
 		}
 		return result, activatedForeground, focusMs, err
 	}
-	wantForeground := inputTools[name] && (arguments["delivery_mode"] == "foreground" || (windowsChromiumPointerTools[name] && !agentChrome && c.chromiumTarget(arguments)))
+	explicitBackground := arguments["delivery_mode"] == "background"
+	explicitForeground := arguments["delivery_mode"] == "foreground"
+	wantForeground := inputTools[name] && (explicitForeground || (!explicitBackground && windowsChromiumPointerTools[name] && !agentChrome && c.chromiumTarget(arguments)))
 	if wantForeground {
+		if !explicitForeground {
+			if reviewErr := c.reviewWindowsForegroundUpgrade(ctx, name, arguments); reviewErr != nil {
+				return nil, false, focusMs, reviewErr
+			}
+		}
 		fgMs, fgErr := c.windowsEnsureForeground(ctx, name, arguments, agentChrome)
 		focusMs += fgMs
 		if fgErr != nil {
@@ -220,16 +259,19 @@ func (c *cuaSession) sendWindowsInputDetailed(ctx context.Context, name string, 
 		return result, true, focusMs, err
 	}
 	result, err = c.dispatchWindowsDriverCall(ctx, name, arguments)
-	if err != nil || !inputTools[name] || agentChrome || !failed(result) {
+	if err != nil || !inputTools[name] || agentChrome || explicitBackground || !failed(result) {
 		return result, false, focusMs, err
 	}
 	if windowsForegroundFallbackCode(result) == "" {
 		return result, false, focusMs, nil
 	}
+	if reviewErr := c.reviewWindowsForegroundUpgrade(ctx, name, arguments); reviewErr != nil {
+		return nil, false, focusMs, reviewErr
+	}
 	fgMs, fgErr := c.windowsEnsureForeground(ctx, name, arguments, agentChrome)
 	focusMs += fgMs
 	if fgErr != nil {
-		if uiruntime.ErrorCode(fgErr) == "COMPUTER_USER_TOOK_OVER" {
+		if errors.Is(fgErr, errOutcomeUnknown) || errors.Is(fgErr, errUnconfirmedSession) || uiruntime.ErrorCode(fgErr) == "COMPUTER_USER_TOOK_OVER" {
 			return nil, false, focusMs, fgErr
 		}
 		return result, false, focusMs, nil
@@ -513,8 +555,12 @@ const windowsScrollDescription = "Scroll a window by amount steps in direction (
 const windowsHotkeyDescription = "Background PostMessage hotkey (WinUI 3 apps ignore modifiers; click Save/toolbar buttons instead). Check returned window state to confirm the shortcut took effect."
 
 // chromiumTarget reports whether an input's window is a Chromium frame.
+// windowsIsChromiumWindow reports whether a Windows target is a Chromium/Electron
+// window; overridable in tests.
+var windowsIsChromiumWindow = chromiumWindow
+
 func (c *cuaSession) chromiumTarget(arguments map[string]any) bool {
-	return chromiumWindow(c.targetWindow(arguments))
+	return windowsIsChromiumWindow(c.targetWindow(arguments))
 }
 
 // targetWindow returns the pid and window an input names. An input named

@@ -3,6 +3,7 @@
 package localtools
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -238,10 +239,27 @@ func TestWindowsDesktopLive(t *testing.T) {
 		}
 		return merged
 	}
-	// Windows input stays in the background: foreground delivery is refused
-	// before anything is sent.
-	if _, err := call("computer", "scroll", with(map[string]any{"direction": "down", "delivery_mode": "foreground"})); err == nil || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") {
-		t.Fatalf("foreground scroll was not refused: %v", err)
+	// Whole-desktop scope remains refused on Windows before anything is sent.
+	if _, err := call("computer", "scroll", with(map[string]any{"direction": "down", "scope": "desktop"})); err == nil || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("desktop-scope scroll was not refused: %v", err)
+	}
+	// Controlled foreground scroll activates this exact disposable Notepad window
+	// (verified by PID + HWND) and refuses if the user switches away.
+	if fgRes, err := call("computer", "scroll", with(map[string]any{"direction": "down", "delivery_mode": "foreground"})); err != nil || fgRes["isError"] == true {
+		t.Fatalf("controlled foreground scroll on disposable Notepad failed: %s %v", text(fgRes), err)
+	}
+	frontPID, frontWID, fgErr := windowsForegroundWindowOS()
+	if fgErr != nil || frontPID != int(pid) || frontWID != int64(window.(float64)) {
+		t.Fatalf("foreground window after controlled foreground scroll = (pid %d, hwnd %d), err=%v; want (pid %d, hwnd %d)", frontPID, frontWID, fgErr, int(pid), int64(window.(float64)))
+	}
+	origFrontWin := windowsForegroundWindow
+	windowsForegroundWindow = func(context.Context) (int, int64, error) {
+		return int(pid) + 100000, int64(window.(float64)) + 1, nil
+	}
+	_, takeoverErr := call("computer", "scroll", with(map[string]any{"direction": "down", "delivery_mode": "foreground"}))
+	windowsForegroundWindow = origFrontWin
+	if takeoverErr == nil || !strings.Contains(takeoverErr.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("foreground scroll after user takeover was not refused: %v", takeoverErr)
 	}
 	state, err := call("computer", "get_window_state", with(map[string]any{"max_elements": 30}))
 	if err != nil {
