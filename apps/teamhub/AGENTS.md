@@ -243,9 +243,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   in the same transaction. Only active Rooms receive deletion events.
   Closed IDs reject further edits and scheduling. Quiet plans carry their
   IDs and reload open items before delivery. A legacy plan without IDs
-  rebuilds the owner's current open set once per delivery batch. Memory
-  requests plans for committed batches even if a later write fails. It sends
-  `close_if_idle` separately so a legacy replica cannot reject other edits.
+  rebuilds the owner's current open set once per delivery batch. Follow the
+  [worker cutover](../../docs/proactive.md#rolling-upgrades) on upgrade and
+  rollback. Legacy consumers publish a plan snapshot without rechecking.
+  Memory requests plans for committed batches even if a later write fails.
+  It sends `close_if_idle` separately so a legacy replica cannot reject other edits.
   TeamHub rechecks the revision, deadline and enabled Routines under lock.
   Notification sends lock the named items before allocating a Room sequence.
   Quiet delivery locks items in ID order and publishes in queue order.

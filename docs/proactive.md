@@ -65,13 +65,34 @@ three months from closure.
 
 ## Rolling upgrades
 
-Apply the tracking migrations before starting the new TeamHub. During the
-rollout, keep legacy Memory cleanup away from legacy TeamHub instances.
-Finish upgrading either side before the next nightly cleanup or pause that
-job during the overlap. New Memory sends `prune: false` with a closed-only
-cleanup header that old servers ignore. New TeamHub uses the closed-only
-policy for either request. A rollback to both old services restores the old
-cleanup behavior.
+TeamHub processes consume the same River `proactive.quiet_wake` jobs. Any
+wake can deliver the entire Room queue. A legacy consumer can publish an
+old plan snapshot even when the producer is current. HTTP routing alone
+cannot isolate consumers.
+
+**Worker cutover.** Pause nightly Memory cleanup and plan producers. Stop
+all outgoing TeamHub workers gracefully, disable restarts and verify zero
+old replicas in the deployment system. Run this read-only gate against the
+target database from the repository root. Abort the switch on any error.
+A database check alone cannot detect an idle worker that can reconnect.
+
+```sh
+psql -X -v rollback=false -f apps/teamhub/scripts/check-quiet-wake-cutover.sql
+```
+
+After the gate passes, apply the tracking migrations and start only current
+TeamHub workers. They recheck both legacy and current pending plans.
+Resume producers and cleanup. New Memory sends `prune: false` with a
+closed-only header. Legacy servers ignore the header. New TeamHub limits
+both cleanup formats to old completions.
+
+**Rollback.** Pause producers and cleanup first. Keep current workers
+running until all pending plans have been processed. Stop the workers as
+above. Run the same command with `-v rollback=true` before starting any
+legacy worker. If plans remain, keep legacy workers stopped and drain
+with current workers, then repeat the gate. Keep the additive migrations
+in place. Keep nightly cleanup paused whenever legacy Memory could write
+to legacy TeamHub, which deletes overdue open items.
 
 Memory requests plans for changed open items after the ordinary writes.
 If a batch fails, Memory still requests plans for the earlier committed

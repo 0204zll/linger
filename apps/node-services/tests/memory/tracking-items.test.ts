@@ -122,6 +122,7 @@ describe("nightly tracking reconciliation", () => {
                 ...fields,
                 id: current.id,
                 kind: current.kind,
+                deadline_changed: false,
                 status,
                 content,
               },
@@ -161,13 +162,19 @@ describe("nightly tracking reconciliation", () => {
         : {
             matched: ["C1"],
             update: [
-              { ...fields, id: open.id, status: "open" },
-              { ...exact, source_ref: "S1" },
+              {
+                ...fields,
+                id: open.id,
+                status: "open",
+                deadline_changed: false,
+              },
+              { ...exact, source_ref: "S1", deadline_changed: false },
               {
                 ...fields,
                 id: closed.id,
                 status: "open",
                 content: "Late update",
+                deadline_changed: false,
               },
             ],
           },
@@ -196,7 +203,14 @@ describe("nightly tracking reconciliation", () => {
             ? { create: [] }
             : {
                 matched: [],
-                update: [{ ...fields, id: latest.id, status: "open" }],
+                update: [
+                  {
+                    ...fields,
+                    id: latest.id,
+                    status: "open",
+                    deadline_changed: true,
+                  },
+                ],
               },
         );
       await reconcile();
@@ -212,7 +226,13 @@ describe("nightly tracking reconciliation", () => {
   );
 
   it("updates in place at the observed revision and retains vague time", async () => {
-    const { store, apply } = setup([item(1)]);
+    const current = {
+      ...item(1),
+      source_date: "2026-10-10",
+      source_timezone: "America/Los_Angeles",
+      source_ref: "earlier",
+    };
+    const { store, apply } = setup([current]);
     await updateTrackingItems(input, store, async ({ user }) =>
       JSON.parse(user).phase === "extract"
         ? { create: [fields] }
@@ -223,6 +243,7 @@ describe("nightly tracking reconciliation", () => {
                 ...fields,
                 id: item(1).id,
                 content: "Send revised pricing",
+                deadline_changed: false,
                 status: "open",
               },
             ],
@@ -235,8 +256,8 @@ describe("nightly tracking reconciliation", () => {
         ...fields,
         content: "Send revised pricing",
         source_ref: source,
-        source_date: "2026-10-17",
-        source_timezone: "Asia/Shanghai",
+        source_date: current.source_date,
+        source_timezone: current.source_timezone,
         id: item(1).id,
         expected_revision: 3,
         status: "open",
@@ -365,7 +386,14 @@ describe("nightly tracking reconciliation", () => {
           ? { create: created.map(({ id }) => ({ ...fields, content: id })) }
           : {
               matched: [],
-              update: [{ ...fields, id: current.id, status: "done" }],
+              update: [
+                {
+                  ...fields,
+                  id: current.id,
+                  status: "done",
+                  deadline_changed: false,
+                },
+              ],
             },
       ),
     ).rejects.toThrow("planning unavailable");
@@ -415,7 +443,14 @@ describe("nightly tracking reconciliation", () => {
                 .filter((c: TrackingItem) => ids.has(c.content))
                 .map((c: { candidate_id: string }) => c.candidate_id),
               update: ids.has(current.id)
-                ? [{ ...fields, id: current.id, status: "done" }]
+                ? [
+                    {
+                      ...fields,
+                      id: current.id,
+                      status: "done",
+                      deadline_changed: false,
+                    },
+                  ]
                 : [],
             };
           },
@@ -527,6 +562,7 @@ describe("nightly tracking reconciliation", () => {
                 ...fields,
                 id: current.id,
                 content: "Rescheduled",
+                deadline_changed: true,
                 status: "open",
               },
             ],
@@ -576,7 +612,12 @@ describe("nightly tracking reconciliation", () => {
         return Response.json({ items: [item(2, "done")], deleted: [] });
       },
     });
-    const stop = { ...fields, id: cancelled.id, status: "done" };
+    const stop = {
+      ...fields,
+      id: cancelled.id,
+      status: "done",
+      deadline_changed: false,
+    };
     const result = await updateTrackingItems(input, store, async ({ user }) => {
       const { phase } = JSON.parse(user);
       if (phase === "extract") return { create: [] };
@@ -660,7 +701,14 @@ describe("nightly tracking reconciliation", () => {
           ? { create: [] }
           : {
               matched: [],
-              update: [{ ...fields, id: item(1).id, status: "done" }],
+              update: [
+                {
+                  ...fields,
+                  id: item(1).id,
+                  status: "done",
+                  deadline_changed: false,
+                },
+              ],
             },
       ),
     ).rejects.toThrow("409 conflict");
@@ -719,6 +767,7 @@ describe("nightly tracking reconciliation", () => {
     );
     expect(schemas).toHaveLength(1);
     const serialized = JSON.stringify(schemas[0]);
+    expect(serialized).toContain("deadline_changed");
     expect(serialized).not.toContain(item(1).id);
     expect(serialized).not.toContain('"C1"');
     expect(serialized).not.toContain('"S1"');
@@ -744,7 +793,14 @@ describe("nightly tracking reconciliation", () => {
     expect(
       await validate({
         matched: [],
-        update: [{ ...fields, id: item(1).id, status: "done" }],
+        update: [
+          {
+            ...fields,
+            id: item(1).id,
+            status: "done",
+            deadline_changed: false,
+          },
+        ],
       }),
     ).toBeUndefined();
   });

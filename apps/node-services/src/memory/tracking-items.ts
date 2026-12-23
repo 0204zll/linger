@@ -72,6 +72,7 @@ const TRACKING_RECONCILE_SCHEMA = objectSchema({
       source_ref: { type: "string", minLength: 1 },
       id: { type: "string", minLength: 1 },
       status: { type: "string", enum: ["open", "done"] },
+      deadline_changed: { type: "boolean" },
     }),
   ),
 });
@@ -268,7 +269,11 @@ export async function updateTrackingItems(
           if (openIdSet.size === 0 && update.length > 0)
             return "update must be empty on a page with no open items";
           for (const entry of update as Array<
-            Evidence & { id?: unknown; status?: unknown }
+            Evidence & {
+              id?: unknown;
+              status?: unknown;
+              deadline_changed?: unknown;
+            }
           >) {
             if (typeof entry.id !== "string" || !openIdSet.has(entry.id))
               return `unknown or closed update id: ${String(entry.id)}`;
@@ -279,6 +284,8 @@ export async function updateTrackingItems(
               !sessionRefs.has(entry.source_ref)
             )
               return `unknown source_ref for ${entry.id}: ${String(entry.source_ref)}`;
+            if (typeof entry.deadline_changed !== "boolean")
+              return "deadline_changed must be a boolean";
             try {
               evidence(entry, refs, input.date);
             } catch (error) {
@@ -289,7 +296,11 @@ export async function updateTrackingItems(
         },
       })) as {
         matched: string[];
-        update: (Evidence & { id: string; status: "open" | "done" })[];
+        update: (Evidence & {
+          id: string;
+          status: "open" | "done";
+          deadline_changed: boolean;
+        })[];
       };
       if (
         !Array.isArray(result.matched) ||
@@ -309,7 +320,19 @@ export async function updateTrackingItems(
         if (changed.has(update.id) || original.status === "done") continue;
         changed.add(update.id);
         const next = evidence(update, refs, input.date);
-        // A vague period is relative to its source. An exact instant stands alone.
+        const due = original.due_at
+          ? new Date(original.due_at).toISOString()
+          : null;
+        // New evidence can advance progress without moving the promised date.
+        // A vague period keeps the date and zone that give it meaning.
+        if (!update.deadline_changed) {
+          next.due_at = due;
+          next.due_text = original.due_text;
+          if (original.due_text && !original.due_at) {
+            next.source_date = original.source_date;
+            next.source_timezone = original.source_timezone;
+          }
+        }
         const samePeriod =
           next.due_text === null ||
           next.due_at !== null ||
@@ -321,8 +344,7 @@ export async function updateTrackingItems(
           original.kind === next.kind &&
           original.due_text === next.due_text &&
           samePeriod &&
-          (original.due_at ? new Date(original.due_at).toISOString() : null) ===
-            next.due_at
+          due === next.due_at
         )
           continue;
         items.set(update.id, { ...original, ...next, status: update.status });

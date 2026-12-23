@@ -731,8 +731,10 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   model input. AnotherMe can look up relevant sends separately when deciding what to say.
   One-time reminders and check-ins end after successful delivery or when already covered.
   Outcome tracking continues through partial progress, missed dates and unavailable evidence.
-  A confirmed change updates the business date. A vague period depends on its source
-  date and timezone. An exact deadline is compared by instant. Repeated evidence
+  The model marks `deadline_changed` only when evidence changes the commitment.
+  Memory consumes this flag during reconciliation. Progress updates cite the latest
+  evidence while retaining the deadline and the date and timezone of a vague promise.
+  An exact deadline is compared by instant. Repeated evidence
   leaves the schedule alone. Explicit cancellation closes the obligation.
   Memory uses retained completions to avoid duplicates. TeamHub commits up to
   200 changes per batch, including withdrawals. Memory requests plans for open
