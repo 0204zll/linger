@@ -2126,3 +2126,71 @@ func TestNativeMessagingPairingPropagatesParentBrowserExecutable(t *testing.T) {
 		t.Fatalf("expected Playwright launch args to include %q, got %q", customBrowser, launch.Args)
 	}
 }
+
+func TestClassifyExtensionRejectionAndBridgeDetailSanitization(t *testing.T) {
+	relayErr := classifyExtensionRejection("relay_connect_failed")
+	if relayErr == nil || relayErr.Code != "BROWSER_CONNECTION_FAILED" || !relayErr.Retryable || !strings.Contains(relayErr.Message, "127.0.0.1") {
+		t.Fatalf("unexpected relay_connect_failed classification: %+v", relayErr)
+	}
+	mismatchErr := classifyExtensionRejection("profile_mismatch")
+	if mismatchErr == nil || mismatchErr.Code != "BROWSER_PROFILE_MISMATCH" || mismatchErr.Retryable {
+		t.Fatalf("unexpected profile_mismatch classification: %+v", mismatchErr)
+	}
+	for _, reason := range []string{"grant_revoked", "rejected"} {
+		rejectedErr := classifyExtensionRejection(reason)
+		if rejectedErr == nil || rejectedErr.Code != "BROWSER_TOKEN_REJECTED" || rejectedErr.Retryable {
+			t.Fatalf("unexpected %q classification: %+v", reason, rejectedErr)
+		}
+	}
+
+	if got := relayURLHost("ws://127.0.0.1:43123/extension/secret-uuid"); got != "127.0.0.1" {
+		t.Fatalf("relayURLHost IPv4 = %q, want 127.0.0.1", got)
+	}
+	if got := relayURLHost("ws://[::1]:43123/extension/secret-uuid"); got != "::1" {
+		t.Fatalf("relayURLHost IPv6 = %q, want ::1", got)
+	}
+	if got := sanitizeBridgeDetail("Failed:\n\tws://[::1]:9999/extension/tok?a=1  https://private.example/secret"); got != "Failed: [redacted-url] [redacted-url]" {
+		t.Fatalf("sanitizeBridgeDetail = %q", got)
+	}
+	longDetail := strings.Repeat("x", 260)
+	if got := sanitizeBridgeDetail(longDetail); len([]rune(got)) != 200 {
+		t.Fatalf("sanitizeBridgeDetail truncation len = %d, want 200", len([]rune(got)))
+	}
+
+	// Verify handleBridgeRejectTicket accepts optional detail while delivering the rejection reason.
+	m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-reject", "Test Host")
+	conn := &browserConnection{
+		TenantID:       "tenant-1",
+		OwnerActorID:   "owner-1",
+		ExtensionKind:  browserExtensionLinger,
+		Profile:        "Default",
+		GrantID:        "grant-detail",
+		InstallationID: "inst-detail",
+		State:          browserConnected,
+		ConfiguredAt:   time.Now().UTC(),
+	}
+	ticket, cleanup := m.registerLaunchTicket(conn, "Agent")
+	defer cleanup()
+	m.pairing.mu.Lock()
+	ticket.RelayURL = "ws://127.0.0.1:50000/extension/abc"
+	m.pairing.mu.Unlock()
+	body, _ := json.Marshal(map[string]any{
+		"ticket":          ticket.Ticket,
+		"installation_id": "inst-detail",
+		"reason":          "relay_connect_failed",
+		"detail":          "Failed to connect to MCP relay: WebSocket error",
+	})
+	rec := httptest.NewRecorder()
+	m.BrowserBridgeHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/browser/ticket/reject", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("reject_ticket with detail failed: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case reason := <-ticket.Rejected:
+		if reason != "relay_connect_failed" {
+			t.Fatalf("unexpected rejection reason: %q", reason)
+		}
+	default:
+		t.Fatal("expected reject_ticket with detail to signal ticket.Rejected")
+	}
+}

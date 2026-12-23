@@ -344,10 +344,14 @@ func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserCon
 			// window yet) drop only the relay without invalidating the grant.
 			dropErr := op.dropBrowserSession()
 			*confirmed = dropErr == nil
-			if outcomeUnknown {
-				return nil, errors.Join(errUserChromeTransient, err, dropErr)
+			transientErr := errUserChromeTransient
+			if reason == "relay_connect_failed" {
+				transientErr = errUserChromeRelayUnreachable
 			}
-			return nil, errors.Join(errUserChromeTransient, dropErr)
+			if outcomeUnknown {
+				return nil, errors.Join(transientErr, err, dropErr)
+			}
+			return nil, errors.Join(transientErr, dropErr)
 		}
 		if op.browser.isRelayClosed() {
 			// The Chrome extension WebSocket closed (user clicked Stop or
@@ -589,7 +593,7 @@ func BrowserCallNotRun(err error) string {
 		return "browser_connection_invalid"
 	case errors.Is(err, errUserChromeDisconnected):
 		return "browser_disconnected"
-	case errors.Is(err, errUserChromeTransient):
+	case errors.Is(err, errUserChromeTransient), errors.Is(err, errUserChromeRelayUnreachable):
 		return "browser_connection_failed"
 	case errors.Is(err, errBrowserRouteHumanlike):
 		return "browser_route_humanlike"

@@ -477,6 +477,13 @@ async function assertPlaywrightPatched(root, packages) {
         `${relative}/lib/coreBundle.js lacks the focus emulation patch`,
       );
     if (
+      !bundle.includes("// Linger: bind IPv4 loopback explicitly") ||
+      !bundle.includes('this._wsServer.listen(0, "127.0.0.1", "")')
+    )
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the IPv4 loopback relay bind patch`,
+      );
+    if (
       !bundle.includes("// Linger: deliver the relay endpoint over the Daemon")
     )
       throw new Error(

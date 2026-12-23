@@ -449,11 +449,12 @@ describe("LingerExtensionController & popup", () => {
     const onMessage = new TestEvent<
       [unknown, ChromeMessageSender, (response?: unknown) => void]
     >();
+    const portOnMessage = new TestEvent<[unknown]>();
     const port: ChromePort = {
       name: "com.heylinger.computer",
       postMessage: vi.fn(),
       disconnect: vi.fn(),
-      onMessage: new TestEvent<[unknown]>(),
+      onMessage: portOnMessage,
       onDisconnect: new TestEvent<[ChromePort]>(),
     };
     const localData = new Map<string, unknown>([
@@ -603,8 +604,9 @@ describe("LingerExtensionController & popup", () => {
       },
     };
 
+    let nextError: Error = new Error("relay websocket refused");
     new LingerExtensionController(api, async () => {
-      throw new Error("relay websocket refused");
+      throw nextError;
     });
 
     const reply = await new Promise<Record<string, unknown>>((resolve) => {
@@ -630,10 +632,58 @@ describe("LingerExtensionController & popup", () => {
         (req) =>
           req["type"] === "reject_ticket" &&
           req["ticket"] === "tkt-fail-1" &&
+          req["computer_id"] === "comp-1" &&
           req["installation_id"] === "inst-ticket-fail" &&
-          req["reason"] === "relay_connect_failed",
+          req["reason"] === "relay_connect_failed" &&
+          req["detail"] === "relay websocket refused",
       ),
     ).toBe(true);
+
+    // Verify push attach_relay collapses multiline >200-char detail and targets computer_id.
+    nextError = new Error(`relay\n\tfailed: ${"x".repeat(240)}`);
+    portOnMessage.emit({
+      event: "attach_relay",
+      computer_id: "comp-1",
+      grant_id: "grant-ticket-fail",
+      ticket: "tkt-push-fail-1",
+      relay_url: "ws://127.0.0.1:41999/extension/push-fail",
+      client_name: "Linger Agent",
+      background: true,
+    });
+    await vi.waitFor(() => {
+      const req = nativeRequests.find(
+        (item) =>
+          item["type"] === "reject_ticket" &&
+          item["ticket"] === "tkt-push-fail-1",
+      );
+      expect(req).toBeDefined();
+      expect(req?.["computer_id"]).toBe("comp-1");
+      expect(req?.["installation_id"]).toBe("inst-ticket-fail");
+      expect(req?.["reason"]).toBe("relay_connect_failed");
+      expect(req?.["detail"]).toBe(`relay failed: ${"x".repeat(186)}`);
+    });
+
+    // Whitespace-only error messages omit detail rather than sending blanks.
+    nextError = new Error("   \n\t  ");
+    portOnMessage.emit({
+      event: "attach_relay",
+      computer_id: "comp-1",
+      grant_id: "grant-ticket-fail",
+      ticket: "tkt-push-fail-2",
+      relay_url: "ws://127.0.0.1:41999/extension/push-fail-2",
+      client_name: "Linger Agent",
+      background: true,
+    });
+    await vi.waitFor(() => {
+      const req = nativeRequests.find(
+        (item) =>
+          item["type"] === "reject_ticket" &&
+          item["ticket"] === "tkt-push-fail-2",
+      );
+      expect(req).toBeDefined();
+      expect(req?.["computer_id"]).toBe("comp-1");
+      expect("detail" in (req ?? {})).toBe(false);
+    });
     port.disconnect();
   });
 });

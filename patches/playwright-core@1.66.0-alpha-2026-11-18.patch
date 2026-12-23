@@ -2860,7 +2860,20 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -76100,7 +78447,30 @@ var init_cdpRelay = __esm({
+@@ -76091,16 +78438,42 @@ var init_cdpRelay = __esm({
+       }
+       async start() {
+-        this._wsHost = await this._wsServer.listen(0, void 0, "");
++        // Linger: bind IPv4 loopback explicitly so Windows localhost -> ::1
++        // does not route extension WebSocket handshakes through system proxies
++        // that only bypass 127.0.0.1 / localhost.
++        this._wsHost = await this._wsServer.listen(0, "127.0.0.1", "");
+       }
+       cdpEndpoint() {
+         return `${this._wsHost}${this._cdpPath}`;
+       }
+       extensionEndpoint() {
+         return `${this._wsHost}${this._extensionPath}`;
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -2892,7 +2905,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +78482,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +78485,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -2902,7 +2915,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +78546,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +78549,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

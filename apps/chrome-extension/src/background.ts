@@ -21,6 +21,15 @@ import { TabGroupManager } from "./tab-group-manager.js";
 import { TabRegistry } from "./tab-registry.js";
 
 const NATIVE_DISCOVERY_STALE_MS = 5_000;
+const MAX_REJECT_DETAIL_CHARS = 200;
+
+function describeRelayConnectError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/[\r\n\t]+/gu, " ")
+    .trim()
+    .slice(0, MAX_REJECT_DETAIL_CHARS);
+}
 
 /**
  * MV3 service worker controller for the Linger Chrome extension.
@@ -303,6 +312,7 @@ export class LingerExtensionController {
               ticket: event.ticket,
               installation_id: installationId,
               reason: "grant_revoked",
+              ...(event.computer_id ? { computer_id: event.computer_id } : {}),
             })
             .catch(() => {});
           return;
@@ -317,13 +327,16 @@ export class LingerExtensionController {
               color: event.tab_group_color,
             },
           });
-        } catch {
+        } catch (error) {
+          const detail = describeRelayConnectError(error);
           await this.#native
             .sendRequest<NativeBasicResponse>({
               type: "reject_ticket",
               ticket: event.ticket,
               installation_id: installationId,
               reason: "relay_connect_failed",
+              ...(event.computer_id ? { computer_id: event.computer_id } : {}),
+              ...(detail ? { detail } : {}),
             })
             .catch(() => {});
         }
@@ -597,6 +610,9 @@ export class LingerExtensionController {
               ticket,
               installation_id: installationId,
               reason: "grant_revoked",
+              ...(verified.computer_id
+                ? { computer_id: verified.computer_id }
+                : {}),
             })
             .catch(() => {});
           return {
@@ -617,12 +633,17 @@ export class LingerExtensionController {
             },
           });
         } catch (error) {
+          const detail = describeRelayConnectError(error);
           await this.#native
             .sendRequest<NativeBasicResponse>({
               type: "reject_ticket",
               ticket,
               installation_id: installationId,
               reason: "relay_connect_failed",
+              ...(verified.computer_id
+                ? { computer_id: verified.computer_id }
+                : {}),
+              ...(detail ? { detail } : {}),
             })
             .catch(() => {});
           throw error;

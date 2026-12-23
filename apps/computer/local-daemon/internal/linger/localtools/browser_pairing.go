@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1011,6 +1012,11 @@ func (m *Manager) verifyPairedConnection(verifyCtx context.Context, cancel conte
 	}
 	if err != nil {
 		classified := classifyUserChromeError(err, browserExtensionLinger)
+		slog.Warn("browser.pairing_verify_failed",
+			"code", classified.Code,
+			"retryable", classified.Retryable,
+			"error", err,
+		)
 		current.State = "failed"
 		current.ErrorCode = classified.Code
 		current.Message = classified.Message
@@ -1158,6 +1164,7 @@ func (m *Manager) handleBridgeRejectTicket(w http.ResponseWriter, r *http.Reques
 		Ticket         string `json:"ticket"`
 		InstallationID string `json:"installation_id"`
 		Reason         string `json:"reason"`
+		Detail         string `json:"detail"`
 	}
 	if decodeBridgeJSON(r, &req) != nil || req.Ticket == "" {
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error_code": "INVALID_REQUEST"})
@@ -1167,6 +1174,10 @@ func (m *Manager) handleBridgeRejectTicket(w http.ResponseWriter, r *http.Reques
 	ticket := m.pairing.tickets[req.Ticket]
 	if ticket != nil && ticket.InstallationID != "" && req.InstallationID != ticket.InstallationID {
 		m.pairing.mu.Unlock()
+		slog.Warn("browser.ticket_rejected",
+			"reason", "profile_mismatch",
+			"matched", true,
+		)
 		writeBridgeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "matched": true, "error_code": "PROFILE_MISMATCH",
 			"error": "This Chrome profile does not match the authorized Linger profile.",
@@ -1175,20 +1186,29 @@ func (m *Manager) handleBridgeRejectTicket(w http.ResponseWriter, r *http.Reques
 	}
 	var grantID string
 	var installationID string
+	var relayHost string
+	reason := req.Reason
+	if reason == "" {
+		reason = "rejected"
+	}
 	if ticket != nil {
 		grantID = ticket.GrantID
 		installationID = ticket.InstallationID
+		relayHost = relayURLHost(ticket.RelayURL)
 		delete(m.pairing.tickets, req.Ticket)
-		reason := req.Reason
-		if reason == "" {
-			reason = "rejected"
-		}
 		select {
 		case ticket.Rejected <- reason:
 		default:
 		}
 	}
 	m.pairing.mu.Unlock()
+
+	slog.Warn("browser.ticket_rejected",
+		"reason", sanitizeBridgeDetail(reason),
+		"relay_host", relayHost,
+		"detail", sanitizeBridgeDetail(req.Detail),
+		"matched", ticket != nil,
+	)
 
 	if req.Reason == "grant_revoked" && grantID != "" {
 		_, _, _ = m.revokeGrantByID(grantID, installationID)
@@ -1575,6 +1595,33 @@ func isLoopbackWebSocketURL(raw string) bool {
 	return host == "127.0.0.1" || host == "::1"
 }
 
+func relayURLHost(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+var bridgeDetailURLPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+
+func sanitizeBridgeDetail(raw string) string {
+	cleaned := strings.Join(strings.Fields(raw), " ")
+	if cleaned == "" {
+		return ""
+	}
+	cleaned = bridgeDetailURLPattern.ReplaceAllString(cleaned, "[redacted-url]")
+	const maxRunes = 200
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return cleaned
+}
+
 func launchChromeURL(executable, profile, targetURL string) {
 	if executable == "" || targetURL == "" {
 		return
@@ -1594,3 +1641,5 @@ func launchChromeURL(executable, profile, targetURL string) {
 var errUserChromeDisconnected = codedError("BROWSER_DISCONNECTED", "Chrome was disconnected while this task was running. Reconnect Chrome before calling browser tools again")
 
 var errUserChromeTransient = codedError("BROWSER_CONNECTION_FAILED", "the Linger Chrome extension did not complete the connection in time. Keep Chrome open and retry")
+
+var errUserChromeRelayUnreachable = codedError("BROWSER_CONNECTION_FAILED", "the Linger Chrome extension could not reach the local relay; check that system proxy or firewall rules bypass 127.0.0.1 and retry")

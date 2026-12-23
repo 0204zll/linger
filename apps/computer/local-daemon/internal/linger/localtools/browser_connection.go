@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -431,18 +432,45 @@ func (m *Manager) verifyUserChrome(ctx context.Context, connection *browserConne
 			err = toolResultError(result)
 		}
 		if reason := client.rejectionReason(); reason != "" {
-			if reason == "profile_mismatch" {
-				err = &BrowserCommandError{"BROWSER_PROFILE_MISMATCH", "the Chrome profile did not match the authorized Linger profile; approve pairing in the active profile", false}
-			} else {
-				err = &BrowserCommandError{"BROWSER_TOKEN_REJECTED", "the Linger Chrome extension rejected the connection; reconnect Chrome and try again", false}
-			}
+			err = classifyExtensionRejection(reason)
 		}
 		err = errors.Join(err, client.close())
 	}
 	if err != nil {
-		return classifyUserChromeError(err, connection.effectiveExtensionKind())
+		classified := classifyUserChromeError(err, connection.effectiveExtensionKind())
+		var commandErr *BrowserCommandError
+		if !errors.As(err, &commandErr) {
+			slog.Warn("browser.verify_user_chrome_failed",
+				"code", classified.Code,
+				"detail", sanitizeBridgeDetail(err.Error()),
+			)
+		}
+		return classified
 	}
 	return nil
+}
+
+func classifyExtensionRejection(reason string) *BrowserCommandError {
+	switch reason {
+	case "profile_mismatch":
+		return &BrowserCommandError{
+			Code:      "BROWSER_PROFILE_MISMATCH",
+			Message:   "the Chrome profile did not match the authorized Linger profile; approve pairing in the active profile",
+			Retryable: false,
+		}
+	case "relay_connect_failed":
+		return &BrowserCommandError{
+			Code:      "BROWSER_CONNECTION_FAILED",
+			Message:   "the Linger Chrome extension could not reach the local relay; check that system proxy or firewall rules bypass 127.0.0.1 and try again",
+			Retryable: true,
+		}
+	default:
+		return &BrowserCommandError{
+			Code:      "BROWSER_TOKEN_REJECTED",
+			Message:   "the Linger Chrome extension rejected the connection; reconnect Chrome and try again",
+			Retryable: false,
+		}
+	}
 }
 
 // classifyUserChromeError maps Playwright's extension relay failures. The
