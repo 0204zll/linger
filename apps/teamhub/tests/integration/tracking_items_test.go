@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/app"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -61,16 +62,16 @@ func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	}
 	original := result.Items[0]
 	replay, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{create}})
-	if err != nil || replay.Items[0].ID != original.ID {
+	if err != nil || replay.Items[0].ID != original.ID || replay.Items[0].Revision != original.Revision {
 		t.Fatalf("replay: %+v %v", replay, err)
 	}
-	update := reminder.TrackingUpdate{TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: original.ID, ExpectedRevision: 1}, Status: "open"}
+	update := reminder.TrackingUpdate{TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: original.ID, ExpectedRevision: original.Revision}, Status: "open"}
 	update.Content = "submit the updated report"
 	updated, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{update}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Items[0].ID != original.ID || !updated.Items[0].CreatedAt.Equal(original.CreatedAt) || updated.Items[0].Revision != 2 {
+	if updated.Items[0].ID != original.ID || !updated.Items[0].CreatedAt.Equal(original.CreatedAt) || updated.Items[0].Revision <= original.Revision {
 		t.Fatal("edit replaced identity or creation time")
 	}
 	_, err = svc.Apply(t.Context(), owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "rolled-back"}}, Update: []reminder.TrackingUpdate{update}})
@@ -81,7 +82,7 @@ func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	if err != nil || len(page.Items) != 1 {
 		t.Fatalf("batch was not atomic: %+v %v", page, err)
 	}
-	_, err = svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: original.ID, ExpectedRevision: 2})
+	_, err = svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: original.ID, ExpectedRevision: updated.Items[0].Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
  SET updated_at=now()-interval '3 months' WHERE id=$1`, original.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: original.ID, ExpectedRevision: 3}); err != nil {
+	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: original.ID, ExpectedRevision: closed.Items[0].Revision}); err != nil {
 		t.Fatal(err)
 	}
 	pruned, err = svc.Apply(t.Context(), owner, reminder.TrackingChanges{Prune: true})
@@ -229,6 +230,90 @@ func TestTrackingItemsLongPlansKeepEveryOpenID(t *testing.T) {
 	}
 }
 
+func TestTrackingItemsCloseAfterRoomDeletion(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, pool := newConnectedAnotherMeEnv(t, nil)
+	ctx := t.Context()
+	alice := env.login("alice", alicePassword)
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	agent := anotherMeActorID(t, env, acmeTenant, owner.ActorID)
+	live := anotherMeRoomID(t, pool, owner.ActorID)
+	room := createPrivateRoom(t, env, alice, "Archive", "archive-room")
+	if code, body := putRoomMember(t, env, alice, room, agent, "member"); code != http.StatusOK {
+		t.Fatalf("add agent: %d %s", code, body)
+	}
+	svc := reminder.NewTrackingService(pool)
+	result, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+		TrackingFields: reminder.TrackingFields{Kind: "todo", Content: "Follow up", SourceRef: "message:one", SourceDate: "2026-10-23", SourceTimezone: "UTC"}, IdempotencyKey: "archive",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := result.Items[0]
+	next := time.Now().Add(time.Hour)
+	for _, id := range []string{room, live} {
+		caller := reminder.AgentCaller(reminder.Authority{TenantID: acmeTenant, RoomID: id, ActorID: agent})
+		if _, err := reminder.New(pool).Create(ctx, caller, id, "link-"+id, make([]byte, 32), reminder.CreateInput{
+			Name: "Status", Instruction: "Check progress", MentionActorID: &agent,
+			Cadence: reminder.Cadence{Kind: "once", Timezone: "UTC", RunAt: &next}, TrackingItemID: item.ID, TrackingPurpose: "check",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _, body := env.request(alice, http.MethodDelete, "/v0/rooms/"+room, nil, ""); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if closed, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}); err != nil || closed.Status != "done" {
+		t.Fatalf("close after deletion: %s %v", closed.Status, err)
+	}
+	if countRows(t, env, "SELECT count(*) FROM room_reminders WHERE tracking_item_id=$1", item.ID) != 0 {
+		t.Fatal("linked Routines survived")
+	}
+	for id, want := range map[string]int{live: 1, room: 0} {
+		if got := countRows(t, env, `SELECT count(*) FROM room_events WHERE room_id=$1 AND event_type='routine.changed' AND payload->>'change_kind'='deleted'`, id); got != want {
+			t.Fatalf("Room %s deletion events: got %d want %d", id, got, want)
+		}
+	}
+}
+
+func TestTrackingItemsScheduledInstruction(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, pool := newConnectedAnotherMeEnv(t, nil, skipping(app.JobQueue), skipping(app.SkillPackageProbe))
+	ctx := t.Context()
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	agent := anotherMeActorID(t, env, acmeTenant, owner.ActorID)
+	room := anotherMeRoomID(t, pool, owner.ActorID)
+	svc := reminder.NewTrackingService(pool)
+	result, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+		TrackingFields: reminder.TrackingFields{Kind: "question", Content: "Status", SourceRef: "message:status", SourceDate: "2026-10-23", SourceTimezone: "UTC"}, IdempotencyKey: "status",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := result.Items[0]
+	id := insertDueAgentRoutine(t, env, room, agent, agent, "Status")
+	// A 19,257-character instruction leaves 743 characters for both labels.
+	instruction := strings.Repeat("é", 19_256) + "z"
+	if _, err := pool.Exec(ctx, `UPDATE room_reminders SET instruction=$2,tracking_item_id=$3,tracking_purpose='check' WHERE id=$1`, id, instruction, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	fireDueRoutine(t, env, id)
+	var wake string
+	if err := pool.QueryRow(ctx, "SELECT id FROM proactive_pending_wakes WHERE fired_routine_id=$1 AND tracking_item_id=$2", id, item.ID).Scan(&wake); err != nil {
+		t.Fatal(err)
+	}
+	if wait, err := reminder.Deliver(ctx, pool, wake, time.Now().Add(reminder.Window+time.Minute), reminder.Window); err != nil || wait != 0 {
+		t.Fatalf("deliver: %s %v", wait, err)
+	}
+	var body string
+	if err := pool.QueryRow(ctx, `SELECT m.body FROM proactive_pending_wakes w JOIN messages m ON m.id=w.message_id WHERE w.id=$1`, wake).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, item.ID) || !strings.HasSuffix(body, instruction) {
+		t.Fatalf("scheduled Routine lost its item or instruction (%d bytes)", len(body))
+	}
+}
+
 func TestTrackingItemsStopImmediately(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	t.Run("Agent done", func(t *testing.T) { checkTrackingStop(t, false) })
@@ -304,7 +389,11 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 	}
 
 	// A delayed client cannot reopen the same ID, even with the latest revision.
-	version.ExpectedRevision++
+	closed, err := svc.List(t.Context(), owner, "", 100, true)
+	if err != nil || len(closed.Items) != 1 {
+		t.Fatalf("closed item: %+v %v", closed, err)
+	}
+	version.ExpectedRevision = closed.Items[0].Revision
 	_, err = svc.Apply(t.Context(), owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{{
 		TrackingVersion: version, TrackingFields: item.TrackingFields, Status: "open",
 	}}})
@@ -382,14 +471,14 @@ func checkTrackingPlanRestart(t *testing.T, legacy bool) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: first.ID, ExpectedRevision: 1}); err != nil {
+	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: first.ID, ExpectedRevision: first.Revision}); err != nil {
 		t.Fatal(err)
 	}
 	revised := time.Now().Add(48 * time.Hour)
 	fields.Content = "Delivery postponed to the confirmed date"
 	fields.DueAt = &revised
 	if _, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{{
-		TrackingVersion: reminder.TrackingVersion{ID: second.ID, ExpectedRevision: 1}, TrackingFields: fields, Status: "open",
+		TrackingVersion: reminder.TrackingVersion{ID: second.ID, ExpectedRevision: second.Revision}, TrackingFields: fields, Status: "open",
 	}}}); err != nil {
 		t.Fatal(err)
 	}

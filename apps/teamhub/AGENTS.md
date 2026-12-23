@@ -229,17 +229,21 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   regardless of age or due date. Only enabled Routines count as active checks.
   A change to kind, content, due time or due text on an open item, or a status
   change, advances `updated_at`. A citation change alone leaves it unchanged.
+  Treat `revision` as an opaque version. Use the value returned by TeamHub
+  for the next change. PostgreSQL assigns revisions from a shared sequence
+  on creation and versioned writes, including writes from older instances.
+  Recreating an item with the same key cannot validate an earlier send.
   A direct AnotherMe Message can name open items at their current revisions.
   Its commit appends only that Message ID to each named item's
   `notified_message_ids`. This leaves the revision and inactivity clock alone.
   A conflict rolls back the entire send. A replay returns the original receipt.
-  Closing an item also deletes linked Routines with Room events and removes
-  undelivered single-item wakes in the same transaction. Closed IDs reject
-  further edits and scheduling. Quiet plans carry their IDs and reload open
-  items before delivery. A legacy plan without IDs rebuilds the owner's
-  current open set once per delivery batch. Memory requests planning after
-  each write batch. Idle closures use `close_if_idle` to recheck the revision,
-  deadline and enabled Routines under lock.
+  Closing an item deletes linked Routines and undelivered single-item wakes
+  in the same transaction. Only active Rooms receive deletion events.
+  Closed IDs reject further edits and scheduling. Quiet plans carry their
+  IDs and reload open items before delivery. A legacy plan without IDs
+  rebuilds the owner's current open set once per delivery batch. Memory
+  requests planning after each write batch. Idle closures use `close_if_idle`
+  to recheck the revision, deadline and enabled Routines under lock.
   Notification sends lock the named items before allocating a Room sequence.
   Quiet delivery locks items in ID order and publishes in queue order.
   Memory uses non-key update locks while removing linked Routines so that

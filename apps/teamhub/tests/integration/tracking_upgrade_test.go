@@ -67,8 +67,8 @@ VALUES ('plan_upgrade','tenant_document_a','room_upgrade','actor_human_a','actor
  FROM proactive_pending_wakes WHERE id='plan_upgrade'`).Scan(&kept); err != nil || !kept {
 		t.Fatalf("legacy plan changed: %v", err)
 	}
-	if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}); err != nil {
-		t.Fatal(err)
+	if closed, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}); err != nil || closed.Revision <= item.Revision {
+		t.Fatalf("revision after closing an upgraded item: %d %v", closed.Revision, err)
 	}
 	if wait, err := reminder.Deliver(ctx, pool, "plan_upgrade", time.Now().Add(5*time.Minute), reminder.Window); err != nil || wait != 0 {
 		t.Fatalf("legacy delivery: %v %v", wait, err)

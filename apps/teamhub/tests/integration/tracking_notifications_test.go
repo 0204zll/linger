@@ -211,4 +211,27 @@ func TestTrackingItemsNotificationHistory(t *testing.T) {
 	if err := <-sent; !errors.Is(err, reminder.ErrTrackingConflict) || count() != before {
 		t.Fatalf("late send: %v", err)
 	}
+
+	// A withdrawn Pocket Note can return with the same creation key and a different deadline.
+	withdrawn := create(owner, "Transfer")
+	if _, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Delete: []reminder.TrackingVersion{version(withdrawn)}}); err != nil {
+		t.Fatal(err)
+	}
+	fields := withdrawn.TrackingFields
+	due := "tomorrow"
+	fields.DueText = &due
+	replacement, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "Transfer"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = count()
+	send("withdrawn", 409, version(withdrawn))
+	current := replacement.Items[0]
+	if current.ID != withdrawn.ID || current.Revision <= withdrawn.Revision {
+		t.Fatalf("replacement: got %s@%d after %s@%d", current.ID, current.Revision, withdrawn.ID, withdrawn.Revision)
+	}
+	if count() != before || countRows(t, env, `SELECT count(*) FROM memory_index.tracking_items WHERE id=$1 AND cardinality(notified_message_ids)=0`, current.ID) != 1 {
+		t.Fatal("a stale send reached the replacement")
+	}
+	send("replacement", 200, version(current))
 }

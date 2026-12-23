@@ -160,7 +160,9 @@ func deleteInvalidListenersTx(ctx context.Context, queries *store.Queries) error
 func recordDeletedTx(ctx context.Context, queries *store.Queries, deleted []store.RoomReminder) error {
 	for _, record := range deleted {
 		authority := Authority{TenantID: record.TenantID, RoomID: record.RoomID, ActorID: record.CreatedByActorID}
-		if _, err := appendChanged(ctx, queries, authority, record.ID, "deleted", record.Revision); err != nil {
+		// Room deletion leaves its Routines behind. Sequence allocation
+		// returns no row once deletion starts, so there is no stream to notify.
+		if _, err := appendChanged(ctx, queries, authority, record.ID, "deleted", record.Revision); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
