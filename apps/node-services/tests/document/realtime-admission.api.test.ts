@@ -21,7 +21,7 @@ describe("Document realtime admission", () => {
       onClose: firstClosed,
       sessionId: "document_session_admission",
       token: "admission",
-      expiresInMs: 250,
+      expiresInMs: 600,
       url: wsUrl(realtime.address),
     });
     let rejectedProvider: { destroy(): void } | undefined;

@@ -770,6 +770,7 @@ func TestCodexNativeQuestion(t *testing.T) {
 }
 
 func TestCodexPendingQuestionSuspendsBudgets(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		bridge := NewHumanInteractionBridge(func(Event) {})
 		if err := bridge.Request("q-1", map[string]any{"kind": "native_question"}, func(json.RawMessage) error { return nil }); err != nil {

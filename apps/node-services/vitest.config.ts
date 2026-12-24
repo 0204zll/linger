@@ -5,8 +5,10 @@ const AGENT_PROCESS_TEST = "tests/agent/executor/agent-manager-process.test.ts";
 export default defineConfig({
   root: import.meta.dirname,
   test: {
-    // Real conversion workers run alongside the existing process tests.
-    maxWorkers: 2,
+    // Use 3 workers on 4-vCPU CI runners so nested worker_threads and
+    // event-loop assertions keep 1 vCPU of headroom, while keeping local dev
+    // at 2 so `pnpm dev` and real conversion workers stay responsive.
+    maxWorkers: process.env.CI ? 3 : 2,
     testTimeout: 5_000,
     setupFiles: ["tests/wait-for-interval.ts"],
     environment: "node",
@@ -35,13 +37,12 @@ export default defineConfig({
         },
       },
       {
-        // Document Runtime tests drive real WebSocket and HTTP servers, so
-        // they run one file at a time after the other roles' tests.
+        // Document Runtime tests drive real WebSocket and HTTP servers on
+        // ephemeral ports after the other roles' tests.
         extends: true,
         test: {
           name: "document",
           include: ["tests/document/**/*.test.ts"],
-          fileParallelism: false,
           sequence: { groupOrder: 1 },
         },
       },

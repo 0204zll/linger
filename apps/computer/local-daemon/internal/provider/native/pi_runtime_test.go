@@ -122,6 +122,7 @@ func TestPiSessionLifecycle(t *testing.T) {
 }
 
 func TestPiSessionIdentityFormat(t *testing.T) {
+	t.Parallel()
 	for id, want := range map[string]bool{
 		"ab": true, "A.b_c-9": true, "a": false, "-ab": false, "ab-": false, "a/b": false,
 		"/abs": false, "../outside": false, strings.Repeat("a", 128): true, strings.Repeat("a", 129): false, "a b": false,
@@ -169,6 +170,7 @@ func TestPiStartPreconditions(t *testing.T) {
 }
 
 func TestPiSessionLockRefusesConcurrentRun(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "steer", nil)
 	run := h.start(t.Context(), "hold", RunSpec{AssignSessionID: "busy-session"})
 	turn := piWaitRunning(t, run).TurnID
@@ -197,6 +199,7 @@ func piWaitRunning(t *testing.T, run *Run) Event {
 }
 
 func TestPiRetryWaitsForSettle(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "retry", nil)
 	events, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 	running := 0
@@ -217,6 +220,7 @@ func TestPiRetryWaitsForSettle(t *testing.T) {
 }
 
 func TestPiSteer(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "steer", nil)
 	run := h.start(t.Context(), "go", RunSpec{})
 	turn := piWaitRunning(t, run).TurnID
@@ -241,8 +245,10 @@ func TestPiSteer(t *testing.T) {
 // shows proves the steer was applied. A turn that settles without it did not
 // apply it, so the caller may run it again.
 func TestPiSteerCompletionRace(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"steer-race", "steer-unconsumed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			h := piNewHarness(t, mode, nil)
 			run := h.start(t.Context(), "go", RunSpec{})
 			turn := piWaitRunning(t, run).TurnID
@@ -273,6 +279,7 @@ func TestPiSteerCompletionRace(t *testing.T) {
 }
 
 func TestPiModelAbort(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ mode, status string }{
 		{"model-aborted", statusAborted},
 		{"model-aborted-exit", statusAborted},
@@ -283,6 +290,7 @@ func TestPiModelAbort(t *testing.T) {
 		{"model-error", statusFailed},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			h := piNewHarness(t, tc.mode, nil)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -313,6 +321,7 @@ func TestPiModelAbort(t *testing.T) {
 }
 
 func TestPiCrashAfterModelAbort(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "model-aborted-crash", nil)
 	_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 	if outcome.Status != statusFailed || !outcome.ExitConfirmed || outcome.Diagnostics.ExitCode == nil || *outcome.Diagnostics.ExitCode != 23 {
@@ -321,6 +330,7 @@ func TestPiCrashAfterModelAbort(t *testing.T) {
 }
 
 func TestPiCompletionRacingAbort(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "complete-on-abort", nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -361,6 +371,7 @@ func TestPiDelayedAbortSettlement(t *testing.T) {
 		{"missing-settle", statusAborted},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			h := piNewHarness(t, tc.mode, nil)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -376,6 +387,7 @@ func TestPiDelayedAbortSettlement(t *testing.T) {
 }
 
 func TestPiCancelClearsQueueAndReapsChildren(t *testing.T) {
+	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	commands := filepath.Join(t.TempDir(), "commands")
 	h := piNewHarness(t, "cancel", map[string]string{piFakeChildEnv: pidFile, piFakeLogEnv: commands})
@@ -418,8 +430,10 @@ func piWaitFile(t *testing.T, path string) {
 }
 
 func TestPiPrematureExit(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"exit-early", "exit-during-clear"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			h := piNewHarness(t, mode, nil)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -440,6 +454,7 @@ func TestPiPrematureExit(t *testing.T) {
 }
 
 func TestPiHandledPromptDoesNotWaitForSettle(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "handled", nil)
 	began := time.Now()
 	_, outcome := piCollect(t, h.start(t.Context(), "/command", RunSpec{}))
@@ -452,6 +467,7 @@ func TestPiHandledPromptDoesNotWaitForSettle(t *testing.T) {
 }
 
 func TestPiRecoverableToolFailure(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "tool-failure", nil)
 	events, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 	found := false
@@ -466,6 +482,7 @@ func TestPiRecoverableToolFailure(t *testing.T) {
 }
 
 func TestPiAnswersTheManagedExtensionsReview(t *testing.T) {
+	t.Parallel()
 	extension := filepath.Join(t.TempDir(), "pi-mcp.mjs")
 	if err := os.WriteFile(extension, []byte("export default {}\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -479,6 +496,7 @@ func TestPiAnswersTheManagedExtensionsReview(t *testing.T) {
 		{name: "denied", reviewer: true, want: piVerdict{Message: "not now"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			dialogs := filepath.Join(t.TempDir(), "dialogs")
 			h := piNewHarness(t, "review", map[string]string{piFakeDialogEnv: dialogs})
 			h.runtime, _ = Open("pi", Profile{Program: h.runtime.(*piRuntime).profile.Program, Env: h.env, ManagedMCPExtension: extension})
@@ -514,6 +532,7 @@ func TestPiAnswersTheManagedExtensionsReview(t *testing.T) {
 }
 
 func TestPiCompositeToolIDs(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "composite", nil)
 	events, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 	gateway := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -546,6 +565,7 @@ func TestPiInputUnderPipePressure(t *testing.T) {
 	prompt := piLargePrompt()
 	for _, mode := range []string{"finish", "pressure"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			record := filepath.Join(t.TempDir(), "prompt")
 			argv := filepath.Join(t.TempDir(), "argv")
 			h := piNewHarness(t, mode, map[string]string{piFakeRecordEnv: record, piFakeArgvEnv: argv})
@@ -583,6 +603,7 @@ func TestPiInputUnderPipePressure(t *testing.T) {
 }
 
 func TestPiBudgetTimeout(t *testing.T) {
+	t.Parallel()
 	h := piNewHarness(t, "steer", nil)
 	_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Budget: 300 * time.Millisecond}))
 	if outcome.Status != statusTimeout || outcome.Error == "" || outcome.Diagnostics.ExitCode != nil {
@@ -823,6 +844,7 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 	})
 
 	t.Run("windows without git bash falls back to powershell only", func(t *testing.T) {
+		t.Parallel()
 		argv := filepath.Join(t.TempDir(), "argv")
 		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
 		rt := &piRuntime{
@@ -844,6 +866,7 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 	})
 
 	t.Run("windows without managed extension", func(t *testing.T) {
+		t.Parallel()
 		argv := filepath.Join(t.TempDir(), "argv")
 		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
 		rt := &piRuntime{
@@ -865,6 +888,7 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 	})
 
 	t.Run("linux with managed extension", func(t *testing.T) {
+		t.Parallel()
 		argv := filepath.Join(t.TempDir(), "argv")
 		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
 		rt := &piRuntime{
@@ -919,6 +943,7 @@ func (r *piCapturingRequester) Request(_ string, request map[string]any, respond
 func (*piCapturingRequester) Forget(string) {}
 
 func TestPiTurnReviewHandlesPowerShellCommands(t *testing.T) {
+	t.Parallel()
 	requester := &piCapturingRequester{}
 	turn := &piTurn{
 		runCtx: t.Context(),
@@ -963,6 +988,7 @@ func TestPiTurnReviewHandlesPowerShellCommands(t *testing.T) {
 }
 
 func TestPiExtensionNodePath(t *testing.T) {
+	t.Parallel()
 	extension := filepath.Join("tools", "extensions", "pi-mcp.mjs")
 	modules := filepath.Join("tools", "node_modules")
 	env := map[string]string{}
@@ -978,6 +1004,7 @@ func TestPiExtensionNodePath(t *testing.T) {
 }
 
 func TestPiThinkingLevels(t *testing.T) {
+	t.Parallel()
 	for effort, want := range map[string]string{"": "", "none": "off", "off": "off", "minimal": "minimal", "medium": "medium", "xhigh": "xhigh", "max": "max"} {
 		if got, err := piThinkingLevel(effort); err != nil || got != want {
 			t.Errorf("%q -> %q, %v", effort, got, err)
@@ -989,6 +1016,7 @@ func TestPiThinkingLevels(t *testing.T) {
 }
 
 func TestPiMCPPreparation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	servers := json.RawMessage("{\"mcpServers\": {\"computer\": {\"type\":\"http\",\"url\":\"http://127.0.0.1:9/\",\"tool_timeout_sec\": 1.50}}}\n")
 	if _, err := piPrepareMCP(servers, "", dir); err == nil || !strings.Contains(err.Error(), "repair") {
@@ -1027,6 +1055,7 @@ func TestPiMCPPreparation(t *testing.T) {
 }
 
 func TestPiSessionValidation(t *testing.T) {
+	t.Parallel()
 	sessionDir, contextDir := t.TempDir(), t.TempDir()
 	id := "valid-session"
 	write := func(name, header string) {
@@ -1057,6 +1086,7 @@ func TestPiSessionValidation(t *testing.T) {
 }
 
 func TestPiResourceArgsAreFresh(t *testing.T) {
+	t.Parallel()
 	first := PiRPCResourceArgs("")
 	first[0] = "changed"
 	_ = append(first, "--extra")
@@ -1067,6 +1097,7 @@ func TestPiResourceArgsAreFresh(t *testing.T) {
 }
 
 func TestPiCatalogCorrelationAndCapabilities(t *testing.T) {
+	t.Parallel()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1097,6 +1128,7 @@ func TestPiCatalogCorrelationAndCapabilities(t *testing.T) {
 }
 
 func TestPiCatalogFailures(t *testing.T) {
+	t.Parallel()
 	if _, err := DiscoverPiModels(t.Context(), NewInvocation(filepath.Join(t.TempDir(), "absent"), nil)); err == nil {
 		t.Fatal("absent program discovered")
 	}
@@ -1113,6 +1145,7 @@ func TestPiCatalogFailures(t *testing.T) {
 }
 
 func TestPiCatalogCarriesTheDeclaredContextWindow(t *testing.T) {
+	t.Parallel()
 	list, err := piCatalogList(piCatalogState{}, []json.RawMessage{
 		json.RawMessage(`{"id":"qwen","provider":"localmodels-lib-qwen","contextWindow":131072}`),
 		json.RawMessage(`{"id":"half","provider":"localmodels-lib-qwen","contextWindow":1.5e5}`),
@@ -1132,6 +1165,7 @@ func TestPiCatalogCarriesTheDeclaredContextWindow(t *testing.T) {
 }
 
 func TestPiCatalogLabelsAModelByItsNameAndFiltersAmbientProviders(t *testing.T) {
+	t.Parallel()
 	list, err := piCatalogList(piCatalogState{
 		Model: piCatalogModel{Provider: "anthropic", ID: "claude-sonnet-4-5"},
 	}, []json.RawMessage{
@@ -1162,6 +1196,7 @@ func TestPiCatalogLabelsAModelByItsNameAndFiltersAmbientProviders(t *testing.T) 
 }
 
 func TestPiEffortSupportDefaults(t *testing.T) {
+	t.Parallel()
 	support := piEffortSupport(map[string]json.RawMessage{"xhigh": json.RawMessage(`"x"`)}, "off")
 	var values []string
 	for _, option := range support.Options {
@@ -1180,7 +1215,9 @@ func TestPiEffortSupportDefaults(t *testing.T) {
 }
 
 func TestPiRuntimePropagatesStructuredDiagnosticsAndMergesProcessExit(t *testing.T) {
+	t.Parallel()
 	t.Run("settled_error_propagates_diagnostics", func(t *testing.T) {
+		t.Parallel()
 		h := piNewHarness(t, "model-error-diagnostics", nil)
 		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
 		if outcome.Status != statusFailed || outcome.FailureCode != "rate_limited" ||
@@ -1190,6 +1227,7 @@ func TestPiRuntimePropagatesStructuredDiagnosticsAndMergesProcessExit(t *testing
 	})
 
 	t.Run("crash_after_error_merges_exit_code_without_overwriting_structured_fields", func(t *testing.T) {
+		t.Parallel()
 		h := piNewHarness(t, "model-error-diagnostics-crash", nil)
 		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
 		if outcome.Status != statusFailed || outcome.FailureCode != "model_service_error" ||
@@ -1201,7 +1239,9 @@ func TestPiRuntimePropagatesStructuredDiagnosticsAndMergesProcessExit(t *testing
 }
 
 func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
+	t.Parallel()
 	t.Run("structured_api_error_and_length_outcomes_skip_stop_hook", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name          string
 			mode          string
@@ -1380,6 +1420,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				var extra map[string]string
 				if tc.liveWindow != "" || tc.maxTokens != "" {
 					extra = map[string]string{}
@@ -1415,6 +1456,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	})
 
 	t.Run("compaction_end_retry_success_completes_with_count_and_clears_failure", func(t *testing.T) {
+		t.Parallel()
 		h := piNewHarness(t, "compaction-retry-success", nil)
 		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 		if outcome.Status != statusCompleted || outcome.Error != "" || outcome.PublicDetail != "" ||
@@ -1425,8 +1467,10 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	})
 
 	t.Run("compaction_end_overflow_after_clean_reply_preserves_completion", func(t *testing.T) {
+		t.Parallel()
 		for _, mode := range []string{"compaction-overflow-after-stop", "compaction-overflow-structured-after-stop"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				h := piNewHarness(t, mode, nil)
 				_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
 				if outcome.Status != statusCompleted || outcome.Output != "done" || outcome.Error != "" ||
@@ -1438,8 +1482,10 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	})
 
 	t.Run("scheduler_cancel_during_compaction_after_length_or_overflow_preserves_cancelled", func(t *testing.T) {
+		t.Parallel()
 		for _, mode := range []string{"length-compact-cancel", "overflow-compact-cancel"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				h := piNewHarness(t, mode, nil)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -1460,8 +1506,10 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	})
 
 	t.Run("budget_timeout_after_overflow_or_length_keeps_empty_failure_code", func(t *testing.T) {
+		t.Parallel()
 		for _, mode := range []string{"overflow-timeout", "length-timeout"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				h := piNewHarness(t, mode, nil)
 				_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
 					Budget:        250 * time.Millisecond,
@@ -1476,6 +1524,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	})
 
 	t.Run("one_shot_invoke_pi_model_distinguishes_length_output_cap_and_context_ceiling", func(t *testing.T) {
+		t.Parallel()
 		program, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -1550,6 +1599,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				env := map[string]string{piFakeEnv: "invoke-clamp"}
 				if tc.contextWindow != "" {
 					env["PI_FAKE_CONTEXT_WINDOW"] = tc.contextWindow
@@ -1571,6 +1621,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 }
 
 func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
+	t.Parallel()
 	argv := filepath.Join(t.TempDir(), "argv")
 	h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
 
@@ -1781,6 +1832,7 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 }
 
 func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
+	t.Parallel()
 	tsPath := filepath.Join("..", "..", "..", "..", "..", "node-services", "src", "agent", "prompt", "instruction-tier.ts")
 	raw, err := os.ReadFile(tsPath)
 	if err != nil {

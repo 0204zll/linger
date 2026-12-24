@@ -97,6 +97,7 @@ func newPairingTestManager(t *testing.T, stateDir, homeDir, computerID, displayN
 }
 
 func TestExtensionInstalledInProfileDetectsUnpackedPreferences(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	profileDir := filepath.Join(data, "Default")
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
@@ -135,6 +136,7 @@ func TestExtensionInstalledInProfileDetectsUnpackedPreferences(t *testing.T) {
 }
 
 func TestBrowserPairingTicketLifecycleAndSingleUse(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-1", "Test Mac")
@@ -258,6 +260,7 @@ func TestBrowserPairingTicketLifecycleAndSingleUse(t *testing.T) {
 }
 
 func TestNativeMessagingHostRoutesAcrossMultipleDaemonsAndStreamsEvents(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix control socket test")
 	}
@@ -411,6 +414,7 @@ func TestNativeMessagingHostRoutesAcrossMultipleDaemonsAndStreamsEvents(t *testi
 }
 
 func TestActiveDisconnectStopsInUseSessionAndSettlesActionJournal(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell mock process test")
 	}
@@ -528,6 +532,7 @@ done
 }
 
 func TestExtensionEventsEvictsStaleSubscriberAndDeliversDeterministically(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-1", "Test Mac")
@@ -623,6 +628,7 @@ func TestExtensionEventsEvictsStaleSubscriberAndDeliversDeterministically(t *tes
 }
 
 func TestBrowserPairingRejectTicketAndRevokeGrantEnforceInstallationOwnership(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-1", "Test Mac")
@@ -731,6 +737,7 @@ func TestBrowserPairingRejectTicketAndRevokeGrantEnforceInstallationOwnership(t 
 }
 
 func TestBrowserAuditFixesDisconnectGenRevokeAndRelayClosed(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-audit", "Audit Mac")
@@ -941,7 +948,9 @@ func waitForDisconnectGrantEvent(t *testing.T, events <-chan map[string]any, gra
 }
 
 func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
+	t.Parallel()
 	t.Run("approves_and_persists_verified_connection", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-verify", "Verify Mac")
 		bridge := m.BrowserBridgeHandler()
 
@@ -983,6 +992,7 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 	})
 
 	t.Run("revoke_during_verification_does_not_persist_grant", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-verify", "Verify Mac")
 		bridge := m.BrowserBridgeHandler()
 
@@ -1036,6 +1046,7 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 	})
 
 	t.Run("superseding_start_pairing_discards_earlier_candidate", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-verify", "Verify Mac")
 		bridge := m.BrowserBridgeHandler()
 
@@ -1086,6 +1097,7 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 	})
 
 	t.Run("failed_verify_records_failure_and_pushes_disconnect_grant", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-verify", "Verify Mac")
 		bridge := m.BrowserBridgeHandler()
 
@@ -1117,6 +1129,7 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 	})
 
 	t.Run("replacing_connection_revokes_previous_grant_and_stops_owner_sessions", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-verify", "Verify Mac")
 		bridge := m.BrowserBridgeHandler()
 
@@ -1181,11 +1194,13 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 }
 
 func TestBrowserPairingSkipInteraction(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome pairing is not enabled on Linux")
 	}
 
 	t.Run("completing_pairing_clears_skip_marker_and_routes_to_extension", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-skip", "Skip Mac")
 		m.env = []string{fakeEverydayChrome(t)}
 		bridge := m.BrowserBridgeHandler()
@@ -1254,6 +1269,7 @@ func TestBrowserPairingSkipInteraction(t *testing.T) {
 	})
 
 	t.Run("skip_cancels_pending_pairing_and_writes_skip_marker", func(t *testing.T) {
+		t.Parallel()
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-skip-pending", "Skip Pending Mac")
 		bridge := m.BrowserBridgeHandler()
 		started, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "start_pairing", "Default", "")
@@ -1275,6 +1291,7 @@ func TestBrowserPairingSkipInteraction(t *testing.T) {
 }
 
 func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome is not enabled on Linux")
 	}
@@ -1319,6 +1336,7 @@ func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T)
 }
 
 func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome is not enabled on Linux")
 	}
@@ -1367,6 +1385,7 @@ func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *tes
 }
 
 func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome is not enabled on Linux")
 	}
@@ -1441,6 +1460,7 @@ func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
 }
 
 func TestVerifyPairedConnectionReplacementAtomicallyBumpsDisconnectGen(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome pairing is not enabled on Linux")
 	}
@@ -1530,6 +1550,7 @@ func TestVerifyPairedConnectionReplacementAtomicallyBumpsDisconnectGen(t *testin
 }
 
 func TestBridgeEventsReplacementDrainsBufferedEvents(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-drain", "Drain Mac")
@@ -1583,6 +1604,7 @@ func TestBridgeEventsReplacementDrainsBufferedEvents(t *testing.T) {
 }
 
 func TestUserChromeIdleGenIgnoresStaleTimer(t *testing.T) {
+	t.Parallel()
 	m, err := New(Options{StateDirectory: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -1637,6 +1659,7 @@ func TestUserChromeIdleGenIgnoresStaleTimer(t *testing.T) {
 }
 
 func TestNativeMessagingHostSubscribeHandoffPreservesHealthyStreamAndOrdering(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix control socket test")
 	}
@@ -1898,6 +1921,7 @@ func TestNativeMessagingHostSubscribeHandoffPreservesHealthyStreamAndOrdering(t 
 }
 
 func TestStartBrowserPairingClearsCorruptConnectionFile(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-corrupt", "Corrupt Test Mac")
@@ -1932,6 +1956,7 @@ func TestStartBrowserPairingClearsCorruptConnectionFile(t *testing.T) {
 }
 
 func TestResolveUserChromeExecutableSupportsNativeHostAndChromiumBrowsers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	customBrowser := filepath.Join(dir, "CustomBrowsers", "Arc.app", "Contents", "MacOS", "Arc")
 	if err := os.MkdirAll(filepath.Dir(customBrowser), 0o700); err != nil {
@@ -2021,6 +2046,7 @@ func TestResolveUserChromeExecutableSupportsNativeHostAndChromiumBrowsers(t *tes
 }
 
 func TestNativeMessagingPairingPropagatesParentBrowserExecutable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	customBrowser := filepath.Join(dir, "CustomChrome", "Google Chrome")
 	if err := os.MkdirAll(filepath.Dir(customBrowser), 0o700); err != nil {
@@ -2128,6 +2154,7 @@ func TestNativeMessagingPairingPropagatesParentBrowserExecutable(t *testing.T) {
 }
 
 func TestClassifyExtensionRejectionAndBridgeDetailSanitization(t *testing.T) {
+	t.Parallel()
 	relayErr := classifyExtensionRejection("relay_connect_failed")
 	if relayErr == nil || relayErr.Code != "BROWSER_CONNECTION_FAILED" || !relayErr.Retryable || !strings.Contains(relayErr.Message, "127.0.0.1") {
 		t.Fatalf("unexpected relay_connect_failed classification: %+v", relayErr)

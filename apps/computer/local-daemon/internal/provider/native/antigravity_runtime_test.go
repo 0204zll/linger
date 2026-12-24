@@ -92,6 +92,7 @@ func drainAgy(t *testing.T, run *Run) ([]Event, Outcome) {
 }
 
 func TestAntigravityRunsOneTurnOverACP(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", nil)
 	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{
 		Dir: h.dir, Model: "gemini-flash", Effort: "medium", SystemPrompt: "Be brief.",
@@ -175,6 +176,7 @@ func TestAntigravityLeavesPromptUnchangedWithoutHooks(t *testing.T) {
 }
 
 func TestAntigravityResumesWithSessionLoadAndDropsTheReplay(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", nil)
 	run, err := h.runtime.Start(t.Context(), "again", RunSpec{Dir: h.dir, ResumeID: "earlier-session"})
 	if err != nil {
@@ -196,6 +198,7 @@ func TestAntigravityResumesWithSessionLoadAndDropsTheReplay(t *testing.T) {
 }
 
 func TestAntigravityAnswersPermissionRequestsWithoutReview(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "permission", nil)
 	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{Dir: h.dir})
 	if err != nil {
@@ -225,11 +228,13 @@ func (r agyDenyingRequester) Request(id string, _ map[string]any, respond func(j
 func (agyDenyingRequester) Forget(string) {}
 
 func TestAntigravityAnswersADeniedPermissionReview(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ mode, outcome, option string }{
 		{mode: "permission", outcome: "selected", option: "deny"},
 		{mode: "permission-no-reject", outcome: "cancelled"},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
+			t.Parallel()
 			h := newAgyHarness(t, c.mode, map[string]string{agyFakeCommandEnv: "git push"})
 			requester := agyDenyingRequester{asked: make(chan string, 1)}
 			reviewer := &permission.Reviewer{Requester: requester, Timeout: time.Minute}
@@ -256,8 +261,10 @@ func TestAntigravityAnswersADeniedPermissionReview(t *testing.T) {
 }
 
 func TestAntigravityReportsAnUnknownRetainedSessionAsNotFound(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"unknown-session", "load-error"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			h := newAgyHarness(t, mode, nil)
 			run, err := h.runtime.Start(t.Context(), "again", RunSpec{Dir: h.dir, ResumeID: "moved-session", ExposeTurnStarted: true})
 			if err != nil {
@@ -279,6 +286,7 @@ func TestAntigravityReportsAnUnknownRetainedSessionAsNotFound(t *testing.T) {
 }
 
 func TestAntigravityReportsStructuredFailures(t *testing.T) {
+	t.Parallel()
 	signedOut := newAgyHarness(t, "signed-out", nil)
 	run, err := signedOut.runtime.Start(t.Context(), "hi", RunSpec{Dir: signedOut.dir})
 	if err != nil {
@@ -321,6 +329,7 @@ func TestAntigravityReportsStructuredFailures(t *testing.T) {
 }
 
 func TestAntigravityUsesAGeminiAPIKeyOnlyWhenSignedOut(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "signed-out", map[string]string{"GEMINI_API_KEY": "fixture-key"})
 	run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 	if err != nil {
@@ -336,6 +345,7 @@ func TestAntigravityUsesAGeminiAPIKeyOnlyWhenSignedOut(t *testing.T) {
 }
 
 func TestAntigravityTimeoutStopsTheProcess(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "hang", nil)
 	run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir, Budget: 500 * time.Millisecond})
 	if err != nil {
@@ -351,6 +361,7 @@ func TestAntigravityTimeoutStopsTheProcess(t *testing.T) {
 }
 
 func TestAntigravityProbeListsModelFamiliesWithTheirLevels(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", nil)
 	probe, err := ProbeAntigravity(t.Context(), h.inv, "")
 	if err != nil {
@@ -377,6 +388,7 @@ func TestAntigravityProbeListsModelFamiliesWithTheirLevels(t *testing.T) {
 }
 
 func TestAntigravityProbeIsolatesStateAndSeedsCredentials(t *testing.T) {
+	t.Parallel()
 	metaFile := filepath.Join(t.TempDir(), "probe-meta.json")
 	h := newAgyHarness(t, "token-file", map[string]string{agyFakeMetaEnv: metaFile})
 	userAppData := filepath.Join(h.dir, ".gemini", "antigravity-cli")
@@ -450,6 +462,7 @@ func TestAntigravityProbeIsolatesStateAndSeedsCredentials(t *testing.T) {
 }
 
 func TestAntigravityProbeHandlesMissingUserGeminiDir(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "token-file", nil)
 	probe, err := ProbeAntigravity(t.Context(), h.inv, "")
 	if err != nil {
@@ -464,6 +477,7 @@ func TestAntigravityProbeHandlesMissingUserGeminiDir(t *testing.T) {
 }
 
 func TestAntigravityProbeUsesTempBaseAndCleansUp(t *testing.T) {
+	t.Parallel()
 	if _, _, err := PrepareAntigravityProtocolProbe("relative-temp-base"); !errors.Is(err, ErrAntigravityProbePrepare) {
 		t.Fatalf("PrepareAntigravityProtocolProbe(relative) err = %v, want ErrAntigravityProbePrepare", err)
 	}
@@ -572,6 +586,7 @@ func TestAntigravityProbeUsesTempBaseAndCleansUp(t *testing.T) {
 }
 
 func TestAntigravityTurnKeepsDefaultGeminiDir(t *testing.T) {
+	t.Parallel()
 	metaFile := filepath.Join(t.TempDir(), "turn-meta.json")
 	h := newAgyHarness(t, "turn", map[string]string{agyFakeMetaEnv: metaFile})
 	run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
@@ -604,6 +619,7 @@ func TestAntigravityTurnKeepsDefaultGeminiDir(t *testing.T) {
 }
 
 func TestAntigravityRefusesWhatItCannotRun(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", nil)
 	for name, spec := range map[string]RunSpec{
 		"prepare":   {Dir: h.dir, PrepareOnly: true},
@@ -620,6 +636,7 @@ func TestAntigravityRefusesWhatItCannotRun(t *testing.T) {
 }
 
 func TestAntigravityReportsTheSessionItStartsAsTheTurnCheckpoint(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", nil)
 	run, err := h.runtime.Start(t.Context(), "first", RunSpec{Dir: h.dir, ExposeTurnStarted: true})
 	if err != nil {
@@ -638,6 +655,7 @@ func TestAntigravityReportsTheSessionItStartsAsTheTurnCheckpoint(t *testing.T) {
 }
 
 func TestAntigravityRunCommandMapsToSharedCommandShape(t *testing.T) {
+	t.Parallel()
 	input := antigravityInput(json.RawMessage(`{"CommandLine":"teamhub message send --content hi","WaitMsBeforeAsync":5000}`))
 	if input["command"] != "teamhub message send --content hi" {
 		t.Fatalf("input = %#v", input)
@@ -664,6 +682,7 @@ func TestAntigravityRunCommandMapsToSharedCommandShape(t *testing.T) {
 }
 
 func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw  string
 		want map[string]string
@@ -759,6 +778,7 @@ func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T
 }
 
 func TestAntigravityChunksRetryTurnLinkOnlyWhenTranscriptSizeChanges(t *testing.T) {
+	t.Parallel()
 	appDataDir := t.TempDir()
 	const sessionID = "session-chunks"
 	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
@@ -807,6 +827,7 @@ func TestAntigravityChunksRetryTurnLinkOnlyWhenTranscriptSizeChanges(t *testing.
 }
 
 func TestAntigravityForcesTurnLinkAtUnchangedTranscriptSize(t *testing.T) {
+	t.Parallel()
 	appDataDir := t.TempDir()
 	const sessionID = "session-force"
 	logsDir := filepath.Join(appDataDir, "brain", sessionID, ".system_generated", "logs")
@@ -832,6 +853,7 @@ func TestAntigravityForcesTurnLinkAtUnchangedTranscriptSize(t *testing.T) {
 }
 
 func TestAntigravityPublishesRedactedToolProgressForOpenCalls(t *testing.T) {
+	t.Parallel()
 	turn := &antigravityTurn{
 		runCtx:    t.Context(),
 		events:    make(chan Event, 16),
@@ -886,6 +908,7 @@ func TestAntigravityPublishesRedactedToolProgressForOpenCalls(t *testing.T) {
 }
 
 func TestAntigravityStartsAResumedRunBeforeTheSessionLoads(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "load-hang", nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -906,6 +929,7 @@ func TestAntigravityStartsAResumedRunBeforeTheSessionLoads(t *testing.T) {
 }
 
 func TestAntigravityReturnsSessionNotFoundWhenResumedSessionIsMissing(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "unknown-session", nil)
 	run, err := h.runtime.Start(t.Context(), "again", RunSpec{Dir: h.dir, ResumeID: "moved-session", ExposeTurnStarted: true})
 	if err != nil {
@@ -945,6 +969,7 @@ func TestAntigravityWaitsForACommandItMovedToTheBackground(t *testing.T) {
 }
 
 func TestAntigravityEndsTheBackgroundWaitWhenAgyExits(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "background-exit", nil)
 	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{Dir: h.dir})
 	if err != nil {
@@ -972,7 +997,8 @@ func TestAntigravityBoundsTheBackgroundWait(t *testing.T) {
 }
 
 func TestAntigravitySteersMidTurnViaPreInvocationHook(t *testing.T) {
-	h := newAgyHarness(t, "steer-hook", nil)
+	t.Parallel()
+	h := newAgyHarness(t, "steer-hook", map[string]string{agyFakeSessionIDEnv: "sess-steer-hook"})
 	run, err := h.runtime.Start(t.Context(), "start task", RunSpec{Dir: h.dir, ExposeTurnStarted: true})
 	if err != nil {
 		t.Fatal(err)
@@ -1021,7 +1047,8 @@ drain:
 }
 
 func TestAntigravityWaitingBackgroundStopHookAndPathBWake(t *testing.T) {
-	h := newAgyHarness(t, "waiting-background-v2", nil)
+	t.Parallel()
+	h := newAgyHarness(t, "waiting-background-v2", map[string]string{agyFakeSessionIDEnv: "sess-waiting-bg-v2"})
 	run, err := h.runtime.Start(t.Context(), "schedule work", RunSpec{Dir: h.dir, ExposeTurnStarted: true})
 	if err != nil {
 		t.Fatal(err)
@@ -1327,8 +1354,10 @@ func TestAntigravityEmptyWakeDoesNotWedgeTurn(t *testing.T) {
 }
 
 func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
+	t.Parallel()
 	t.Run("blocks_once_even_when_continuation_active_is_false", func(t *testing.T) {
-		h := newAgyHarness(t, "stop-hook", nil)
+		t.Parallel()
+		h := newAgyHarness(t, "stop-hook", map[string]string{agyFakeSessionIDEnv: "sess-stop-hook-block"})
 		var calls []StopHookRequest
 		run, err := h.runtime.Start(t.Context(), "say hi", RunSpec{
 			Dir: h.dir,
@@ -1362,7 +1391,8 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 	})
 
 	t.Run("skips_on_error_termination", func(t *testing.T) {
-		h := newAgyHarness(t, "stop-hook-error", nil)
+		t.Parallel()
+		h := newAgyHarness(t, "stop-hook-error", map[string]string{agyFakeSessionIDEnv: "sess-stop-hook-error"})
 		called := false
 		run, err := h.runtime.Start(t.Context(), "say hi", RunSpec{
 			Dir: h.dir,
@@ -1381,7 +1411,8 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 	})
 
 	t.Run("cancellation_unblocks_stop_hook", func(t *testing.T) {
-		h := newAgyHarness(t, "stop-hook", nil)
+		t.Parallel()
+		h := newAgyHarness(t, "stop-hook", map[string]string{agyFakeSessionIDEnv: "sess-stop-hook-cancel"})
 		runCtx, cancelRun := context.WithCancel(t.Context())
 		defer cancelRun()
 		inHook := make(chan struct{})
@@ -1416,6 +1447,7 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 	})
 
 	t.Run("stop_hook_drains_buffered_stdout_before_clearing_text_boundary", func(t *testing.T) {
+		t.Parallel()
 		stdoutR, stdoutW, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -1547,6 +1579,7 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 	})
 
 	t.Run("stop_hook_drains_unread_pipe_bytes_before_clearing_text_boundary", func(t *testing.T) {
+		t.Parallel()
 		if runtime.GOOS == "windows" {
 			t.Skip("kernel pipe poll inspection is Unix-only")
 		}
@@ -1662,13 +1695,16 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 }
 
 func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell text check is disabled on Windows PowerShell")
 	}
 
 	t.Run("denies_rewritten_teamhub_command_before_permission_review", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "pretooluse-shell", map[string]string{
-			agyFakeCommandEnv: `teamhub message send --content "$180"`,
+			agyFakeCommandEnv:   `teamhub message send --content "$180"`,
+			agyFakeSessionIDEnv: "sess-pretool-deny",
 		})
 		requester := agyDenyingRequester{asked: make(chan string, 1)}
 		reviewer := &permission.Reviewer{Requester: requester, Timeout: time.Minute}
@@ -1695,8 +1731,10 @@ func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 	})
 
 	t.Run("allows_safe_teamhub_command_and_still_runs_permission_reviewer", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "pretooluse-shell", map[string]string{
-			agyFakeCommandEnv: `teamhub message send --content 'hello $180'`,
+			agyFakeCommandEnv:   `teamhub message send --content 'hello $180'`,
+			agyFakeSessionIDEnv: "sess-pretool-allow",
 		})
 		requester := agyDenyingRequester{asked: make(chan string, 1)}
 		reviewer := &permission.Reviewer{Requester: requester, Timeout: time.Minute}
@@ -1723,8 +1761,10 @@ func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 	})
 
 	t.Run("skips_check_when_shell_text_hook_disabled", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "pretooluse-shell", map[string]string{
-			agyFakeCommandEnv: `teamhub message send --content "$180"`,
+			agyFakeCommandEnv:   `teamhub message send --content "$180"`,
+			agyFakeSessionIDEnv: "sess-pretool-skip",
 		})
 		run, err := h.runtime.Start(t.Context(), "send", RunSpec{
 			Dir:           h.dir,
@@ -1741,6 +1781,7 @@ func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 }
 
 func TestAntigravityStartPassesRuntimeHomeGeminiDirAndLogFile(t *testing.T) {
+	t.Parallel()
 	metaFile := filepath.Join(t.TempDir(), "runtime-home-meta.json")
 	runtimeHome := filepath.Join(t.TempDir(), "isolated-home")
 	if err := os.MkdirAll(filepath.Join(runtimeHome, "gemini", "antigravity-cli"), 0o700); err != nil {
@@ -2269,6 +2310,7 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 }
 
 func TestAntigravityCatalogDiscoversNoneEffort(t *testing.T) {
+	t.Parallel()
 	h := newAgyHarness(t, "turn", map[string]string{
 		agyFakeExtraModelsEnv: "gemini-lite",
 		agyFakeExtraPairsEnv:  "gemini-lite-none,gemini-lite-low",
@@ -2299,7 +2341,9 @@ func TestAntigravityCatalogDiscoversNoneEffort(t *testing.T) {
 }
 
 func TestAntigravityOutcomeCompactionCount(t *testing.T) {
+	t.Parallel()
 	t.Run("zero_when_no_checkpoints", func(t *testing.T) {
+		t.Parallel()
 		runtimeHome := t.TempDir()
 		h := newAgyHarness(t, "turn", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir, RuntimeHome: runtimeHome})
@@ -2313,6 +2357,7 @@ func TestAntigravityOutcomeCompactionCount(t *testing.T) {
 	})
 
 	t.Run("counts_done_checkpoints_and_excludes_prior_turn_and_non_done", func(t *testing.T) {
+		t.Parallel()
 		runtimeHome := t.TempDir()
 		sessionID := "compact-session-1"
 		transcriptPath := filepath.Join(runtimeHome, "gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
@@ -2360,6 +2405,7 @@ func TestAntigravityOutcomeCompactionCount(t *testing.T) {
 	})
 
 	t.Run("rejects_hostile_session_ids_and_symlinks", func(t *testing.T) {
+		t.Parallel()
 		appDataDir := filepath.Join(t.TempDir(), "antigravity-cli")
 		if err := os.MkdirAll(filepath.Join(appDataDir, "brain"), 0o700); err != nil {
 			t.Fatal(err)
@@ -2408,7 +2454,9 @@ func TestAntigravityOutcomeCompactionCount(t *testing.T) {
 }
 
 func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
+	t.Parallel()
 	t.Run("acpErrorFailure_parses_structured_fields_only", func(t *testing.T) {
+		t.Parallel()
 		code, diag := acpErrorFailure(&acpError{Code: acpAuthRequired, Message: "sign in"})
 		if code != "authentication_required" || !diag.empty() {
 			t.Fatalf("auth = (%q, %+v)", code, diag)
@@ -2500,6 +2548,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("runtime_prompt_auth_error", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "prompt-auth-error", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -2512,6 +2561,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("runtime_prompt_top_level_429", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "prompt-error-429", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -2525,6 +2575,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("runtime_prompt_nested_503", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "prompt-error-nested-503", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -2538,6 +2589,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("runtime_prompt_prose_only_ignored", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "prompt-error-prose", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -2551,6 +2603,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("runtime_prompt_429_preserves_structured_diagnostics_on_process_exit", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "prompt-error-429-exit", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -2567,6 +2620,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 	})
 
 	t.Run("cancelled_turn_clears_concurrent_acp_error_diagnostics", func(t *testing.T) {
+		t.Parallel()
 		runCtx, cancelRun := context.WithCancel(t.Context())
 		defer cancelRun()
 
@@ -2623,6 +2677,7 @@ func (w agyCancelOnWrite) Write(_ []byte) (int, error) {
 }
 
 func TestAntigravityTokensCountPreservesUncachedWhenCacheDominates(t *testing.T) {
+	t.Parallel()
 	got := (antigravityTokens{
 		InputTokens:       500,
 		OutputTokens:      80,
@@ -2643,6 +2698,7 @@ func TestAntigravityTokensCountPreservesUncachedWhenCacheDominates(t *testing.T)
 }
 
 func TestAntigravityRespondingUsesOnlyVisibleSessionChunks(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	turn := newAntigravityTurn(ctx, cancel, Profile{}, RunSpec{}, &acpProcess{}, false, false, releaseFence{}, nil)
@@ -2668,6 +2724,7 @@ func (f agyWriteFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.T) {
 	t.Run("429_delivered_immediately_before_conn_closed", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		for i := range 20 {
 			runCtx, cancelRun := context.WithCancel(t.Context())
@@ -2724,6 +2781,7 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 	})
 
 	t.Run("gen1_and_gen2_replies_aggregate_in_wire_order", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		for i := range 20 {
 			runCtx, cancelRun := context.WithCancel(t.Context())
@@ -2861,7 +2919,9 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 }
 
 func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testing.T) {
+	t.Parallel()
 	t.Run("same_default_model_skips_model_and_applies_non_default_effort", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "turn", nil)
 		// Fake defaults are model=gemini-pro, thought_level=low.
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
@@ -2886,6 +2946,7 @@ func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testin
 	})
 
 	t.Run("same_default_model_and_same_default_effort_skips_both", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "turn", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
 			Dir:    h.dir,
@@ -2904,6 +2965,7 @@ func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testin
 	})
 
 	t.Run("non_default_model_sends_both_model_and_effort", func(t *testing.T) {
+		t.Parallel()
 		h := newAgyHarness(t, "turn", nil)
 		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
 			Dir:    h.dir,

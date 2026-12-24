@@ -84,7 +84,7 @@ describe("Document computation pool", () => {
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it("does not spin when replacement workers keep failing to load", async () => {
     const reports: string[] = [];
@@ -132,7 +132,7 @@ describe("Document computation pool", () => {
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it("queues runs beyond the pool size and completes them in order", async () => {
     const pool = createDocumentComputationPool({
@@ -153,7 +153,7 @@ describe("Document computation pool", () => {
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it.each(["first", "crash"])(
     "drains queued work after send failures following %s",
@@ -239,7 +239,7 @@ describe("Document computation pool", () => {
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it("keeps an idle worker that receives work before its timeout", async () => {
     const pool = createDocumentComputationPool({
@@ -294,7 +294,7 @@ describe("Document computation pool", () => {
     } finally {
       await pool.close();
     }
-  });
+  }, 15_000);
 
   it("closes while its worker is idle", async () => {
     const reports: string[] = [];
@@ -314,7 +314,7 @@ describe("Document computation pool", () => {
     await expect(
       pool.run("materializeRoomDocument", "later" as never),
     ).rejects.toThrow(closedMessage);
-  });
+  }, 15_000);
 
   it("rejects in-flight and queued work on close and rejects later runs", async () => {
     const pool = createDocumentComputationPool({
@@ -336,5 +336,5 @@ describe("Document computation pool", () => {
       pool.run("materializeRoomDocument", "later" as never),
     ).rejects.toThrow(closedMessage);
     await expect(pool.close()).resolves.toBeUndefined();
-  });
+  }, 15_000);
 });

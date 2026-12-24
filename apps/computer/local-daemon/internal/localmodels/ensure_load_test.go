@@ -66,6 +66,7 @@ func loadCode(err error) string {
 }
 
 func TestEnsureLoadedReturnsAtOnceForALoadedModel(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := newEnsureLibrary(t, fake, 0)
@@ -86,6 +87,7 @@ func TestEnsureLoadedReturnsAtOnceForALoadedModel(t *testing.T) {
 }
 
 func TestEnsureLoadedLoadsAnIdleModelWithoutUnloadingAnother(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -109,6 +111,7 @@ func TestEnsureLoadedLoadsAnIdleModelWithoutUnloadingAnother(t *testing.T) {
 }
 
 func TestEnsureLoadedWaitsForALoadAlreadyRunning(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loading")))
 	library := newEnsureLibrary(t, fake, 0)
@@ -127,8 +130,10 @@ func TestEnsureLoadedWaitsForALoadAlreadyRunning(t *testing.T) {
 // The contract carries pi_model only while the model is on the Computer;
 // a row outside it is still never downloaded.
 func TestEnsureLoadedNeverDownloadsARowOutsideTheContract(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"absent", "downloading"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			fake := newFakeTool(t)
 			row := model(testModel, state)
 			row["pi_model"] = testPiModel
@@ -147,6 +152,7 @@ func TestEnsureLoadedNeverDownloadsARowOutsideTheContract(t *testing.T) {
 }
 
 func TestEnsureLoadedReportsTheToolsRefusal(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	fake.script("load", fakeScript{Lines: []fakeLine{{Line: errorLine(testModel, "LOAD_NO_ROOM", `,"pool":"gpu:0"`)}}, Exit: 2})
@@ -159,6 +165,7 @@ func TestEnsureLoadedReportsTheToolsRefusal(t *testing.T) {
 }
 
 func TestEnsureLoadedReportsTheFailedRowsCode(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	failed := model(testModel, "failed")
@@ -175,6 +182,7 @@ func TestEnsureLoadedReportsTheFailedRowsCode(t *testing.T) {
 }
 
 func TestEnsureLoadedLetsRunsOutsideTheLibraryProceed(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	library := newEnsureLibrary(t, fake, 0)
@@ -205,6 +213,7 @@ func TestEnsureLoadedLetsRunsOutsideTheLibraryProceed(t *testing.T) {
 }
 
 func TestConcurrentEnsureLoadedShareOneLoad(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -232,6 +241,7 @@ func TestConcurrentEnsureLoadedShareOneLoad(t *testing.T) {
 }
 
 func TestEnsureLoadedLeavesTheLoadRunningWhenTheRunStops(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -255,6 +265,7 @@ func TestEnsureLoadedLeavesTheLoadRunningWhenTheRunStops(t *testing.T) {
 }
 
 func TestEnsureLoadedGivesUpAfterItsBudget(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	holdLoad(t, fake)
@@ -265,6 +276,7 @@ func TestEnsureLoadedGivesUpAfterItsBudget(t *testing.T) {
 }
 
 func TestAQueuedRunKeepsWaitingAfterAnotherRunsBudgetRanOut(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -292,6 +304,7 @@ func TestAQueuedRunKeepsWaitingAfterAnotherRunsBudgetRanOut(t *testing.T) {
 }
 
 func TestAQueuedRunSharesAFailedLoadsError(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	gate := filepath.Join(fake.state, "load-fail-hold")
@@ -321,6 +334,7 @@ func TestAQueuedRunSharesAFailedLoadsError(t *testing.T) {
 }
 
 func TestAStoppedDownloadIsNotLoaded(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	stopped := model(testModel, "failed")
 	stopped["error"] = map[string]any{"code": "NETWORK_UNAVAILABLE", "detail": "offline"}
@@ -335,6 +349,7 @@ func TestAStoppedDownloadIsNotLoaded(t *testing.T) {
 }
 
 func TestARunWaitsForALoadTheModelsPageStarted(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -365,6 +380,7 @@ func statusJSON(models ...map[string]any) json.RawMessage {
 // An accepted load is running when Act answers, so no status read between
 // the answer and the job's first status counts as its outcome.
 func TestAnAcceptedLoadIsRunningWhenActAnswers(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	release := holdLoad(t, fake)
@@ -398,6 +414,7 @@ func TestAnAcceptedLoadIsRunningWhenActAnswers(t *testing.T) {
 
 // A library the tool cannot read now does not cost a Run a status read.
 func TestAnUnreadableLibraryCostsARunNoToolCall(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	if err := os.WriteFile(filepath.Join(fake.state, "status-exit"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
@@ -439,6 +456,7 @@ func loadedRowWithBaseURL(baseURL string) map[string]any {
 }
 
 func TestEnsureLoadedProbesLoopbackHealthAndReturnsAtOnceWhenHealthy(t *testing.T) {
+	t.Parallel()
 	engine := startHealthServer(t)
 	fake := newFakeTool(t)
 	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
@@ -459,6 +477,7 @@ func TestEnsureLoadedProbesLoopbackHealthAndReturnsAtOnceWhenHealthy(t *testing.
 }
 
 func TestEnsureLoadedRecoversWhenACachedLoadedServerDies(t *testing.T) {
+	t.Parallel()
 	engine := startHealthServer(t)
 	fake := newFakeTool(t)
 	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
@@ -499,6 +518,7 @@ func TestEnsureLoadedRecoversWhenACachedLoadedServerDies(t *testing.T) {
 }
 
 func TestActLoadUnloadsHealthCheckFailedModelFirst(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	failed := model(testModel, "failed")
 	failed["error"] = map[string]any{
@@ -583,6 +603,7 @@ func TestActLoadUnloadsHealthCheckFailedModelFirst(t *testing.T) {
 }
 
 func TestEnsureLoadedTrustsRefreshedLoadedRowWhenCachedEngineProbeMisses(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	// Point the engine at a closed port so the fast-path engine probe misses,
 	// while library status still reports the model loaded (e.g. engine slow
@@ -609,6 +630,7 @@ func TestEnsureLoadedTrustsRefreshedLoadedRowWhenCachedEngineProbeMisses(t *test
 }
 
 func TestWaitLoadedReturnsImmediatelyForAdoptedLoadAlreadyLoaded(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := newEnsureLibrary(t, fake, 0)
@@ -624,6 +646,7 @@ func TestWaitLoadedReturnsImmediatelyForAdoptedLoadAlreadyLoaded(t *testing.T) {
 }
 
 func TestLoopbackHealthURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw     string
 		stripV1 bool

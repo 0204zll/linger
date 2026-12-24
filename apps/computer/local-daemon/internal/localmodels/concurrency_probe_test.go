@@ -41,6 +41,7 @@ func (c *closeNotifyReadCloser) Close() error {
 }
 
 func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
+	t.Parallel()
 	variants := []probeVariant{
 		probeVariantBaseline,
 		probeVariantConcurrentA,
@@ -73,6 +74,7 @@ func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
 		{name: "medium 64", wordCount: 64, wantWords: 64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			prompts := make([]string, len(variants))
 			bodies := make([][]string, len(variants))
 			for i, v := range variants {
@@ -138,6 +140,7 @@ func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
 
 func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T) {
 	t.Run("parallel requests promote to 2", func(t *testing.T) {
+		t.Parallel()
 		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 		var mu sync.Mutex
 		var sawModels atomic.Int32
@@ -243,6 +246,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 	})
 
 	t.Run("serialized requests fall back to 1", func(t *testing.T) {
+		t.Parallel()
 		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 		var serialize sync.Mutex
 		var completions atomic.Int32
@@ -396,6 +400,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 	})
 
 	t.Run("phase 2 server error returns unmeasured", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			failOnFirst bool
@@ -404,6 +409,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 			{name: "second parallel request fails", failOnFirst: false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				var completions atomic.Int32
 				firstDone := make(chan struct{})
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -486,6 +492,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 }
 
 func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
+	t.Parallel()
 	writeRecord := func(t *testing.T, stateDir, fileName, recordID, deployDir, endpointModel, baseURL, token string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Join(stateDir, "library", "models"), 0o700); err != nil {
@@ -520,6 +527,7 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 	}
 
 	t.Run("attaches deploy api-key and endpoint model across record match modes", func(t *testing.T) {
+		t.Parallel()
 		const secret = "probe-bearer-secret"
 		const endpointModel = "served-qwen3-4b"
 		var sawModelsAuth atomic.Bool
@@ -586,6 +594,7 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("unauthorized readiness returns unmeasured immediately", func(t *testing.T) {
+		t.Parallel()
 		var attempts atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			attempts.Add(1)
@@ -605,6 +614,7 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("non-2xx invalid JSON empty choices and non-loopback return unmeasured", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name string
 			body string
@@ -644,6 +654,7 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 }
 
 func TestProbeCachePersistenceAndInvalidation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := probeFingerprintFor("0.9.0", wire.LocalModel{
 		ID:            testModel,
@@ -737,6 +748,7 @@ func loadedModelWithConcurrency(baseURL, engine string, concurrency any) map[str
 }
 
 func TestLibraryReadsPolyStrataSlotsBeforeGenerationProbe(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, engine, statusBody, propsBody string
 		configured, effective, want         uint64
@@ -754,6 +766,7 @@ func TestLibraryReadsPolyStrataSlotsBeforeGenerationProbe(t *testing.T) {
 		{name: "llama.cpp still uses generation probe", engine: "llama.cpp", configured: 2, want: 2, wantGeneration: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var metadataCalls, generationCalls atomic.Int32
 			const baseURL = "http://127.0.0.1:18101"
 			const apiKey = "test-polystrata-key"
@@ -878,6 +891,7 @@ func TestLibraryReadsPolyStrataSlotsBeforeGenerationProbe(t *testing.T) {
 }
 
 func TestLibraryInvalidatesPolyStrataSlotsOnDeploymentChange(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var slots atomic.Uint64
 	slots.Store(2)
@@ -919,8 +933,10 @@ func TestLibraryInvalidatesPolyStrataSlotsOnDeploymentChange(t *testing.T) {
 }
 
 func TestLibraryDiscardsInvalidatedPolyStrataSlotLookup(t *testing.T) {
+	t.Parallel()
 	for _, invalidation := range []string{"caller cancellation", "deployment cancellation", "cancel all"} {
 		t.Run(invalidation, func(t *testing.T) {
+			t.Parallel()
 			fake := newFakeTool(t)
 			fake.write("status.json", status(loadedModelWithConcurrency("http://127.0.0.1:18101", "polystrata", 1)))
 			library := newProbeTestLibrary(t, fake, t.TempDir(), &recorder{})
@@ -961,6 +977,7 @@ func TestLibraryDiscardsInvalidatedPolyStrataSlotLookup(t *testing.T) {
 }
 
 func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
+	t.Parallel()
 	gate := make(chan struct{})
 	var closeGate sync.Once
 	releaseGate := func() { closeGate.Do(func() { close(gate) }) }
@@ -1090,7 +1107,9 @@ func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
 }
 
 func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) {
+	t.Parallel()
 	t.Run("configured <= 1 and nil skip HTTP probing", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/props" {
@@ -1141,6 +1160,7 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 	})
 
 	t.Run("unload cancels active concurrency probe", func(t *testing.T) {
+		t.Parallel()
 		probeCanceled := make(chan struct{})
 		var cancelOnce sync.Once
 		probeStarted := make(chan struct{}, 1)
@@ -1197,6 +1217,7 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 	})
 
 	t.Run("reload with one effective slot cancels active concurrency probe", func(t *testing.T) {
+		t.Parallel()
 		probeCanceled := make(chan struct{})
 		var cancelOnce sync.Once
 		probeStarted := make(chan struct{}, 1)
@@ -1253,6 +1274,7 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 	})
 
 	t.Run("ensureLoaded waits through post-load concurrency probe", func(t *testing.T) {
+		t.Parallel()
 		gate := make(chan struct{})
 		var closeGate sync.Once
 		releaseGate := func() { closeGate.Do(func() { close(gate) }) }
@@ -1318,6 +1340,7 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 }
 
 func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		fastCalls int32
@@ -1326,6 +1349,7 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 		{name: "both parallel requests hit capped deadline", fastCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 			var completions atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1373,6 +1397,7 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 }
 
 func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
+	t.Parallel()
 	var shouldTimeout atomic.Bool
 	shouldTimeout.Store(true)
 	var chatCalls atomic.Int32
@@ -1469,6 +1494,7 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 }
 
 func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
+	t.Parallel()
 	newEightGiBServer := func(t *testing.T, calls *atomic.Int32) *httptest.Server {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1523,6 +1549,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 		{name: "falls back to Host.Gpus when pool omitted", totalBytes: 8 << 30, state: "loaded", concurrency: 2, includePool: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var httpCalls atomic.Int32
 			server := newEightGiBServer(t, &httpCalls)
 			fake := newFakeTool(t)
@@ -1576,6 +1603,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 	}
 
 	t.Run("zero pool TotalBytes falls back to Host.Gpus", func(t *testing.T) {
+		t.Parallel()
 		snap := wire.LocalModelsSnapshot{
 			Available: true,
 			Host: &wire.LocalModelHost{
@@ -1593,6 +1621,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 	})
 
 	t.Run("12 GiB discrete GPU is not capped and probes normally", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := newEightGiBServer(t, &httpCalls)
 		fake := newFakeTool(t)
@@ -1617,6 +1646,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 	})
 
 	t.Run("multi-GPU caps only 8 GiB pool and probes 24 GiB pool", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := newEightGiBServer(t, &httpCalls)
 		fake := newFakeTool(t)
@@ -1655,6 +1685,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 	})
 
 	t.Run("unified 8 GiB pool is not capped", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := newEightGiBServer(t, &httpCalls)
 		fake := newFakeTool(t)
@@ -1688,6 +1719,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 }
 
 func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
+	t.Parallel()
 	idle := wire.LocalModel{
 		ID:            testModel,
 		Engine:        "llamacpp",
@@ -1745,7 +1777,9 @@ func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
 }
 
 func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
+	t.Parallel()
 	t.Run("bounds loaded concurrency without prober", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			state       string
@@ -1883,6 +1917,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	}
 
 	t.Run("clamps before probing and reuses cache when configured matches slots", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := newFastProbeServer(t, &httpCalls)
 
@@ -1945,6 +1980,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	})
 
 	t.Run("preserves multi-slot cache across single-slot degraded reload", func(t *testing.T) {
+		t.Parallel()
 		var httpCalls atomic.Int32
 		server := newFastProbeServer(t, &httpCalls)
 
@@ -1990,6 +2026,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	})
 
 	t.Run("clamped probe failure stays unmeasured idempotently without reprobing", func(t *testing.T) {
+		t.Parallel()
 		var chatCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/props" {
@@ -2032,6 +2069,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 	})
 
 	t.Run("reload reducing multi-slot count cancels active probe and probes new bound", func(t *testing.T) {
+		t.Parallel()
 		firstStarted := make(chan struct{}, 1)
 		firstCanceled := make(chan struct{})
 		var cancelOnce sync.Once
@@ -2113,6 +2151,7 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 }
 
 func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
+	t.Parallel()
 	// Distinct engines on macOS unified memory produce distinct probe cache fingerprints.
 	llamaModel := wire.LocalModel{
 		ID:            "inkling-2-mini:UD-Q4_K_M",

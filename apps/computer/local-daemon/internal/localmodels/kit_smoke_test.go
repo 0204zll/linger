@@ -333,7 +333,9 @@ func createRunnableStagedKitDir(t *testing.T, root string, cfg fakeKitPythonConf
 }
 
 func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("valid staged kit passes isolated capabilities and library status", func(t *testing.T) {
+		t.Parallel()
 		liveState := t.TempDir()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			LiveStateDir:   liveState,
@@ -349,6 +351,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("accepts cliContract major 4", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			CapabilitiesJSON: `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"4.0"}}`,
 		})
@@ -358,6 +361,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("fails on unsupported cliContract major", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			CapabilitiesJSON: `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"5.0"}}`,
 		})
@@ -368,6 +372,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("fails on non-zero capabilities exit", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			CapabilitiesExit: 1,
 		})
@@ -377,6 +382,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("fails on invalid library status schema", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			StatusJSON: `{"schema":"localmodels.wrong/v1"}`,
 		})
@@ -387,6 +393,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("fails when library status omits host hardware metadata", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","pools":[],"models":[]}`,
 		})
@@ -397,6 +404,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("fails when library status has valid schema but all model rows fail mapping", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[{"id":"m1","fit":"npu","state":"future_unknown"},{"id":"m2","download_bytes":"not-a-number"}]}`,
 		})
@@ -407,6 +415,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("passes when library status mixes healthy rows with one incompatible future row", func(t *testing.T) {
+		t.Parallel()
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[{"id":"system","total_bytes":17179869184,"used_bytes":0,"holders":[]}],"models":[{"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","quant":"Q4_K_M","fit":"system","pool":"system","state":"absent","availability":{"downloadable":true}},{"id":"future-only","fit":"npu","state":"unknown"}]}`,
 		})
@@ -416,6 +425,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("verifies speech and tts status when declared in capabilities", func(t *testing.T) {
+		t.Parallel()
 		capsJSON := `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"4.0"},"capabilities":{"speech":"1.0","tts":true}}`
 		validSpeechEmpty := `{"schema":"localmodels.speech-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","models":[]}`
 		validTtsEmpty := `{"schema":"localmodels.tts-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","models":[]}`
@@ -460,6 +470,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("runKitMigrate parses migrated and skipped_running", func(t *testing.T) {
+		t.Parallel()
 		logFile := filepath.Join(t.TempDir(), "migrate.log")
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			MigrateJSON:    `{"migrated":["m1"],"skipped_running":["m2"],"errors":[]}`,
@@ -484,6 +495,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("runKitMigrate parses structured localmodels.kit-migrate/v1 objects", func(t *testing.T) {
+		t.Parallel()
 		payload := `{
 			"schema": "localmodels.kit-migrate/v1",
 			"tool_version": "0.1.0.dev114",
@@ -539,6 +551,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("runKitMigrate accepts empty localmodels.kit-migrate/v1 payload", func(t *testing.T) {
+		t.Parallel()
 		payload := `{"schema":"localmodels.kit-migrate/v1","tool_version":"0.1.0.dev114","ok":true,"migrated":[],"skipped_running":[],"unchanged":[],"foundations":[],"errors":[]}`
 		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 			MigrateJSON: payload,
@@ -559,6 +572,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 	})
 
 	t.Run("runKitMigrate rejects unexpected schema, ok=false, and invalid item types", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name        string
 			payload     string
@@ -587,6 +601,7 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
 					MigrateJSON: tc.payload,
 				})

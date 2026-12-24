@@ -1,5 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import {
@@ -266,13 +269,36 @@ export async function startRealtimeServer(
     | "failureEvidenceDirectory"
   > = {},
 ) {
+  const ownedEvidenceDirectory =
+    options.failureEvidenceDirectory === undefined
+      ? mkdtempSync(join(tmpdir(), "document-runtime-failure-evidence-"))
+      : undefined;
   const realtime = createDocumentRealtimeServer({
     runtimeInstanceId,
     bodies,
     connectionTokenKey,
     ...options,
+    failureEvidenceDirectory:
+      options.failureEvidenceDirectory ?? ownedEvidenceDirectory,
   });
-  await realtime.listen();
+  if (ownedEvidenceDirectory !== undefined) {
+    const destroy = realtime.destroy.bind(realtime);
+    realtime.destroy = async () => {
+      try {
+        await destroy();
+      } finally {
+        rmSync(ownedEvidenceDirectory, { recursive: true, force: true });
+      }
+    };
+  }
+  try {
+    await realtime.listen();
+  } catch (error) {
+    if (ownedEvidenceDirectory !== undefined) {
+      rmSync(ownedEvidenceDirectory, { recursive: true, force: true });
+    }
+    throw error;
+  }
   return realtime;
 }
 

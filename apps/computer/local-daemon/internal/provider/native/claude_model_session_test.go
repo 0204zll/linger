@@ -350,6 +350,7 @@ func readClaudeSessionRecords(t *testing.T, path string) []claudeSessionRecord {
 }
 
 func TestClaudeModelSessionsReuseProcessStreamDeltasAndRotateOnSignatureChange(t *testing.T) {
+	t.Parallel()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -465,6 +466,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	}
 
 	t.Run("max_input_tokens_retires_process", func(t *testing.T) {
+		t.Parallel()
 		recordPath := filepath.Join(t.TempDir(), "heavy.jsonl")
 		sessions := &ClaudeModelSessions{MaxInputTokens: 100_000}
 		defer sessions.Close()
@@ -495,6 +497,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("max_output_chars_returns_output_limited", func(t *testing.T) {
+		t.Parallel()
 		sessions := &ClaudeModelSessions{}
 		defer sessions.Close()
 		rt := ClaudeModelRuntime{
@@ -519,6 +522,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("busy_and_idle_cleanup", func(t *testing.T) {
+		t.Parallel()
 		gate := filepath.Join(t.TempDir(), "gate")
 		sessions := &ClaudeModelSessions{Idle: 150 * time.Millisecond}
 		defer sessions.Close()
@@ -610,6 +614,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("oversized_unterminated_frame_retires_session", func(t *testing.T) {
+		t.Parallel()
 		sessions := &ClaudeModelSessions{}
 		defer sessions.Close()
 		rt := ClaudeModelRuntime{
@@ -672,6 +677,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("cancel_at_turn_end_retires_without_killing_next_turn", func(t *testing.T) {
+		t.Parallel()
 		recordPath := filepath.Join(t.TempDir(), "cancel-race.jsonl")
 		sessions := &ClaudeModelSessions{}
 		defer sessions.Close()
@@ -722,6 +728,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("session_retained_and_expected_instance_id_guard", func(t *testing.T) {
+		t.Parallel()
 		sessions := &ClaudeModelSessions{MaxInputTokens: 50_000}
 		defer sessions.Close()
 		rt := ClaudeModelRuntime{
@@ -900,6 +907,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 }
 
 func TestClaudeSessionStreamOverflowsAtModelSessionMaxBuffer(t *testing.T) {
+	t.Parallel()
 	// A reply of 1 MiB + 100 bytes must trigger overflow inside the resident
 	// stream reader so the session retires instead of returning a >1 MiB text
 	// that gets rejected externally while leaving a dirty turn retained.

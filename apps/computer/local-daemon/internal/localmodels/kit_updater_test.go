@@ -294,6 +294,7 @@ func setupKitUpdaterTestEnvWithConfig(t *testing.T, bundledVersion string, bundl
 }
 
 func TestKitUpdaterSilentCheckAndBackgroundPollNoTarballDownload(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	nextArch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("2", 40), fakeKitPythonConfig{})
 	rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, nextArch, nil, nil)
@@ -382,6 +383,7 @@ func TestKitUpdaterSilentCheckAndBackgroundPollNoTarballDownload(t *testing.T) {
 }
 
 func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		customize     manifestCustomizeFunc
@@ -408,6 +410,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 			arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("3", 40), fakeKitPythonConfig{})
 			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, arch, nil, tc.customize)
@@ -453,6 +456,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 }
 
 func TestKitUpdaterRolloutZeroKillSwitchBlocksManualCheck(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("4", 40), fakeKitPythonConfig{})
 	rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, arch, nil, func(doc map[string]any) {
@@ -506,6 +510,7 @@ func TestKitUpdaterRolloutZeroKillSwitchBlocksManualCheck(t *testing.T) {
 }
 
 func TestKitUpdaterAntiRollbackSequenceGuard(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	// Stage and activate dev115 with sequence 200.
 	v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
@@ -567,7 +572,9 @@ func TestKitUpdaterAntiRollbackSequenceGuard(t *testing.T) {
 }
 
 func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
+	t.Parallel()
 	t.Run("CN region prefers npmmirror and fetches immutable CDN manifest", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		if _, err := SetDownloadSourcePreference(nil, InstallerRegionFile(env.stateDir), LegacyRuntimeRegionFile(env.stateDir), "cn"); err != nil {
 			t.Fatal(err)
@@ -626,6 +633,7 @@ func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
 	})
 
 	t.Run("extracts signed manifest from npm meta-package tarball when CDN unreachable", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		arch := buildRunnableKitArchive(t, "0.1.0.dev121", strings.Repeat("8", 40), fakeKitPythonConfig{})
 		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 121, arch, nil, nil)
@@ -680,6 +688,7 @@ func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
 }
 
 func TestKitUpdaterMirrorFailoverPermissionsAndBytecodeMtime(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	if _, err := SetDownloadSourcePreference(nil, InstallerRegionFile(env.stateDir), LegacyRuntimeRegionFile(env.stateDir), "cn"); err != nil {
 		t.Fatal(err)
@@ -766,7 +775,9 @@ func TestKitUpdaterMirrorFailoverPermissionsAndBytecodeMtime(t *testing.T) {
 }
 
 func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
+	t.Parallel()
 	t.Run("bad Ed25519 signature rejected without touching active.json", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("a", 40), fakeKitPythonConfig{})
 		rawManifest, _ := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, arch, nil, nil)
@@ -809,6 +820,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 	})
 
 	t.Run("tampered tarball bytes rejected fail-closed", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("b", 40), fakeKitPythonConfig{})
 		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, arch, nil, nil)
@@ -854,6 +866,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 	})
 
 	t.Run("tar traversal and bad manifestSha256 rejected before active.json", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		badTarPath := filepath.Join(t.TempDir(), "escape.tgz")
 		badSHA, badSize := writeTarGzFixture(t, badTarPath, []tarFixtureEntry{
@@ -910,6 +923,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 }
 
 func TestKitUpdaterWaitingForJobsDefersWhilePreservingActiveLLMLeases(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 	defer lib.Close()
@@ -1055,6 +1069,7 @@ func TestKitUpdaterWaitingForJobsDefersWhilePreservingActiveLLMLeases(t *testing
 }
 
 func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 	defer lib.Close()
@@ -1176,6 +1191,7 @@ func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
 }
 
 func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 	defer lib.Close()
@@ -1317,6 +1333,7 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 }
 
 func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 	defer lib.Close()
@@ -1417,6 +1434,7 @@ func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
 }
 
 func TestKitUpdaterDevOverrideDisabledAndDismiss(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	var hits atomic.Int32
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1478,6 +1496,7 @@ func TestKitUpdaterDevOverrideDisabledAndDismiss(t *testing.T) {
 }
 
 func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	v2Arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("2", 40), fakeKitPythonConfig{})
 	rawV2, sigV2 := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, v2Arch, nil, nil)
@@ -1590,12 +1609,14 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 }
 
 func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
+	t.Parallel()
 	for _, warmCache := range []bool{true, false} {
 		name := "cold_cache"
 		if warmCache {
 			name = "warm_cache"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 			syncDir := t.TempDir()
 			migrateMarker := filepath.Join(syncDir, "migrate-started")
@@ -1711,6 +1732,7 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 }
 
 func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	syncDir := t.TempDir()
 	liveMarker := filepath.Join(syncDir, "live-verify-started")
@@ -1811,6 +1833,7 @@ func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
 }
 
 func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	v2Arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("2", 40), fakeKitPythonConfig{})
 	rawV2, sigV2 := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, v2Arch, nil, nil)
@@ -1892,6 +1915,7 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 }
 
 func TestKitUpdaterDismissSerializesWithObserverOrder(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -1954,6 +1978,7 @@ func TestKitUpdaterDismissSerializesWithObserverOrder(t *testing.T) {
 }
 
 func TestValidatePublicHTTPSHostRejectsNonPublicAndObfuscatedHosts(t *testing.T) {
+	t.Parallel()
 	allowed := []string{
 		"releases.heylinger.com",
 		"registry.npmmirror.com.",
@@ -2003,6 +2028,7 @@ func TestValidatePublicHTTPSHostRejectsNonPublicAndObfuscatedHosts(t *testing.T)
 }
 
 func TestNewKitHTTPClientCheckRedirectPolicy(t *testing.T) {
+	t.Parallel()
 	client := newKitHTTPClient(nil)
 	makeReq := func(raw string) *http.Request {
 		u, err := url.Parse(raw)
@@ -2042,6 +2068,7 @@ func TestNewKitHTTPClientCheckRedirectPolicy(t *testing.T) {
 }
 
 func TestKitProxySelectionAndHostCollection(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		"https_proxy": "http://proxy.corp.example:8443",
 		"http_proxy":  "proxy-http.corp.example:8080",
@@ -2069,6 +2096,7 @@ func TestKitProxySelectionAndHostCollection(t *testing.T) {
 }
 
 func TestNewKitHTTPClientDialContextRejectsNonPublicIPs(t *testing.T) {
+	t.Parallel()
 	client := newKitHTTPClient(nil)
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok || transport.DialContext == nil {
@@ -2132,6 +2160,7 @@ func TestNewKitHTTPClientDialContextRejectsNonPublicIPs(t *testing.T) {
 }
 
 func TestIsFakeIPProxyAddr(t *testing.T) {
+	t.Parallel()
 	fakeIPs := []string{
 		"198.18.0.0",
 		"198.18.0.95",
@@ -2176,7 +2205,9 @@ func TestIsFakeIPProxyAddr(t *testing.T) {
 }
 
 func TestFilterKitDialAddrsFakeIPAndDisallowedRanges(t *testing.T) {
+	t.Parallel()
 	t.Run("permits_fakeip_for_validated_public_host", func(t *testing.T) {
+		t.Parallel()
 		ips := []netip.Addr{
 			netip.MustParseAddr("fc00::1234"),
 			netip.MustParseAddr("198.18.167.61"),
@@ -2197,6 +2228,7 @@ func TestFilterKitDialAddrsFakeIPAndDisallowedRanges(t *testing.T) {
 	})
 
 	t.Run("rejects_disallowed_and_private_resolved_ips", func(t *testing.T) {
+		t.Parallel()
 		disallowed := []string{
 			"127.0.0.1",
 			"::1",
@@ -2227,6 +2259,7 @@ func TestFilterKitDialAddrsFakeIPAndDisallowedRanges(t *testing.T) {
 	})
 
 	t.Run("rejects_non_public_or_literal_hosts_resolving_to_fakeip", func(t *testing.T) {
+		t.Parallel()
 		badHosts := []string{
 			"internal.local",
 			"localhost",
@@ -2249,6 +2282,7 @@ func TestFilterKitDialAddrsFakeIPAndDisallowedRanges(t *testing.T) {
 }
 
 func TestNewKitHTTPClientDialContextFakeIPAndPolicy(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -2379,7 +2413,9 @@ func TestNewKitHTTPClientDialContextFakeIPAndPolicy(t *testing.T) {
 }
 
 func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
+	t.Parallel()
 	t.Run("skips_prune_when_structured_skipped_running_non_empty", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		oldUnref := filepath.Join(env.toolsRoot, strings.Repeat("3", 64))
 		if err := os.MkdirAll(oldUnref, 0o700); err != nil {
@@ -2447,6 +2483,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 	})
 
 	t.Run("prunes_old_kits_when_structured_migrate_has_no_skipped_running_or_errors", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		oldUnref := filepath.Join(env.toolsRoot, strings.Repeat("4", 64))
 		if err := os.MkdirAll(oldUnref, 0o700); err != nil {
@@ -2517,6 +2554,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 }
 
 func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
+	t.Parallel()
 	setupActiveDev114 := func(t *testing.T) (*kitUpdaterTestEnv, builtTestKitArchive, []byte, string, builtTestKitArchive, []byte, string) {
 		t.Helper()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
@@ -2568,6 +2606,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 	}
 
 	t.Run("lagging_first_npm_mirror_tries_second_registry_and_settles_up_to_date", func(t *testing.T) {
+		t.Parallel()
 		env, _, raw113, sig113, _, raw114, sig114 := setupActiveDev114(t)
 		var mu sync.Mutex
 		var queriedRegistries []string
@@ -2631,6 +2670,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 	})
 
 	t.Run("lagging_first_npm_mirror_discovers_upgrade_from_second_registry", func(t *testing.T) {
+		t.Parallel()
 		env, _, _, _, _, _, _ := setupActiveDev114(t)
 		v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
 		raw115, sig115 := signKitManifestForArchive(t, env.signer, KitChannelNext, 115, v115, nil, nil)
@@ -2678,6 +2718,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 	})
 
 	t.Run("all_npm_fallback_registries_lagging_settles_up_to_date_without_downgrade", func(t *testing.T) {
+		t.Parallel()
 		env, _, raw113, sig113, _, _, _ := setupActiveDev114(t)
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
@@ -2721,6 +2762,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 	})
 
 	t.Run("primary_cdn_and_direct_feed_still_reject_lower_sequence_rollback", func(t *testing.T) {
+		t.Parallel()
 		env, _, raw113, sig113, _, _, _ := setupActiveDev114(t)
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -2767,6 +2809,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 	})
 
 	t.Run("npm_fallback_upgrade_or_same_version_with_lower_sequence_still_rejected", func(t *testing.T) {
+		t.Parallel()
 		env, _, _, _, v114, _, _ := setupActiveDev114(t)
 		v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
 		raw115LowSeq, sig115LowSeq := signKitManifestForArchive(t, env.signer, KitChannelNext, 113, v115, nil, nil)
@@ -2826,6 +2869,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 }
 
 func TestKitUpdaterCurrentEffectiveRegionReadsInstallerCacheAndIgnoresLocalmodelsState(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	now := time.Now().UTC()
 	writeRegion := func(path string, payload map[string]any) {
@@ -2900,6 +2944,7 @@ func TestKitUpdaterCurrentEffectiveRegionReadsInstallerCacheAndIgnoresLocalmodel
 }
 
 func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		migrateExit int
@@ -2924,6 +2969,7 @@ func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 			lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 			defer lib.Close()
@@ -3029,6 +3075,7 @@ func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *
 }
 
 func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
+	t.Parallel()
 	populatedStatus := func(ver string) string {
 		return fmt.Sprintf(
 			`{"schema":"localmodels.library-status/v1","tool_version":%q,"observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[{"id":"system","total_bytes":17179869184,"used_bytes":0,"holders":[]}],"models":[{"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","quant":"Q4_K_M","fit":"system","pool":"system","state":"loaded","pi_model":"localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M","endpoint":{"base_url":"http://127.0.0.1:18080/v1","model":"qwen3-4b:Q4_K_M"},"pi_spec":{"provider":"localmodels-lib-qwen3-4b","model":"qwen3-4b:Q4_K_M","pi_model":"localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M","name":"Qwen3 4B","api":"openai-completions","base_url":"http://127.0.0.1:18080/v1","context_tokens":32768},"availability":{"downloadable":true}}]}`,
@@ -3057,6 +3104,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 
 	for _, tc := range populatedWipeCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 				StatusJSON: populatedStatus("0.1.0.dev111"),
 			})
@@ -3258,6 +3306,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	}
 	for _, tc := range coldCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 				StatusJSON: populatedStatus("0.1.0.dev111"),
 			})
@@ -3336,6 +3385,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	}
 
 	t.Run("healthy_live_swap_invokes_library_status_once", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 			StatusJSON: populatedStatus("0.1.0.dev111"),
 		})
@@ -3400,6 +3450,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	})
 
 	t.Run("concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 			StatusJSON: populatedStatus("0.1.0.dev111"),
 		})
@@ -3499,6 +3550,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	})
 
 	t.Run("empty_library_stays_empty_and_upgrades_cleanly", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 		lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 		defer lib.Close()
@@ -3550,6 +3602,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 }
 
 func TestKitUpdaterDefaultChannelFailClosedOnDevAndEmptyBaseline(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		bundledVersion string
@@ -3559,6 +3612,7 @@ func TestKitUpdaterDefaultChannelFailClosedOnDevAndEmptyBaseline(t *testing.T) {
 		{name: "empty_baseline_never_queries_next", bundledVersion: "0.1.0.dev113", clearBaseline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, tc.bundledVersion)
 			stableArch := buildRunnableKitArchive(t, "0.2.0", strings.Repeat("1", 40), fakeKitPythonConfig{})
 			stableRaw, stableSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 200, stableArch, nil, nil)
@@ -3657,6 +3711,7 @@ func TestKitUpdaterDefaultChannelFailClosedOnDevAndEmptyBaseline(t *testing.T) {
 }
 
 func TestKitUpdaterDesktopBetaCanaryOptInOverFormal020Baseline(t *testing.T) {
+	t.Parallel()
 	for _, optIn := range []struct {
 		name          string
 		updateChannel string
@@ -3668,6 +3723,7 @@ func TestKitUpdaterDesktopBetaCanaryOptInOverFormal020Baseline(t *testing.T) {
 		{name: "desktop_env_beta", env: map[string]string{EnvDesktopUpdateChannel: "beta"}},
 	} {
 		t.Run(optIn.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, "0.2.0")
 			nextRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("a", 40), fakeKitPythonConfig{})
 			nextRaw, nextSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 210, nextRC, nil, nil)
@@ -3765,6 +3821,7 @@ func TestKitUpdaterDesktopBetaCanaryOptInOverFormal020Baseline(t *testing.T) {
 }
 
 func TestKitUpdaterExplicitCLIChannelNextOver020PersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.2.0")
 	nextRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("c", 40), fakeKitPythonConfig{})
 	nextRaw, nextSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 220, nextRC, nil, nil)
@@ -3838,6 +3895,7 @@ func TestKitUpdaterExplicitCLIChannelNextOver020PersistsAcrossRestart(t *testing
 }
 
 func TestKitUpdaterHTTP403And404NeverFallbackToNpmDistTags(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		channel            string
@@ -3862,6 +3920,7 @@ func TestKitUpdaterHTTP403And404NeverFallbackToNpmDistTags(t *testing.T) {
 		{name: "stable_transport_error_falls_back_to_npm", channel: KitChannelStable, v4TransportError: true, expectNpmHits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupKitUpdaterTestEnv(t, "0.2.0")
 			ver := "0.2.1"
 			npmVer := "0.2.1"
@@ -3971,7 +4030,9 @@ func TestKitUpdaterHTTP403And404NeverFallbackToNpmDistTags(t *testing.T) {
 }
 
 func TestKitUpdaterLegacyRootPrereleaseOnFormal020StableChannel(t *testing.T) {
+	t.Parallel()
 	t.Run("older_legacy_v3_prerelease_on_channels_stable_settles_up_to_date_with_zero_npm_hits", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.2.0")
 		legacyArch := buildRunnableKitArchive(t, "0.1.0.dev116", strings.Repeat("e", 40), fakeKitPythonConfig{})
 		legacyRaw, legacySig := signKitManifestForArchive(t, env.signer, KitChannelStable, 116, legacyArch, nil, nil)
@@ -4036,6 +4097,7 @@ func TestKitUpdaterLegacyRootPrereleaseOnFormal020StableChannel(t *testing.T) {
 	})
 
 	t.Run("newer_disallowed_prerelease_on_channels_stable_still_fails_closed", func(t *testing.T) {
+		t.Parallel()
 		env := setupKitUpdaterTestEnv(t, "0.2.0")
 		newerRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("f", 40), fakeKitPythonConfig{})
 		newerRaw, newerSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 210, newerRC, nil, nil)

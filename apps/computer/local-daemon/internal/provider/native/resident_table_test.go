@@ -27,8 +27,10 @@ func withResidentCap[P residentProcess](t *testing.T, table *residentTable[P], l
 }
 
 // shortenForTest lowers a package duration for one test and restores it in
-// t.Cleanup. Overriding a package variable is safe only because no test in
-// this package calls t.Parallel.
+// t.Cleanup. Callers mutating package variables via shortenForTest (and their
+// mutating sibling subtests) must not call t.Parallel; top-level parallel tests
+// in this package run only after non-parallel tests and their t.Cleanup hooks
+// complete.
 func shortenForTest(t *testing.T, v *time.Duration, d time.Duration) {
 	t.Helper()
 	previous := *v

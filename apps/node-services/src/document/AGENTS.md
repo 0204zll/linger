@@ -109,8 +109,8 @@ changed`, and each client reconnects with a fresh token. The Runtime counts
 ## Verification
 
 - Run `pnpm --filter @linger/node-services check` for this boundary.
-  `tests/document` runs as the Vitest `document` project, one file at a time
-  after the other roles' tests; use `--project document` for a focused run.
+  `tests/document` runs in parallel as the Vitest `document` project after the
+  other roles' tests; use `--project document` for a focused run.
 - Realtime tests use public WebSocket and internal HTTP interfaces and never
   inspect a private resident-document map. They run against
   `MemoryDocumentBodies` (`tests/document/realtime-test-support.ts`), which

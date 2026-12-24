@@ -69,6 +69,7 @@ func calledWith(t *testing.T, dir, key string) []string {
 }
 
 func TestFeishuMailAPICallsTheOwnersMailbox(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "api-POST", `{"ok":true,"identity":"user","data":{"draft":{"id":"d1"}}}`, "", 0)
 	result := tool.Call(context.Background(), "api", json.RawMessage(`{"method":"POST","path":"/open-apis/mail/v1/user_mailboxes/me/drafts","params":{"page_size":2},"data":{"raw":"abc"}}`))
@@ -85,6 +86,7 @@ func TestFeishuMailAPICallsTheOwnersMailbox(t *testing.T) {
 }
 
 func TestFeishuMailAPIRefusesAnythingButTheMailbox(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	for _, request := range []string{
 		`{"method":"GET","path":"/open-apis/im/v1/messages"}`,
@@ -106,6 +108,7 @@ func TestFeishuMailAPIRefusesAnythingButTheMailbox(t *testing.T) {
 }
 
 func TestFeishuMailFailuresCarryLarkErrorFields(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		stderr string
 		want   map[string]any
@@ -131,6 +134,7 @@ func TestFeishuMailFailuresCarryLarkErrorFields(t *testing.T) {
 }
 
 func TestFeishuMailStatusNamesTheMailbox(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "auth-check", `{"ok":true,"granted":[],"missing":[]}`, "", 0)
 	answer(t, dir, "api-GET", `{"ok":true,"data":{"primary_email_address":" Me@Example.COM "}}`, "", 0)
@@ -144,6 +148,7 @@ func TestFeishuMailStatusNamesTheMailbox(t *testing.T) {
 }
 
 func TestFeishuMailStatusTellsScopesTheAppDoesNotEnable(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	// lark-cli exits 1 when scopes are missing, with its report on stdout.
 	answer(t, dir, "auth-check", `{"ok":false,"missing":["mail:a","mail:b"]}`, "", 1)
@@ -156,6 +161,7 @@ func TestFeishuMailStatusTellsScopesTheAppDoesNotEnable(t *testing.T) {
 }
 
 func TestFeishuMailStatusReportsAnOwnerWhoIsNotLoggedIn(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "auth-check", "", `{"ok":false,"error":{"type":"authentication","subtype":"not_logged_in","message":"m"}}`, 3)
 	if result := tool.Call(context.Background(), "status", nil); result["status"] != "auth_required" {
@@ -164,6 +170,7 @@ func TestFeishuMailStatusReportsAnOwnerWhoIsNotLoggedIn(t *testing.T) {
 }
 
 func TestFeishuMailReportsALarkCLINeverSetUp(t *testing.T) {
+	t.Parallel()
 	// Before lark-cli config init, auth check exits 3 with the reason on
 	// stdout, and a login answers it on stdout with exit 0.
 	notConfigured := `{"ok":false,"error":{"type":"config","subtype":"not_configured","message":"not configured","hint":"run lark-cli config init --new"}}`
@@ -182,6 +189,7 @@ func TestFeishuMailReportsALarkCLINeverSetUp(t *testing.T) {
 }
 
 func TestFeishuMailLoginKeepsTheDeviceCodeOnTheComputer(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "auth-login", `{"device_code":"secret-code","verification_url":"https://accounts.feishu.cn/verify?code=1","expires_in":600}`, "", 0)
 	login := json.RawMessage(`{"login_id":"feishu_upstream_1"}`)
@@ -213,6 +221,7 @@ func TestFeishuMailLoginKeepsTheDeviceCodeOnTheComputer(t *testing.T) {
 }
 
 func TestFeishuMailLoginWaitAnswersPendingBeforeTheDeadline(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "auth-login", `{"device_code":"c","verification_url":"https://accounts.feishu.cn/v","expires_in":600}`, "", 0)
 	wait := json.RawMessage(`{"login_id":"l1"}`)
@@ -235,6 +244,7 @@ func TestFeishuMailLoginWaitAnswersPendingBeforeTheDeadline(t *testing.T) {
 }
 
 func TestFeishuMailLoginExpires(t *testing.T) {
+	t.Parallel()
 	tool, dir := fakeLarkCLI(t)
 	answer(t, dir, "auth-login", `{"device_code":"c","verification_url":"https://accounts.feishu.cn/v","expires_in":60}`, "", 0)
 	login := json.RawMessage(`{"login_id":"l1"}`)
@@ -250,6 +260,7 @@ func TestFeishuMailLoginExpires(t *testing.T) {
 }
 
 func TestFeishuMailWithoutLarkCLI(t *testing.T) {
+	t.Parallel()
 	tool := &FeishuMail{resolve: func() (string, error) { return "", errors.New("missing") }, logins: map[string]feishuLogin{}}
 	if result := tool.Call(context.Background(), "status", nil); result["status"] != "not_installed" {
 		t.Fatalf("result = %#v", result)
@@ -257,6 +268,7 @@ func TestFeishuMailWithoutLarkCLI(t *testing.T) {
 }
 
 func TestLarkNativeBinaryRunsTheBinaryBesideTheNpmLauncher(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("the npm launcher is a symlink on Unix")
 	}

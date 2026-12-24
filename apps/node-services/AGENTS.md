@@ -134,8 +134,8 @@ not make an empty message indexable.
 - Role-specific rules live in `src/agent/AGENTS.md`, `src/llm-wiki/AGENTS.md`,
   and `src/document/AGENTS.md`. Memory's human-facing behavior and commands
   live in `src/memory/README.md`.
-- Vitest projects: `roles` and `agent` run in parallel, `document` runs one
-  file at a time after them, and `agent-process`
+- Vitest projects: `roles` and `agent` run in parallel, `document` runs in
+  parallel in the next sequence group (`groupOrder: 1`), and `agent-process`
   (`tests/agent/executor/agent-manager-process.test.ts`, the real process)
   runs alone last.
 - `scripts/generate-feature-catalog.ts` generates

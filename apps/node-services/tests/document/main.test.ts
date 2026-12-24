@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:net";
 import { Worker } from "node:worker_threads";
 
+import { isRecord } from "@linger/service-kit";
 import type { JsonLogger } from "@linger/service-kit/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +37,17 @@ function testLogger() {
   return { logger, log };
 }
 
+function hasAddrInUseCode(value: unknown): boolean {
+  return isRecord(value) && value.code === "EADDRINUSE";
+}
+
+function isAddrInUseError(value: unknown): boolean {
+  return (
+    hasAddrInUseCode(value) ||
+    (isRecord(value) && hasAddrInUseCode(value.cause))
+  );
+}
+
 // The Document Runtime binds its configured host, so the blocker holds that
 // exact address: macOS lets a specific bind share a port with a wildcard one.
 async function occupyPort(server: Server): Promise<number> {
@@ -60,23 +72,44 @@ async function freePort(): Promise<number> {
 
 describe("Document role", () => {
   it("serves from its own thread without leaking DOM globals into the host", async () => {
-    const port = await freePort();
-    setEnvironment({
-      ...environment,
-      DOCUMENT_RUNTIME_HTTP_ADDRESS: `127.0.0.1:${port}`,
-    });
-
-    const role = await startDocumentService(testLogger());
+    let port = 0;
+    let role: Awaited<ReturnType<typeof startDocumentService>> | undefined;
+    // Another parallel worker can claim the ephemeral port between freePort()
+    // and bind; retry only on a structured EADDRINUSE startup failure.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      port = await freePort();
+      setEnvironment({
+        ...environment,
+        DOCUMENT_RUNTIME_HTTP_ADDRESS: `127.0.0.1:${port}`,
+      });
+      const { logger, log } = testLogger();
+      const candidate = await startDocumentService({ logger });
+      const failureCall = log.mock.calls.find(
+        ([, event]) => event === "document.thread_failed",
+      );
+      if (failureCall === undefined) {
+        role = candidate;
+        break;
+      }
+      await candidate.stop();
+      const failureError = (failureCall[2] as { error?: unknown } | undefined)
+        ?.error;
+      if (!isAddrInUseError(failureError) || attempt === 3) {
+        throw failureError instanceof Error
+          ? failureError
+          : new Error("Document Runtime thread failed to start");
+      }
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/healthz`);
       expect(response.status).toBe(200);
       expect("window" in globalThis).toBe(false);
       expect("document" in globalThis).toBe(false);
     } finally {
-      await role.stop();
+      await role?.stop();
     }
     await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
-  });
+  }, 15_000);
 
   it("fails startup with the thread's configuration error", async () => {
     setEnvironment({
@@ -108,7 +141,10 @@ describe("Document role", () => {
       expect(log).toHaveBeenCalledWith(
         "error",
         "document.thread_failed",
-        expect.objectContaining({ restart_in_ms: 50 }),
+        expect.objectContaining({
+          error: expect.objectContaining({ code: "EADDRINUSE" }),
+          restart_in_ms: 50,
+        }),
       );
       await new Promise<void>((resolve) => blocker.close(() => resolve()));
       await vi.waitFor(
@@ -157,5 +193,5 @@ describe("Document role", () => {
     }
     await expect(rebuiltExit).resolves.toEqual(expect.any(Number));
     expect(threads).toHaveLength(2);
-  });
+  }, 15_000);
 });
