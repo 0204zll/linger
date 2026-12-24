@@ -352,6 +352,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
      local TTS is selected); playback uses the saved `tts_speed`,
      which the page does not edit, because the Human can ask Live to speak
      faster or slower.
+     MOSS previews play bundled MP3s without passing through the synthesis worker.
+     Match new clips to the bundled Ava preview (within 1 LU of −16.2 LUFS
+     integrated, true peak at or below −1 dBTP after encoding). Keep the
+     saved playback volume common to all voices.
      Voice settings has no separate `Microphone` heading, advanced hardware
      section, Computer picker, or GPU toggle. Local speech prefers an online
      Computer (configured, desktop, then first available), falling back to an
