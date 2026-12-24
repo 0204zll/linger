@@ -10,7 +10,10 @@ import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Hint } from "@/features/local-computer/computer-hint";
-import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalComputerPage,
+  TeamHubTenantAgent,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
@@ -34,6 +37,7 @@ import type {
   LocalModelAction,
   LocalModelsView,
 } from "./local-models-queries";
+import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
 import { useSteadyModelDownload } from "./steady-download";
 import {
   blockedReason,
@@ -213,6 +217,7 @@ function DownloadProgress({
  * header carries the status and one action, and which expands to the details.
  */
 export function ModelRow({
+  agents,
   assignableAgents = [],
   computer,
   disabled,
@@ -224,11 +229,13 @@ export function ModelRow({
   onUpgradeEngine,
   requested,
   selectedForAgents = false,
+  staticMetrics,
   switchingForAgents = false,
   useReplacesStart = false,
   view,
   ...handlers
 }: Handlers & {
+  agents?: readonly TeamHubTenantAgent[];
   assignableAgents?: readonly AssignableLocalModelAgent[];
   computer?: TeamHubLocalComputerPage["items"][number];
   /** Actions are off: the Computer is offline, the viewer only reads, or one is pending. */
@@ -244,6 +251,8 @@ export function ModelRow({
   requested?: LocalModelAction;
   /** Whether this model is currently selected as the Computer's active local model. */
   selectedForAgents?: boolean;
+  /** On-demand static recent-50 performance summary shown only inside expanded details. */
+  staticMetrics?: LocalModelStaticMetrics;
   switchingForAgents?: boolean;
   /**
    * Agents follow only the Computer's one model, and Use loads it when they
@@ -578,11 +587,13 @@ export function ModelRow({
           role="region"
         >
           <ModelFacts
+            agents={agents}
             disabled={disabled}
             entry={entry}
             onCancelEngineUpgrade={onCancelEngineUpgrade}
             onUpdateDriver={onUpdateDriver}
             onUpgradeEngine={onUpgradeEngine}
+            staticMetrics={staticMetrics}
             view={view}
           />
           {/* One quiet line: the API address on request, then Remove. */}

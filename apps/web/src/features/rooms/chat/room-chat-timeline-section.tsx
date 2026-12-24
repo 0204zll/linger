@@ -1,12 +1,19 @@
-import { type ComponentProps } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { type ComponentProps, useCallback } from "react";
 
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { isRunWorking } from "@/features/teamhub/run-status";
+import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { chatMessages } from "./chat.messages";
 import { composerMessages } from "./composer.messages";
 
 import { JumpToLatestButton } from "./jump-to-latest-button";
+import {
+  resolveLocalModelMetricsTarget,
+  type LocalModelMetricsMessageContext,
+} from "./local-model-message-metrics";
 import { MessageTimeline } from "./message-timeline";
 import type { RoomChatData } from "./use-room-chat-data";
 import type { RoomChatConversationState } from "./use-room-chat-conversation-state";
@@ -27,6 +34,7 @@ export function RoomChatTimelineSection({
   const t = useT();
   const {
     actorItems,
+    client,
     linkedInTimeline,
     linkedMessage,
     linkedMessageId,
@@ -38,6 +46,7 @@ export function RoomChatTimelineSection({
     tenantId,
   } = data;
   const {
+    agentDirectory,
     agentStreaming,
     conversation,
     currentActorId,
@@ -57,6 +66,45 @@ export function RoomChatTimelineSection({
     voiceLiveReplies,
   } = state;
   const isChannelRoom = Boolean(room.channel);
+  const agents = agentDirectory.data?.items;
+  const needsComputerCatalogForDefaultPi = Boolean(
+    currentActorId &&
+    agents?.some(
+      (agent) =>
+        agent.created_by.id === currentActorId &&
+        agent.runtime.placement?.type === "local" &&
+        agent.runtime.placement.runtime_type === "pi" &&
+        agent.runtime.model === "pi-default",
+    ),
+  );
+  const computersQuery = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: needsComputerCatalogForDefaultPi,
+  });
+  const directPeerId =
+    room.kind === "direct" ? room.direct_peer?.id : undefined;
+  const roomCreatedAt = room.created_at;
+  const resolveMetricsTarget = useCallback(
+    (message: TeamHubMessage, context?: LocalModelMetricsMessageContext) =>
+      resolveLocalModelMetricsTarget({
+        agents,
+        computers: computersQuery.data?.items,
+        currentActorId,
+        directPeerId: context?.directPeerId ?? directPeerId,
+        hasEarlierMessages: context?.hasEarlierMessages,
+        isEarliestInRoom: context?.isEarliestInRoom,
+        message,
+        nextMessage: context?.nextMessage,
+        roomCreatedAt: context?.roomCreatedAt ?? roomCreatedAt,
+      }),
+    [
+      agents,
+      computersQuery.data?.items,
+      currentActorId,
+      directPeerId,
+      roomCreatedAt,
+    ],
+  );
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -73,7 +121,8 @@ export function RoomChatTimelineSection({
       bottomClearance={state.timelineBottomClearance}
       canLoadOlder={messages.hasNextPage}
       currentActorId={currentActorId}
-      directPeerId={room.kind === "direct" ? room.direct_peer?.id : undefined}
+      directPeerId={directPeerId}
+      roomCreatedAt={roomCreatedAt}
       documentTitles={documentTitles}
       documentMetadata={documentMetadata}
       loadingDocumentIds={loadingDocumentIds}
@@ -138,6 +187,7 @@ export function RoomChatTimelineSection({
       onRetry={delivery.retryMessage}
       pendingMessages={conversation.pendingMessages}
       presentations={actions.resolvedPresentations}
+      resolveLocalModelMetricsTarget={resolveMetricsTarget}
       selectedContextMessageIds={
         new Set(
           interactions.selectedContextMessages.map((message) => message.id),

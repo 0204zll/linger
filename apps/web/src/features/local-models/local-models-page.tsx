@@ -78,6 +78,7 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
+import { matchStaticMetricsForModel } from "./local-model-performance";
 import { ModelRow } from "./local-model-row";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
@@ -118,6 +119,10 @@ import {
   type LocalModelsRefreshAccepted,
   type LocalModelsView,
 } from "./local-models-queries";
+import {
+  localModelsStaticMetricsQueryKey,
+  localModelsStaticMetricsQueryOptions,
+} from "./local-models-static-metrics-queries";
 import {
   blockedReason,
   buildModelGroups,
@@ -600,6 +605,9 @@ function ComputerModels({
       });
     },
     onSuccess: (_data, options) => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsStaticMetricsQueryKey(tenantId, computerId),
+      });
       if (options?.reconnected && hasOwnedSource) {
         void queryClient.invalidateQueries({
           queryKey: modelSourceQueryKey(tenantId, computerId),
@@ -1103,6 +1111,17 @@ function Library({
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
+  const hasExpandedInstalledModel = sections.myModels.some((group) =>
+    expandedKeys.has(group.key),
+  );
+  const staticMetricsQuery = useQuery({
+    ...localModelsStaticMetricsQueryOptions(client, tenantId, computerId),
+    enabled:
+      view.available &&
+      view.viewer_is_owner &&
+      !offline &&
+      hasExpandedInstalledModel,
+  });
   const [blockedOpen, setBlockedOpen] = useState(false);
   const find = (modelId: string) =>
     entries.find((entry) => entry.model.id === modelId);
@@ -1161,10 +1180,21 @@ function Library({
       })),
     // The Computer answers at once; a fresh read shows what it started even
     // before its next snapshot hint.
-    onSettled: () =>
-      queryClient.invalidateQueries({
-        queryKey: localModelsQueryKey(tenantId, computerId),
-      }),
+    onSettled: (_result, _error, input) => {
+      const invalidations: Promise<unknown>[] = [
+        queryClient.invalidateQueries({
+          queryKey: localModelsQueryKey(tenantId, computerId),
+        }),
+      ];
+      if (input.action === "load" || input.action === "unload") {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: localModelsStaticMetricsQueryKey(tenantId, computerId),
+          }),
+        );
+      }
+      return Promise.all(invalidations);
+    },
   });
   const assignMutation = useMutation({
     mutationFn: ({
@@ -1599,6 +1629,7 @@ function Library({
         : undefined;
     return (
       <ModelRow
+        agents={agentsQuery.data?.items}
         assignableAgents={assignableAgents}
         computer={computer}
         disabled={offline || readOnly || switching || busy(modelId)}
@@ -1635,6 +1666,10 @@ function Library({
         }
         requested={requests.get(modelId)}
         selectedForAgents={selectedForAgents}
+        staticMetrics={matchStaticMetricsForModel(
+          entry.model,
+          staticMetricsQuery.data,
+        )}
         switchingForAgents={switchingModelId === modelId}
         useReplacesStart={status?.direct_pi !== true}
         view={view}

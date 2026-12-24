@@ -11,7 +11,17 @@ import {
   Undo03Icon,
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "motion/react";
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
@@ -100,6 +110,12 @@ import { RoomNoticeRow } from "./room-notice-row";
 import { ThreadReplyPreview } from "./thread-reply-preview";
 import { OWN_ENTRANCE_MS, ownSendStartedAt } from "./recent-own-sends";
 import { isVoiceTurnIdempotencyKey } from "./voice-mode/voice-turn-key";
+import type { LocalModelMetricsTarget } from "./local-model-message-metrics";
+
+const LocalModelRequestMetricsPopover = lazy(async () => ({
+  default: (await import("./local-model-request-metrics-popover"))
+    .LocalModelRequestMetricsPopover,
+}));
 
 const SENDING_NOTICE_DELAY_MS = 1000;
 const EMPTY_ACTOR_KINDS: Readonly<Record<string, "human" | "agent">> = {};
@@ -171,6 +187,8 @@ interface MessageRowProps {
   focused?: boolean;
   /** Keyword the global search matched; shown as selected text while focused. */
   focusHighlight?: string | null;
+  /** Present only for owned local-library Pi Agent reply messages. */
+  localModelMetricsTarget?: LocalModelMetricsTarget;
   workspaceAgentIds: ReadonlySet<string>;
 }
 
@@ -225,6 +243,7 @@ function ConversationMessageRow({
   selectedAsContext = false,
   focused = false,
   focusHighlight,
+  localModelMetricsTarget,
   workspaceAgentIds,
 }: MessageRowProps) {
   const t = useT();
@@ -341,11 +360,15 @@ function ConversationMessageRow({
     <ConversationMessageActions
       currentActorId={currentActorId}
       hasCardPayload={hasCardPayload}
+      localModelMetricsTarget={
+        openingGreeting !== undefined ? undefined : localModelMetricsTarget
+      }
       message={message}
       onToggleReaction={toggleReaction}
       onOpenThread={onOpenThread}
       onForwardMessage={onForwardMessage}
       onReply={onReply}
+      tenantId={tenantId}
     />
   );
   const sentAtMs = message.created_at ? Date.parse(message.created_at) : NaN;
@@ -861,17 +884,46 @@ function MessageAuthorAvatar({
   );
 }
 
+function RequestMetricsGaugeIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="16"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.75"
+      viewBox="0 0 24 24"
+      width="16"
+    >
+      <path d="M12 14l4-4" />
+      <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+      <path d="M12 6v1" />
+      <path d="M6.34 9.34l.71.71" />
+    </svg>
+  );
+}
+
 function ConversationMessageActions({
   currentActorId,
   hasCardPayload,
+  localModelMetricsTarget,
   message,
   onOpenThread,
   onForwardMessage,
   onReply,
   onToggleReaction,
+  tenantId,
 }: Pick<
   MessageRowProps,
-  "message" | "currentActorId" | "onOpenThread" | "onForwardMessage" | "onReply"
+  | "message"
+  | "currentActorId"
+  | "localModelMetricsTarget"
+  | "onOpenThread"
+  | "onForwardMessage"
+  | "onReply"
+  | "tenantId"
 > & {
   hasCardPayload: boolean;
   onToggleReaction?: (reactionId: TeamHubMessageReactionId) => void;
@@ -879,6 +931,10 @@ function ConversationMessageActions({
   const t = useT();
   const [copied, setCopied] = useState(false);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [metricsAnchorEl, setMetricsAnchorEl] = useState<HTMLElement | null>(
+    null,
+  );
+  const closeMetricsPopover = useCallback(() => setMetricsAnchorEl(null), []);
   const actionsRef = useRef<HTMLDivElement>(null);
   const overflowItems: ActionMenuItem[] = [];
 
@@ -907,6 +963,7 @@ function ConversationMessageActions({
     <div
       ref={actionsRef}
       className="message-row-actions message-row-actions-beside z-10 flex shrink-0 items-center gap-0.5"
+      data-metrics-popover-open={metricsAnchorEl !== null || undefined}
       data-reaction-picker-open={reactionPickerOpen || undefined}
     >
       {onToggleReaction ? (
@@ -966,6 +1023,33 @@ function ConversationMessageActions({
           <Icon icon={Copy01Icon} size={16} />
         )}
       </MessageActionButton>
+      {localModelMetricsTarget ? (
+        <span className="inline-flex items-center">
+          <MessageActionButton
+            aria-expanded={metricsAnchorEl !== null}
+            aria-label={t(chatMessages.requestMetrics)}
+            onClick={(event) => {
+              const targetEl = event.currentTarget;
+              setMetricsAnchorEl((current) => (current ? null : targetEl));
+            }}
+            tooltip={t(chatMessages.requestMetrics)}
+          >
+            <RequestMetricsGaugeIcon />
+          </MessageActionButton>
+          {metricsAnchorEl ? (
+            <Suspense fallback={null}>
+              <LocalModelRequestMetricsPopover
+                anchor={metricsAnchorEl}
+                messageCreatedAt={message.created_at}
+                onClose={closeMetricsPopover}
+                roomId={message.room_id}
+                target={localModelMetricsTarget}
+                tenantId={tenantId}
+              />
+            </Suspense>
+          ) : null}
+        </span>
+      ) : null}
       {overflowItems.length ? (
         <ActionMenu
           buttonClassName="message-inline-action-button flex items-center justify-center rounded-lg p-0.5 text-muted-foreground hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-app-focus"
@@ -982,21 +1066,24 @@ function ConversationMessageActions({
 }
 
 function MessageActionButton({
+  "aria-expanded": ariaExpanded,
   "aria-label": ariaLabel,
   "aria-pressed": ariaPressed,
   children,
   onClick,
   tooltip,
 }: {
+  "aria-expanded"?: boolean;
   "aria-label": string;
   "aria-pressed"?: boolean;
   children: React.ReactNode;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   tooltip: string;
 }) {
   return (
     <span className="message-action-tooltip-trigger relative inline-flex items-center leading-none">
       <Button
+        aria-expanded={ariaExpanded}
         aria-label={ariaLabel}
         aria-pressed={ariaPressed}
         className="message-inline-action-button !border-0 rounded-lg p-0.5 text-muted-foreground shadow-none hover:text-accent-foreground [&_svg]:!size-4 [&_svg]:shrink-0"

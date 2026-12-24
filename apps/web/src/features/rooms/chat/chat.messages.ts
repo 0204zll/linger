@@ -193,4 +193,14 @@ export const chatMessages = defineMessages("chat", {
   emailDontSend: "Don't send",
   emailSendFrom: "Send from",
   mailAccount: "{app} account",
+  // Single-request local model metrics popover on chat messages.
+  requestMetrics: "Request metrics",
+  requestMetricsLoading: "Loading…",
+  requestMetricsEmpty: "No single-request log for this message",
+  requestMetricsFallbackModel: "Local model",
+  requestMetricsGenerationSpeed: "Generation speed",
+  requestMetricsTimeToFirstToken: "Time to first token",
+  requestMetricsPrefill: "Prefill",
+  requestMetricsContextFill: "Context fill",
+  requestMetricsCached: "Cached",
 });

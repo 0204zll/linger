@@ -99,6 +99,10 @@ import {
   PendingMessageRow,
   type PendingRoomMessage,
 } from "./message-row";
+import type {
+  LocalModelMetricsMessageContext,
+  LocalModelMetricsTarget,
+} from "./local-model-message-metrics";
 import {
   LoadingOlderMessages,
   MessageTimelineEmptyState,
@@ -136,6 +140,7 @@ interface MessageTimelineProps {
   canLoadOlder: boolean;
   currentActorId?: string;
   directPeerId?: string;
+  roomCreatedAt?: string;
   documentTitles?: Readonly<Record<string, string>>;
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
   loadingDocumentIds?: ReadonlySet<string>;
@@ -193,6 +198,10 @@ interface MessageTimelineProps {
   tenantId: string;
   focusedMessageId?: string | null;
   focusedMessageHighlight?: string | null;
+  resolveLocalModelMetricsTarget?: (
+    message: TeamHubMessage,
+    context?: LocalModelMetricsMessageContext,
+  ) => LocalModelMetricsTarget | undefined;
   workspaceAgentIds?: ReadonlySet<string>;
 }
 
@@ -203,6 +212,7 @@ export function MessageTimeline({
   canLoadOlder,
   currentActorId,
   directPeerId,
+  roomCreatedAt,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
@@ -244,6 +254,7 @@ export function MessageTimeline({
   tenantId,
   focusedMessageId,
   focusedMessageHighlight,
+  resolveLocalModelMetricsTarget,
   workspaceAgentIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
 }: MessageTimelineProps) {
   const translation = useTranslation();
@@ -421,6 +432,12 @@ export function MessageTimeline({
     const notices = noticesBefore.get(message.id);
     const previousAuthor =
       previous && !isRoomNotice(previous) ? previous.author.id : undefined;
+    const openingGreeting = displayAgentOpeningGreeting(
+      message,
+      candidateMessages[index + 1],
+      directPeerId,
+      t,
+    );
     return (
       <Fragment key={message.id}>
         {renderReplies(before, previousAuthor)}
@@ -448,12 +465,7 @@ export function MessageTimeline({
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
           message={message}
-          openingGreeting={displayAgentOpeningGreeting(
-            message,
-            candidateMessages[index + 1],
-            directPeerId,
-            t,
-          )}
+          openingGreeting={openingGreeting}
           messageFilePreview={messageFilePreview}
           canMentionAuthor={mentionableActorIds.has(message.author.id)}
           isAuthorMember={memberActorIds.has(message.author.id)}
@@ -478,6 +490,17 @@ export function MessageTimeline({
               ? focusedMessageHighlight
               : undefined
           }
+          localModelMetricsTarget={
+            openingGreeting !== undefined
+              ? undefined
+              : resolveLocalModelMetricsTarget?.(message, {
+                  directPeerId,
+                  hasEarlierMessages: index > 0 || canLoadOlder,
+                  isEarliestInRoom: index === 0 && !canLoadOlder,
+                  nextMessage: candidateMessages[index + 1],
+                  roomCreatedAt,
+                })
+          }
           workspaceAgentIds={workspaceAgentIds}
         />
       </Fragment>
@@ -490,6 +513,7 @@ export function MessageTimeline({
         <LinkedSourceMessagePanel
           actorDisplayNames={actorDisplayNames}
           currentActorId={currentActorId}
+          directPeerId={directPeerId}
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
@@ -507,6 +531,8 @@ export function MessageTimeline({
           onMentionAuthor={onMentionAuthor}
           onReply={onReply}
           presentations={presentations}
+          resolveLocalModelMetricsTarget={resolveLocalModelMetricsTarget}
+          roomCreatedAt={roomCreatedAt}
           selectedContextMessageIds={selectedContextMessageIds}
           tenantId={tenantId}
           workspaceAgentIds={workspaceAgentIds}
@@ -2142,6 +2168,7 @@ function StatusLineTextRoll({
 function LinkedSourceMessagePanel({
   actorDisplayNames,
   currentActorId,
+  directPeerId,
   documentTitles,
   documentMetadata,
   loadingDocumentIds,
@@ -2159,12 +2186,15 @@ function LinkedSourceMessagePanel({
   onMentionAuthor,
   onReply,
   presentations,
+  resolveLocalModelMetricsTarget,
+  roomCreatedAt,
   selectedContextMessageIds,
   tenantId,
   workspaceAgentIds,
 }: {
   actorDisplayNames: Readonly<Record<string, string>>;
   currentActorId?: string;
+  directPeerId?: string;
   documentTitles: Readonly<Record<string, string>>;
   documentMetadata: Readonly<Record<string, DocumentCardMetadata>>;
   loadingDocumentIds: ReadonlySet<string>;
@@ -2188,6 +2218,11 @@ function LinkedSourceMessagePanel({
   onForwardMessage?: (message: TeamHubMessage) => void;
   onReply?: (message: TeamHubMessage) => void;
   presentations: Record<string, TeamHubMessagePresentation>;
+  resolveLocalModelMetricsTarget?: (
+    message: TeamHubMessage,
+    context?: LocalModelMetricsMessageContext,
+  ) => LocalModelMetricsTarget | undefined;
+  roomCreatedAt?: string;
   selectedContextMessageIds: ReadonlySet<string>;
   tenantId: string;
   workspaceAgentIds: ReadonlySet<string>;
@@ -2263,6 +2298,13 @@ function LinkedSourceMessagePanel({
             presentation={presentations[linkedSource.message.id]}
             selectedAsContext={selectedContextMessageIds.has(
               linkedSource.message.id,
+            )}
+            localModelMetricsTarget={resolveLocalModelMetricsTarget?.(
+              linkedSource.message,
+              {
+                directPeerId,
+                roomCreatedAt,
+              },
             )}
             tenantId={tenantId}
             workspaceAgentIds={workspaceAgentIds}

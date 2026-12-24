@@ -144,20 +144,55 @@ function huggingFaceOrgSlug(sourceUrl: string | undefined): string | undefined {
   }
 }
 
-function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
-  if (isInkling2MiniModelId(model.id)) return thinkingMachinesBrand;
-  const lowerId = model.id.toLowerCase();
-  for (const [prefix, brand] of modelIdPrefixBrands) {
-    if (lowerId.startsWith(prefix)) return brand;
+function resolveModelBrandByQuery(
+  modelId: string | undefined,
+  modelName?: string,
+  family?: LocalModel["family"],
+  sourceUrl?: string,
+  options?: { readonly matchSubstrings?: boolean },
+): ModelBrandAsset | undefined {
+  const matchSubstrings = options?.matchSubstrings ?? true;
+  const candidates = [modelId, modelName]
+    .filter((item): item is string => Boolean(item && item.trim()))
+    .map((item) => item.trim().toLowerCase());
+  for (const raw of candidates) {
+    if (
+      isInkling2MiniModelId(raw) ||
+      (matchSubstrings &&
+        (raw.includes("inkling-2-mini") || raw.includes("inkling 2 mini")))
+    ) {
+      return thinkingMachinesBrand;
+    }
+    for (const [prefix, brand] of modelIdPrefixBrands) {
+      if (raw.startsWith(prefix)) return brand;
+    }
+    if (matchSubstrings) {
+      for (const [prefix, brand] of modelIdPrefixBrands) {
+        if (raw.includes(prefix)) return brand;
+      }
+      for (const [familyKey, brand] of Object.entries(familyBrands)) {
+        if (brand && raw.includes(familyKey)) return brand;
+      }
+    }
   }
-  if (model.family && model.family !== "other") {
-    return familyBrands[model.family];
+  if (family && family !== "other") {
+    return familyBrands[family];
   }
-  const org = huggingFaceOrgSlug(model.source_url);
+  const org = huggingFaceOrgSlug(sourceUrl);
   if (org && Object.hasOwn(sourceOrgBrands, org)) {
     return sourceOrgBrands[org];
   }
   return undefined;
+}
+
+function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
+  return resolveModelBrandByQuery(
+    model.id,
+    undefined,
+    model.family,
+    model.source_url,
+    { matchSubstrings: false },
+  );
 }
 
 function DefaultModelMark() {
@@ -242,6 +277,48 @@ export function ModelBrandIcon({
       dataFamily={model.family ?? "other"}
       muted={muted}
     />
+  );
+}
+
+/** Compact 24x24px porcelain brand tile aligned with Room cards (`card.css`). */
+export function CompactModelBrandIcon({
+  family,
+  modelId,
+  modelName,
+}: {
+  family?: LocalModel["family"];
+  modelId?: string;
+  modelName?: string;
+}) {
+  const brand = resolveModelBrandByQuery(modelId, modelName, family);
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+        brand
+          ? "bg-[var(--chat-card-tile-brand-bg)] shadow-[var(--chat-card-tile-brand-shadow)]"
+          : "bg-[var(--chat-card-tile-system-bg)] text-foreground/75",
+      )}
+      data-brand={brand?.id ?? "default"}
+      data-full-bleed={brand?.fullBleed ? "true" : undefined}
+    >
+      {brand ? (
+        <img
+          alt=""
+          aria-hidden
+          className={cn(
+            "shrink-0",
+            brand.fullBleed
+              ? "size-full object-cover"
+              : "size-4 object-contain",
+          )}
+          src={brand.src}
+        />
+      ) : (
+        <DefaultModelMark />
+      )}
+    </span>
   );
 }
 

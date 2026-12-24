@@ -554,6 +554,19 @@ describe("Local model in-place engine upgrade UI", () => {
         () => Response.json(currentView),
       )
       .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics",
+        ({ params }) =>
+          Response.json({
+            available: false,
+            captured_at: "2026-12-22T09:00:00Z",
+            computer_id: params.computerId,
+            models: [],
+            online: true,
+            viewer_is_owner: true,
+          }),
+      )
+      .on(
         "POST",
         "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
         ({ params }) =>

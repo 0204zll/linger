@@ -591,5 +591,26 @@ export const localModelsMessages = defineMessages("localModels", {
   upgradeEngineConfirmAfterReply: "Upgrade after current reply",
   upgradeEngineConfirmForceNow: "Stop active tasks & upgrade now",
 
+  // Static per-model performance section inside Settings -> Models expanded details.
+  performanceHeading: "Performance",
+  performanceRequestCount: {
+    one: "Last {count} request",
+    other: "Last {count} requests",
+  },
+  performanceEmpty: "No recent local requests yet",
+  performanceGenerationSpeed: "Generation speed",
+  performanceTimeToFirstToken: "Time to first token",
+  performancePrefill: "Prefill",
+  performanceVram: "VRAM",
+  performanceAxisOlder: "Older",
+  performanceAxisLatest: "Latest",
+  performanceVramGpuCap: "{used} / {limit} GB GPU · {percent}%",
+  performanceVramDedicatedCap: "{used} / {limit} GB VRAM · {percent}%",
+  performanceVramRamCap: "{used} / {limit} GB RAM · {percent}%",
+  performanceVramMetalNoteWithRam:
+    "macOS GPU memory cap out of {ram} GB unified memory",
+  performanceVramMetalNote: "macOS GPU memory cap",
+  performanceVramDedicatedNote: "Dedicated GPU VRAM ({limit} GB)",
+
   // What freeing memory other apps hold would unlock.
 });

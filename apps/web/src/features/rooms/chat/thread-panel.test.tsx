@@ -1157,6 +1157,209 @@ describe("ThreadPanel", () => {
       expect(receipt).toHaveTextContent("Ship it");
     });
   });
+
+  it("hides single-request metrics for seeded direct-room welcome thread roots while preserving echoed and ordinary local-model replies", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomMessages(runtime);
+
+    const roomCreatedAt = "2026-07-23T09:00:00Z";
+    const seeded = createTestTeamHubRuntime(runtime.seed);
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}",
+      async ({ params, request }) =>
+        params.roomId === "room-all"
+          ? {
+              ...(await teamHubData(
+                seeded.client.api.GET("/v0/rooms/{roomId}", {
+                  params: { path: { roomId: "room-all" } },
+                }),
+              )),
+              created_at: roomCreatedAt,
+              direct_peer: codex,
+              direct_peer_active: true,
+              kind: "direct",
+            }
+          : seeded.server.fetch(request),
+    );
+
+    const localCodexAgent = {
+      ...runtime.seed.tenantAgents.find(
+        (agent) => agent.actor.id === codex.id,
+      )!,
+      created_by: runtime.seed.actors.find(
+        (actor) => actor.id === "actor-jenny",
+      )!,
+      runtime: {
+        model: "localmodels-lib-qwen35-9b/qwen35-9b",
+        placement: {
+          computer_id: "computer-studio",
+          runtime_type: "pi" as const,
+          type: "local" as const,
+        },
+      },
+    };
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/agents", () => ({
+      items: [localCodexAgent],
+      page: { has_more: false },
+    }));
+    runtime.server.on(
+      "POST",
+      "/v0/rooms/{roomId}/messages/{messageId}/thread",
+      ({ params }) => ({
+        created: true,
+        room: {
+          created_at: "2026-07-23T10:00:00Z",
+          id: `room-thread-${params.messageId}`,
+          kind: "thread",
+          name: "Thread",
+          parent_message_id: params.messageId,
+          parent_room_id: "room-all",
+          tenant_id: "tenant-northstar",
+        },
+      }),
+    );
+    runtime.server.on("GET", "/v0/rooms/{roomId}/messages", () => ({
+      items: [],
+      page: { has_more: false },
+      snapshot_room_seq: 0,
+    }));
+
+    const welcomeBody = "Hi Jenny, I'm Linger — your personal AI.";
+    const seededWelcomeRoot: TeamHubMessage = {
+      ...message("msg-seeded-welcome-root", welcomeBody),
+      created_at: "2026-07-23T09:00:00.300Z",
+    };
+    const openingCard: TeamHubMessage = {
+      ...message("msg-seeded-opening-card", "Connect your apps"),
+      card: {
+        intent: "decision_requested",
+        kind: "profile_setup_apps",
+        requester: codex,
+      } as unknown as TeamHubMessage["card"],
+      created_at: "2026-07-23T09:00:00.400Z",
+    };
+    const echoedLaterRoot: TeamHubMessage = {
+      ...message("msg-echoed-later-root", welcomeBody),
+      created_at: "2026-07-23T09:15:00Z",
+    };
+    const ordinaryRoot: TeamHubMessage = {
+      ...message("msg-ordinary-local-root", "Here is the local benchmark."),
+      created_at: "2026-07-23T09:20:00Z",
+    };
+
+    // 1. Seeded welcome root WITH cached parent history (opening card adjacent) -> hidden.
+    const cachedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    cachedClient.setQueryData(
+      roomMessagesQueryKey("tenant-northstar", "room-all"),
+      {
+        pageParams: [undefined],
+        pages: [
+          {
+            items: [echoedLaterRoot, openingCard, seededWelcomeRoot],
+            page: { has_more: false },
+            snapshot_room_seq: 3,
+          },
+        ],
+      },
+    );
+    const { rerender, unmount } = render(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={seededWelcomeRoot}
+          tenantId="tenant-northstar"
+        />,
+        cachedClient,
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Reply in Thread")).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Request metrics" }),
+    ).toBeNull();
+
+    // 2. Echoed greeting from a later turn (cached parent rootIndex > 0) -> shown.
+    rerender(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={echoedLaterRoot}
+          tenantId="tenant-northstar"
+        />,
+        cachedClient,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Request metrics" }),
+    ).toBeInTheDocument();
+
+    unmount();
+
+    // 3. Seeded welcome root WITHOUT cached parent history (cold deep link) -> hidden via roomCreatedAt.
+    const uncachedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const uncachedView = render(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={seededWelcomeRoot}
+          tenantId="tenant-northstar"
+        />,
+        uncachedClient,
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Reply in Thread")).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Request metrics" }),
+    ).toBeNull();
+
+    // 4. Echoed greeting from a later turn WITHOUT cached parent history -> shown.
+    uncachedView.rerender(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={echoedLaterRoot}
+          tenantId="tenant-northstar"
+        />,
+        uncachedClient,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Request metrics" }),
+    ).toBeInTheDocument();
+
+    // 5. Ordinary local-model Agent reply as Thread root -> shown.
+    uncachedView.rerender(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={ordinaryRoot}
+          tenantId="tenant-northstar"
+        />,
+        uncachedClient,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Request metrics" }),
+    ).toBeInTheDocument();
+  });
 });
 
 const codex: TeamHubActorRef = {

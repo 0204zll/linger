@@ -41,6 +41,8 @@ const viewPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models";
 const modelSourcePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source";
+const staticMetricsPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics";
 const modelSourceTestPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/test";
 
@@ -82,6 +84,16 @@ async function renderModelsInDataRouter({
       params.computerId === view.computer.computer_id
         ? view
         : teamHubErrorResponse(404, "LOCAL_COMPUTER_NOT_FOUND"),
+    )
+    .on("GET", staticMetricsPath, ({ params }) =>
+      Response.json({
+        available: false,
+        captured_at: "2026-12-22T09:00:00Z",
+        computer_id: params.computerId,
+        models: [],
+        online: view.computer.status === "online",
+        viewer_is_owner: view.viewer_is_owner,
+      }),
     )
     .on("POST", viewPath, ({ params }) =>
       Response.json(

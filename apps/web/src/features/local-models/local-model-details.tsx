@@ -12,7 +12,10 @@ import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalComputerPage,
+  TeamHubTenantAgent,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
@@ -20,6 +23,8 @@ import { cn } from "@/lib/cn";
 
 import { engineNameCopy } from "./local-model-engine";
 import { LocalModelEngineUpgradeSection } from "./local-model-engine-upgrade";
+import { LocalModelPerformanceSection } from "./local-model-performance";
+import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
 import {
   degradedDetailCopy,
   modelErrorCopy,
@@ -358,18 +363,22 @@ export function modelIssue(
 }
 
 export function ModelFacts({
+  agents,
   disabled = false,
   entry,
   onCancelEngineUpgrade,
   onUpdateDriver,
   onUpgradeEngine,
+  staticMetrics,
   view,
 }: {
+  agents?: readonly TeamHubTenantAgent[];
   disabled?: boolean;
   entry: ModelEntry;
   onCancelEngineUpgrade?: () => void;
   onUpdateDriver?: () => void;
   onUpgradeEngine?: () => void;
+  staticMetrics?: LocalModelStaticMetrics;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -427,6 +436,10 @@ export function ModelFacts({
           }
         />
       </div>
+
+      {onComputer && staticMetrics ? (
+        <LocalModelPerformanceSection agents={agents} metrics={staticMetrics} />
+      ) : null}
 
       <LocalModelEngineUpgradeSection
         disabled={disabled}

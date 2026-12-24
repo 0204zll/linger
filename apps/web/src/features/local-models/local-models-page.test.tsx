@@ -45,6 +45,8 @@ const actionPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions";
 const modelSourcePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source";
+const staticMetricsPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics";
 
 type InventoryComputer = TeamHubLocalComputerPage["items"][number];
 
@@ -84,6 +86,16 @@ function setup(
         computer_id: params.computerId,
         online: true,
         viewer_is_owner: true,
+      }),
+    )
+    .on("GET", staticMetricsPath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        viewer_is_owner: true,
+        online: true,
+        available: true,
+        captured_at: "2026-12-22T09:00:00Z",
+        models: [],
       }),
     )
     .on("GET", viewPath, ({ params }) => {

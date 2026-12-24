@@ -1,4 +1,5 @@
 import {
+  type InfiniteData,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -13,6 +14,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -22,6 +24,7 @@ import type {
   TeamHubMessage,
   TeamHubMessageDocumentSegment,
   TeamHubMessageFileSegment,
+  TeamHubMessagePage,
   TeamHubRoom,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
@@ -49,6 +52,10 @@ import {
   PendingMessageRow,
   type PendingRoomMessage,
 } from "./message-row";
+import {
+  resolveLocalModelMetricsTarget,
+  type LocalModelMetricsMessageContext,
+} from "./local-model-message-metrics";
 import { ChatComposerNotice, ChatTimelineNotice } from "./chat-notice-bar";
 import {
   AgentStreamingStatusDock,
@@ -118,10 +125,50 @@ function ThreadPanelContent({
 }: ThreadPanelProps) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
   const composition = roomMessageSender(client);
   const parentRoomId = rootMessage.room_id;
   const parentRoom = useQuery(roomQueryOptions(client, tenantId, parentRoomId));
   const directPeer = parentRoom.data?.direct_peer;
+  const parentDirectPeerId =
+    parentRoom.data?.kind === "direct"
+      ? parentRoom.data.direct_peer?.id
+      : undefined;
+  const parentMessagesData = queryClient.getQueryData<
+    InfiniteData<TeamHubMessagePage>
+  >(roomMessagesQueryKey(tenantId, parentRoomId));
+  const rootOpeningContext = useMemo<LocalModelMetricsMessageContext>(() => {
+    const roomCreatedAt = parentRoom.data?.created_at;
+    if (parentMessagesData?.pages?.length) {
+      const orderedParent = orderRoomMessages(parentMessagesData.pages).filter(
+        isTimelineMessage,
+      );
+      const rootIndex = orderedParent.findIndex(
+        (item) => item.id === rootMessage.id,
+      );
+      if (rootIndex >= 0) {
+        const parentHasOlder = Boolean(
+          parentMessagesData.pages.at(-1)?.page.has_more,
+        );
+        return {
+          directPeerId: parentDirectPeerId,
+          hasEarlierMessages: rootIndex > 0 || parentHasOlder,
+          isEarliestInRoom: rootIndex === 0 && !parentHasOlder,
+          nextMessage: orderedParent[rootIndex + 1],
+          roomCreatedAt,
+        };
+      }
+    }
+    return {
+      directPeerId: parentDirectPeerId,
+      roomCreatedAt,
+    };
+  }, [
+    parentDirectPeerId,
+    parentMessagesData,
+    parentRoom.data?.created_at,
+    rootMessage.id,
+  ]);
   const participating = parentRoom.data?.participation !== "left";
   const threadRoomId = useThreadRoom(rootMessage, participating, tenantId);
   useEffect(() => {
@@ -143,6 +190,7 @@ function ThreadPanelContent({
     tenantId,
     parentRoomId,
     mentionOptions,
+    currentActorId,
   );
   const navigation = useRoomChatNavigation(client, tenantId, parentRoomId);
   const draftScope = {
@@ -301,6 +349,17 @@ function ThreadPanelContent({
           loadingDocumentIds={loadingDocumentIds}
           documentTitles={documentTitles}
           isAuthorMember={rowContext.memberIds.has(message.author.id)}
+          localModelMetricsTarget={
+            !reply && !parentRoom.data
+              ? undefined
+              : resolveLocalModelMetricsTarget({
+                  agents: rowContext.agents,
+                  computers: rowContext.computers,
+                  currentActorId,
+                  ...(reply ? {} : rootOpeningContext),
+                  message,
+                })
+          }
           message={message}
           onCardDecision={decideCard}
           onMentionAuthor={
@@ -593,6 +652,7 @@ function useThreadRowContext(
   tenantId: string,
   roomId: string,
   mentionOptions: TeamHubActorRef[],
+  currentActorId?: string,
 ) {
   const actors = useQuery(tenantActorsQueryOptions(client, tenantId)).data
     ?.items;
@@ -600,6 +660,20 @@ function useThreadRowContext(
     ?.items;
   const members = useQuery(roomMembersQueryOptions(client, tenantId, roomId))
     .data?.items;
+  const needsComputers = Boolean(
+    currentActorId &&
+    agents?.some(
+      (agent) =>
+        agent.created_by.id === currentActorId &&
+        agent.runtime.placement?.type === "local" &&
+        agent.runtime.placement.runtime_type === "pi" &&
+        agent.runtime.model === "pi-default",
+    ),
+  );
+  const computers = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: needsComputers,
+  }).data?.items;
   return useMemo(
     () => ({
       actorDisplayNames: Object.fromEntries(
@@ -608,6 +682,8 @@ function useThreadRowContext(
       actorKinds: Object.fromEntries(
         (actors ?? []).map((actor) => [actor.id, actor.kind]),
       ),
+      agents,
+      computers,
       memberIds: new Set((members ?? []).map((member) => member.actor.id)),
       mentionableIds: new Set(mentionOptions.map((actor) => actor.id)),
       presentationActors: mergePresentationActors(
@@ -621,7 +697,7 @@ function useThreadRowContext(
         ),
       ),
     }),
-    [actors, agents, members, mentionOptions],
+    [actors, agents, computers, members, mentionOptions],
   );
 }
 
