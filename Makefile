@@ -96,8 +96,9 @@ check-web:
 		"$(WEB_TESTS)" \
 		"$(WEB_DOCTOR)"
 
-# CI runs these as separate jobs (tests in shards, e.g. SHARD=2/2);
-# check-web stays the local entry point.
+# CI runs check-web-static followed by check-web-tests in one check (web)
+# job (SHARD=1/2 remains available for ad-hoc sharding); check-web stays the
+# local entry point.
 check-web-static:
 	pnpm exec concurrently --success all --names types,lint,doctor \
 		"$(WEB_TYPES)" \
@@ -121,7 +122,8 @@ NODE_SERVICES_POSTGRES_TESTS := \
 check-node-services:
 	pnpm --filter @linger/node-services check
 
-# CI runs these as separate jobs; check-node-services stays the local entry point.
+# CI runs these steps in one check (node-services) job; check-node-services
+# stays the local entry point.
 check-node-services-static:
 	pnpm exec concurrently --success all --names types,lint \
 		"$(NODE_SERVICES_TYPES)" \

@@ -11,8 +11,8 @@ React Router Data Mode and TanStack Query power the active Room-first UI.
   before opening a pull request. If the change adds a static import on the
   Room or app initial graph, also run `pnpm --filter @linger/web run
 build:assets` to check the initial JS budget.
-  CI runs it as `make check-web-static` plus `make check-web-tests` in two
-  shards (`SHARD=1/2` and `SHARD=2/2`).
+  CI runs `check (web)` as `make check-web-static` followed by
+  `make check-web-tests` in one job.
 
 Room runtime status reads composition, recovery, review, and response labels
 from the activity kind and machine title. Task presentations can omit activity

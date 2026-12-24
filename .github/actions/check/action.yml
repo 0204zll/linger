@@ -8,6 +8,10 @@ inputs:
   changes-result:
     description: The changes job's result. The job runs when the path filter failed, so this step can fail it instead of letting a skip pass.
     required: true
+  save-gomod:
+    description: Save the shared Go module cache on main pushes when the cache key missed.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -27,9 +31,10 @@ runs:
     # Each Go check keeps its own build cache (~/.cache/go-build) per app and
     # SHA, so one job's save never replaces another's, while ~/go/pkg/mod is
     # shared across all Go jobs and workflows and saved once per go.sum change
-    # by the teamhub push job on main. Pull requests and merge-queue builds
-    # restore main's latest entries; only pushes to main save, and a successful
-    # push keeps only the build cache entries its own run used.
+    # when a push job on main opts in via save-gomod. Pull requests and
+    # merge-queue builds restore main's latest entries; only pushes to main
+    # save, and a successful push keeps only the build cache entries its own
+    # run used.
     - id: plan
       shell: bash
       env:
@@ -122,18 +127,19 @@ runs:
         if [ -d ~/.cache/go-build ]; then
           find ~/.cache/go-build -type f -mmin +60 -delete
         fi
-    # Populate the shared GOMODCACHE once per go.sum change from the teamhub
-    # push job (which always runs on main) after downloading the remaining Go
-    # modules so desktop, computer-go, contracts and desktop-release share it.
+    # Populate the shared GOMODCACHE once per go.sum change from a main push
+    # Go check after downloading every Go module root so teamhub, desktop,
+    # computer-go, contracts and desktop-release share it.
     - name: Populate shared Go module cache
-      if: success() && github.event_name == 'push' && inputs.app == 'teamhub' && steps.gomod.outputs.cache-hit != 'true'
+      if: success() && github.event_name == 'push' && inputs.save-gomod == 'true' && steps.gomod.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
+        (cd apps/teamhub && go mod download)
         (cd apps/computer/local-daemon && go mod download)
         (cd contracts/generated/go && go mod download)
     - uses: actions/cache/save@v6
-      if: success() && github.event_name == 'push' && inputs.app == 'teamhub' && steps.gomod.outputs.cache-hit != 'true'
+      if: success() && github.event_name == 'push' && inputs.save-gomod == 'true' && steps.gomod.outputs.cache-hit != 'true'
       with:
         path: ~/go/pkg/mod
         key: ${{ steps.gomod.outputs.cache-primary-key }}

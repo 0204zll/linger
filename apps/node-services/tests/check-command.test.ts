@@ -104,23 +104,63 @@ it("keeps node-services CI projects and PostgreSQL test list in sync", async () 
   ).filter(Boolean);
   expect(declaredProjects.length).toBeGreaterThan(0);
 
-  const ci = parse(await readRepositoryFile(".github/workflows/ci.yml")) as {
+  interface CiStep {
+    env?: Record<string, string>;
+    run?: string;
+  }
+  interface CiWorkflow {
     jobs: {
-      node_services_tests: {
-        strategy: {
-          matrix: {
-            include: { group: string; projects: string }[];
-          };
-        };
+      node_services: {
+        env?: Record<string, string>;
+        steps: CiStep[];
       };
     };
-  };
-  const ciProjects =
-    ci.jobs.node_services_tests.strategy.matrix.include.flatMap((entry) =>
-      entry.projects.trim().split(/\s+/).filter(Boolean),
-    );
-  expect(ciProjects.length).toBe(new Set(ciProjects).size);
-  expect([...ciProjects].sort()).toEqual([...declaredProjects].sort());
+  }
+  const ci = parse(
+    await readRepositoryFile(".github/workflows/ci.yml"),
+  ) as CiWorkflow;
+  const nodeServicesJob = ci.jobs.node_services;
+  expect(nodeServicesJob.env?.MEMORY_CHUNK_TEST_DATABASE_URL).toBeUndefined();
+  expect(nodeServicesJob.env?.MEMORY_SOURCE_TEST_DATABASE_URL).toBeUndefined();
+
+  const runCommands = nodeServicesJob.steps
+    .map((step) => step.run ?? "")
+    .filter(Boolean);
+  expect(
+    runCommands.some((run) =>
+      /\bmake\s+check-node-services-static\b/.test(run),
+    ),
+  ).toBe(true);
+  expect(
+    runCommands.some((run) =>
+      /\bmake\s+check-node-services-postgres\b/.test(run),
+    ),
+  ).toBe(true);
+
+  const unitTestSteps = nodeServicesJob.steps.filter((step) =>
+    /\bmake\s+check-node-services-tests\b/.test(step.run ?? ""),
+  );
+  expect(unitTestSteps.length).toBeGreaterThan(0);
+  for (const step of unitTestSteps) {
+    expect(step.env?.MEMORY_CHUNK_TEST_DATABASE_URL).toBeUndefined();
+    expect(step.env?.MEMORY_SOURCE_TEST_DATABASE_URL).toBeUndefined();
+  }
+  const runsAllProjectsUnfiltered = unitTestSteps.some(
+    (step) => !/\bPROJECTS=/.test(step.run ?? ""),
+  );
+  if (!runsAllProjectsUnfiltered) {
+    const ciProjects = unitTestSteps.flatMap((step) => {
+      const match = (step.run ?? "").match(
+        /\bPROJECTS=(?:"([^"]+)"|'([^']+)'|(\S+))/,
+      );
+      return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    });
+    expect(ciProjects.length).toBe(new Set(ciProjects).size);
+    expect([...ciProjects].sort()).toEqual([...declaredProjects].sort());
+  }
 
   const nodeServicesRoot = fileURLToPath(
     new URL("apps/node-services", repositoryRoot),

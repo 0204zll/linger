@@ -7,6 +7,10 @@ set -euo pipefail
 # Inputs (environment):
 #   BASE  target ref or diff base commit (required); the gate diffs from
 #         merge-base(BASE, HEAD), so a branch tip works locally
+#   REPOSITORY_GATE_FORCE_SCRIPTS_FAST
+#         when "true", always run check-scripts-fast even on a non-empty diff
+#         range that touches no script-tested paths (used by CI on bootstrap
+#         pushes and manual workflow_dispatch runs)
 
 if [[ -z "${BASE:-}" ]]; then
   echo "Usage: BASE=<target-ref> $0  (or: make check-repository-gate BASE=<target-ref>)" >&2
@@ -18,8 +22,10 @@ head_sha="$(git rev-parse --verify "HEAD^{commit}")"
 base_tip="$(git rev-parse --verify "${BASE}^{commit}")"
 # A local target tip may have moved past the merge base.
 base="$(git merge-base "$base_tip" "$head_sha")"
-# The make targets below take no base; keep the caller's value out of them.
-unset BASE
+force_scripts_fast="${REPOSITORY_GATE_FORCE_SCRIPTS_FAST:-}"
+# The make targets below take no base or gate overrides; keep the caller's
+# values out of them so nested gate tests inherit a clean environment.
+unset BASE REPOSITORY_GATE_FORCE_SCRIPTS_FAST
 
 if ! git diff --quiet "$base" "$head_sha" -- 'apps/teamhub/migrations/*.sql'; then
   # Compare SQL with the current target tip, not just the old diff base:
@@ -49,12 +55,13 @@ pnpm env:inventory:check
 bash "$script_root/check-changed-files.sh" "$base" "$head_sha" \
   "$script_root/app-linted-paths.txt"
 
-# Run the script test suite when the range is empty (push baseline or force
-# push) or when check-plan selects check-scripts-fast for the changed files;
-# any planning error fails closed and runs it.
+# Run the script test suite when forced (bootstrap push or manual dispatch),
+# when the range is empty (brand-new branch or force push), or when check-plan
+# selects check-scripts-fast for the changed files; any planning error fails
+# closed and runs it.
 run_scripts_fast=true
-if [[ "$base" != "$head_sha" ]]; then
-  if planned="$(git diff --name-only "$base" "$head_sha" | node "$script_root/../check-plan.mjs" --files-from - --format make 2>/dev/null)"; then
+if [[ "$force_scripts_fast" != true && "$base" != "$head_sha" ]]; then
+  if planned="$(git diff -z --name-only --no-renames "$base" "$head_sha" | node "$script_root/../check-plan.mjs" --files-from - -z --format make 2>/dev/null)"; then
     if [[ " $planned " != *" check-scripts-fast "* ]]; then
       run_scripts_fast=false
     fi

@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { planChecks, readWorkspace } from "../check-plan.mjs";
 
 const gate = join(process.cwd(), "scripts/ci/check-repository-gate.sh");
+const checkPlanCli = join(process.cwd(), "scripts/check-plan.mjs");
 const changedFilesCheck = join(
   process.cwd(),
   "scripts/ci/check-changed-files.sh",
@@ -29,7 +30,10 @@ const appLintedPaths = readFileSync(
 // The pnpm stub fails `pnpm exec eslint` when a listed file contains this.
 const lintError = "export const LINT_ERROR = 1;\n";
 const cleanEnv = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => name !== "BASE"),
+  Object.entries(process.env).filter(
+    ([name]) =>
+      name !== "BASE" && name !== "REPOSITORY_GATE_FORCE_SCRIPTS_FAST",
+  ),
 );
 
 interface GateOptions {
@@ -39,6 +43,10 @@ interface GateOptions {
   deletedPath?: string;
   // Pass a target branch that moved past the merge base, as a local run does.
   advancedTarget?: boolean;
+  // Force check-scripts-fast on a non-empty diff range without collapsing BASE.
+  forceScriptsFast?: boolean;
+  // Enable Git's default core.quotePath=true in the fixture repository.
+  quotePath?: boolean;
   // Run check-changed-files.sh --worktree on an uncommitted change instead.
   worktree?: boolean;
   staleReleaseLock?: boolean;
@@ -65,6 +73,7 @@ function runGate(options: GateOptions = {}) {
         encoding: "utf8",
       }).trim();
     git("init", "-q");
+    if (options.quotePath) git("config", "core.quotePath", "true");
     if (options.deletedPath) {
       mkdirSync(join(root, options.deletedPath, ".."), { recursive: true });
       writeFileSync(join(root, options.deletedPath), "retired\n");
@@ -114,6 +123,7 @@ fi
       `#!/usr/bin/env bash
 printf 'make %s\\n' "$*" >> "$COMMAND_LOG"
 printf '%s\\n' "\${BASE:-unset}" >>"$COMMAND_LOG.base"
+printf '%s\\n' "\${REPOSITORY_GATE_FORCE_SCRIPTS_FAST:-unset}" >>"$COMMAND_LOG.force"
 exit 0
 `,
     );
@@ -132,6 +142,9 @@ exit 0
         COMMAND_LOG: log,
         BASE: baseInput,
         STALE_RELEASE_LOCK: options.staleReleaseLock ? "1" : "0",
+        ...(options.forceScriptsFast
+          ? { REPOSITORY_GATE_FORCE_SCRIPTS_FAST: "true" }
+          : {}),
       },
     });
     // A failing step can exit before any stub runs, so the log may not exist.
@@ -141,7 +154,17 @@ exit 0
     const makeBaseEnvironment = existsSync(`${log}.base`)
       ? readFileSync(`${log}.base`, "utf8").trim().split("\n")
       : [];
-    return { ...result, commands, base, makeBaseEnvironment };
+    const makeForceEnvironment = existsSync(`${log}.force`)
+      ? readFileSync(`${log}.force`, "utf8").trim().split("\n")
+      : [];
+    return {
+      ...result,
+      commands,
+      base,
+      head,
+      makeBaseEnvironment,
+      makeForceEnvironment,
+    };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -326,6 +349,98 @@ describe("local repository gate", { timeout: 60_000 }, () => {
     expect(result.status).toBe(0);
     expect(result.commands.at(-1)).toBe("make check-docs");
     expect(result.commands[0]).toContain(`--from ${result.base} `);
+  });
+
+  it("forces check-scripts-fast on a docs-only range while still checking changed files and commitlint", () => {
+    const result = runGate({
+      changedPath: "docs/note.md",
+      changedContent: "# note\n",
+      forceScriptsFast: true,
+    });
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual([
+      `pnpm exec commitlint --from ${result.base} --to ${result.head} --verbose`,
+      "pnpm env:inventory:check",
+      "pnpm exec prettier --check docs/note.md",
+      "make check-scripts-fast check-docs",
+    ]);
+    expect(result.makeForceEnvironment).toEqual(["unset"]);
+  });
+
+  it("routes non-ASCII paths with core.quotePath=true via NUL-delimited git diff", () => {
+    const accentedScript = "scripts/caf\u00e9.mjs";
+    const result = runGate({
+      changedPath: accentedScript,
+      changedContent: "export const ok = true;\n",
+      quotePath: true,
+    });
+    expect(result.status).toBe(0);
+    expect(result.commands.at(-1)).toBe("make check-scripts-fast check-docs");
+
+    const root = mkdtempSync(join(tmpdir(), "check-plan-quoted-path-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: root,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@example.invalid",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@example.invalid",
+          },
+          encoding: "utf8",
+        });
+      git("init", "-q");
+      git("config", "core.quotePath", "true");
+      git("commit", "-q", "--allow-empty", "-m", "base");
+      const base = git("rev-parse", "HEAD").trim();
+      const accentedWebFile = "apps/web/src/caf\u00e9.ts";
+      mkdirSync(join(root, "apps/web/src"), { recursive: true });
+      writeFileSync(join(root, accentedWebFile), "export const ok = true;\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "head");
+      const head = git("rev-parse", "HEAD").trim();
+
+      const quotedDiff = git(
+        "-c",
+        "core.quotePath=true",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        base,
+        head,
+      ).trim();
+      expect(quotedDiff.startsWith('"')).toBe(true);
+
+      const nullDiff = execFileSync(
+        "git",
+        [
+          "-c",
+          "core.quotePath=true",
+          "diff",
+          "-z",
+          "--name-only",
+          "--no-renames",
+          base,
+          head,
+        ],
+        { cwd: root },
+      );
+      const cli = spawnSync(
+        process.execPath,
+        [checkPlanCli, "--files-from", "-", "-z", "--format", "github"],
+        {
+          input: nullDiff,
+          encoding: "utf8",
+        },
+      );
+      expect(cli.status).toBe(0);
+      expect(cli.stdout.trim().split("\n")).toContain("web=true");
+      expect(cli.stdout.trim().split("\n")).toContain("teamhub=false");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

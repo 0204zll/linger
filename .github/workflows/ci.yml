@@ -1,14 +1,20 @@
 name: CI
 
-# The repository gate runs on every pull request and merge-queue build; each
-# app's fast check runs only when its paths change; the web check is split
-# into a static job and two test shards, and node-services is split into a
-# static job, project-grouped test jobs, and PostgreSQL integration tests
-# aggregated under check (node-services) (PostgreSQL tests also run on TeamHub
+# The repository gate runs on every pull request, merge-queue build, push to
+# main, and manual workflow_dispatch run; each app's fast check runs only when
+# its paths change. check (web) runs static checks followed by unit tests in
+# one job, and check (node-services) runs static checks, unit tests, and
+# PostgreSQL integration tests in one job (PostgreSQL tests also run on TeamHub
 # migration changes). An unchanged app's job is skipped, which GitHub reports
 # as success for its required check; a failed path filter makes every app check
 # fail instead of skipping. A merge-queue build checks the paths its whole
-# group changes, on top of the latest main. Pushes to main run every check.
+# group changes, on top of the latest main. Pushes to main diff against the
+# last successful main push run (queried via status=success to cover coalesced
+# or failed intermediate merges and propagated to BASE-scoped checks in
+# repository-gate, web, and teamhub; failing closed on lookup errors, and
+# running every check while preserving the verified before ancestor when no
+# prior ancestor success exists), and manual workflow_dispatch runs every check
+# with an optional `base` input (defaulting to HEAD~1 when available).
 # scripts/check-plan.mjs maps paths to checks, here and in `make check`. Only
 # jobs that use BASE check out full history. CI runs the computer daemon's Go
 # unit tests, and on Windows builds every daemon package and tests only its
@@ -25,12 +31,18 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Optional git ref or commit SHA for changed-file checks (defaults to HEAD~1 when available)
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
   # Keep PR and merge-queue runs cancelling stale work while letting main
   # pushes finish so shared node_modules, Go, and lint caches persist.
   cancel-in-progress: ${{ github.event_name != 'push' }}
@@ -38,16 +50,21 @@ concurrency:
 env:
   # BASE reaches commitlint, the changed-file lints, the built-in Skill
   # immutability check and the doc-comment lint.
-  BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+  BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before || github.sha }}
 
 jobs:
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    permissions:
+      contents: read
+      actions: read
     # Use ubuntu-latest rather than ubuntu-slim so transient slim-runner
     # abandonment cannot fail-close every downstream check.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      base: ${{ steps.filter.outputs.base }}
+      force-scripts-fast: ${{ steps.filter.outputs['force-scripts-fast'] }}
       web: ${{ steps.filter.outputs.web }}
       node-services: ${{ steps.filter.outputs['node-services'] }}
       packages: ${{ steps.filter.outputs.packages }}
@@ -66,25 +83,90 @@ jobs:
           filter: blob:none
       - id: filter
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DISPATCH_BASE: ${{ inputs.base }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
-          elif [ "${{ github.event_name }}" = merge_group ]; then
-            # Everything the queued group changes on top of the main it builds on.
-            changed=$(git diff --name-only "${{ github.event.merge_group.base_sha }}" HEAD)
-          else
-            changed=ALL
-          fi
           # scripts/check-plan.mjs maps paths to checks for CI and `make
           # check`; it uses only Node builtins, so the runner's Node runs it.
-          printf '%s\n' "$changed" | node scripts/check-plan.mjs --files-from - --format github >>"$GITHUB_OUTPUT"
+          # Stream NUL-delimited paths directly so Git never quotes non-ASCII
+          # filenames and bash never strips NUL bytes.
+          plan_from_diff() {
+            git diff -z --name-only --no-renames "$@" \
+              | node scripts/check-plan.mjs --files-from - -z --format github >>"$GITHUB_OUTPUT"
+          }
+          plan_all() {
+            printf 'ALL\0' \
+              | node scripts/check-plan.mjs --files-from - -z --format github >>"$GITHUB_OUTPUT"
+          }
+          if [ "$EVENT_NAME" = pull_request ]; then
+            plan_from_diff "origin/${BASE_REF}...HEAD"
+          elif [ "$EVENT_NAME" = merge_group ]; then
+            # Everything the queued group changes on top of the main it builds on.
+            plan_from_diff "$MERGE_GROUP_BASE_SHA" HEAD
+          elif [ "$EVENT_NAME" = push ]; then
+            # Diff from the last successful main push run so coalesced or failed
+            # intermediate merges never drop checks or cache updates; fail closed
+            # when a trustworthy cumulative baseline cannot be established.
+            push_plan=$(node scripts/ci/resolve-push-base.mjs)
+            mode=""
+            base=""
+            while IFS='=' read -r key value; do
+              case "$key" in
+                mode) mode="$value" ;;
+                base) base="$value" ;;
+              esac
+            done <<<"$push_plan"
+            if [ -n "$base" ]; then
+              echo "base=$base" >>"$GITHUB_OUTPUT"
+            fi
+            if [ "$mode" = diff ] && [ -n "$base" ]; then
+              plan_from_diff "$base" HEAD
+            elif [ "$mode" = all ]; then
+              echo "force-scripts-fast=true" >>"$GITHUB_OUTPUT"
+              plan_all
+            else
+              echo "::error::resolve-push-base.mjs returned an invalid mode ($mode) or base ($base)." >&2
+              exit 1
+            fi
+          else
+            echo "force-scripts-fast=true" >>"$GITHUB_OUTPUT"
+            if [ -n "$DISPATCH_BASE" ]; then
+              if ! dispatch_base=$(git rev-parse --verify "${DISPATCH_BASE}^{commit}" 2>/dev/null) \
+                || ! git merge-base --is-ancestor "$dispatch_base" HEAD 2>/dev/null; then
+                echo "::error::workflow_dispatch input base ($DISPATCH_BASE) is not a valid ancestor commit of HEAD." >&2
+                exit 1
+              fi
+              echo "base=$dispatch_base" >>"$GITHUB_OUTPUT"
+            elif git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
+              echo "base=$(git rev-parse --verify 'HEAD~1^{commit}')" >>"$GITHUB_OUTPUT"
+            else
+              echo "base=$(git rev-parse --verify 'HEAD^{commit}')" >>"$GITHUB_OUTPUT"
+            fi
+            plan_all
+          fi
 
   repository-gate:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Use cumulative diff base
+        if: needs.changes.outputs.base != ''
+        env:
+          CHANGES_BASE: ${{ needs.changes.outputs.base }}
+        run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -94,14 +176,29 @@ jobs:
           # Runs on every push to main, so it alone saves the node_modules
           # entry the other jobs restore.
           save-node-modules: ${{ github.event_name == 'push' }}
-      - run: make check-repository-gate BASE="$BASE"
+      - env:
+          REPOSITORY_GATE_FORCE_SCRIPTS_FAST: ${{ needs.changes.outputs['force-scripts-fast'] }}
+        run: make check-repository-gate BASE="$BASE"
 
-  web-static:
+  web:
+    name: check (web)
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
+      - name: Fail when the path filter failed
+        if: needs.changes.result != 'success'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
+          exit 1
+      - name: Use cumulative diff base
+        if: needs.changes.outputs.base != ''
+        env:
+          CHANGES_BASE: ${{ needs.changes.outputs.base }}
+        run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -109,102 +206,14 @@ jobs:
         with:
           go: false
       - run: make check-web-static BASE="$BASE"
+      - run: make check-web-tests
 
-  web-tests:
-    name: web tests (${{ matrix.shard }}/2)
+  node_services:
+    name: check (node-services)
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['node-services'] == 'true' || needs.changes.outputs['teamhub-migrations'] == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          go: false
-      - run: make check-web-tests SHARD=${{ matrix.shard }}/2
-
-  # Reports the required `check (web)` context from the split web jobs. When
-  # web paths changed, every web job must succeed (an unexpected skip fails);
-  # otherwise they must have been skipped. A failed path filter always fails.
-  web:
-    name: check (web)
-    needs: [changes, web-static, web-tests]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    steps:
-      - shell: bash
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          WEB_CHANGED: ${{ needs.changes.outputs.web }}
-          WEB_STATIC_RESULT: ${{ needs.web-static.result }}
-          WEB_TESTS_RESULT: ${{ needs.web-tests.result }}
-        run: |
-          set -euo pipefail
-          if [ "$CHANGES_RESULT" != success ]; then
-            echo "changes job result: $CHANGES_RESULT" >&2
-            exit 1
-          fi
-          status=0
-          for job in web-static:"$WEB_STATIC_RESULT" web-tests:"$WEB_TESTS_RESULT"; do
-            name=${job%%:*}
-            result=${job#*:}
-            if [ "$WEB_CHANGED" = true ]; then
-              [ "$result" = success ] && continue
-            else
-              [ "$result" = success ] || [ "$result" = skipped ] && continue
-            fi
-            echo "$name job result: $result (web changed: $WEB_CHANGED)" >&2
-            status=1
-          done
-          exit "$status"
-
-  node_services_static:
-    name: node-services static
-    needs: changes
-    if: needs.changes.outputs['node-services'] == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          go: false
-      - run: make check-node-services-static
-
-  node_services_tests:
-    name: node-services tests (${{ matrix.group }})
-    needs: changes
-    if: needs.changes.outputs['node-services'] == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: roles
-            projects: "roles"
-          - group: agent
-            projects: "agent agent-process"
-          - group: document
-            projects: "document"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          go: false
-      - run: make check-node-services-tests PROJECTS="${{ matrix.projects }}"
-
-  node_services_postgres:
-    name: node-services postgres
-    needs: changes
-    if: needs.changes.outputs['node-services'] == 'true' || needs.changes.outputs['teamhub-migrations'] == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     services:
       # The image apps/teamhub/deployments/compose/docker-compose.test.yml pins; keep them equal.
       postgres:
@@ -223,13 +232,23 @@ jobs:
           --health-interval 2s
           --health-timeout 3s
           --health-retries 30
-    env:
-      MEMORY_CHUNK_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_chunk_test?sslmode=disable
-      MEMORY_SOURCE_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_source_test?sslmode=disable
     steps:
+      - name: Fail when the path filter failed
+        if: needs.changes.result != 'success'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
+          exit 1
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      # Restore only, from the entries the teamhub check saves on main.
+      - name: Node Services static checks
+        if: needs.changes.outputs['node-services'] == 'true'
+        run: make check-node-services-static
+      - name: Node Services unit tests
+        if: needs.changes.outputs['node-services'] == 'true'
+        run: make check-node-services-tests
+      # Restore only, from the entries the main push Go check saves.
       - uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
@@ -245,6 +264,8 @@ jobs:
       - name: Create and migrate PostgreSQL test databases
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          MEMORY_CHUNK_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_chunk_test?sslmode=disable
+          MEMORY_SOURCE_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_source_test?sslmode=disable
         run: |
           set -euo pipefail
           docker exec -i "$POSTGRES_CONTAINER" psql -U teamhub -d postgres -v ON_ERROR_STOP=1 <<'SQL'
@@ -253,63 +274,11 @@ jobs:
           SQL
           (cd apps/teamhub && TEAMHUB_DATABASE_URL="$MEMORY_CHUNK_TEST_DATABASE_URL" go run ./cmd/migrate)
           (cd apps/teamhub && TEAMHUB_DATABASE_URL="$MEMORY_SOURCE_TEST_DATABASE_URL" go run ./cmd/migrate)
-      - run: make check-node-services-postgres
-
-  # Reports the required `check (node-services)` context from the split
-  # node-services jobs. When node-services paths changed, every job must
-  # succeed (an unexpected skip fails); when only TeamHub migrations changed,
-  # the PostgreSQL job must succeed while static and unit tests may be skipped;
-  # otherwise all three must have been skipped. A failed path filter always
-  # fails.
-  node_services:
-    name: check (node-services)
-    needs:
-      [
-        changes,
-        node_services_static,
-        node_services_tests,
-        node_services_postgres,
-      ]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    steps:
-      - shell: bash
+      - name: Node Services PostgreSQL tests
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          NODE_SERVICES_CHANGED: ${{ needs.changes.outputs['node-services'] }}
-          TEAMHUB_MIGRATIONS_CHANGED: ${{ needs.changes.outputs['teamhub-migrations'] }}
-          NODE_SERVICES_STATIC_RESULT: ${{ needs.node_services_static.result }}
-          NODE_SERVICES_TESTS_RESULT: ${{ needs.node_services_tests.result }}
-          NODE_SERVICES_POSTGRES_RESULT: ${{ needs.node_services_postgres.result }}
-        run: |
-          set -euo pipefail
-          if [ "$CHANGES_RESULT" != success ]; then
-            echo "changes job result: $CHANGES_RESULT" >&2
-            exit 1
-          fi
-          status=0
-          for job in \
-            node_services_static:"$NODE_SERVICES_STATIC_RESULT" \
-            node_services_tests:"$NODE_SERVICES_TESTS_RESULT" \
-            node_services_postgres:"$NODE_SERVICES_POSTGRES_RESULT"; do
-            name=${job%%:*}
-            result=${job#*:}
-            required=false
-            if [ "$NODE_SERVICES_CHANGED" = true ]; then
-              required=true
-            elif [ "$TEAMHUB_MIGRATIONS_CHANGED" = true ] && [ "$name" = node_services_postgres ]; then
-              required=true
-            fi
-            if [ "$required" = true ]; then
-              [ "$result" = success ] && continue
-            else
-              [ "$result" = success ] || [ "$result" = skipped ] && continue
-            fi
-            echo "$name job result: $result (node-services changed: $NODE_SERVICES_CHANGED, teamhub-migrations changed: $TEAMHUB_MIGRATIONS_CHANGED)" >&2
-            status=1
-          done
-          exit "$status"
+          MEMORY_CHUNK_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_chunk_test?sslmode=disable
+          MEMORY_SOURCE_TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/memory_source_test?sslmode=disable
+        run: make check-node-services-postgres
 
   packages:
     name: check (packages)
@@ -396,6 +365,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Use cumulative diff base
+        if: needs.changes.outputs.base != ''
+        env:
+          CHANGES_BASE: ${{ needs.changes.outputs.base }}
+        run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -403,6 +377,7 @@ jobs:
         with:
           app: teamhub
           changes-result: ${{ needs.changes.result }}
+          save-gomod: ${{ github.event_name == 'push' }}
 
   computer_go:
     name: check (computer-go)
@@ -416,6 +391,7 @@ jobs:
         with:
           app: computer-go
           changes-result: ${{ needs.changes.result }}
+          save-gomod: ${{ github.event_name == 'push' && needs.changes.outputs.teamhub != 'true' }}
       # The Codex and Claude Code the pinned localmodels kit installs, so a
       # Daemon change or a kit pin that breaks the managed Runtimes fails this
       # required check. The daily canaries cover the newest releases.
@@ -589,7 +565,7 @@ jobs:
   teamhub_cli_windows:
     name: check (teamhub-cli-windows)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-cli'] == 'true' || needs.changes.outputs.packages == 'true' || needs.changes.outputs['computer-go'] == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-cli'] == 'true' || needs.changes.outputs['computer-go'] == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
