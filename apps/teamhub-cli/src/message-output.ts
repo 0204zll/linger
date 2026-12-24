@@ -156,12 +156,20 @@ function sendNextGuidance(result: Json, input?: Json): string {
     return "Already delivered. Do not send this message again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).";
   return "Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).";
 }
+function sendTarget(value: unknown): string {
+  const actual = object(value);
+  const type = text(actual.type);
+  const id = text(actual.id);
+  return type === "thread"
+    ? `Target   --thread ${id}`
+    : `Context  ${type}:${id}`;
+}
 export function renderMessageSend(result: Json, input?: Json): string {
   const duplicateLines = duplicate(result);
   const actual = object(result.target);
   const lines = [
     result.duplicate_request ? "Already accepted" : "Message accepted",
-    `Target   --${text(actual.type)} ${text(actual.id)}`,
+    sendTarget(actual),
     `Message  ${text(result.message_id)}`,
     ...duplicateLines,
   ];

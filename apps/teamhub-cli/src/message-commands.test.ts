@@ -91,6 +91,18 @@ describe("redesigned message inputs", () => {
     );
     expect(plain).toEqual(complete);
   });
+  it("documents configured-context targeting and rejects positional Room targets", async () => {
+    expect(command("send").usage).toEqual([
+      "(--content <text> | --file <path|->) [--attach <path> ...]",
+      "(--message <JSON> | --message-file <path|->)",
+    ]);
+    await expect(
+      command("send").normalize(
+        args([["--content", "Hello"]], ["room_one"]),
+        reader,
+      ),
+    ).rejects.toMatchObject({ code: "usage" });
+  });
   it("requires a fragment to carry one short title line", async () => {
     const send = (segment: object) =>
       command("send").normalize(

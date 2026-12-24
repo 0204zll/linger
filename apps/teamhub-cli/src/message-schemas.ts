@@ -114,7 +114,7 @@ export const messageSendInputSchema = {
     ["inbox_id", "message_segments"],
   ),
   description:
-    "--content/--file parse ordered text and explicit Actor references; --attach appends local document segments. --message/--message-file accept only {segments:[...]}. The message goes to the configured Room, or --thread. Resource preparation and message submission share one atomic operation.",
+    "--content/--file parse ordered text and explicit Actor references; --attach appends local document segments. --message/--message-file accept only {segments:[...]}. The message goes to the configured Room or Task by default; --thread selects a Thread inside that Room. Resource preparation and message submission share one atomic operation.",
 };
 export const messageCardInputSchema = {
   ...object(

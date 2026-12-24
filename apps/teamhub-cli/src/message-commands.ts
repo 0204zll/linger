@@ -698,8 +698,8 @@ export const messageCommandDefinitions: readonly CommandDefinition[] = [
     schema: true,
     defaultTarget: "room-or-task",
     usage: [
-      "[target] (--content <text> | --file <path|->) [--attach <path> ...]",
-      "[target] (--message <JSON> | --message-file <path|->)",
+      "(--content <text> | --file <path|->) [--attach <path> ...]",
+      "(--message <JSON> | --message-file <path|->)",
     ],
     options: {
       ...targetOptions,
@@ -721,6 +721,7 @@ export const messageCommandDefinitions: readonly CommandDefinition[] = [
       },
     },
     notes: [
+      "Messages go to the configured Room or Task by default; use --thread <id> for a Thread inside that Room.",
       'Complete message: {"segments":[...]}; 1-1000 ordered segments.',
       "text: content. reference: content, target, target_type=user|agent.",
       "document: document_id + content, optional presentation=inline|card|canvas (canvas also opens it in the side panel of people viewing the Room); OR content-path + optional content/mode=document|file|tree.",

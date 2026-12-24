@@ -176,7 +176,7 @@ describe("message output", () => {
     expect(withoutInput).toBe(
       [
         "Message accepted",
-        "Target   --room room_example",
+        "Context  room:room_example",
         "Message  message_one",
         expectedNext,
       ].join("\n"),
@@ -242,7 +242,7 @@ describe("message output", () => {
     expect(duplicateFinal).toBe(
       [
         "Already accepted",
-        "Target   --room room_example",
+        "Context  room:room_example",
         "Message  message_dup",
         "Duplicate request: yes",
         "Reason: Original message returned.",
@@ -263,7 +263,7 @@ describe("message output", () => {
     expect(duplicateContinuing).toBe(
       [
         "Already accepted",
-        "Target   --room room_example",
+        "Context  room:room_example",
         "Message  message_ack",
         "Duplicate request: yes",
         "Reason: Original acknowledgement returned.",
@@ -271,6 +271,31 @@ describe("message output", () => {
       ].join("\n"),
     );
     expect(duplicateContinuing).not.toContain("end the turn");
+  });
+  it("does not turn configured Room or Task Contexts into unsupported flags", () => {
+    const room = renderMessageSend({
+      target: { type: "room", id: "room_example" },
+      message_id: "message_room",
+      duplicate_request: false,
+      resources: [],
+    });
+    const task = renderMessageSend({
+      target: { type: "task", id: "task_example" },
+      message_id: "message_task",
+      duplicate_request: false,
+      resources: [],
+    });
+    const thread = renderMessageSend({
+      target: { type: "thread", id: "thread_example" },
+      message_id: "message_thread",
+      duplicate_request: false,
+      resources: [],
+    });
+    expect(room).toContain("Context  room:room_example");
+    expect(room).not.toContain("--room");
+    expect(task).toContain("Context  task:task_example");
+    expect(task).not.toContain("--task");
+    expect(thread).toContain("Target   --thread thread_example");
   });
   it("renders Next guidance for direct messages, emoji reactions, and sequences", () => {
     const directFresh = renderMessageDirect({
