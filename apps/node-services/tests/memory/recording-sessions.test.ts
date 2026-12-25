@@ -409,10 +409,13 @@ describe("independent Recording Wiki sources", () => {
     };
     const store = new SessionTriggerFixture();
     const generate = vi.fn(async () => "Complete summary");
-    const run = vi.fn(async () => {
-      mocks.recordings.mockResolvedValue([current]);
-      await runWikiSessionSources(argv(), generate);
-    });
+    const run = vi.fn<SessionTriggerMonitor["run"]>(
+      async (_input, _period, _reason, isReady) => {
+        if (!(await isReady!())) return;
+        mocks.recordings.mockResolvedValue([current]);
+        await runWikiSessionSources(argv(), generate);
+      },
+    );
     const now = new Date(current.readyAt);
     const monitor = new SessionTriggerMonitor(
       root,
@@ -426,6 +429,7 @@ describe("independent Recording Wiki sources", () => {
     await monitor.idle();
     const [pending] = [...store.pending.values()];
     expect(pending?.attempts).toBe(1);
+    expect(pending?.started).toBe(true);
     expect(pending?.target).not.toHaveProperty("recording");
     current = { ...current, title: "Final" };
     await monitor.poll(new Date(now.getTime() + 1000));
@@ -887,7 +891,8 @@ describe("recorder's private questions and requests", () => {
     const oldMonitor = new SessionTriggerMonitor(
       root,
       store,
-      async () => {
+      async (_input, _period, _reason, isReady) => {
+        if (!(await isReady!())) return;
         throw new Error("Offline");
       },
       async () => [{ ...target, version }],
@@ -897,6 +902,7 @@ describe("recorder's private questions and requests", () => {
     await oldMonitor.idle();
     const [pending] = [...store.pending.values()];
     expect(pending?.attempts).toBe(1);
+    expect(pending?.started).toBe(true);
     mocks.recordings.mockResolvedValue([original]);
     await runWikiSessionSources(argv(), undefined, () => {});
     const saved = (await readSessionlyCheckpoint(root, target))!;
@@ -906,7 +912,11 @@ describe("recorder's private questions and requests", () => {
       sourceVersion: version,
     });
 
-    const run = vi.fn(async () => {});
+    const run = vi.fn<SessionTriggerMonitor["run"]>(
+      async (_input, _period, _reason, isReady) => {
+        await isReady!();
+      },
+    );
     const restart = () =>
       new SessionTriggerMonitor(
         root,
